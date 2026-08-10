@@ -1,0 +1,165 @@
+using PredictionMarket.Domain.Common;
+
+namespace PredictionMarket.Domain.Catalog;
+
+public sealed class Category
+{
+    private Category() { }
+    private Category(string slug, string title) { Id = Guid.NewGuid(); Slug = Slugify(slug); Title = Required(title, 120); }
+
+    public Guid Id { get; private set; }
+    public string Slug { get; private set; } = string.Empty;
+    public string Title { get; private set; } = string.Empty;
+    public bool IsActive { get; private set; } = true;
+    public int SortOrder { get; private set; }
+    public static Category Create(string slug, string title) => new(slug, title);
+    public void Update(string title, int sortOrder, bool isActive) { Title = Required(title, 120); SortOrder = sortOrder; IsActive = isActive; }
+
+    internal static string Slugify(string value)
+    {
+        var slug = value?.Trim().ToLowerInvariant() ?? string.Empty;
+        if (slug.Length is < 1 or > 100 || slug.Any(c => !(char.IsLetterOrDigit(c) || c == '-'))) throw new DomainException("Slug is invalid.");
+        return slug;
+    }
+
+    internal static string Required(string value, int max)
+    {
+        var text = value?.Trim() ?? string.Empty;
+        if (text.Length == 0 || text.Length > max) throw new DomainException($"Text is required and must not exceed {max} characters.");
+        return text;
+    }
+}
+
+public sealed class PredictionEvent
+{
+    private PredictionEvent() { }
+    private PredictionEvent(Guid categoryId, string slug, string title, string? description, DateTimeOffset now)
+    {
+        Id = Guid.NewGuid(); CategoryId = categoryId; Slug = Category.Slugify(slug); Title = Category.Required(title, 200);
+        Description = description?.Trim(); CreatedAt = now; UpdatedAt = now;
+    }
+
+    public Guid Id { get; private set; }
+    public Guid CategoryId { get; private set; }
+    public string Slug { get; private set; } = string.Empty;
+    public string Title { get; private set; } = string.Empty;
+    public string? Description { get; private set; }
+    public string? ImageUrl { get; private set; }
+    public DateTimeOffset? StartsAt { get; private set; }
+    public DateTimeOffset CreatedAt { get; private set; }
+    public DateTimeOffset UpdatedAt { get; private set; }
+    public List<Market> Markets { get; private set; } = [];
+    public static PredictionEvent Create(Guid categoryId, string slug, string title, string? description, DateTimeOffset now) => new(categoryId, slug, title, description, now);
+    public void Update(string title, string? description, string? imageUrl, DateTimeOffset? startsAt, DateTimeOffset now)
+    {
+        Title = Category.Required(title, 200); Description = string.IsNullOrWhiteSpace(description) ? null : description.Trim();
+        if (imageUrl?.Length > 2048) throw new DomainException("Image URL is too long.");
+        ImageUrl = string.IsNullOrWhiteSpace(imageUrl) ? null : imageUrl.Trim(); StartsAt = startsAt; UpdatedAt = now;
+    }
+}
+
+public sealed class Market
+{
+    private Market() { }
+    private Market(Guid eventId, string slug, string title, string rules, MarketTemplate template, DateTimeOffset opensAt, DateTimeOffset closesAt, DateTimeOffset now)
+    {
+        if (opensAt >= closesAt) throw new DomainException("Market open time must be before close time.");
+        Id = Guid.NewGuid(); EventId = eventId; Slug = Category.Slugify(slug); Title = Category.Required(title, 200);
+        Rules = Category.Required(rules, 10_000); Template = template; OpensAt = opensAt; ClosesAt = closesAt;
+        Status = MarketStatus.Draft; CreatedAt = now; UpdatedAt = now;
+    }
+
+    public Guid Id { get; private set; }
+    public Guid EventId { get; private set; }
+    public string Slug { get; private set; } = string.Empty;
+    public string Title { get; private set; } = string.Empty;
+    public string Rules { get; private set; } = string.Empty;
+    public MarketTemplate Template { get; private set; }
+    public MarketStatus Status { get; private set; }
+    public int PayoutAtoms { get; private set; } = MarketConstants.PayoutAtoms;
+    public DateTimeOffset OpensAt { get; private set; }
+    public DateTimeOffset ClosesAt { get; private set; }
+    public DateTimeOffset? ExpectedResolutionAt { get; private set; }
+    public string? SourceProvider { get; private set; }
+    public string? SourceSymbol { get; private set; }
+    public string? SourceInterval { get; private set; }
+    public long BookVersion { get; private set; }
+    public DateTimeOffset CreatedAt { get; private set; }
+    public DateTimeOffset UpdatedAt { get; private set; }
+    public List<Outcome> Outcomes { get; private set; } = [];
+
+    public static Market Create(Guid eventId, string slug, string title, string rules, MarketTemplate template, DateTimeOffset opensAt, DateTimeOffset closesAt, DateTimeOffset now) =>
+        new(eventId, slug, title, rules, template, opensAt, closesAt, now);
+
+    public Outcome AddOutcome(string slug, string title, int initialProbabilityBps, int sortOrder)
+    {
+        if (Status != MarketStatus.Draft) throw new DomainException("Outcomes can only be changed while the market is draft.");
+        if (Outcomes.Count >= MarketConstants.MaxOutcomes) throw new DomainException("The market has reached the outcome limit.");
+        if (Outcomes.Any(x => x.Slug == Category.Slugify(slug))) throw new DomainException("Outcome slug must be unique inside a market.");
+        var outcome = Outcome.Create(Id, slug, title, initialProbabilityBps, sortOrder);
+        Outcomes.Add(outcome);
+        return outcome;
+    }
+
+    public void ConfigureCoinbase(string symbol, string interval, DateTimeOffset? expectedResolutionAt = null)
+    {
+        if (Template != MarketTemplate.PriceDirection || Status != MarketStatus.Draft) throw new DomainException("Coinbase source can only be configured for a draft price-direction market.");
+        SourceProvider = "coinbase"; SourceSymbol = Category.Required(symbol, 32).ToUpperInvariant(); SourceInterval = Category.Required(interval, 32);
+        if (expectedResolutionAt.HasValue && expectedResolutionAt <= ClosesAt) throw new DomainException("Expected resolution must be after market close.");
+        ExpectedResolutionAt = expectedResolutionAt;
+    }
+
+    public void Schedule(DateTimeOffset now)
+    {
+        ValidateDefinition(); Status = MarketStatus.Scheduled; UpdatedAt = now;
+    }
+
+    public void Open(DateTimeOffset now)
+    {
+        if (Status is not (MarketStatus.Draft or MarketStatus.Scheduled)) throw new DomainException("Only a draft or scheduled market can open.");
+        if (now < OpensAt || now >= ClosesAt) throw new DomainException("Market is outside its trading window.");
+        ValidateDefinition(); Status = MarketStatus.Open; UpdatedAt = now;
+    }
+
+    public void BeginClosing(DateTimeOffset now) { if (Status is not (MarketStatus.Open or MarketStatus.Suspended)) throw new DomainException("Market is not tradeable."); Status = MarketStatus.Closing; UpdatedAt = now; }
+    public void CompleteClosing(DateTimeOffset now) { if (Status != MarketStatus.Closing) throw new DomainException("Market is not closing."); Status = MarketStatus.Closed; UpdatedAt = now; }
+    public void CloseUnopened(DateTimeOffset now)
+    {
+        if (Status is not (MarketStatus.Draft or MarketStatus.Scheduled) || now < ClosesAt) throw new DomainException("Only an expired unopened market can close.");
+        ValidateDefinition(); Status = MarketStatus.Closed; UpdatedAt = now;
+    }
+    public void Suspend(DateTimeOffset now) { if (Status != MarketStatus.Open) throw new DomainException("Only an open market can be suspended."); Status = MarketStatus.Suspended; UpdatedAt = now; }
+    public void Resume(DateTimeOffset now) { if (Status != MarketStatus.Suspended || now >= ClosesAt) throw new DomainException("Suspended market cannot resume."); Status = MarketStatus.Open; UpdatedAt = now; }
+    public void BeginResolving(DateTimeOffset now) { if (Status != MarketStatus.Closed) throw new DomainException("Only a closed market can resolve."); Status = MarketStatus.Resolving; UpdatedAt = now; }
+    public void BeginSettlement(DateTimeOffset now) { if (Status != MarketStatus.Resolving) throw new DomainException("Market is not resolving."); Status = MarketStatus.Settling; UpdatedAt = now; }
+    public void MarkSettled(DateTimeOffset now) { if (Status != MarketStatus.Settling) throw new DomainException("Market is not settling."); Status = MarketStatus.Settled; UpdatedAt = now; }
+    public void MarkCancelledAfterVoid(DateTimeOffset now) { if (Status != MarketStatus.Settling) throw new DomainException("Market is not settling."); Status = MarketStatus.Cancelled; UpdatedAt = now; }
+    public void IncrementBookVersion(DateTimeOffset now) { BookVersion = checked(BookVersion + 1); UpdatedAt = now; }
+
+    private void ValidateDefinition()
+    {
+        if (Outcomes.Count is < MarketConstants.MinOutcomes or > MarketConstants.MaxOutcomes) throw new DomainException("A market must have between 2 and 10 outcomes.");
+        if (Outcomes.Sum(x => x.InitialProbabilityBps) != MarketConstants.ProbabilityBasisPoints) throw new DomainException("Initial probabilities must sum to 10,000 basis points.");
+        if (Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection && Outcomes.Count != 2) throw new DomainException("Binary templates require exactly two outcomes.");
+        if (Template == MarketTemplate.PriceDirection && (SourceProvider is null || SourceSymbol is null || SourceInterval is null)) throw new DomainException("Price-direction market requires a source definition.");
+    }
+}
+
+public sealed class Outcome
+{
+    private Outcome() { }
+    private Outcome(Guid marketId, string slug, string title, int probabilityBps, int sortOrder)
+    {
+        if (probabilityBps is <= 0 or >= MarketConstants.ProbabilityBasisPoints) throw new DomainException("Outcome probability must be between 1 and 9,999 bps.");
+        Id = Guid.NewGuid(); MarketId = marketId; Slug = Category.Slugify(slug); Title = Category.Required(title, 120);
+        InitialProbabilityBps = probabilityBps; SortOrder = sortOrder;
+    }
+
+    public Guid Id { get; private set; }
+    public Guid MarketId { get; private set; }
+    public string Slug { get; private set; } = string.Empty;
+    public string Title { get; private set; } = string.Empty;
+    public int InitialProbabilityBps { get; private set; }
+    public int SortOrder { get; private set; }
+    internal static Outcome Create(Guid marketId, string slug, string title, int probabilityBps, int sortOrder) => new(marketId, slug, title, probabilityBps, sortOrder);
+}

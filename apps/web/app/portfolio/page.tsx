@@ -1,0 +1,28 @@
+import type { Metadata } from "next";
+import { redirect } from "next/navigation";
+import { PortfolioView } from "@/components/portfolio-view";
+import { BackendApiError, isLiveApiConfigured, predictionMarketApi } from "@/lib/api";
+import type { PortfolioSnapshot } from "@/lib/types";
+
+export const metadata: Metadata = { title: "Портфель" };
+export const dynamic = "force-dynamic";
+
+export default async function PortfolioPage() {
+  let portfolio: PortfolioSnapshot;
+  try {
+    portfolio = await predictionMarketApi.getPortfolio();
+  } catch (error) {
+    if (error instanceof BackendApiError && error.status === 401) redirect("/login");
+    throw error;
+  }
+  const snapshotKey = [
+    portfolio.avatarUrl ?? "",
+    portfolio.availableBalance,
+    portfolio.reservedBalance,
+    portfolio.positionsPnl,
+    ...portfolio.positions.map((position) => `${position.id}:${position.quantity}:${position.currentValue}:${position.pnl}`),
+    ...portfolio.orders.map((order) => `${order.id}:${order.filled}:${order.quantity}`),
+  ].join("|");
+
+  return <div className="shell portfolio-page"><PortfolioView key={snapshotKey} portfolio={portfolio} liveMode={isLiveApiConfigured} /></div>;
+}

@@ -1,0 +1,211 @@
+export type MarketStatus =
+  | "draft"
+  | "scheduled"
+  | "open"
+  | "suspended"
+  | "closing"
+  | "closed"
+  | "resolving"
+  | "settling"
+  | "settled"
+  | "cancelled";
+export type MarketKind = "manual" | "price_direction";
+export type OrderSide = "buy" | "sell";
+export type OrderTimeInForce = "GTC" | "IOC";
+export type LeaderboardPeriod = "week" | "month" | "all";
+
+export interface Category {
+  id: string;
+  slug: string;
+  label: string;
+  count: number;
+}
+
+export interface Outcome {
+  id: string;
+  label: string;
+  shortLabel: string;
+  probability: number;
+  change24h: number | null;
+  color: string;
+}
+
+export interface PricePoint {
+  at: string;
+  value: number;
+}
+
+export interface OrderBookLevel {
+  price: number;
+  quantity: number;
+  total: number;
+}
+
+export interface RecentTrade {
+  id: string;
+  outcomeId?: string;
+  side?: OrderSide;
+  price: number;
+  quantity: number;
+  at: string;
+}
+
+export interface MarketSummary {
+  id: string;
+  slug: string;
+  eyebrow: string;
+  title: string;
+  category: string;
+  kind: MarketKind;
+  status: MarketStatus;
+  closesAt: string;
+  outcomes: Outcome[];
+  volume: number;
+  traders: number;
+  liquidity: number;
+  featured?: boolean;
+  sparkline: number[];
+}
+
+export interface MarketDetail extends MarketSummary {
+  eventTitle: string;
+  description: string;
+  rules: string[];
+  sourceLabel: string;
+  sourceUrlLabel: string;
+  resolvedAt: string;
+  priceHistory: Record<string, PricePoint[]>;
+  orderBooks: Record<
+    string,
+    {
+      bids: OrderBookLevel[];
+      asks: OrderBookLevel[];
+    }
+  >;
+  recentTrades: RecentTrade[];
+}
+
+export interface PlatformStats {
+  volume24h: number | null;
+  openMarkets: number;
+  tradersOnline: number | null;
+}
+
+export interface PulseItem {
+  id: string;
+  label: string;
+  value: number;
+  change: number | null;
+  slug: string;
+}
+
+export interface Position {
+  id: string;
+  marketId: string;
+  marketSlug: string;
+  marketTitle: string;
+  outcome: string;
+  probability: number;
+  quantity: number;
+  averagePrice: number;
+  currentValue: number;
+  pnl: number;
+  closesAt: string;
+  color: string;
+}
+
+export interface OpenOrder {
+  id: string;
+  marketId: string;
+  marketSlug: string;
+  marketTitle: string;
+  outcome: string;
+  side: OrderSide;
+  price: number;
+  filled: number;
+  quantity: number;
+  createdAt: string;
+}
+
+export interface PortfolioSnapshot {
+  handle: string;
+  displayName: string;
+  avatarUrl?: string | null;
+  bio: string;
+  isPublic: boolean;
+  availableBalance: number;
+  reservedBalance: number;
+  portfolioValue: number;
+  positionsPnl: number;
+  pnlChange30d: number | null;
+  positions: Position[];
+  orders: OpenOrder[];
+  equityCurve: PricePoint[];
+}
+
+export interface Season {
+  id: string;
+  label: string;
+  startsAt: string;
+  endsAt: string | null;
+  status: "active" | "finished";
+  prizeLabel: string;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  handle: string;
+  displayName: string;
+  initials: string;
+  avatarUrl?: string | null;
+  score: number;
+  volume: number;
+  settledMarkets?: number;
+  accuracy: number;
+  streak: number;
+  isCurrentUser?: boolean;
+}
+
+export interface PublicProfile {
+  handle: string;
+  displayName: string;
+  initials: string;
+  avatarUrl?: string | null;
+  bio: string;
+  joinedAt: string;
+  rank: number;
+  score: number;
+  settledPnl: number;
+  volume: number;
+  accuracy: number;
+  marketsTraded: number;
+  streak: number;
+  favoriteCategory: string;
+  equityCurve: PricePoint[];
+  recentCalls: Array<{
+    id: string;
+    title: string;
+    outcome: string;
+    result: "won" | "lost";
+    pnl: number;
+    resolvedAt: string;
+    marketSlug?: string;
+  }>;
+}
+
+export interface HomeSnapshot {
+  categories: Category[];
+  markets: MarketSummary[];
+  platformStats: PlatformStats;
+  pulse: PulseItem[];
+  leaderboard: LeaderboardEntry[];
+}
+
+export interface PredictionMarketApi {
+  getHome(): Promise<HomeSnapshot>;
+  getMarket(slug: string): Promise<MarketDetail | null>;
+  getMarketById(id: string): Promise<MarketDetail | null>;
+  getPortfolio(): Promise<PortfolioSnapshot>;
+  getLeaderboard(period?: LeaderboardPeriod): Promise<{ season: Season; entries: LeaderboardEntry[] }>;
+  getPublicProfile(handle: string): Promise<PublicProfile | null>;
+}

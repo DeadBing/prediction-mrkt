@@ -1,0 +1,83 @@
+using PredictionMarket.Domain.Common;
+
+namespace PredictionMarket.Application.Abstractions;
+
+public sealed record PlaceOrderCommand(
+    Guid AccountId,
+    Guid MarketId,
+    Guid OutcomeId,
+    OrderSide Side,
+    OrderTimeInForce TimeInForce,
+    OrderSource Source,
+    int LimitPriceAtoms,
+    long Quantity,
+    Guid ClientOrderId);
+
+public sealed record FillResult(Guid FillId, int PriceAtoms, long Quantity, long GrossAtoms);
+
+public sealed record PlaceOrderResult(
+    Guid OrderId,
+    OrderStatus Status,
+    long FilledQuantity,
+    long RemainingQuantity,
+    bool SelfTradePrevented,
+    IReadOnlyList<FillResult> Fills);
+
+public sealed record CancelOrderResult(Guid OrderId, OrderStatus Status, long ReleasedAtoms, long ReleasedQuantity);
+
+public interface IOrderCommandService
+{
+    Task<PlaceOrderResult> PlaceAsync(PlaceOrderCommand command, CancellationToken cancellationToken = default);
+    Task<CancelOrderResult?> CancelAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default);
+}
+
+public sealed record OutcomeBookDto(Guid OutcomeId, string Slug, string Title, int SortOrder, int InitialProbabilityBps,
+    int? BestBidAtoms, int? BestAskAtoms, int? LastPriceAtoms);
+public sealed record RecentTradeDto(Guid Id, Guid OutcomeId, int PriceAtoms, long Quantity, DateTimeOffset CreatedAt);
+public sealed record MarketSummaryDto(
+    Guid Id,
+    Guid EventId,
+    string Slug,
+    string Title,
+    string Rules,
+    MarketTemplate Template,
+    MarketStatus Status,
+    DateTimeOffset OpensAt,
+    DateTimeOffset ClosesAt,
+    DateTimeOffset? ExpectedResolutionAt,
+    string? SourceProvider,
+    string? SourceSymbol,
+    string? SourceInterval,
+    long BookVersion,
+    IReadOnlyList<OutcomeBookDto> Outcomes,
+    long VolumeAtoms,
+    int TraderCount,
+    long LiquidityAtoms,
+    IReadOnlyList<RecentTradeDto> RecentTrades);
+
+public interface IMarketQueryService
+{
+    Task<IReadOnlyList<MarketSummaryDto>> GetMarketsAsync(CancellationToken cancellationToken = default);
+    Task<MarketSummaryDto?> GetMarketAsync(Guid marketId, CancellationToken cancellationToken = default);
+    Task<MarketSummaryDto?> GetMarketBySlugAsync(string slug, CancellationToken cancellationToken = default);
+}
+
+public sealed record SettlementExecutionResult(Guid MarketId, MarketStatus Status, bool AlreadyTerminal, long PaidAtoms, int PositionsBurned);
+public sealed record SettlementBatchResult(int Processed, int AlreadyTerminal, int Failed);
+public sealed record SettlementReconciliationResult(Guid MarketId, bool IsValid, long OutstandingSets, long CollateralAtoms,
+    long ExpectedCollateralAtoms, IReadOnlyList<string> Errors);
+
+public interface IMarketSettlementService
+{
+    Task<SettlementExecutionResult> SettleAsync(Guid marketId, CancellationToken cancellationToken = default);
+    Task<SettlementBatchResult> ProcessPendingAsync(int maxMarkets, CancellationToken cancellationToken = default);
+    Task<SettlementReconciliationResult> ReconcileAsync(Guid marketId, CancellationToken cancellationToken = default);
+}
+
+public sealed record MarketMakerRefreshResult(Guid MarketId, bool Refreshed, bool Halted, int QuotesPlaced, int QuotesCancelled, string? Error);
+public sealed record MarketMakerBatchResult(int Refreshed, int Halted, int Skipped, int Failed);
+public interface IMarketMakerService
+{
+    Task<MarketMakerRefreshResult> RefreshMarketAsync(Guid marketId, CancellationToken cancellationToken = default);
+    Task<MarketMakerBatchResult> RefreshConfiguredMarketsAsync(int maxMarkets, CancellationToken cancellationToken = default);
+}

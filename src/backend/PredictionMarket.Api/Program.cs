@@ -1,0 +1,154 @@
+using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
+using System.Text.Json.Serialization;
+using System.Threading.RateLimiting;
+using PredictionMarket.Api;
+using PredictionMarket.Api.Realtime;
+using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Identity;
+using PredictionMarket.Infrastructure;
+using PredictionMarket.Infrastructure.Persistence;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddProblemDetails();
+builder.Services.AddExceptionHandler<DomainExceptionHandler>();
+builder.Services.AddHealthChecks();
+builder.Services.AddPredictionMarketInfrastructure(builder.Configuration);
+builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+builder.Services.AddSignalR().AddJsonProtocol(options => options.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+var dataProtection = builder.Services.AddDataProtection().SetApplicationName("prediction-market");
+var dataProtectionKeysPath = builder.Configuration["DataProtection:KeysPath"];
+if (!string.IsNullOrWhiteSpace(dataProtectionKeysPath))
+{
+    Directory.CreateDirectory(dataProtectionKeysPath);
+    dataProtection.PersistKeysToFileSystem(new DirectoryInfo(dataProtectionKeysPath));
+}
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    // The application is reached through exactly one gateway hop. nginx overwrites X-Forwarded-For
+    // with its direct peer address so a browser-supplied forwarding chain cannot bypass IP limits.
+    options.ForwardLimit = 1;
+    if (builder.Configuration.GetValue("ReverseProxy:TrustAllForLocalGateway", false))
+    {
+        options.KnownIPNetworks.Clear();
+        options.KnownProxies.Clear();
+    }
+});
+builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(options =>
+{
+    options.Cookie.Name = "prediction_market_session";
+    options.Cookie.HttpOnly = true;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+    options.ExpireTimeSpan = TimeSpan.FromHours(8);
+    options.SlidingExpiration = true;
+    options.Events.OnRedirectToLogin = context => { context.Response.StatusCode = StatusCodes.Status401Unauthorized; return Task.CompletedTask; };
+    options.Events.OnRedirectToAccessDenied = context => { context.Response.StatusCode = StatusCodes.Status403Forbidden; return Task.CompletedTask; };
+    options.Events.OnValidatePrincipal = AuthEndpoints.ValidateCookieAsync;
+});
+builder.Services.AddAuthorizationBuilder()
+    .AddPolicy(AuthPolicies.User, policy => policy.RequireAuthenticatedUser().RequireRole(nameof(UserRole.User), nameof(UserRole.Admin)))
+    .AddPolicy(AuthPolicies.Admin, policy => policy.RequireAuthenticatedUser().RequireRole(nameof(UserRole.Admin)));
+builder.Services.AddAntiforgery(options => { options.HeaderName = "X-CSRF-TOKEN"; options.Cookie.Name = "prediction_market_csrf"; options.Cookie.SameSite = SameSiteMode.Lax; });
+var corsEnabled = builder.Configuration.GetValue("Cors:Enabled", true);
+if (corsEnabled)
+{
+    var allowedOrigins = builder.Configuration.GetSection("Cors:Origins").Get<string[]>() ?? ["http://localhost:3000", "http://localhost:3001"];
+    builder.Services.AddCors(options => options.AddPolicy("browser", policy => policy.WithOrigins(allowedOrigins).AllowAnyHeader().AllowAnyMethod().AllowCredentials()));
+}
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy(AuthPolicies.AuthRateLimit, context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 12,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+            AutoReplenishment = true
+        }));
+    options.AddPolicy(AuthPolicies.OrderRateLimit, context => RateLimitPartition.GetTokenBucketLimiter(
+        context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? context.Connection.RemoteIpAddress?.ToString() ?? "anonymous",
+        _ => new TokenBucketRateLimiterOptions
+        {
+            TokenLimit = 60,
+            TokensPerPeriod = 60,
+            ReplenishmentPeriod = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+            AutoReplenishment = true
+        }));
+    options.AddPolicy(AuthPolicies.MediaRateLimit, context => RateLimitPartition.GetFixedWindowLimiter(
+        context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? context.Connection.RemoteIpAddress?.ToString() ?? "anonymous",
+        _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 10,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+            AutoReplenishment = true
+        }));
+});
+builder.Services.AddScoped<DemoDataSeeder>();
+builder.Services.AddHostedService<RealtimeOutboxPublisher>();
+
+var app = builder.Build();
+
+if (args.Contains("--migrate-only", StringComparer.OrdinalIgnoreCase))
+{
+    await using var scope = app.Services.CreateAsyncScope();
+    var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+    await db.Database.MigrateAsync();
+    if (builder.Configuration.GetValue("Seed:Enabled", true)) await scope.ServiceProvider.GetRequiredService<DemoDataSeeder>().SeedAsync();
+    return;
+}
+
+app.UseForwardedHeaders();
+app.UseExceptionHandler();
+if (corsEnabled) app.UseCors("browser");
+app.UseAuthentication();
+app.UseRateLimiter();
+app.UseAuthorization();
+app.UseAntiforgery();
+app.MapAuthEndpoints();
+app.MapAccountEndpoints();
+app.MapProfileEndpoints();
+app.MapMediaEndpoints();
+app.MapPublicCatalogEndpoints();
+app.MapPredictionMarketEndpoints();
+app.MapAdminEndpoints();
+app.MapAdminReadEndpoints();
+app.MapHub<MarketHub>("/hubs/market");
+app.MapGet("/health/live", () => Results.Ok(new { status = "healthy" })).ExcludeFromDescription();
+app.MapGet("/health/ready", async (PredictionMarketDbContext db, CancellationToken ct) =>
+    await db.Database.CanConnectAsync(ct)
+        ? Results.Ok(new { status = "ready" })
+        : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "PostgreSQL is unavailable"))
+    .ExcludeFromDescription();
+
+await app.RunAsync();
+
+public partial class Program;
+
+namespace PredictionMarket.Api
+{
+    public sealed class DomainExceptionHandler(ILogger<DomainExceptionHandler> logger) : IExceptionHandler
+    {
+        public async ValueTask<bool> TryHandleAsync(HttpContext context, Exception exception, CancellationToken cancellationToken)
+        {
+            if (exception is not DomainException) return false;
+            logger.LogWarning(exception, "Domain command was rejected");
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            await Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Command rejected", detail: exception.Message)
+                .ExecuteAsync(context);
+            return true;
+        }
+    }
+}

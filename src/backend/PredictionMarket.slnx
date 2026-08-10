@@ -1,0 +1,15 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="PredictionMarket.Domain/PredictionMarket.Domain.csproj" />
+    <Project Path="PredictionMarket.Application/PredictionMarket.Application.csproj" />
+    <Project Path="PredictionMarket.Infrastructure/PredictionMarket.Infrastructure.csproj" />
+    <Project Path="PredictionMarket.Api/PredictionMarket.Api.csproj" />
+    <Project Path="PredictionMarket.Worker/PredictionMarket.Worker.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="../../tests/backend/PredictionMarket.Domain.Tests/PredictionMarket.Domain.Tests.csproj" />
+    <Project Path="../../tests/backend/PredictionMarket.Application.Tests/PredictionMarket.Application.Tests.csproj" />
+    <Project Path="../../tests/backend/PredictionMarket.Api.Tests/PredictionMarket.Api.Tests.csproj" />
+    <Project Path="../../tests/backend/PredictionMarket.Infrastructure.Tests/PredictionMarket.Infrastructure.Tests.csproj" />
+  </Folder>
+</Solution>

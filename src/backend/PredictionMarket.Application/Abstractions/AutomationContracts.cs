@@ -1,0 +1,26 @@
+using PredictionMarket.Application.Automation;
+
+namespace PredictionMarket.Application.Abstractions;
+
+public interface IReferencePriceProvider
+{
+    string Name { get; }
+    Task<ReferencePriceFetchResult> FetchHourlyAsync(string productId, DateTimeOffset windowStart,
+        DateTimeOffset windowEnd, CancellationToken cancellationToken = default);
+}
+
+public sealed record HourlyAutomationCycleResult(
+    bool Enabled,
+    bool LockAcquired,
+    int MarketsCreated,
+    int MarketsOpened,
+    int MarketsClosed,
+    int ResolutionsCreated,
+    int JobsCompleted,
+    int Retried,
+    int Failed);
+
+public interface IHourlyMarketAutomationService
+{
+    Task<HourlyAutomationCycleResult> RunCycleAsync(CancellationToken cancellationToken = default);
+}

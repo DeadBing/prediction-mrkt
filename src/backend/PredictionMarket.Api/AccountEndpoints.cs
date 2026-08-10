@@ -1,0 +1,101 @@
+using System.Security.Claims;
+using Microsoft.EntityFrameworkCore;
+using PredictionMarket.Domain.Common;
+using PredictionMarket.Infrastructure.Persistence;
+
+namespace PredictionMarket.Api;
+
+public static class AccountEndpoints
+{
+    public static IEndpointRouteBuilder MapAccountEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        var account = endpoints.MapGroup("/api/account").WithTags("Account").RequireAuthorization(AuthPolicies.User);
+        account.MapGet("/wallet", async (ClaimsPrincipal principal, PredictionMarketDbContext db, CancellationToken ct) =>
+        {
+            var wallet = await GetWalletAsync(principal, db, ct);
+            return Results.Ok(new
+            {
+                wallet.Id, wallet.AvailableAtoms, wallet.ReservedAtoms,
+                AvailableCredits = wallet.AvailableAtoms / (decimal)MarketConstants.AtomsPerCredit,
+                ReservedCredits = wallet.ReservedAtoms / (decimal)MarketConstants.AtomsPerCredit
+            });
+        });
+
+        account.MapGet("/portfolio", async (ClaimsPrincipal principal, PredictionMarketDbContext db, CancellationToken ct) =>
+        {
+            var wallet = await GetWalletAsync(principal, db, ct);
+            var rows = await (from position in db.Positions.AsNoTracking()
+                              join outcome in db.Outcomes.AsNoTracking() on position.OutcomeId equals outcome.Id
+                              join market in db.Markets.AsNoTracking() on outcome.MarketId equals market.Id
+                              where position.AccountId == wallet.Id && position.Quantity > 0
+                              orderby market.ClosesAt, outcome.SortOrder
+                              select new { position, outcome, market }).ToListAsync(ct);
+            var outcomeIds = rows.Select(x => x.outcome.Id).ToArray();
+            var lastPrices = await db.Fills.AsNoTracking().Where(x => outcomeIds.Contains(x.OutcomeId)).GroupBy(x => x.OutcomeId)
+                .Select(group => new { OutcomeId = group.Key, Price = group.OrderByDescending(x => x.CreatedAt).Select(x => x.PriceAtoms).First() })
+                .ToDictionaryAsync(x => x.OutcomeId, x => x.Price, ct);
+            return Results.Ok(rows.Select(row =>
+            {
+                var mark = lastPrices.GetValueOrDefault(row.outcome.Id, row.outcome.InitialProbabilityBps);
+                return new
+                {
+                    MarketId = row.market.Id, MarketSlug = row.market.Slug, MarketTitle = row.market.Title,
+                    row.market.Status, row.market.ClosesAt,
+                    OutcomeId = row.outcome.Id, OutcomeTitle = row.outcome.Title, OutcomeSortOrder = row.outcome.SortOrder,
+                    row.position.Quantity, row.position.ReservedQuantity, row.position.FreeQuantity, row.position.CostBasisAtoms,
+                    AverageEntryAtoms = row.position.Quantity == 0 ? 0 : row.position.CostBasisAtoms / (decimal)row.position.Quantity,
+                    MarkPriceAtoms = mark, MarkValueAtoms = checked(row.position.Quantity * mark), row.position.RealizedPnlAtoms
+                };
+            }));
+        });
+
+        account.MapGet("/orders", async (ClaimsPrincipal principal, OrderStatus? status, int? take, PredictionMarketDbContext db, CancellationToken ct) =>
+        {
+            var wallet = await GetWalletAsync(principal, db, ct); var limit = Math.Clamp(take ?? 100, 1, 200);
+            var query = from order in db.Orders.AsNoTracking()
+                        join outcome in db.Outcomes.AsNoTracking() on order.OutcomeId equals outcome.Id
+                        join market in db.Markets.AsNoTracking() on order.MarketId equals market.Id
+                        where order.AccountId == wallet.Id
+                        select new { order, outcome, market };
+            if (status.HasValue) query = query.Where(x => x.order.Status == status.Value);
+            return Results.Ok(await query.OrderByDescending(x => x.order.CreatedAt).Take(limit).Select(x => new
+            {
+                x.order.Id, x.order.MarketId, MarketSlug = x.market.Slug, MarketTitle = x.market.Title,
+                x.order.OutcomeId, OutcomeTitle = x.outcome.Title, OutcomeSortOrder = x.outcome.SortOrder,
+                x.order.Side, x.order.TimeInForce, x.order.Source, x.order.LimitPriceAtoms, x.order.Quantity,
+                x.order.FilledQuantity, RemainingQuantity = x.order.Quantity - x.order.FilledQuantity,
+                x.order.Status, x.order.CreatedAt, x.order.ClosedAt
+            }).ToListAsync(ct));
+        });
+
+        account.MapGet("/fills", async (ClaimsPrincipal principal, int? take, PredictionMarketDbContext db, CancellationToken ct) =>
+        {
+            var wallet = await GetWalletAsync(principal, db, ct); var limit = Math.Clamp(take ?? 100, 1, 200);
+            return Results.Ok(await db.Fills.AsNoTracking().Where(x => x.BuyerAccountId == wallet.Id || x.SellerAccountId == wallet.Id)
+                .OrderByDescending(x => x.CreatedAt).Take(limit).Select(x => new
+                {
+                    x.Id, x.MarketId, x.OutcomeId, Side = x.BuyerAccountId == wallet.Id ? OrderSide.Buy : OrderSide.Sell,
+                    x.PriceAtoms, x.Quantity, x.GrossAtoms, x.CreatedAt, IsMaker = x.MakerOrderId == (x.BuyerAccountId == wallet.Id ? x.BuyOrderId : x.SellOrderId)
+                }).ToListAsync(ct));
+        });
+
+        account.MapGet("/ledger", async (ClaimsPrincipal principal, int? take, PredictionMarketDbContext db, CancellationToken ct) =>
+        {
+            var wallet = await GetWalletAsync(principal, db, ct); var limit = Math.Clamp(take ?? 100, 1, 200);
+            var entries = await (from entry in db.LedgerEntries.AsNoTracking()
+                                 join journal in db.LedgerJournals.AsNoTracking() on entry.JournalId equals journal.Id
+                                 where entry.AccountId == wallet.Id
+                                 orderby journal.CreatedAt descending, entry.Id descending
+                                 select new { entry.Id, entry.JournalId, journal.Type, journal.Reference, entry.Bucket, entry.AmountAtoms, journal.CreatedAt })
+                .Take(limit).ToListAsync(ct);
+            return Results.Ok(entries);
+        });
+        return endpoints;
+    }
+
+    private static async Task<Domain.Wallet.WalletAccount> GetWalletAsync(ClaimsPrincipal principal, PredictionMarketDbContext db, CancellationToken ct)
+    {
+        var userId = principal.GetUserId();
+        return await db.WalletAccounts.AsNoTracking().SingleAsync(x => x.OwnerUserId == userId, ct);
+    }
+}

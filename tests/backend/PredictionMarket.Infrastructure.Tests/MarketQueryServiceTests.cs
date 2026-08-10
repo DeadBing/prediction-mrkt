@@ -1,0 +1,123 @@
+using Microsoft.EntityFrameworkCore;
+using PredictionMarket.Domain.Catalog;
+using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Trading;
+using PredictionMarket.Infrastructure.Markets;
+using PredictionMarket.Infrastructure.Persistence;
+
+namespace PredictionMarket.Infrastructure.Tests;
+
+public sealed class MarketQueryServiceTests
+{
+    [Fact]
+    public async Task Duplicate_public_slugs_are_rejected_while_guid_lookups_remain_exact()
+    {
+        var options = new DbContextOptionsBuilder<PredictionMarketDbContext>()
+            .UseInMemoryDatabase($"market-canonical-{Guid.NewGuid():N}").Options;
+        await using var db = new PredictionMarketDbContext(options);
+        var now = new DateTimeOffset(2026, 8, 10, 10, 0, 0, TimeSpan.Zero);
+        var first = Market.Create(Guid.NewGuid(), "shared-slug", "First market", "First rules", MarketTemplate.ManualBinary,
+            now.AddHours(1), now.AddHours(2), now);
+        first.AddOutcome("yes", "Yes", 5_000, 0); first.AddOutcome("no", "No", 5_000, 1); first.Schedule(now);
+        var second = Market.Create(Guid.NewGuid(), "shared-slug", "Second market", "Second rules", MarketTemplate.ManualBinary,
+            now.AddHours(1), now.AddHours(2), now.AddMinutes(1));
+        second.AddOutcome("yes", "Yes", 5_000, 0); second.AddOutcome("no", "No", 5_000, 1); second.Schedule(now);
+        db.Markets.AddRange(first, second);
+        await db.SaveChangesAsync();
+        var queries = new EfMarketQueryService(db);
+
+        var ambiguous = await queries.GetMarketBySlugAsync("shared-slug");
+        var exactFirst = await queries.GetMarketAsync(first.Id);
+        var exactSecond = await queries.GetMarketAsync(second.Id);
+
+        Assert.Null(ambiguous);
+        Assert.Equal(first.Id, exactFirst?.Id);
+        Assert.Equal("First market", exactFirst?.Title);
+        Assert.Equal(second.Id, exactSecond?.Id);
+        Assert.Equal("Second market", exactSecond?.Title);
+    }
+
+    [Fact]
+    public async Task Public_queries_hide_drafts_keep_scheduled_and_slug_lookup_is_not_limited_by_list_page()
+    {
+        var options = new DbContextOptionsBuilder<PredictionMarketDbContext>()
+            .UseInMemoryDatabase($"market-query-{Guid.NewGuid():N}").Options;
+        await using var db = new PredictionMarketDbContext(options);
+        var eventId = Guid.NewGuid();
+        var baseTime = new DateTimeOffset(2026, 8, 10, 10, 0, 0, TimeSpan.Zero);
+        for (var index = 0; index < 101; index++)
+        {
+            var createdAt = baseTime.AddSeconds(index);
+            var market = Market.Create(eventId, $"scheduled-{index}", $"Scheduled {index}", $"Rules {index}", MarketTemplate.ManualBinary,
+                baseTime.AddDays(1), baseTime.AddDays(2), createdAt);
+            market.AddOutcome("yes", "Yes", 5_000, 0); market.AddOutcome("no", "No", 5_000, 1); market.Schedule(createdAt);
+            db.Markets.Add(market);
+        }
+        var draft = Market.Create(eventId, "private-draft", "Private draft", "Secret rules", MarketTemplate.ManualBinary,
+            baseTime.AddDays(1), baseTime.AddDays(2), baseTime);
+        draft.AddOutcome("yes", "Yes", 5_000, 0); draft.AddOutcome("no", "No", 5_000, 1); db.Markets.Add(draft);
+        await db.SaveChangesAsync();
+        var queries = new EfMarketQueryService(db);
+
+        var list = await queries.GetMarketsAsync();
+        var outsideFirstPage = await queries.GetMarketBySlugAsync("scheduled-0");
+        var hiddenDraftById = await queries.GetMarketAsync(draft.Id);
+        var hiddenDraftBySlug = await queries.GetMarketBySlugAsync(draft.Slug);
+
+        Assert.Equal(100, list.Count);
+        Assert.All(list, market => Assert.NotEqual(MarketStatus.Draft, market.Status));
+        Assert.Contains(list, market => market.Status == MarketStatus.Scheduled);
+        Assert.DoesNotContain(list, market => market.Slug == "scheduled-0");
+        Assert.NotNull(outsideFirstPage);
+        Assert.Equal("Rules 0", outsideFirstPage!.Rules);
+        Assert.Equal(MarketTemplate.ManualBinary, outsideFirstPage.Template);
+        Assert.Equal(2, outsideFirstPage.Outcomes.Count);
+        Assert.Equal("yes", outsideFirstPage.Outcomes[0].Slug);
+        Assert.Equal(0, outsideFirstPage.VolumeAtoms);
+        Assert.Equal(0, outsideFirstPage.TraderCount);
+        Assert.Equal(0, outsideFirstPage.LiquidityAtoms);
+        Assert.Empty(outsideFirstPage.RecentTrades);
+        Assert.Null(hiddenDraftById);
+        Assert.Null(hiddenDraftBySlug);
+    }
+
+    [Fact]
+    public async Task Detail_aggregates_live_depth_volume_unique_traders_and_recent_trade_quantity()
+    {
+        var options = new DbContextOptionsBuilder<PredictionMarketDbContext>()
+            .UseInMemoryDatabase($"market-stats-{Guid.NewGuid():N}").Options;
+        await using var db = new PredictionMarketDbContext(options);
+        var now = new DateTimeOffset(2026, 8, 10, 12, 0, 0, TimeSpan.Zero);
+        var market = Market.Create(Guid.NewGuid(), "stats-market", "Stats market", "Public rules", MarketTemplate.ManualBinary,
+            now.AddHours(-1), now.AddHours(1), now.AddHours(-2));
+        var yes = market.AddOutcome("yes", "Yes", 5_000, 0);
+        market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(now);
+        var sellerId = Guid.NewGuid();
+        var buyerId = Guid.NewGuid();
+        var sell = Order.Create(sellerId, market.Id, yes.Id, OrderSide.Sell, OrderTimeInForce.GoodTillCancelled,
+            OrderSource.Limit, 4_000, 3, Guid.NewGuid(), 1, now);
+        var buy = Order.Create(buyerId, market.Id, yes.Id, OrderSide.Buy, OrderTimeInForce.GoodTillCancelled,
+            OrderSource.Limit, 5_000, 3, Guid.NewGuid(), 2, now);
+        var fill = Fill.Create(sell, buy, 2, now.AddSeconds(1));
+        sell.ApplyFill(2, now.AddSeconds(1));
+        buy.ApplyFill(2, now.AddSeconds(1));
+        db.Markets.Add(market);
+        db.Orders.AddRange(sell, buy);
+        db.Fills.Add(fill);
+        await db.SaveChangesAsync();
+
+        var detail = await new EfMarketQueryService(db).GetMarketAsync(market.Id);
+
+        Assert.NotNull(detail);
+        Assert.Equal(8_000, detail!.VolumeAtoms);
+        Assert.Equal(2, detail.TraderCount);
+        Assert.Equal(9_000, detail.LiquidityAtoms);
+        var recent = Assert.Single(detail.RecentTrades);
+        Assert.Equal(2, recent.Quantity);
+        Assert.Equal(4_000, recent.PriceAtoms);
+        Assert.Equal(5_000, detail.Outcomes[0].BestBidAtoms);
+        Assert.Equal(4_000, detail.Outcomes[0].BestAskAtoms);
+        Assert.Equal(4_000, detail.Outcomes[0].LastPriceAtoms);
+    }
+}

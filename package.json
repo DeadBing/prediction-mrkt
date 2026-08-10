@@ -1,0 +1,23 @@
+{
+  "name": "prediction-market",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "apps/web",
+    "apps/admin",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:web": "npm run dev --workspace @prediction-market/web",
+    "dev:admin": "npm run dev --workspace @prediction-market/admin",
+    "build:web": "npm run build --workspace @prediction-market/web",
+    "build:admin": "npm run build --workspace @prediction-market/admin",
+    "build:frontends": "npm run build:web && npm run build:admin",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present"
+  },
+  "engines": {
+    "node": ">=20.9"
+  }
+}
+

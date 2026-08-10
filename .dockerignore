@@ -1,0 +1,12 @@
+.git
+.gitignore
+.env
+**/bin
+**/obj
+**/node_modules
+**/.next
+TestResults
+coverage
+artifacts
+.DS_Store
+
