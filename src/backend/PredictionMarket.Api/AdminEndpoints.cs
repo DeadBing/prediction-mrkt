@@ -93,7 +93,11 @@ public static class AdminEndpoints
                         changed = false;
                         break;
                     }
-                    if (market.Status == MarketStatus.Open) { market.Suspend(now); await db.SaveChangesAsync(ct); }
+                    if (market.Status is MarketStatus.Open or MarketStatus.Suspended)
+                    {
+                        market.BeginClosing(now);
+                        await db.SaveChangesAsync(ct);
+                    }
                     var openOrders = await db.Orders.AsNoTracking().Where(x => x.MarketId == id && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
                         .Select(x => new { x.Id, x.AccountId }).ToListAsync(ct);
                     foreach (var order in openOrders) await commands.CancelAsync(order.AccountId, order.Id, ct);

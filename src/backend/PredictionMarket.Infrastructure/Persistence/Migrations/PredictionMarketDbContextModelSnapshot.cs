@@ -280,6 +280,9 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<DateTimeOffset?>("TradingEndedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -295,6 +298,8 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_markets_book_version", "\"BookVersion\" >= 0");
 
                             t.HasCheckConstraint("ck_markets_payout", "\"PayoutAtoms\" = 10000");
+
+                            t.HasCheckConstraint("ck_markets_trading_ended", "\"TradingEndedAt\" IS NULL OR (\"TradingEndedAt\" >= \"OpensAt\" AND \"TradingEndedAt\" <= \"ClosesAt\")");
 
                             t.HasCheckConstraint("ck_markets_window", "\"OpensAt\" < \"ClosesAt\"");
                         });
@@ -652,6 +657,8 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.HasIndex("SellOrderId");
 
                     b.HasIndex("TakerOrderId");
+
+                    b.HasIndex("MarketId", "CreatedAt");
 
                     b.HasIndex("OutcomeId", "CreatedAt");
 

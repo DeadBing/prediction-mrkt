@@ -1,78 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowDown, ArrowUp, Check, ChevronDown, Info, Minus, Plus, Radio, RotateCcw } from "lucide-react";
 import { BrowserApiError, placeOrder } from "@/lib/browser-api";
 import { formatPoints, formatProbability } from "@/lib/format";
 import { useMarketRealtime, type RealtimeConnectionState } from "@/lib/realtime";
-import type { MarketDetail, MarketStatus, OrderSide, OrderTimeInForce, Outcome, PricePoint } from "@/lib/types";
-
-function createChart(points: PricePoint[]) {
-  if (!points.length) return { line: "", area: "" };
-  const width = 720;
-  const height = 240;
-  const values = points.map((point) => point.value);
-  const min = Math.max(0, Math.min(...values) - 8);
-  const max = Math.min(100, Math.max(...values) + 8);
-  const span = Math.max(1, max - min);
-  const coordinates = points.map((point, index) => ({
-    x: (index / Math.max(1, points.length - 1)) * width,
-    y: height - ((point.value - min) / span) * height,
-  }));
-  const line = coordinates.map((point, index) => `${index === 0 ? "M" : "L"}${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(" ");
-  const area = `${line} L${width},${height} L0,${height} Z`;
-  return { line, area };
-}
-
-function ProbabilityChart({ outcome, history }: { outcome: Outcome; history: PricePoint[] }) {
-  const [range, setRange] = useState("1М");
-  const chart = useMemo(() => createChart(history), [history]);
-  const start = history[0]?.value ?? outcome.probability;
-  const delta = outcome.probability - start;
-  const hasHistory = history.length > 1;
-
-  return (
-    <section className="chart-panel" aria-labelledby="probability-chart-title">
-      <div className="chart-header">
-        <div>
-          <span className="section-kicker">Вероятность · {outcome.shortLabel}</span>
-          <div className="chart-value-row">
-            <h2 id="probability-chart-title">{formatProbability(outcome.probability)}</h2>
-            {hasHistory
-              ? <span className={delta >= 0 ? "positive" : "negative"}>{delta >= 0 ? "+" : ""}{delta} п.п.</span>
-              : <span>история недоступна</span>}
-          </div>
-        </div>
-        <div className="range-picker" role="group" aria-label="Период графика">
-          {["1Ч", "1Д", "1Н", "1М", "ВСЁ"].map((item) => (
-            <button key={item} type="button" className={range === item ? "active" : undefined} aria-pressed={range === item} onClick={() => setRange(item)}>{item}</button>
-          ))}
-        </div>
-      </div>
-      {hasHistory ? <div className="main-chart">
-        <div className="chart-axis" aria-hidden="true"><span>75%</span><span>50%</span><span>25%</span><span>0%</span></div>
-        <svg viewBox="0 0 720 240" role="img" aria-label={`Вероятность исхода ${outcome.label} выросла с ${start}% до ${outcome.probability}%`} preserveAspectRatio="none">
-          <defs>
-            <linearGradient id="chart-fill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={outcome.color} stopOpacity="0.25" />
-              <stop offset="100%" stopColor={outcome.color} stopOpacity="0" />
-            </linearGradient>
-          </defs>
-          {[0, 80, 160, 240].map((y) => <line key={y} x1="0" x2="720" y1={y} y2={y} className="chart-grid-line" />)}
-          <path d={chart.area} fill="url(#chart-fill)" />
-          <path d={chart.line} fill="none" stroke={outcome.color} strokeWidth="3" vectorEffect="non-scaling-stroke" />
-          <circle cx="720" cy={chart.line ? chart.line.split("L").at(-1)?.split(",")[1] : 0} r="5" fill={outcome.color} />
-        </svg>
-        <div className="chart-dates" aria-hidden="true">
-          {[0, Math.floor((history.length - 1) / 3), Math.floor((history.length - 1) * 2 / 3), history.length - 1].map((index, labelIndex) => (
-            <span key={`${history[index].at}-${labelIndex}`}>{new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short" }).format(new Date(history[index].at))}</span>
-          ))}
-        </div>
-      </div> : <div className="chart-empty-state"><strong>История цены пока недоступна</strong><p>Текущая оценка берётся из стакана. График появится, когда API начнёт отдавать временной ряд.</p></div>}
-    </section>
-  );
-}
+import type { MarketDetail, MarketStatus, OrderSide, OrderTimeInForce, Outcome } from "@/lib/types";
+import { ProbabilityChart } from "./probability-chart";
 
 const realtimeLabels: Record<RealtimeConnectionState, string> = {
   disabled: "неактивен",
@@ -321,7 +256,14 @@ export function MarketWorkspace({ market, liveMode = false }: { market: MarketDe
 
       <div className="market-trading-layout">
         <div className="market-data-column">
-          <ProbabilityChart outcome={outcome} history={market.priceHistory[outcome.id]} />
+          <ProbabilityChart
+            marketId={market.id}
+            outcome={outcome}
+            mockHistory={market.priceHistory[outcome.id] ?? []}
+            liveMode={liveMode}
+            lastTradeSequence={realtime.lastTradeSequence}
+            historyRefreshRevision={realtime.historyRefreshRevision}
+          />
           <OrderBook
             market={visibleMarket}
             outcomeId={outcome.id}

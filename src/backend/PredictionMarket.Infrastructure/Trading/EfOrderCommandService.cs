@@ -115,6 +115,9 @@ internal sealed class EfOrderCommandService(PredictionMarketDbContext db, OrderM
         }
 
         market.IncrementBookVersion(now);
+        if (match.Fills.Count > 0)
+            db.OutboxMessages.Add(CreateTradesOutboxMessage(
+                order.MarketId, market.BookVersion, order.BookSequence, match.Fills, now));
         db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.book-changed", order.MarketId,
             JsonSerializer.Serialize(new { order.MarketId, order.OutcomeId, market.BookVersion }), now));
         var affectedOrders = makers.Where(x => match.Fills.Any(fill => fill.MakerOrderId == x.Id)).Append(order);
@@ -126,6 +129,30 @@ internal sealed class EfOrderCommandService(PredictionMarketDbContext db, OrderM
         await tx.CommitAsync(cancellationToken);
         return ToResult(order, match.Fills, match.SelfTradePrevented);
     }
+
+    internal static OutboxMessage CreateTradesOutboxMessage(
+        Guid marketId,
+        long bookVersion,
+        long matchSequence,
+        IReadOnlyList<Fill> fills,
+        DateTimeOffset now) =>
+        OutboxMessage.CreateMarket("market.trades", marketId,
+            JsonSerializer.Serialize(new
+            {
+                MarketId = marketId,
+                BookVersion = bookVersion,
+                Fills = fills.Select((fill, executionIndex) => new
+                {
+                    fill.Id,
+                    fill.OutcomeId,
+                    fill.PriceAtoms,
+                    fill.Quantity,
+                    fill.GrossAtoms,
+                    fill.CreatedAt,
+                    MatchSequence = matchSequence,
+                    ExecutionIndex = executionIndex
+                })
+            }), now);
 
     public async Task<CancelOrderResult?> CancelAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default)
     {

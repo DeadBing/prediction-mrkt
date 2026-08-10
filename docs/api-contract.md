@@ -13,11 +13,14 @@ The product is play-money only. Cookie-authenticated mutations require the antif
 - `GET /api/markets/{marketId}` — canonical exact lookup
 - `GET /api/markets/by-slug/{slug}` — legacy lookup; ambiguous slugs are rejected
 - `GET /api/markets/{marketId}/book`
+- `GET /api/markets/{marketId}/history?range=1h|1d|1w|1mo|all`
 - `GET /api/leaderboard?period=week|month|all`
 - `GET /api/profiles/{handle}`
 - `GET /api/media/{objectName}`
 
 Public market details contain authored rules, template and lifecycle status, open/close/resolution timestamps, source metadata, all outcomes, best bid/ask/last price, real volume/trader/liquidity aggregates, and bounded recent trades. Draft markets are never public. The web application uses the GUID route as its canonical trading URL.
+
+Price history is derived only from this exchange's immutable fills, never generated or imported from another prediction market. The server chooses a bounded bucket size for the requested range and returns per-outcome OHLC, traded notional, trade count, a baseline (last pre-range trade or authored initial probability), `asOf`, and a truncation flag. Empty buckets carry the last known price with zero volume/trades so low-liquidity markets remain readable without fabricating executions.
 
 ## Authentication and account
 

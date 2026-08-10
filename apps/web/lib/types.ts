@@ -35,6 +35,34 @@ export interface PricePoint {
   value: number;
 }
 
+export type MarketHistoryRange = "1h" | "1d" | "1w" | "1mo" | "all";
+
+export interface MarketHistoryPoint {
+  at: string;
+  openPriceAtoms: number;
+  highPriceAtoms: number;
+  lowPriceAtoms: number;
+  closePriceAtoms: number;
+  volumeAtoms: number;
+  tradeCount: number;
+  isBaseline: boolean;
+}
+
+export interface MarketOutcomeHistory {
+  outcomeId: string;
+  initialPriceAtoms: number;
+  points: MarketHistoryPoint[];
+}
+
+export interface MarketHistorySnapshot {
+  marketId: string;
+  range: MarketHistoryRange;
+  bucketSeconds: number;
+  asOf: string;
+  truncated: boolean;
+  outcomes: MarketOutcomeHistory[];
+}
+
 export interface OrderBookLevel {
   price: number;
   quantity: number;

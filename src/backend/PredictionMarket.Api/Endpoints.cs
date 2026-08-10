@@ -14,6 +14,18 @@ public static class Endpoints
         markets.MapGet("/", async (IMarketQueryService queries, CancellationToken ct) => Results.Ok(await queries.GetMarketsAsync(ct)));
         markets.MapGet("/by-slug/{slug}", async (string slug, IMarketQueryService queries, CancellationToken ct) =>
             await queries.GetMarketBySlugAsync(slug, ct) is { } market ? Results.Ok(market) : Results.NotFound());
+        markets.MapGet("/{marketId:guid}/history", async (Guid marketId, string? range, HttpContext context, IMarketHistoryQueryService queries, CancellationToken ct) =>
+        {
+            // A trade may be the final realtime event for a market. Its immediate refetch must never receive
+            // a pre-trade server/proxy cache entry with no later event available to correct the chart.
+            context.Response.Headers.CacheControl = "no-store";
+            var requestedRange = range ?? "1d";
+            if (!MarketHistoryRangePolicy.TryParse(requestedRange, out var parsedRange))
+                return Results.BadRequest(new { Error = "invalid_history_range", Allowed = MarketHistoryRangePolicy.AllowedValues });
+            return await queries.GetHistoryAsync(marketId, parsedRange, ct) is { } history
+                ? Results.Ok(history)
+                : Results.NotFound();
+        }).RequireRateLimiting(AuthPolicies.HistoryRateLimit);
         markets.MapGet("/{marketId:guid}", async (Guid marketId, IMarketQueryService queries, CancellationToken ct) =>
             await queries.GetMarketAsync(marketId, ct) is { } market ? Results.Ok(market) : Results.NotFound());
         markets.MapGet("/{marketId:guid}/book", async (Guid marketId, PredictionMarketDbContext db, CancellationToken ct) =>

@@ -79,6 +79,7 @@ public sealed class Market
     public int PayoutAtoms { get; private set; } = MarketConstants.PayoutAtoms;
     public DateTimeOffset OpensAt { get; private set; }
     public DateTimeOffset ClosesAt { get; private set; }
+    public DateTimeOffset? TradingEndedAt { get; private set; }
     public DateTimeOffset? ExpectedResolutionAt { get; private set; }
     public string? SourceProvider { get; private set; }
     public string? SourceSymbol { get; private set; }
@@ -121,20 +122,28 @@ public sealed class Market
         ValidateDefinition(); Status = MarketStatus.Open; UpdatedAt = now;
     }
 
-    public void BeginClosing(DateTimeOffset now) { if (Status is not (MarketStatus.Open or MarketStatus.Suspended)) throw new DomainException("Market is not tradeable."); Status = MarketStatus.Closing; UpdatedAt = now; }
-    public void CompleteClosing(DateTimeOffset now) { if (Status != MarketStatus.Closing) throw new DomainException("Market is not closing."); Status = MarketStatus.Closed; UpdatedAt = now; }
+    public void BeginClosing(DateTimeOffset now) { if (Status is not (MarketStatus.Open or MarketStatus.Suspended)) throw new DomainException("Market is not tradeable."); EndTrading(now); Status = MarketStatus.Closing; UpdatedAt = now; }
+    public void CompleteClosing(DateTimeOffset now) { if (Status != MarketStatus.Closing) throw new DomainException("Market is not closing."); EndTrading(now); Status = MarketStatus.Closed; UpdatedAt = now; }
     public void CloseUnopened(DateTimeOffset now)
     {
         if (Status is not (MarketStatus.Draft or MarketStatus.Scheduled) || now < ClosesAt) throw new DomainException("Only an expired unopened market can close.");
-        ValidateDefinition(); Status = MarketStatus.Closed; UpdatedAt = now;
+        ValidateDefinition(); EndTrading(now); Status = MarketStatus.Closed; UpdatedAt = now;
     }
     public void Suspend(DateTimeOffset now) { if (Status != MarketStatus.Open) throw new DomainException("Only an open market can be suspended."); Status = MarketStatus.Suspended; UpdatedAt = now; }
     public void Resume(DateTimeOffset now) { if (Status != MarketStatus.Suspended || now >= ClosesAt) throw new DomainException("Suspended market cannot resume."); Status = MarketStatus.Open; UpdatedAt = now; }
-    public void BeginResolving(DateTimeOffset now) { if (Status != MarketStatus.Closed) throw new DomainException("Only a closed market can resolve."); Status = MarketStatus.Resolving; UpdatedAt = now; }
-    public void BeginSettlement(DateTimeOffset now) { if (Status != MarketStatus.Resolving) throw new DomainException("Market is not resolving."); Status = MarketStatus.Settling; UpdatedAt = now; }
-    public void MarkSettled(DateTimeOffset now) { if (Status != MarketStatus.Settling) throw new DomainException("Market is not settling."); Status = MarketStatus.Settled; UpdatedAt = now; }
-    public void MarkCancelledAfterVoid(DateTimeOffset now) { if (Status != MarketStatus.Settling) throw new DomainException("Market is not settling."); Status = MarketStatus.Cancelled; UpdatedAt = now; }
+    public void BeginResolving(DateTimeOffset now) { if (Status != MarketStatus.Closed) throw new DomainException("Only a closed market can resolve."); EndTrading(now); Status = MarketStatus.Resolving; UpdatedAt = now; }
+    public void BeginSettlement(DateTimeOffset now) { if (Status != MarketStatus.Resolving) throw new DomainException("Market is not resolving."); EndTrading(now); Status = MarketStatus.Settling; UpdatedAt = now; }
+    public void MarkSettled(DateTimeOffset now) { if (Status != MarketStatus.Settling) throw new DomainException("Market is not settling."); EndTrading(now); Status = MarketStatus.Settled; UpdatedAt = now; }
+    public void MarkCancelledAfterVoid(DateTimeOffset now) { if (Status != MarketStatus.Settling) throw new DomainException("Market is not settling."); EndTrading(now); Status = MarketStatus.Cancelled; UpdatedAt = now; }
     public void IncrementBookVersion(DateTimeOffset now) { BookVersion = checked(BookVersion + 1); UpdatedAt = now; }
+
+    private void EndTrading(DateTimeOffset now)
+    {
+        if (TradingEndedAt.HasValue) return;
+        var endedAt = now < ClosesAt ? now : ClosesAt;
+        if (endedAt < OpensAt) throw new DomainException("Market trading cannot end before it opens.");
+        TradingEndedAt = endedAt;
+    }
 
     private void ValidateDefinition()
     {

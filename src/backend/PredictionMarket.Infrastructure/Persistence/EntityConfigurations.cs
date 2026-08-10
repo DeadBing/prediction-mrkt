@@ -61,6 +61,7 @@ internal sealed class MarketConfiguration : IEntityTypeConfiguration<Market>
             t.HasCheckConstraint("ck_markets_payout", "\"PayoutAtoms\" = 10000");
             t.HasCheckConstraint("ck_markets_window", "\"OpensAt\" < \"ClosesAt\"");
             t.HasCheckConstraint("ck_markets_book_version", "\"BookVersion\" >= 0");
+            t.HasCheckConstraint("ck_markets_trading_ended", "\"TradingEndedAt\" IS NULL OR (\"TradingEndedAt\" >= \"OpensAt\" AND \"TradingEndedAt\" <= \"ClosesAt\")");
         });
         b.HasKey(x => x.Id); b.Property(x => x.Slug).HasMaxLength(100).IsRequired(); b.Property(x => x.Title).HasMaxLength(200).IsRequired();
         b.Property(x => x.Rules).HasMaxLength(10_000).IsRequired(); b.Property(x => x.Template).HasConversion<string>().HasMaxLength(40);
@@ -187,7 +188,7 @@ internal sealed class FillConfiguration : IEntityTypeConfiguration<Fill>
             t.HasCheckConstraint("ck_fills_price", "\"PriceAtoms\" BETWEEN 1 AND 9999");
             t.HasCheckConstraint("ck_fills_quantity", "\"Quantity\" > 0 AND \"GrossAtoms\" > 0");
         });
-        b.HasKey(x => x.Id); b.HasIndex(x => new { x.OutcomeId, x.CreatedAt }); b.HasIndex(x => x.TakerOrderId);
+        b.HasKey(x => x.Id); b.HasIndex(x => new { x.OutcomeId, x.CreatedAt }); b.HasIndex(x => new { x.MarketId, x.CreatedAt }); b.HasIndex(x => x.TakerOrderId);
         b.HasOne<Order>().WithMany().HasForeignKey(x => x.BuyOrderId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<Order>().WithMany().HasForeignKey(x => x.SellOrderId).OnDelete(DeleteBehavior.Restrict);
     }

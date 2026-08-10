@@ -76,6 +76,8 @@ export function useMarketRealtime({
   const [orderBooks, setOrderBooks] = useState(initialOrderBooks);
   const [connectionState, setConnectionState] = useState<RealtimeConnectionState>(enabled ? "connecting" : "disabled");
   const [lastSequence, setLastSequence] = useState(0);
+  const [lastTradeSequence, setLastTradeSequence] = useState(0);
+  const [historyRefreshRevision, setHistoryRefreshRevision] = useState(0);
   const lastSequenceRef = useRef(0);
   const refreshRequestRef = useRef<((delay?: number) => void) | null>(null);
 
@@ -121,6 +123,7 @@ export function useMarketRealtime({
       if (!Number.isSafeInteger(event.sequence) || event.sequence <= lastSequenceRef.current) return;
       lastSequenceRef.current = event.sequence;
       setLastSequence(event.sequence);
+      if (event.type === "market.trades") setLastTradeSequence(event.sequence);
       scheduleRefresh();
     };
 
@@ -144,6 +147,8 @@ export function useMarketRealtime({
           return;
         }
         await connection.invoke("JoinMarket", marketId);
+        if (disposed) return;
+        setHistoryRefreshRevision((revision) => revision + 1);
         retryIndex = 0;
         setConnectionState("connected");
         scheduleRefresh(0);
@@ -164,6 +169,8 @@ export function useMarketRealtime({
       if (disposed) return;
       try {
         await connection.invoke("JoinMarket", marketId);
+        if (disposed) return;
+        setHistoryRefreshRevision((revision) => revision + 1);
         setConnectionState("connected");
         scheduleRefresh(0);
       } catch {
@@ -204,6 +211,8 @@ export function useMarketRealtime({
     orderBooks,
     connectionState,
     lastSequence,
+    lastTradeSequence,
+    historyRefreshRevision,
     refreshOrderBook: () => refreshRequestRef.current?.(0),
   };
 }

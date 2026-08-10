@@ -19,6 +19,7 @@ public static class AuthPolicies
     public const string AuthRateLimit = "auth";
     public const string OrderRateLimit = "orders";
     public const string MediaRateLimit = "media";
+    public const string HistoryRateLimit = "history";
 }
 
 public static class AuthEndpoints

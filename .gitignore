@@ -2,6 +2,8 @@
 .env
 .env.*
 !.env.example
+.envrc
+.direnv/
 
 # .NET
 **/bin/
@@ -18,13 +20,35 @@ node_modules/
 **/.turbo/
 *.tsbuildinfo
 npm-debug.log*
+*.log
+.eslintcache
+.vercel/
 
 # Editors and operating systems
 .DS_Store
+.vs/
 .idea/
 .vscode/
 
 # Local data
 .data/
 artifacts/
-
+secrets/
+secrets.json
+appsettings.Local.json
+appsettings.*.local.json
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+*.cer
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.dump
+*.backup
+*.bak
+*.sql.gz

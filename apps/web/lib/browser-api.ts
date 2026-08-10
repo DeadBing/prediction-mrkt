@@ -65,7 +65,7 @@ export class BrowserApiError extends Error {
   }
 }
 
-function apiPath(path: string): string {
+export function browserApiPath(path: string): string {
   return `${browserApiBaseUrl}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
@@ -84,7 +84,7 @@ async function readError(response: Response): Promise<BrowserApiError> {
 }
 
 export async function getCsrfToken(): Promise<CsrfResponse> {
-  const response = await fetch(apiPath("/auth/csrf"), {
+  const response = await fetch(browserApiPath("/auth/csrf"), {
     method: "GET",
     credentials: "include",
     cache: "no-store",
@@ -95,7 +95,7 @@ export async function getCsrfToken(): Promise<CsrfResponse> {
 }
 
 export async function getCurrentUser(): Promise<AuthenticatedUser> {
-  const response = await fetch(apiPath("/auth/me"), {
+  const response = await fetch(browserApiPath("/auth/me"), {
     method: "GET",
     credentials: "include",
     cache: "no-store",
@@ -112,7 +112,7 @@ async function requestWithCsrf<T>(method: "POST" | "PUT" | "DELETE", path: strin
     [csrf.header]: csrf.token,
   };
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const response = await fetch(apiPath(path), {
+  const response = await fetch(browserApiPath(path), {
     method,
     credentials: "include",
     cache: "no-store",
@@ -149,7 +149,7 @@ export async function uploadAccountAvatar(file: File): Promise<UploadAvatarRespo
   const csrf = await getCsrfToken();
   const form = new FormData();
   form.append("file", file);
-  const response = await fetch(apiPath("/account/avatar"), {
+  const response = await fetch(browserApiPath("/account/avatar"), {
     method: "POST",
     credentials: "include",
     cache: "no-store",

@@ -26,6 +26,7 @@ public static class DependencyInjection
         services.AddSingleton<OrderMatchingEngine>();
         services.AddScoped<IOrderCommandService, EfOrderCommandService>();
         services.AddScoped<IMarketQueryService, EfMarketQueryService>();
+        services.AddScoped<IMarketHistoryQueryService, EfMarketHistoryQueryService>();
         services.AddScoped<IMarketSettlementService, EfMarketSettlementService>();
         services.AddScoped<IMarketMakerService, EfMarketMakerService>();
         services.AddScoped<IMarketProvisioningService, EfMarketProvisioningService>();

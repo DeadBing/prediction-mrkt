@@ -96,6 +96,41 @@ public sealed class EconomicInvariantTests
     }
 
     [Fact]
+    public void Trading_end_is_recorded_once_and_does_not_move_during_resolution()
+    {
+        var opensAt = new DateTimeOffset(2026, 8, 10, 10, 0, 0, TimeSpan.Zero);
+        var scheduledClose = opensAt.AddHours(8);
+        var earlyClose = opensAt.AddHours(2);
+        var market = Market.Create(Guid.NewGuid(), "early-close", "Early close", "Rules",
+            MarketTemplate.ManualBinary, opensAt, scheduledClose, opensAt.AddHours(-1));
+        market.AddOutcome("yes", "Yes", 5_000, 0); market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(opensAt);
+
+        market.BeginClosing(earlyClose);
+        market.CompleteClosing(earlyClose.AddMinutes(1));
+        market.BeginResolving(earlyClose.AddHours(1));
+        market.BeginSettlement(earlyClose.AddHours(2));
+        market.MarkSettled(earlyClose.AddHours(3));
+
+        Assert.Equal(earlyClose, market.TradingEndedAt);
+        Assert.Equal(earlyClose.AddHours(3), market.UpdatedAt);
+    }
+
+    [Fact]
+    public void Expired_unopened_market_uses_scheduled_close_as_trading_end()
+    {
+        var opensAt = new DateTimeOffset(2026, 8, 10, 10, 0, 0, TimeSpan.Zero);
+        var closesAt = opensAt.AddHours(1);
+        var market = Market.Create(Guid.NewGuid(), "expired-market", "Expired market", "Rules",
+            MarketTemplate.ManualBinary, opensAt, closesAt, opensAt.AddHours(-1));
+        market.AddOutcome("yes", "Yes", 5_000, 0); market.AddOutcome("no", "No", 5_000, 1);
+
+        market.CloseUnopened(closesAt.AddHours(5));
+
+        Assert.Equal(closesAt, market.TradingEndedAt);
+    }
+
+    [Fact]
     public void Default_welcome_grant_is_one_hundred_thousand_credits()
     {
         Assert.Equal(10_000_000, MarketConstants.CreditsToAtoms(100_000));

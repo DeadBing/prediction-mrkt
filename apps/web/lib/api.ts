@@ -274,7 +274,7 @@ function mapOutcome(outcome: BackendOutcome, index: number): Outcome {
     label: outcome.title,
     shortLabel: outcome.title,
     probability: probabilityFromOutcome(outcome),
-    change24h: 0,
+    change24h: null,
     color: OUTCOME_COLORS[index % OUTCOME_COLORS.length],
   };
 }
