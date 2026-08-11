@@ -98,10 +98,8 @@ if (googleAuth.Enabled)
         options.Events.OnRemoteFailure = context =>
         {
             context.HandleResponse();
-            var intent = AuthEndpoints.GetAuthenticationProperty(
-                context.Properties,
-                AuthEndpoints.GoogleIntentProperty);
-            context.Response.Redirect(AuthEndpoints.GoogleErrorLocation(AuthEndpoints.OAuthFailedError, intent));
+            var source = AuthEndpoints.GetGoogleSource(context.Properties);
+            context.Response.Redirect(AuthEndpoints.GoogleErrorLocation(AuthEndpoints.OAuthFailedError, source));
             return Task.CompletedTask;
         };
     });

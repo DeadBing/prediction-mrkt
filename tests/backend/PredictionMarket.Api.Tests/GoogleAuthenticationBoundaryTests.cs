@@ -9,10 +9,13 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Identity;
 using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Persistence;
@@ -37,12 +40,12 @@ public sealed class GoogleAuthenticationBoundaryTests : IClassFixture<WebApplica
     }
 
     [Fact]
-    public async Task Registration_start_errors_return_to_the_registration_page()
+    public async Task Registration_source_errors_return_to_the_registration_page()
     {
         using var client = Client(_factory);
 
         var response = await client.GetAsync(
-            "/api/auth/google/start?returnUrl=%2Fportfolio&intent=register");
+            "/api/auth/google/start?returnUrl=%2Fportfolio&source=register");
 
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
         Assert.Equal("/register?oauth_error=google_not_configured", response.Headers.Location?.OriginalString);
@@ -77,7 +80,7 @@ public sealed class GoogleAuthenticationBoundaryTests : IClassFixture<WebApplica
             .Get(AuthEndpoints.GoogleScheme);
         var state = Assert.IsType<AuthenticationProperties>(googleOptions.StateDataFormat.Unprotect(protectedState));
         Assert.Equal("/portfolio", state.Items[AuthEndpoints.GoogleReturnUrlProperty]);
-        Assert.Equal(AuthEndpoints.GoogleLoginIntent, state.Items[AuthEndpoints.GoogleIntentProperty]);
+        Assert.Equal(AuthEndpoints.GoogleLoginSource, state.Items[AuthEndpoints.GoogleSourceProperty]);
         var flowId = Assert.IsType<string>(state.Items[AuthEndpoints.GoogleFlowIdProperty]);
         Assert.Matches("^[0-9a-f]{32}$", flowId);
         Assert.Equal($"/api/auth/google/complete?flowId={flowId}", state.RedirectUri);
@@ -93,13 +96,13 @@ public sealed class GoogleAuthenticationBoundaryTests : IClassFixture<WebApplica
     }
 
     [Fact]
-    public async Task Registration_intent_is_stored_inside_protected_oauth_state()
+    public async Task Registration_source_is_stored_inside_protected_oauth_state()
     {
         using var configuredFactory = ConfiguredFactory();
         using var client = Client(configuredFactory);
 
         var response = await client.GetAsync(
-            "/api/auth/google/start?returnUrl=%2Fportfolio&intent=register");
+            "/api/auth/google/start?returnUrl=%2Fportfolio&source=register");
 
         var location = Assert.IsType<Uri>(response.Headers.Location);
         var protectedState = QueryHelpers.ParseQuery(location.Query)["state"].ToString();
@@ -107,7 +110,38 @@ public sealed class GoogleAuthenticationBoundaryTests : IClassFixture<WebApplica
             .GetRequiredService<IOptionsMonitor<GoogleOptions>>()
             .Get(AuthEndpoints.GoogleScheme);
         var state = Assert.IsType<AuthenticationProperties>(googleOptions.StateDataFormat.Unprotect(protectedState));
-        Assert.Equal(AuthEndpoints.GoogleRegisterIntent, state.Items[AuthEndpoints.GoogleIntentProperty]);
+        Assert.Equal(AuthEndpoints.GoogleRegisterSource, state.Items[AuthEndpoints.GoogleSourceProperty]);
+    }
+
+    [Fact]
+    public async Task Legacy_registration_intent_remains_an_error_routing_fallback_during_rollout()
+    {
+        using var client = Client(_factory);
+
+        var response = await client.GetAsync(
+            "/api/auth/google/start?returnUrl=%2Fportfolio&intent=register");
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal("/register?oauth_error=google_not_configured", response.Headers.Location?.OriginalString);
+    }
+
+    [Fact]
+    public async Task Legacy_intent_is_kept_separate_from_the_universal_source_in_protected_state()
+    {
+        using var configuredFactory = ConfiguredFactory();
+        using var client = Client(configuredFactory);
+
+        var response = await client.GetAsync(
+            "/api/auth/google/start?returnUrl=%2Fportfolio&intent=login");
+
+        var location = Assert.IsType<Uri>(response.Headers.Location);
+        var protectedState = QueryHelpers.ParseQuery(location.Query)["state"].ToString();
+        var googleOptions = configuredFactory.Services
+            .GetRequiredService<IOptionsMonitor<GoogleOptions>>()
+            .Get(AuthEndpoints.GoogleScheme);
+        var state = Assert.IsType<AuthenticationProperties>(googleOptions.StateDataFormat.Unprotect(protectedState));
+        Assert.Equal(AuthEndpoints.GoogleLoginSource, state.Items[AuthEndpoints.LegacyGoogleIntentProperty]);
+        Assert.False(state.Items.ContainsKey(AuthEndpoints.GoogleSourceProperty));
     }
 
     [Fact]
@@ -224,12 +258,33 @@ public sealed class GoogleAuthenticationBoundaryTests : IClassFixture<WebApplica
     }
 
     [Fact]
-    public async Task Login_intent_never_creates_an_unknown_google_identity()
+    public async Task Unknown_google_identity_reports_registration_unavailable_when_the_treasury_is_empty()
     {
         using var configuredFactory = ConfiguredInMemoryFactory();
         var (externalCookie, flowId) = await CreateExternalCookieAsync(
             configuredFactory,
-            AuthEndpoints.GoogleLoginIntent);
+            AuthEndpoints.GoogleLoginSource);
+        using var client = Client(configuredFactory);
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/auth/google/complete?flowId={flowId}");
+        request.Headers.Add("Cookie", externalCookie);
+
+        var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal("/login?oauth_error=registration_unavailable", response.Headers.Location?.OriginalString);
+        await using var scope = configuredFactory.Services.CreateAsyncScope();
+        Assert.Empty(await scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>().Users.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Cached_legacy_login_flow_does_not_create_an_unknown_google_identity()
+    {
+        using var configuredFactory = ConfiguredInMemoryFactory();
+        await SeedTreasuryAsync(configuredFactory);
+        var (externalCookie, flowId) = await CreateExternalCookieAsync(
+            configuredFactory,
+            AuthEndpoints.GoogleLoginSource,
+            useLegacyIntent: true);
         using var client = Client(configuredFactory);
         using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/auth/google/complete?flowId={flowId}");
         request.Headers.Add("Cookie", externalCookie);
@@ -238,8 +293,70 @@ public sealed class GoogleAuthenticationBoundaryTests : IClassFixture<WebApplica
 
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
         Assert.Equal("/login?oauth_error=google_account_not_found", response.Headers.Location?.OriginalString);
+        Assert.DoesNotContain(response.Headers.GetValues("Set-Cookie"), cookie =>
+            cookie.StartsWith("prediction_market_session=", StringComparison.Ordinal));
         await using var scope = configuredFactory.Services.CreateAsyncScope();
         Assert.Empty(await scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>().Users.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData(AuthEndpoints.GoogleLoginSource)]
+    [InlineData(AuthEndpoints.GoogleRegisterSource)]
+    public async Task Unknown_google_identity_is_registered_from_either_originating_page(string source)
+    {
+        using var configuredFactory = ConfiguredInMemoryFactory();
+        await SeedTreasuryAsync(configuredFactory);
+        var (externalCookie, flowId) = await CreateExternalCookieAsync(configuredFactory, source);
+        using var client = Client(configuredFactory);
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/auth/google/complete?flowId={flowId}");
+        request.Headers.Add("Cookie", externalCookie);
+
+        var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal("/portfolio", response.Headers.Location?.OriginalString);
+        Assert.Contains(response.Headers.GetValues("Set-Cookie"), cookie =>
+            cookie.StartsWith("prediction_market_session=", StringComparison.Ordinal));
+
+        await using var scope = configuredFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+        var user = Assert.Single(await db.Users.Include(x => x.Profile).ToListAsync());
+        Assert.False(user.PasswordLoginEnabled);
+        Assert.Equal("unknown@example.com", user.Email);
+        var login = Assert.Single(await db.UserExternalLogins.ToListAsync());
+        Assert.Equal(user.Id, login.UserId);
+        Assert.Equal("unknown-google-subject", login.ProviderSubject);
+        var wallet = Assert.Single(await db.WalletAccounts.Where(x => x.OwnerUserId == user.Id).ToListAsync());
+        Assert.Equal(DemoDataSeeder.GetWelcomeGrantAtoms(
+            scope.ServiceProvider.GetRequiredService<IConfiguration>()), wallet.AvailableAtoms);
+    }
+
+    [Fact]
+    public async Task Unknown_google_identity_does_not_auto_link_a_password_account_with_the_same_email()
+    {
+        using var configuredFactory = ConfiguredInMemoryFactory();
+        var passwordUserId = await SeedTreasuryAndPasswordUserAsync(configuredFactory, "unknown@example.com");
+        var (externalCookie, flowId) = await CreateExternalCookieAsync(
+            configuredFactory,
+            AuthEndpoints.GoogleLoginSource);
+        using var client = Client(configuredFactory);
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/auth/google/complete?flowId={flowId}");
+        request.Headers.Add("Cookie", externalCookie);
+
+        var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        await using var scope = configuredFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+        var sameEmailUsers = await db.Users
+            .Where(x => x.NormalizedEmail == "UNKNOWN@EXAMPLE.COM")
+            .ToListAsync();
+        Assert.Equal(2, sameEmailUsers.Count);
+        Assert.Single(sameEmailUsers, x => x.Id == passwordUserId && x.PasswordLoginEnabled);
+        var externalUser = Assert.Single(sameEmailUsers, x => !x.PasswordLoginEnabled);
+        var login = Assert.Single(await db.UserExternalLogins.ToListAsync());
+        Assert.Equal(externalUser.Id, login.UserId);
+        Assert.NotEqual(passwordUserId, login.UserId);
     }
 
     [Theory]
@@ -282,7 +399,9 @@ public sealed class GoogleAuthenticationBoundaryTests : IClassFixture<WebApplica
             services.RemoveAll<PredictionMarketDbContext>();
             services.RemoveAll<DbContextOptions<PredictionMarketDbContext>>();
             services.RemoveAll<IDbContextOptionsConfiguration<PredictionMarketDbContext>>();
-            services.AddDbContext<PredictionMarketDbContext>(options => options.UseInMemoryDatabase(databaseName));
+            services.AddDbContext<PredictionMarketDbContext>(options => options
+                .UseInMemoryDatabase(databaseName)
+                .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
         }));
     }
 
@@ -305,7 +424,7 @@ public sealed class GoogleAuthenticationBoundaryTests : IClassFixture<WebApplica
         var properties = new AuthenticationProperties();
         properties.Items[AuthEndpoints.GoogleFlowIdProperty] = flowId;
         properties.Items[AuthEndpoints.GoogleReturnUrlProperty] = "/portfolio";
-        properties.Items[AuthEndpoints.GoogleIntentProperty] = AuthEndpoints.GoogleLoginIntent;
+        properties.Items[AuthEndpoints.GoogleSourceProperty] = AuthEndpoints.GoogleLoginSource;
         var principal = new ClaimsPrincipal(new ClaimsIdentity(
         [
             new Claim(ClaimTypes.NameIdentifier, "google-subject"),
@@ -324,14 +443,17 @@ public sealed class GoogleAuthenticationBoundaryTests : IClassFixture<WebApplica
 
     private static async Task<(string ExternalCookie, string FlowId)> CreateExternalCookieAsync(
         WebApplicationFactory<Program> factory,
-        string intent)
+        string source,
+        bool useLegacyIntent = false)
     {
         await using var scope = factory.Services.CreateAsyncScope();
         const string flowId = "0123456789abcdef0123456789abcdef";
         var properties = new AuthenticationProperties();
         properties.Items[AuthEndpoints.GoogleFlowIdProperty] = flowId;
         properties.Items[AuthEndpoints.GoogleReturnUrlProperty] = "/portfolio";
-        properties.Items[AuthEndpoints.GoogleIntentProperty] = intent;
+        properties.Items[useLegacyIntent
+            ? AuthEndpoints.LegacyGoogleIntentProperty
+            : AuthEndpoints.GoogleSourceProperty] = source;
         var principal = new ClaimsPrincipal(new ClaimsIdentity(
         [
             new Claim(ClaimTypes.NameIdentifier, "unknown-google-subject"),
@@ -345,5 +467,33 @@ public sealed class GoogleAuthenticationBoundaryTests : IClassFixture<WebApplica
             .Get(AuthEndpoints.ExternalCookieScheme);
         var protectedTicket = externalOptions.TicketDataFormat.Protect(ticket);
         return ($"{externalOptions.Cookie.Name}={protectedTicket}", flowId);
+    }
+
+    private static async Task SeedTreasuryAsync(WebApplicationFactory<Program> factory)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+        var configuration = scope.ServiceProvider.GetRequiredService<IConfiguration>();
+        var now = new DateTimeOffset(2026, 8, 11, 12, 0, 0, TimeSpan.Zero);
+        var treasury = WalletAccount.CreateSystem(WalletAccountKind.Treasury, "Test treasury", now);
+        treasury.Credit(DemoDataSeeder.GetTreasuryBootstrapAtoms(configuration), now);
+        db.WalletAccounts.Add(treasury);
+        await db.SaveChangesAsync();
+    }
+
+    private static async Task<Guid> SeedTreasuryAndPasswordUserAsync(
+        WebApplicationFactory<Program> factory,
+        string email)
+    {
+        await SeedTreasuryAsync(factory);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+        var now = new DateTimeOffset(2026, 8, 11, 12, 0, 0, TimeSpan.Zero);
+        var user = User.Register(email, "password_user", "Password User", now);
+        user.SetPasswordHash("existing-password-hash", now);
+        db.Users.Add(user);
+        db.WalletAccounts.Add(WalletAccount.CreateUser(user.Id, now));
+        await db.SaveChangesAsync();
+        return user.Id;
     }
 }

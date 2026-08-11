@@ -9,7 +9,7 @@ import { BrowserApiError, googleOAuthStartPath, login, register as registerUser 
 const oauthErrorMessages: Record<string, string> = {
   google_not_configured: "Вход через Google пока не настроен. Войдите по электронной почте.",
   oauth_failed: "Google не завершил вход. Попробуйте ещё раз или войдите по электронной почте.",
-  google_account_not_found: "Аккаунт с этим Google-входом ещё не создан. Перейдите к регистрации.",
+  google_account_not_found: "Эта вкладка использует прежний сценарий входа. Обновите страницу и повторите вход через Google.",
   email_not_verified: "Google не подтвердил электронную почту этого аккаунта.",
   account_blocked: "Этот аккаунт заблокирован.",
   admin_link_forbidden: "Для аккаунта администратора публичный вход через Google отключён.",
@@ -52,7 +52,7 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
     : undefined;
 
   function requireVusdAcknowledgement(): boolean {
-    if (!isRegister || vusdAcknowledged) return true;
+    if (vusdAcknowledged) return true;
     setConsentError(true);
     consentRef.current?.focus();
     return false;
@@ -60,12 +60,12 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
 
   function startGoogleAuthentication() {
     if (!requireVusdAcknowledgement()) return;
-    window.location.assign(googleOAuthStartPath("register"));
+    window.location.assign(googleOAuthStartPath(mode));
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!requireVusdAcknowledgement()) return;
+    if (isRegister && !requireVusdAcknowledgement()) return;
     const form = new FormData(event.currentTarget);
     const email = String(form.get("email") ?? "").trim();
     const password = String(form.get("password") ?? "");
@@ -120,39 +120,32 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
 
       {oauthErrorMessage ? <div role="alert" className="auth-message auth-oauth-message visible error">{oauthErrorMessage}</div> : null}
 
-      {isRegister ? (
-        <>
-          <label className="checkbox-label auth-vusd-consent">
-            <input
-              ref={consentRef}
-              type="checkbox"
-              checked={vusdAcknowledged}
-              aria-invalid={consentError || undefined}
-              aria-describedby={consentError ? "vusd-consent-error" : undefined}
-              onChange={(event) => {
-                setVusdAcknowledged(event.currentTarget.checked);
-                if (event.currentTarget.checked) setConsentError(false);
-              }}
-            />
-            <span><Check size={13} /></span>
-            <p>Я понимаю: VUSD — virtual balance без денежной стоимости; его нельзя купить, вывести, обменять или конвертировать.</p>
-          </label>
-          {consentError ? <div id="vusd-consent-error" role="alert" className="auth-message auth-consent-message visible error">Подтвердите условия виртуального баланса, чтобы продолжить регистрацию.</div> : null}
-          <button className="auth-google-button" type="button" onClick={startGoogleAuthentication} aria-describedby="google-auth-disclosure">
-            <GoogleMark />
-            <span>Продолжить с Google</span>
-          </button>
-        </>
-      ) : (
-        <a className="auth-google-button" href={googleOAuthStartPath("login")} aria-describedby="google-auth-disclosure">
-          <GoogleMark />
-          <span>Продолжить с Google</span>
-        </a>
-      )}
+      <label className="checkbox-label auth-vusd-consent">
+        <input
+          ref={consentRef}
+          type="checkbox"
+          checked={vusdAcknowledged}
+          aria-invalid={consentError || undefined}
+          aria-describedby={consentError ? "vusd-consent-error" : undefined}
+          onChange={(event) => {
+            setVusdAcknowledged(event.currentTarget.checked);
+            if (event.currentTarget.checked) setConsentError(false);
+          }}
+        />
+        <span><Check size={13} /></span>
+        <p>{isRegister
+          ? "Я понимаю: VUSD — virtual balance без денежной стоимости; его нельзя купить, вывести, обменять или конвертировать."
+          : "Если Google-аккаунт используется впервые, будет создан профиль с VUSD. Я понимаю: это virtual balance без денежной стоимости; его нельзя купить, вывести, обменять или конвертировать."}</p>
+      </label>
+      {consentError ? <div id="vusd-consent-error" role="alert" className="auth-message auth-consent-message visible error">{isRegister
+        ? "Подтвердите условия виртуального баланса, чтобы продолжить регистрацию."
+        : "Подтвердите условия виртуального баланса, чтобы продолжить с Google."}</div> : null}
+      <button className="auth-google-button" type="button" onClick={startGoogleAuthentication} aria-describedby="google-auth-disclosure">
+        <GoogleMark />
+        <span>Продолжить с Google</span>
+      </button>
       <p id="google-auth-disclosure" className="auth-google-disclosure">
-        {isRegister
-          ? "Продолжая через Google, вы создаёте аккаунт Qanta. VUSD — виртуальный баланс: его нельзя вывести или обменять."
-          : "Продолжая через Google, вы входите в существующий аккаунт Qanta."}
+        Продолжая с Google, вы подтверждаете: связанный аккаунт Qanta будет открыт, а если его ещё нет — создан новый. VUSD — виртуальный баланс, который нельзя купить, вывести, обменять или конвертировать.
       </p>
 
       <div className="auth-divider" aria-hidden="true"><span>или по электронной почте</span></div>

@@ -37,7 +37,7 @@ Price history is derived only from this exchange's immutable fills, never genera
 - `GET /api/auth/csrf`
 - `POST /api/auth/register`
 - `POST /api/auth/login`
-- `GET /api/auth/google/start?returnUrl={local-path}&intent={login|register}`
+- `GET /api/auth/google/start?returnUrl={local-path}&source={login|register}`
 - `GET /api/auth/google/callback` — provider callback; not called directly by clients
 - `GET /api/auth/google/complete` — internal completion endpoint
 - `POST /api/auth/logout`
@@ -50,7 +50,7 @@ Price history is derived only from this exchange's immutable fills, never genera
 - `PUT /api/account/profile`
 - `POST /api/account/avatar` (`multipart/form-data`, field `file`, JPEG/PNG/WebP, at most 5 MiB)
 
-Google sign-in uses the server-side authorization-code flow. The browser starts at `/api/auth/google/start`; Google returns to `/api/auth/google/callback`, and the authentication handler continues through `/api/auth/google/complete`, resolves the local account, issues the same `prediction_market_session` cookie as password login, and redirects to the local destination. A new account is created only when the protected intent is `register`; missing or unknown intent defaults to the non-creating `login` behavior. The completion request is bound to the protected provider state with a per-flow identifier. `returnUrl` is stored inside that protected state, may only be a local relative path, and defaults to `/portfolio`; absolute, protocol-relative and cross-origin return URLs are never accepted.
+Google authentication uses the server-side authorization-code flow. The browser starts at `/api/auth/google/start`; Google returns to `/api/auth/google/callback`, and the authentication handler continues through `/api/auth/google/complete`. A provider subject that is already mapped signs in to its existing local account; an unmapped provider subject creates a new local user, wallet and welcome grant, then signs in. Both outcomes issue the same `prediction_market_session` cookie as password login and redirect to the local destination. The `source` value is stored in protected state and selects only whether a safe OAuth error returns to `/login` or `/register`; it never changes account resolution or creation. Missing or unknown source defaults to `login`. The completion request is bound to the protected provider state with a per-flow identifier. `returnUrl` is stored inside that protected state, may only be a local relative path, and defaults to `/portfolio`; absolute, protocol-relative and cross-origin return URLs are never accepted.
 
 Google identity is resolved only by the provider's stable subject identifier, never by email. Because password-registration email is not verified, a password account and a Google account may safely coexist with the same displayed email as separate users, wallets and grants. They are not auto-linked; authenticated account linking is a separate future flow.
 
@@ -58,7 +58,7 @@ OAuth failures redirect to the originating login or registration page with one a
 
 - `google_not_configured` — Google credentials or the canonical public URL are unavailable;
 - `oauth_failed` — the provider flow, state validation or callback failed;
-- `google_account_not_found` — login intent was used for a Google identity that has not registered yet;
+- `google_account_not_found` — a short-lived compatibility response for a pre-universal cached login flow that did not permit account creation;
 - `email_not_verified` — Google did not provide a verified email;
 - `account_blocked` — the resolved local account is blocked;
 - `admin_link_forbidden` — public Google sign-in is unavailable for administrator accounts;

@@ -36,9 +36,10 @@ public static class AuthEndpoints
     internal const string OAuthFailedError = "oauth_failed";
     internal const string GoogleFlowIdProperty = "google_flow_id";
     internal const string GoogleReturnUrlProperty = "google_return_url";
-    internal const string GoogleIntentProperty = "google_intent";
-    internal const string GoogleRegisterIntent = "register";
-    internal const string GoogleLoginIntent = "login";
+    internal const string GoogleSourceProperty = "google_source";
+    internal const string GoogleRegisterSource = "register";
+    internal const string GoogleLoginSource = "login";
+    internal const string LegacyGoogleIntentProperty = "google_intent";
     private const string DefaultReturnUrl = "/portfolio";
     internal const string TreasuryGrantLockSql =
         "SELECT * FROM wallet_accounts WHERE \"Kind\" = 'Treasury' ORDER BY \"Id\" FOR UPDATE";
@@ -133,17 +134,19 @@ public static class AuthEndpoints
         return Results.Ok(ToResponse(user, wallet));
     }
 
-    private static async Task<IResult> BeginGoogleAsync(string? returnUrl, string? intent, HttpContext context,
-        IAuthenticationSchemeProvider schemes)
+    private static async Task<IResult> BeginGoogleAsync(string? returnUrl, string? source, string? intent,
+        HttpContext context, IAuthenticationSchemeProvider schemes)
     {
-        var safeIntent = string.Equals(intent, GoogleRegisterIntent, StringComparison.Ordinal)
-            ? GoogleRegisterIntent
-            : GoogleLoginIntent;
+        // `intent` is accepted temporarily so already-rendered clients can finish a rolling deployment.
+        // The protected source controls only the page that receives a safe error; it never controls
+        // whether the provider identity may sign in or register.
+        var safeSource = NormalizeGoogleSource(source ?? intent);
+        var isLegacyIntentRequest = source is null && intent is not null;
         // A previous provider callback may have left a short-lived external ticket behind. Starting a
         // new flow must never allow that ticket to satisfy this one, including after Google is disabled.
         await context.SignOutAsync(ExternalCookieScheme);
         if (await schemes.GetSchemeAsync(GoogleScheme) is null)
-            return Results.Redirect(GoogleErrorLocation("google_not_configured", safeIntent));
+            return Results.Redirect(GoogleErrorLocation("google_not_configured", safeSource));
 
         var safeReturnUrl = NormalizeReturnUrl(returnUrl);
         var flowId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
@@ -153,7 +156,10 @@ public static class AuthEndpoints
         };
         properties.Items[GoogleFlowIdProperty] = flowId;
         properties.Items[GoogleReturnUrlProperty] = safeReturnUrl;
-        properties.Items[GoogleIntentProperty] = safeIntent;
+        if (isLegacyIntentRequest)
+            properties.Items[LegacyGoogleIntentProperty] = safeSource;
+        else
+            properties.Items[GoogleSourceProperty] = safeSource;
         return Results.Challenge(properties, [GoogleScheme]);
     }
 
@@ -176,10 +182,10 @@ public static class AuthEndpoints
 
         try
         {
-            var googleIntent = GetAuthenticationProperty(externalResult.Properties, GoogleIntentProperty);
+            var googleSource = GetGoogleSource(externalResult.Properties);
             var ticketFlowId = GetAuthenticationProperty(externalResult.Properties, GoogleFlowIdProperty);
             if (!FlowIdsMatch(flowId, ticketFlowId))
-                return Results.Redirect(GoogleErrorLocation(OAuthFailedError, googleIntent));
+                return Results.Redirect(GoogleErrorLocation(OAuthFailedError, googleSource));
 
             var principal = externalResult.Principal;
             var subject = principal.FindFirstValue(ClaimTypes.NameIdentifier)?.Trim();
@@ -187,14 +193,14 @@ public static class AuthEndpoints
             var emailVerified = bool.TryParse(principal.FindFirstValue(GoogleEmailVerifiedClaim), out var verified) && verified;
             if (string.IsNullOrWhiteSpace(subject) || subject.Length > 255 ||
                 string.IsNullOrWhiteSpace(email) || email.Length > 320 || email.IndexOf('@') <= 0)
-                return Results.Redirect(GoogleErrorLocation(OAuthFailedError, googleIntent));
+                return Results.Redirect(GoogleErrorLocation(OAuthFailedError, googleSource));
             if (!emailVerified)
-                return Results.Redirect(GoogleErrorLocation("email_not_verified", googleIntent));
+                return Results.Redirect(GoogleErrorLocation("email_not_verified", googleSource));
 
             var normalizedEmail = email.ToUpperInvariant();
             if (await db.Users.AsNoTracking().AnyAsync(
                     x => x.NormalizedEmail == normalizedEmail && x.Role == UserRole.Admin, cancellationToken))
-                return Results.Redirect(GoogleErrorLocation("admin_link_forbidden", googleIntent));
+                return Results.Redirect(GoogleErrorLocation("admin_link_forbidden", googleSource));
 
             var externalLogin = await db.UserExternalLogins.AsNoTracking()
                 .SingleOrDefaultAsync(x => x.Provider == GoogleProvider && x.ProviderSubject == subject, cancellationToken);
@@ -204,12 +210,14 @@ public static class AuthEndpoints
                 user = await db.Users.Include(x => x.Profile)
                     .SingleOrDefaultAsync(x => x.Id == externalLogin.UserId, cancellationToken);
                 if (user is null)
-                    return Results.Redirect(GoogleErrorLocation(OAuthFailedError, googleIntent));
+                    return Results.Redirect(GoogleErrorLocation(OAuthFailedError, googleSource));
             }
             else
             {
-                if (!string.Equals(googleIntent, GoogleRegisterIntent, StringComparison.Ordinal))
-                    return Results.Redirect(GoogleErrorLocation("google_account_not_found"));
+                // A cached pre-universal login page promised sign-in only and did not collect the
+                // registration acknowledgement. Preserve that promise while its protected flow expires.
+                if (IsLegacyLoginOnly(externalResult.Properties))
+                    return Results.Redirect(GoogleErrorLocation("google_account_not_found", googleSource));
 
                 try
                 {
@@ -222,7 +230,7 @@ public static class AuthEndpoints
                     var login = UserExternalLogin.Create(user.Id, GoogleProvider, subject, now);
                     var registration = await StageNewUserAsync(user, login, db, configuration, now, cancellationToken);
                     if (!registration.Succeeded)
-                        return Results.Redirect(GoogleErrorLocation("registration_unavailable", googleIntent));
+                        return Results.Redirect(GoogleErrorLocation("registration_unavailable", googleSource));
                     await db.SaveChangesAsync(cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
                 }
@@ -239,7 +247,7 @@ public static class AuthEndpoints
                         user = await db.Users.Include(x => x.Profile)
                             .SingleOrDefaultAsync(x => x.Id == concurrentLogin.UserId, cancellationToken);
                         if (user is null)
-                            return Results.Redirect(GoogleErrorLocation(OAuthFailedError, googleIntent));
+                            return Results.Redirect(GoogleErrorLocation(OAuthFailedError, googleSource));
                     }
                     else
                     {
@@ -247,15 +255,15 @@ public static class AuthEndpoints
                             x => x.NormalizedEmail == normalizedEmail && x.Role == UserRole.Admin,
                             cancellationToken);
                         if (!concurrentAdmin) throw;
-                        return Results.Redirect(GoogleErrorLocation("admin_link_forbidden", googleIntent));
+                        return Results.Redirect(GoogleErrorLocation("admin_link_forbidden", googleSource));
                     }
                 }
             }
 
             if (user.Role == UserRole.Admin)
-                return Results.Redirect(GoogleErrorLocation("admin_link_forbidden", googleIntent));
+                return Results.Redirect(GoogleErrorLocation("admin_link_forbidden", googleSource));
             if (user.IsBlocked)
-                return Results.Redirect(GoogleErrorLocation("account_blocked", googleIntent));
+                return Results.Redirect(GoogleErrorLocation("account_blocked", googleSource));
 
             await SignInAsync(context, user);
             var safeReturnUrl = GetAuthenticationProperty(externalResult.Properties, GoogleReturnUrlProperty);
@@ -277,7 +285,9 @@ public static class AuthEndpoints
 
         // Welcome grants mutate the shared treasury projection. Lock it before checking funds so concurrent
         // registrations cannot both debit the same pre-grant balance and overwrite each other's update.
-        var treasuryRows = await db.WalletAccounts.FromSqlRaw(TreasuryGrantLockSql).ToListAsync(cancellationToken);
+        var treasuryRows = db.Database.IsRelational()
+            ? await db.WalletAccounts.FromSqlRaw(TreasuryGrantLockSql).ToListAsync(cancellationToken)
+            : await db.WalletAccounts.Where(x => x.Kind == WalletAccountKind.Treasury).ToListAsync(cancellationToken);
         var treasury = treasuryRows.SingleOrDefault();
         var welcomeGrantAtoms = DemoDataSeeder.GetWelcomeGrantAtoms(configuration);
         if (treasury is null || treasury.AvailableAtoms < welcomeGrantAtoms)
@@ -329,9 +339,25 @@ public static class AuthEndpoints
         return returnUrl;
     }
 
-    internal static string GoogleErrorLocation(string errorCode, string? intent = null)
+    internal static string NormalizeGoogleSource(string? source) =>
+        string.Equals(source, GoogleRegisterSource, StringComparison.Ordinal)
+            ? GoogleRegisterSource
+            : GoogleLoginSource;
+
+    internal static string? GetGoogleSource(AuthenticationProperties? properties) =>
+        GetAuthenticationProperty(properties, GoogleSourceProperty) ??
+        GetAuthenticationProperty(properties, LegacyGoogleIntentProperty);
+
+    internal static bool IsLegacyLoginOnly(AuthenticationProperties? properties) =>
+        GetAuthenticationProperty(properties, GoogleSourceProperty) is null &&
+        string.Equals(
+            GetAuthenticationProperty(properties, LegacyGoogleIntentProperty),
+            GoogleLoginSource,
+            StringComparison.Ordinal);
+
+    internal static string GoogleErrorLocation(string errorCode, string? source = null)
     {
-        var page = string.Equals(intent, GoogleRegisterIntent, StringComparison.Ordinal) ? "/register" : "/login";
+        var page = string.Equals(source, GoogleRegisterSource, StringComparison.Ordinal) ? "/register" : "/login";
         return $"{page}?oauth_error={Uri.EscapeDataString(errorCode)}";
     }
 
