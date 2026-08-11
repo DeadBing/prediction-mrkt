@@ -6,6 +6,51 @@ on:
   pull_request:
 
 jobs:
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [backend, frontends, compose-contract]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: prediction-market-production
+      cancel-in-progress: false
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure SSH
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Upload source
+        run: |
+          rsync -az --delete \
+            --exclude='.env' \
+            --exclude='.git/' \
+            --exclude='node_modules/' \
+            --exclude='artifacts/' \
+            ./ deploy@88.218.92.54:/opt/prediction-market/
+
+      - name: Deploy
+        run: |
+          ssh deploy@88.218.92.54 '
+            set -eu
+            cd /opt/prediction-market
+            docker compose config --quiet
+            COMPOSE_PARALLEL_LIMIT=1 docker compose up \
+              -d --build --remove-orphans \
+              --wait --wait-timeout 240
+            curl --fail --silent http://127.0.0.1/health/ready
+            docker compose ps
+          '
   backend:
     runs-on: ubuntu-latest
     services:
