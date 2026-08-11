@@ -5,7 +5,7 @@ x-dotnet-environment: &dotnet-environment
   DOTNET_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
   ASPNETCORE_URLS: http://+:8080
   ConnectionStrings__Postgres: ${DATABASE_URL:-Host=postgres;Port=5432;Database=prediction_market;Username=prediction_market;Password=prediction_market_local}
-  Auth__PublicUrl: ${APP_PUBLIC_URL:-http://localhost:8080}
+  Auth__PublicUrl: ${APP_PUBLIC_URL}
   Cors__Enabled: "false"
   ReverseProxy__TrustAllForLocalGateway: "true"
   Seed__Enabled: ${SEED_ENABLED:-true}
@@ -28,6 +28,11 @@ x-dotnet-environment: &dotnet-environment
   PriceProvider__BinanceVerificationBaseUrl: ${BINANCE_VERIFICATION_API_BASE_URL:-https://data-api.binance.vision}
   HourlyAutomation__Enabled: ${HOURLY_AUTOMATION_ENABLED:-true}
   DataProtection__KeysPath: /var/lib/prediction-market/keys
+
+x-api-environment: &api-environment
+  <<: *dotnet-environment
+  Auth__Google__ClientId: ${GOOGLE_CLIENT_ID:-}
+  Auth__Google__ClientSecret: ${GOOGLE_CLIENT_SECRET:-}
 
 services:
   postgres:
@@ -94,7 +99,7 @@ services:
       dockerfile: src/backend/Dockerfile
       target: api-runtime
     command: ["--migrate-only"]
-    environment: *dotnet-environment
+    environment: *api-environment
     depends_on:
       postgres:
         condition: service_healthy
@@ -105,7 +110,7 @@ services:
       context: .
       dockerfile: src/backend/Dockerfile
       target: api-runtime
-    environment: *dotnet-environment
+    environment: *api-environment
     depends_on:
       migrator:
         condition: service_completed_successfully

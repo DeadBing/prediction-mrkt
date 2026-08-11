@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authentication.OAuth.Claims;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.HttpOverrides;
@@ -16,6 +18,7 @@ using PredictionMarket.Infrastructure;
 using PredictionMarket.Infrastructure.Persistence;
 
 var builder = WebApplication.CreateBuilder(args);
+var googleAuth = GoogleAuthSettings.FromConfiguration(builder.Configuration);
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<DomainExceptionHandler>();
 builder.Services.AddHealthChecks();
@@ -42,10 +45,11 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
     }
 });
 builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
-builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(options =>
+var authentication = builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(options =>
 {
     options.Cookie.Name = "prediction_market_session";
     options.Cookie.HttpOnly = true;
+    options.Cookie.IsEssential = true;
     options.Cookie.SameSite = SameSiteMode.Lax;
     options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
     options.ExpireTimeSpan = TimeSpan.FromHours(8);
@@ -53,7 +57,55 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
     options.Events.OnRedirectToLogin = context => { context.Response.StatusCode = StatusCodes.Status401Unauthorized; return Task.CompletedTask; };
     options.Events.OnRedirectToAccessDenied = context => { context.Response.StatusCode = StatusCodes.Status403Forbidden; return Task.CompletedTask; };
     options.Events.OnValidatePrincipal = AuthEndpoints.ValidateCookieAsync;
+}).AddCookie(AuthEndpoints.ExternalCookieScheme, options =>
+{
+    options.Cookie.Name = "prediction_market_external";
+    options.Cookie.HttpOnly = true;
+    options.Cookie.IsEssential = true;
+    options.Cookie.Path = AuthEndpoints.GooglePathPrefix;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+    options.ExpireTimeSpan = TimeSpan.FromMinutes(10);
+    options.SlidingExpiration = false;
 });
+if (googleAuth.Enabled)
+{
+    authentication.AddGoogle(AuthEndpoints.GoogleScheme, options =>
+    {
+        options.SignInScheme = AuthEndpoints.ExternalCookieScheme;
+        options.ClientId = googleAuth.ClientId!;
+        options.ClientSecret = googleAuth.ClientSecret!;
+        options.CallbackPath = AuthEndpoints.GoogleCallbackPath;
+        options.SaveTokens = false;
+        if (googleAuth.PublicOrigin!.Scheme == Uri.UriSchemeHttp)
+        {
+            // Google returns with a top-level GET, so Lax is sufficient for loopback HTTP development.
+            // Production origins are HTTPS-only and retain the handler's Secure + SameSite=None defaults.
+            options.CorrelationCookie.SameSite = SameSiteMode.Lax;
+            options.CorrelationCookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+        }
+        options.UserInformationEndpoint = "https://openidconnect.googleapis.com/v1/userinfo";
+        options.Scope.Clear();
+        options.Scope.Add("openid");
+        options.Scope.Add("profile");
+        options.Scope.Add("email");
+        options.ClaimActions.Clear();
+        options.ClaimActions.MapJsonKey(ClaimTypes.NameIdentifier, "sub");
+        options.ClaimActions.MapJsonKey(ClaimTypes.Name, "name");
+        options.ClaimActions.MapJsonKey(ClaimTypes.Email, "email");
+        options.ClaimActions.MapJsonKey(AuthEndpoints.GoogleEmailVerifiedClaim, "email_verified", ClaimValueTypes.Boolean);
+        options.ClaimActions.MapJsonKey(AuthEndpoints.GooglePictureClaim, "picture");
+        options.Events.OnRemoteFailure = context =>
+        {
+            context.HandleResponse();
+            var intent = AuthEndpoints.GetAuthenticationProperty(
+                context.Properties,
+                AuthEndpoints.GoogleIntentProperty);
+            context.Response.Redirect(AuthEndpoints.GoogleErrorLocation(AuthEndpoints.OAuthFailedError, intent));
+            return Task.CompletedTask;
+        };
+    });
+}
 builder.Services.AddAuthorizationBuilder()
     .AddPolicy(AuthPolicies.User, policy => policy.RequireAuthenticatedUser().RequireRole(nameof(UserRole.User), nameof(UserRole.Admin)))
     .AddPolicy(AuthPolicies.Admin, policy => policy.RequireAuthenticatedUser().RequireRole(nameof(UserRole.Admin)));
@@ -120,6 +172,15 @@ if (args.Contains("--migrate-only", StringComparer.OrdinalIgnoreCase))
 }
 
 app.UseForwardedHeaders();
+if (googleAuth.Enabled)
+{
+    app.Use(async (context, next) =>
+    {
+        if (context.Request.Path.StartsWithSegments(AuthEndpoints.GooglePathPrefix))
+            googleAuth.ApplyPublicOrigin(context);
+        await next();
+    });
+}
 app.UseExceptionHandler();
 if (corsEnabled) app.UseCors("browser");
 app.UseAuthentication();

@@ -24,6 +24,23 @@ Qanta — локальная demo-платформа часовых рынков
 
 Все опубликованные порты привязаны к `127.0.0.1`. Значения из `.env.example`, включая `admin@forecast.local` / `ChangeMe123!`, предназначены только для локального demo; перед любым shared-host запуском замените пароли и добавьте TLS.
 
+## Вход через Google
+
+Создайте в Google Cloud OAuth 2.0 Client ID типа **Web application** и настройте consent screen. В список **Authorized redirect URIs** добавьте точный callback для нужной среды:
+
+- локально: `http://localhost:8080/api/auth/google/callback`;
+- production: `https://your-domain.example/api/auth/google/callback`.
+
+Затем заполните `GOOGLE_CLIENT_ID` и `GOOGLE_CLIENT_SECRET` в `.env`. `APP_PUBLIC_URL` должен содержать публичный origin без завершающего `/`: локально `http://localhost:8080`, в production — реальный HTTPS-домен. Если обе Google-переменные пусты, вход через Google считается не настроенным. Client secret нельзя коммитить или передавать в `NEXT_PUBLIC_*`; для входа запрашиваются только базовые `openid`, `profile` и `email`, доступ к Gmail и Authorized JavaScript origins не нужен. Пока consent screen находится в режиме Testing, добавьте нужные Google-аккаунты в список test users.
+
+Google OAuth требует единого публичного origin для web и API: браузер должен обращаться к API через same-origin `/api` (как в nginx gateway из `compose.yaml`). Не указывайте отдельный cross-origin API-домен в `NEXT_PUBLIC_API_BASE_URL`: callback, session cookie и финальный переход в `/portfolio` рассчитаны на общий origin. Для локального запуска на разных портах используйте reverse proxy, который публикует web и `/api` на одном origin.
+
+Google-аккаунт определяется по стабильному идентификатору провайдера, а не связывается автоматически по email. Поскольку email обычной парольной регистрации пока не подтверждается, парольная и Google-учётка с одинаковым адресом остаются разными пользователями с разными кошельками; явное безопасное связывание аккаунтов — отдельная будущая функция.
+
+Google-кнопка на странице входа обслуживает только уже зарегистрированные Google-учётки; первичное создание выполняется со страницы регистрации после подтверждения условий виртуального баланса.
+
+Production callback Google требует домен и TLS: обычный HTTP и raw IP допустимы только для localhost. Deploy workflow намеренно не загружает `.env`, поэтому production-значения нужно отдельно добавить в `/opt/prediction-market/.env`, после чего пересоздать API-контейнер.
+
 Для запуска без Docker используйте установленный .NET SDK из `global.json` и Node.js 20.9+; frontend-проекты объединены npm workspaces.
 
 ## Проверка

@@ -15,10 +15,28 @@ internal sealed class UserConfiguration : IEntityTypeConfiguration<User>
 {
     public void Configure(EntityTypeBuilder<User> b)
     {
-        b.ToTable("users"); b.HasKey(x => x.Id); b.Property(x => x.Email).HasMaxLength(320).IsRequired();
-        b.Property(x => x.NormalizedEmail).HasMaxLength(320).IsRequired(); b.HasIndex(x => x.NormalizedEmail).IsUnique();
-        b.Property(x => x.PasswordHash).HasMaxLength(512).IsRequired(); b.Property(x => x.Role).HasConversion<string>().HasMaxLength(20);
+        b.ToTable("users", table => table.HasCheckConstraint(
+            "ck_users_password_credential",
+            "\"PasswordLoginEnabled\" = (\"PasswordHash\" IS NOT NULL)"));
+        b.HasKey(x => x.Id); b.Property(x => x.Email).HasMaxLength(320).IsRequired();
+        b.Property(x => x.NormalizedEmail).HasMaxLength(320).IsRequired();
+        b.HasIndex(x => x.NormalizedEmail).IsUnique().HasFilter("\"PasswordLoginEnabled\"");
+        b.Property(x => x.PasswordLoginEnabled).IsRequired();
+        b.Property(x => x.PasswordHash).HasMaxLength(512); b.Property(x => x.Role).HasConversion<string>().HasMaxLength(20);
         b.HasOne(x => x.Profile).WithOne().HasForeignKey<UserProfile>(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+internal sealed class UserExternalLoginConfiguration : IEntityTypeConfiguration<UserExternalLogin>
+{
+    public void Configure(EntityTypeBuilder<UserExternalLogin> b)
+    {
+        b.ToTable("user_external_logins");
+        b.HasKey(x => new { x.Provider, x.ProviderSubject });
+        b.Property(x => x.Provider).HasMaxLength(50).IsRequired();
+        b.Property(x => x.ProviderSubject).HasMaxLength(255).IsRequired();
+        b.HasIndex(x => new { x.UserId, x.Provider }).IsUnique();
+        b.HasOne<User>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
     }
 }
 

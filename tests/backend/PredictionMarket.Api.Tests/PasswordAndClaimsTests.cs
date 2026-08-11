@@ -14,10 +14,11 @@ public sealed class PasswordAndClaimsTests
         var hasher = new PasswordHasher<User>();
         var hash = hasher.HashPassword(user, "StrongPassword1!");
         user.SetPasswordHash(hash, now);
+        var storedHash = Assert.IsType<string>(user.PasswordHash);
 
-        Assert.NotEqual("StrongPassword1!", user.PasswordHash);
-        Assert.NotEqual(PasswordVerificationResult.Failed, hasher.VerifyHashedPassword(user, user.PasswordHash, "StrongPassword1!"));
-        Assert.Equal(PasswordVerificationResult.Failed, hasher.VerifyHashedPassword(user, user.PasswordHash, "wrong-password"));
+        Assert.NotEqual("StrongPassword1!", storedHash);
+        Assert.NotEqual(PasswordVerificationResult.Failed, hasher.VerifyHashedPassword(user, storedHash, "StrongPassword1!"));
+        Assert.Equal(PasswordVerificationResult.Failed, hasher.VerifyHashedPassword(user, storedHash, "wrong-password"));
     }
 
     [Fact]

@@ -12,6 +12,7 @@ namespace PredictionMarket.Infrastructure.Persistence;
 public sealed class PredictionMarketDbContext(DbContextOptions<PredictionMarketDbContext> options) : DbContext(options)
 {
     public DbSet<User> Users => Set<User>();
+    public DbSet<UserExternalLogin> UserExternalLogins => Set<UserExternalLogin>();
     public DbSet<UserProfile> UserProfiles => Set<UserProfile>();
     public DbSet<Category> Categories => Set<Category>();
     public DbSet<PredictionEvent> Events => Set<PredictionEvent>();

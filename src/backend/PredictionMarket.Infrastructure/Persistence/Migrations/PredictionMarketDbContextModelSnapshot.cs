@@ -411,9 +411,11 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(320)");
 
                     b.Property<string>("PasswordHash")
-                        .IsRequired()
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
+
+                    b.Property<bool>("PasswordLoginEnabled")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("Role")
                         .IsRequired()
@@ -426,9 +428,37 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("NormalizedEmail")
+                        .IsUnique()
+                        .HasFilter("\"PasswordLoginEnabled\"");
+
+                    b.ToTable("users", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_users_password_credential", "\"PasswordLoginEnabled\" = (\"PasswordHash\" IS NOT NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Identity.UserExternalLogin", b =>
+                {
+                    b.Property<string>("Provider")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<string>("ProviderSubject")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Provider", "ProviderSubject");
+
+                    b.HasIndex("UserId", "Provider")
                         .IsUnique();
 
-                    b.ToTable("users", (string)null);
+                    b.ToTable("user_external_logins", (string)null);
                 });
 
             modelBuilder.Entity("PredictionMarket.Domain.Identity.UserProfile", b =>
@@ -858,13 +888,13 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.Property<long>("Quantity")
                         .HasColumnType("bigint");
 
+                    b.Property<bool>("SelfTradePrevented")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("Side")
                         .IsRequired()
                         .HasMaxLength(10)
                         .HasColumnType("character varying(10)");
-
-                    b.Property<bool>("SelfTradePrevented")
-                        .HasColumnType("boolean");
 
                     b.Property<string>("Source")
                         .IsRequired()
@@ -1154,6 +1184,15 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("CategoryId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Identity.UserExternalLogin", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 

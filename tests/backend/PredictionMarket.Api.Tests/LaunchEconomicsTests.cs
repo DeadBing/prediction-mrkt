@@ -97,6 +97,59 @@ public sealed class LaunchEconomicsTests
         Assert.Empty(await db.Categories.ToListAsync());
     }
 
+    [Fact]
+    public async Task Password_seed_account_can_coexist_with_an_external_identity_using_the_same_email()
+    {
+        await using var db = CreateDb();
+        db.Users.Add(User.RegisterExternal("demo@prediction.local", "External Demo", DateTimeOffset.UtcNow));
+        await db.SaveChangesAsync();
+        var seeder = CreateSeeder(db, new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Seed:Enabled"] = "true"
+        }).Build());
+
+        await seeder.SeedAsync();
+
+        var sameEmailUsers = await db.Users
+            .Where(user => user.NormalizedEmail == "DEMO@PREDICTION.LOCAL")
+            .ToListAsync();
+        Assert.Equal(2, sameEmailUsers.Count);
+        Assert.Single(sameEmailUsers, user => user.PasswordLoginEnabled);
+        Assert.Single(sameEmailUsers, user => !user.PasswordLoginEnabled);
+    }
+
+    [Fact]
+    public async Task Seeder_refuses_to_promote_an_admin_email_already_used_by_an_external_identity()
+    {
+        await using var db = CreateDb();
+        db.Users.Add(User.RegisterExternal("admin@prediction.local", "External Admin", DateTimeOffset.UtcNow));
+        await db.SaveChangesAsync();
+        var seeder = CreateSeeder(db, new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Seed:Enabled"] = "true"
+        }).Build());
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => seeder.SeedAsync());
+    }
+
+    [Fact]
+    public async Task Seeder_refuses_to_take_over_a_non_admin_password_account_by_email()
+    {
+        await using var db = CreateDb();
+        var now = DateTimeOffset.UtcNow;
+        var user = User.Register("admin@prediction.local", "not_admin", "Not Admin", now);
+        user.SetPasswordHash("existing-password-hash", now);
+        db.Users.Add(user);
+        await db.SaveChangesAsync();
+        var seeder = CreateSeeder(db, new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Seed:Enabled"] = "true"
+        }).Build());
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => seeder.SeedAsync());
+        Assert.Equal(UserRole.User, user.Role);
+    }
+
     private static PredictionMarketDbContext CreateDb() => new(
         new DbContextOptionsBuilder<PredictionMarketDbContext>()
             .UseInMemoryDatabase($"launch-economics-{Guid.NewGuid():N}").Options);

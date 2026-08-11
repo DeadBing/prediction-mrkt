@@ -6,10 +6,12 @@ public sealed class User
 {
     private User() { }
 
-    private User(Guid id, string email, string handle, string displayName, DateTimeOffset now)
+    private User(Guid id, string email, string handle, string displayName, bool passwordLoginEnabled,
+        DateTimeOffset now)
     {
         Id = id;
         SetEmail(email);
+        PasswordLoginEnabled = passwordLoginEnabled;
         Role = UserRole.User;
         CreatedAt = now;
         UpdatedAt = now;
@@ -19,7 +21,8 @@ public sealed class User
     public Guid Id { get; private set; }
     public string Email { get; private set; } = string.Empty;
     public string NormalizedEmail { get; private set; } = string.Empty;
-    public string PasswordHash { get; private set; } = string.Empty;
+    public bool PasswordLoginEnabled { get; private set; }
+    public string? PasswordHash { get; private set; }
     public UserRole Role { get; private set; }
     public bool IsBlocked { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
@@ -27,16 +30,24 @@ public sealed class User
     public UserProfile Profile { get; private set; } = null!;
 
     public static User Register(string email, string handle, string displayName, DateTimeOffset now) =>
-        new(Guid.NewGuid(), email, handle, displayName, now);
+        new(Guid.NewGuid(), email, handle, displayName, true, now);
 
     public static User Register(string email, string displayName, DateTimeOffset now)
     {
         var id = Guid.NewGuid();
-        return new User(id, email, $"user_{id:N}"[..13], displayName, now);
+        return new User(id, email, $"user_{id:N}"[..24], displayName, true, now);
+    }
+
+    public static User RegisterExternal(string email, string displayName, DateTimeOffset now)
+    {
+        var id = Guid.NewGuid();
+        return new User(id, email, $"user_{id:N}"[..24], displayName, false, now);
     }
 
     public void SetPasswordHash(string passwordHash, DateTimeOffset now)
     {
+        if (!PasswordLoginEnabled)
+            throw new DomainException("Password credentials cannot be added to an external-only account without an explicit linking flow.");
         PasswordHash = Require(passwordHash, nameof(passwordHash), 512);
         UpdatedAt = now;
     }

@@ -37,6 +37,9 @@ Price history is derived only from this exchange's immutable fills, never genera
 - `GET /api/auth/csrf`
 - `POST /api/auth/register`
 - `POST /api/auth/login`
+- `GET /api/auth/google/start?returnUrl={local-path}&intent={login|register}`
+- `GET /api/auth/google/callback` — provider callback; not called directly by clients
+- `GET /api/auth/google/complete` — internal completion endpoint
 - `POST /api/auth/logout`
 - `GET /api/auth/me`
 - `GET /api/account/wallet`
@@ -46,6 +49,20 @@ Price history is derived only from this exchange's immutable fills, never genera
 - `GET /api/account/ledger?take={1..200}`
 - `PUT /api/account/profile`
 - `POST /api/account/avatar` (`multipart/form-data`, field `file`, JPEG/PNG/WebP, at most 5 MiB)
+
+Google sign-in uses the server-side authorization-code flow. The browser starts at `/api/auth/google/start`; Google returns to `/api/auth/google/callback`, and the authentication handler continues through `/api/auth/google/complete`, resolves the local account, issues the same `prediction_market_session` cookie as password login, and redirects to the local destination. A new account is created only when the protected intent is `register`; missing or unknown intent defaults to the non-creating `login` behavior. The completion request is bound to the protected provider state with a per-flow identifier. `returnUrl` is stored inside that protected state, may only be a local relative path, and defaults to `/portfolio`; absolute, protocol-relative and cross-origin return URLs are never accepted.
+
+Google identity is resolved only by the provider's stable subject identifier, never by email. Because password-registration email is not verified, a password account and a Google account may safely coexist with the same displayed email as separate users, wallets and grants. They are not auto-linked; authenticated account linking is a separate future flow.
+
+OAuth failures redirect to the originating login or registration page with one allowlisted `oauth_error` code; raw provider errors are not exposed:
+
+- `google_not_configured` — Google credentials or the canonical public URL are unavailable;
+- `oauth_failed` — the provider flow, state validation or callback failed;
+- `google_account_not_found` — login intent was used for a Google identity that has not registered yet;
+- `email_not_verified` — Google did not provide a verified email;
+- `account_blocked` — the resolved local account is blocked;
+- `admin_link_forbidden` — public Google sign-in is unavailable for administrator accounts;
+- `registration_unavailable` — the welcome-grant treasury cannot fund a new account right now.
 
 Public profiles never expose email, wallet balance, orders, fills, ledger entries, or open positions.
 

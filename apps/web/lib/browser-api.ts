@@ -70,6 +70,11 @@ export function browserApiPath(path: string): string {
   return `${browserApiBaseUrl}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
+export function googleOAuthStartPath(intent: "login" | "register"): string {
+  const query = new URLSearchParams({ returnUrl: "/portfolio", intent });
+  return browserApiPath(`/auth/google/start?${query.toString()}`);
+}
+
 async function readError(response: Response): Promise<BrowserApiError> {
   let payload: ErrorPayload | null = null;
   try {

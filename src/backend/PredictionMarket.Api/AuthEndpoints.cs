@@ -1,5 +1,7 @@
 using System.Data;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -24,6 +26,20 @@ public static class AuthPolicies
 
 public static class AuthEndpoints
 {
+    internal const string ExternalCookieScheme = "External";
+    internal const string GoogleScheme = "Google";
+    internal const string GoogleProvider = "Google";
+    internal const string GooglePathPrefix = "/api/auth/google";
+    internal const string GoogleCallbackPath = "/api/auth/google/callback";
+    internal const string GoogleEmailVerifiedClaim = "urn:google:email_verified";
+    internal const string GooglePictureClaim = "urn:google:picture";
+    internal const string OAuthFailedError = "oauth_failed";
+    internal const string GoogleFlowIdProperty = "google_flow_id";
+    internal const string GoogleReturnUrlProperty = "google_return_url";
+    internal const string GoogleIntentProperty = "google_intent";
+    internal const string GoogleRegisterIntent = "register";
+    internal const string GoogleLoginIntent = "login";
+    private const string DefaultReturnUrl = "/portfolio";
     internal const string TreasuryGrantLockSql =
         "SELECT * FROM wallet_accounts WHERE \"Kind\" = 'Treasury' ORDER BY \"Id\" FOR UPDATE";
     internal static string WelcomeGrantIdempotencyKey(Guid userId) => $"registration:{userId}";
@@ -38,9 +54,12 @@ public static class AuthEndpoints
         });
         auth.MapPost("/register", RegisterAsync).RequireAntiforgery().RequireRateLimiting(AuthPolicies.AuthRateLimit);
         auth.MapPost("/login", LoginAsync).RequireAntiforgery().RequireRateLimiting(AuthPolicies.AuthRateLimit);
+        auth.MapGet("/google/start", BeginGoogleAsync).RequireRateLimiting(AuthPolicies.AuthRateLimit);
+        auth.MapGet("/google/complete", CompleteGoogleAsync).RequireRateLimiting(AuthPolicies.AuthRateLimit);
         auth.MapPost("/logout", async (HttpContext context) =>
         {
             await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+            await context.SignOutAsync(ExternalCookieScheme);
             return Results.NoContent();
         }).RequireAuthorization(AuthPolicies.User).RequireAntiforgery();
         auth.MapGet("/me", async (ClaimsPrincipal principal, PredictionMarketDbContext db, CancellationToken ct) =>
@@ -59,37 +78,36 @@ public static class AuthEndpoints
         ValidatePassword(request.Password);
         var normalized = request.Email.Trim().ToUpperInvariant();
         var handle = UserProfile.NormalizeHandle(request.Handle);
-        if (await db.Users.AnyAsync(x => x.NormalizedEmail == normalized, cancellationToken))
+        if (await db.Users.AnyAsync(x => x.NormalizedEmail == normalized && x.PasswordLoginEnabled, cancellationToken))
             return Results.Conflict(new { error = "email_already_registered" });
         if (await db.UserProfiles.AnyAsync(x => x.Handle == handle, cancellationToken))
             return Results.Conflict(new { error = "handle_already_registered" });
 
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        var now = clock.GetUtcNow();
-        var user = User.Register(request.Email, handle, request.DisplayName, now);
-        user.SetPasswordHash(hasher.HashPassword(user, request.Password), now);
-        var wallet = WalletAccount.CreateUser(user.Id, now);
-        db.Users.Add(user); db.WalletAccounts.Add(wallet);
-
-        // Welcome grants mutate the shared treasury projection. Lock it before checking funds so concurrent
-        // registrations cannot both debit the same pre-grant balance and overwrite each other's update.
-        var treasuryRows = await db.WalletAccounts.FromSqlRaw(TreasuryGrantLockSql)
-            .ToListAsync(cancellationToken);
-        var treasury = treasuryRows.SingleOrDefault();
-        var welcomeGrantAtoms = DemoDataSeeder.GetWelcomeGrantAtoms(configuration);
-        if (welcomeGrantAtoms > 0 && (treasury is null || treasury.AvailableAtoms < welcomeGrantAtoms))
-            return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Registration is temporarily unavailable", detail: "Welcome grant treasury is not funded.");
-        if (welcomeGrantAtoms > 0)
+        User user;
+        WalletAccount wallet;
+        try
         {
-            treasury!.Debit(welcomeGrantAtoms, now);
-            wallet.Credit(welcomeGrantAtoms, now);
-            var grantKey = WelcomeGrantIdempotencyKey(user.Id);
-            var journal = LedgerJournal.Create(LedgerJournalType.Grant, grantKey, grantKey, now)
-                .Add(treasury.Id, LedgerBucket.Available, -welcomeGrantAtoms)
-                .Add(wallet.Id, LedgerBucket.Available, welcomeGrantAtoms);
-            journal.EnsureBalanced(); db.LedgerJournals.Add(journal);
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+            var now = clock.GetUtcNow();
+            user = User.Register(request.Email, handle, request.DisplayName, now);
+            user.SetPasswordHash(hasher.HashPassword(user, request.Password), now);
+            var registration = await StageNewUserAsync(user, null, db, configuration, now, cancellationToken);
+            if (!registration.Succeeded) return RegistrationUnavailable();
+            wallet = registration.Wallet!;
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
         }
-        await db.SaveChangesAsync(cancellationToken); await transaction.CommitAsync(cancellationToken);
+        catch (DbUpdateException)
+        {
+            db.ChangeTracker.Clear();
+            if (await db.Users.AsNoTracking().AnyAsync(
+                    x => x.NormalizedEmail == normalized && x.PasswordLoginEnabled, cancellationToken))
+                return Results.Conflict(new { error = "email_already_registered" });
+            if (await db.UserProfiles.AsNoTracking().AnyAsync(x => x.Handle == handle, cancellationToken))
+                return Results.Conflict(new { error = "handle_already_registered" });
+            throw;
+        }
+
         await SignInAsync(context, user);
         return Results.Created("/api/auth/me", ToResponse(user, wallet));
     }
@@ -98,9 +116,12 @@ public static class AuthEndpoints
         IPasswordHasher<User> hasher, TimeProvider clock, CancellationToken cancellationToken)
     {
         var normalized = request.Email.Trim().ToUpperInvariant();
-        var user = await db.Users.Include(x => x.Profile).SingleOrDefaultAsync(x => x.NormalizedEmail == normalized, cancellationToken);
+        var user = await db.Users.Include(x => x.Profile).SingleOrDefaultAsync(
+            x => x.NormalizedEmail == normalized && x.PasswordLoginEnabled, cancellationToken);
         if (user is null || user.IsBlocked) return Results.Unauthorized();
-        var result = hasher.VerifyHashedPassword(user, user.PasswordHash, request.Password);
+        var passwordHash = user.PasswordHash;
+        if (string.IsNullOrEmpty(passwordHash)) return Results.Unauthorized();
+        var result = hasher.VerifyHashedPassword(user, passwordHash, request.Password);
         if (result == PasswordVerificationResult.Failed) return Results.Unauthorized();
         if (result == PasswordVerificationResult.SuccessRehashNeeded)
         {
@@ -111,6 +132,223 @@ public static class AuthEndpoints
         var wallet = await db.WalletAccounts.AsNoTracking().SingleAsync(x => x.OwnerUserId == user.Id, cancellationToken);
         return Results.Ok(ToResponse(user, wallet));
     }
+
+    private static async Task<IResult> BeginGoogleAsync(string? returnUrl, string? intent, HttpContext context,
+        IAuthenticationSchemeProvider schemes)
+    {
+        var safeIntent = string.Equals(intent, GoogleRegisterIntent, StringComparison.Ordinal)
+            ? GoogleRegisterIntent
+            : GoogleLoginIntent;
+        // A previous provider callback may have left a short-lived external ticket behind. Starting a
+        // new flow must never allow that ticket to satisfy this one, including after Google is disabled.
+        await context.SignOutAsync(ExternalCookieScheme);
+        if (await schemes.GetSchemeAsync(GoogleScheme) is null)
+            return Results.Redirect(GoogleErrorLocation("google_not_configured", safeIntent));
+
+        var safeReturnUrl = NormalizeReturnUrl(returnUrl);
+        var flowId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+        var properties = new AuthenticationProperties
+        {
+            RedirectUri = $"{GooglePathPrefix}/complete?flowId={flowId}"
+        };
+        properties.Items[GoogleFlowIdProperty] = flowId;
+        properties.Items[GoogleReturnUrlProperty] = safeReturnUrl;
+        properties.Items[GoogleIntentProperty] = safeIntent;
+        return Results.Challenge(properties, [GoogleScheme]);
+    }
+
+    private static async Task<IResult> CompleteGoogleAsync(string? flowId, HttpContext context,
+        PredictionMarketDbContext db, IConfiguration configuration, TimeProvider clock,
+        IAuthenticationSchemeProvider schemes, CancellationToken cancellationToken)
+    {
+        if (await schemes.GetSchemeAsync(GoogleScheme) is null)
+        {
+            await context.SignOutAsync(ExternalCookieScheme);
+            return Results.Redirect(GoogleErrorLocation("google_not_configured"));
+        }
+
+        var externalResult = await context.AuthenticateAsync(ExternalCookieScheme);
+        if (!externalResult.Succeeded || externalResult.Principal is null)
+        {
+            await context.SignOutAsync(ExternalCookieScheme);
+            return Results.Redirect(GoogleErrorLocation(OAuthFailedError));
+        }
+
+        try
+        {
+            var googleIntent = GetAuthenticationProperty(externalResult.Properties, GoogleIntentProperty);
+            var ticketFlowId = GetAuthenticationProperty(externalResult.Properties, GoogleFlowIdProperty);
+            if (!FlowIdsMatch(flowId, ticketFlowId))
+                return Results.Redirect(GoogleErrorLocation(OAuthFailedError, googleIntent));
+
+            var principal = externalResult.Principal;
+            var subject = principal.FindFirstValue(ClaimTypes.NameIdentifier)?.Trim();
+            var email = principal.FindFirstValue(ClaimTypes.Email)?.Trim();
+            var emailVerified = bool.TryParse(principal.FindFirstValue(GoogleEmailVerifiedClaim), out var verified) && verified;
+            if (string.IsNullOrWhiteSpace(subject) || subject.Length > 255 ||
+                string.IsNullOrWhiteSpace(email) || email.Length > 320 || email.IndexOf('@') <= 0)
+                return Results.Redirect(GoogleErrorLocation(OAuthFailedError, googleIntent));
+            if (!emailVerified)
+                return Results.Redirect(GoogleErrorLocation("email_not_verified", googleIntent));
+
+            var normalizedEmail = email.ToUpperInvariant();
+            if (await db.Users.AsNoTracking().AnyAsync(
+                    x => x.NormalizedEmail == normalizedEmail && x.Role == UserRole.Admin, cancellationToken))
+                return Results.Redirect(GoogleErrorLocation("admin_link_forbidden", googleIntent));
+
+            var externalLogin = await db.UserExternalLogins.AsNoTracking()
+                .SingleOrDefaultAsync(x => x.Provider == GoogleProvider && x.ProviderSubject == subject, cancellationToken);
+            User? user;
+            if (externalLogin is not null)
+            {
+                user = await db.Users.Include(x => x.Profile)
+                    .SingleOrDefaultAsync(x => x.Id == externalLogin.UserId, cancellationToken);
+                if (user is null)
+                    return Results.Redirect(GoogleErrorLocation(OAuthFailedError, googleIntent));
+            }
+            else
+            {
+                if (!string.Equals(googleIntent, GoogleRegisterIntent, StringComparison.Ordinal))
+                    return Results.Redirect(GoogleErrorLocation("google_account_not_found"));
+
+                try
+                {
+                    await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+                    var now = clock.GetUtcNow();
+                    user = User.RegisterExternal(email, GetGoogleDisplayName(principal, email), now);
+                    var picture = NormalizeGooglePicture(principal.FindFirstValue(GooglePictureClaim));
+                    if (picture is not null)
+                        user.Profile.Update(user.Profile.Bio, picture, user.Profile.IsPublic, now);
+                    var login = UserExternalLogin.Create(user.Id, GoogleProvider, subject, now);
+                    var registration = await StageNewUserAsync(user, login, db, configuration, now, cancellationToken);
+                    if (!registration.Succeeded)
+                        return Results.Redirect(GoogleErrorLocation("registration_unavailable", googleIntent));
+                    await db.SaveChangesAsync(cancellationToken);
+                    await transaction.CommitAsync(cancellationToken);
+                }
+                catch (DbUpdateException)
+                {
+                    // A pair of callbacks can both observe a missing mapping before either commits. Resolve
+                    // the winner after the losing transaction rolls back; unrelated database failures still
+                    // propagate instead of being mislabeled as an OAuth conflict.
+                    db.ChangeTracker.Clear();
+                    var concurrentLogin = await db.UserExternalLogins.AsNoTracking()
+                        .SingleOrDefaultAsync(x => x.Provider == GoogleProvider && x.ProviderSubject == subject, cancellationToken);
+                    if (concurrentLogin is not null)
+                    {
+                        user = await db.Users.Include(x => x.Profile)
+                            .SingleOrDefaultAsync(x => x.Id == concurrentLogin.UserId, cancellationToken);
+                        if (user is null)
+                            return Results.Redirect(GoogleErrorLocation(OAuthFailedError, googleIntent));
+                    }
+                    else
+                    {
+                        var concurrentAdmin = await db.Users.AsNoTracking().AnyAsync(
+                            x => x.NormalizedEmail == normalizedEmail && x.Role == UserRole.Admin,
+                            cancellationToken);
+                        if (!concurrentAdmin) throw;
+                        return Results.Redirect(GoogleErrorLocation("admin_link_forbidden", googleIntent));
+                    }
+                }
+            }
+
+            if (user.Role == UserRole.Admin)
+                return Results.Redirect(GoogleErrorLocation("admin_link_forbidden", googleIntent));
+            if (user.IsBlocked)
+                return Results.Redirect(GoogleErrorLocation("account_blocked", googleIntent));
+
+            await SignInAsync(context, user);
+            var safeReturnUrl = GetAuthenticationProperty(externalResult.Properties, GoogleReturnUrlProperty);
+            return Results.Redirect(NormalizeReturnUrl(safeReturnUrl));
+        }
+        finally
+        {
+            await context.SignOutAsync(ExternalCookieScheme);
+        }
+    }
+
+    private static async Task<NewUserRegistration> StageNewUserAsync(User user, UserExternalLogin? externalLogin,
+        PredictionMarketDbContext db, IConfiguration configuration, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var wallet = WalletAccount.CreateUser(user.Id, now);
+        db.Users.Add(user);
+        db.WalletAccounts.Add(wallet);
+        if (externalLogin is not null) db.UserExternalLogins.Add(externalLogin);
+
+        // Welcome grants mutate the shared treasury projection. Lock it before checking funds so concurrent
+        // registrations cannot both debit the same pre-grant balance and overwrite each other's update.
+        var treasuryRows = await db.WalletAccounts.FromSqlRaw(TreasuryGrantLockSql).ToListAsync(cancellationToken);
+        var treasury = treasuryRows.SingleOrDefault();
+        var welcomeGrantAtoms = DemoDataSeeder.GetWelcomeGrantAtoms(configuration);
+        if (treasury is null || treasury.AvailableAtoms < welcomeGrantAtoms)
+            return new NewUserRegistration(false, null);
+
+        treasury.Debit(welcomeGrantAtoms, now);
+        wallet.Credit(welcomeGrantAtoms, now);
+        var grantKey = WelcomeGrantIdempotencyKey(user.Id);
+        var journal = LedgerJournal.Create(LedgerJournalType.Grant, grantKey, grantKey, now)
+            .Add(treasury.Id, LedgerBucket.Available, -welcomeGrantAtoms)
+            .Add(wallet.Id, LedgerBucket.Available, welcomeGrantAtoms);
+        journal.EnsureBalanced();
+        db.LedgerJournals.Add(journal);
+        return new NewUserRegistration(true, wallet);
+    }
+
+    private static IResult RegistrationUnavailable() => Results.Problem(
+        statusCode: StatusCodes.Status503ServiceUnavailable,
+        title: "Registration is temporarily unavailable",
+        detail: "Welcome grant treasury is not funded.");
+
+    private static string GetGoogleDisplayName(ClaimsPrincipal principal, string email)
+    {
+        var displayName = principal.FindFirstValue(ClaimTypes.Name)?.Trim();
+        if (string.IsNullOrWhiteSpace(displayName))
+            displayName = email[..email.IndexOf('@')].Trim();
+        if (displayName.Length < 2) displayName = "Google user";
+        if (displayName.Length > 40) displayName = displayName[..40].TrimEnd();
+        return displayName;
+    }
+
+    private static string? NormalizeGooglePicture(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > 2048 ||
+            !Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
+            !string.IsNullOrEmpty(uri.UserInfo))
+            return null;
+        return value.Trim();
+    }
+
+    internal static string NormalizeReturnUrl(string? returnUrl)
+    {
+        if (string.IsNullOrWhiteSpace(returnUrl) ||
+            !returnUrl.StartsWith("/", StringComparison.Ordinal) ||
+            returnUrl.StartsWith("//", StringComparison.Ordinal) ||
+            returnUrl.Contains('\\') || returnUrl.Any(char.IsControl) ||
+            !Uri.TryCreate(returnUrl, UriKind.Relative, out _))
+            return DefaultReturnUrl;
+        return returnUrl;
+    }
+
+    internal static string GoogleErrorLocation(string errorCode, string? intent = null)
+    {
+        var page = string.Equals(intent, GoogleRegisterIntent, StringComparison.Ordinal) ? "/register" : "/login";
+        return $"{page}?oauth_error={Uri.EscapeDataString(errorCode)}";
+    }
+
+    internal static bool FlowIdsMatch(string? requestFlowId, string? ticketFlowId)
+    {
+        if (requestFlowId is not { Length: 32 } || ticketFlowId is not { Length: 32 } ||
+            requestFlowId.Any(character => !Uri.IsHexDigit(character)) ||
+            ticketFlowId.Any(character => !Uri.IsHexDigit(character)))
+            return false;
+
+        return CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(requestFlowId),
+            Encoding.ASCII.GetBytes(ticketFlowId));
+    }
+
+    internal static string? GetAuthenticationProperty(AuthenticationProperties? properties, string key) =>
+        properties is not null && properties.Items.TryGetValue(key, out var value) ? value : null;
 
     private static Task SignInAsync(HttpContext context, User user)
     {
@@ -148,6 +386,8 @@ public static class AuthEndpoints
         new(user.Id, user.Email, user.Profile.Handle, user.Profile.DisplayName, user.Profile.AvatarUrl, user.Profile.Bio,
             user.Profile.IsPublic, user.Role, wallet.Id, wallet.AvailableAtoms, wallet.ReservedAtoms,
             MarketConstants.AtomsToVusd(wallet.AvailableAtoms), MarketConstants.AtomsToVusd(wallet.ReservedAtoms));
+
+    private sealed record NewUserRegistration(bool Succeeded, WalletAccount? Wallet);
 }
 
 public sealed record RegisterRequest(string Email, string Handle, string DisplayName, string Password);

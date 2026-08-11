@@ -69,7 +69,13 @@ public sealed class DemoDataSeeder(
     private async Task EnsureUserAsync(string email, string password, string handle, string displayName, bool admin, WalletAccount treasury, long welcomeGrantAtoms, DateTimeOffset now, CancellationToken ct)
     {
         var normalized = email.Trim().ToUpperInvariant();
-        var user = await db.Users.SingleOrDefaultAsync(x => x.NormalizedEmail == normalized, ct);
+        if (admin && await db.Users.AnyAsync(
+                x => x.NormalizedEmail == normalized && !x.PasswordLoginEnabled, ct))
+            throw new InvalidOperationException("The configured admin email is already used by an external-only account.");
+        var user = await db.Users.SingleOrDefaultAsync(
+            x => x.NormalizedEmail == normalized && x.PasswordLoginEnabled, ct);
+        if (admin && user is not null && user.Role != UserRole.Admin)
+            throw new InvalidOperationException("The configured admin email is already used by a non-admin password account.");
         if (user is null)
         {
             user = User.Register(email, handle, displayName, now); user.SetPasswordHash(passwordHasher.HashPassword(user, password), now);
