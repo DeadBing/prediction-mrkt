@@ -1,0 +1,366 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { RefreshCw } from "lucide-react";
+import {
+  fetchReferencePriceHistory,
+  parseReferencePriceStreamEvent,
+  referencePriceStreamUrl,
+  type ReferencePricePoint,
+  type ReferencePriceRange,
+  type ReferencePriceSnapshot,
+} from "@/lib/reference-price";
+import { useBrowserTimeReady } from "./local-date-time";
+
+const CHART_WIDTH = 720;
+const CHART_HEIGHT = 240;
+const reconnectDelays = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
+const FINAL_CANDLE_GRACE_MS = 3 * 60 * 1_000;
+const rangeDurations: Record<ReferencePriceRange, number> = {
+  "15m": 15 * 60 * 1_000,
+  "1h": 60 * 60 * 1_000,
+  "4h": 4 * 60 * 60 * 1_000,
+  "1d": 24 * 60 * 60 * 1_000,
+};
+const rangeOptions: Array<{ value: ReferencePriceRange; label: string }> = [
+  { value: "15m", label: "15М" },
+  { value: "1h", label: "1Ч" },
+  { value: "4h", label: "4Ч" },
+  { value: "1d", label: "1Д" },
+];
+const priceFormatter = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+type StreamState = "connecting" | "connected" | "reconnecting" | "offline";
+type RequestState = "loading" | "refreshing" | "ready" | "error";
+
+interface ChartCoordinate {
+  point: ReferencePricePoint;
+  atMs: number;
+  x: number;
+  y: number;
+}
+
+interface ChartModel {
+  coordinates: ChartCoordinate[];
+  line: string;
+  area: string;
+  ticks: number[];
+  xTicks: number[];
+  firstPrice: number;
+  currentPrice: number;
+}
+
+function formatPrice(value: number): string {
+  return `${priceFormatter.format(value)} USDT`;
+}
+
+function formatDelta(value: number, percent: number): string {
+  const valueSign = value > 0 ? "+" : "";
+  const percentSign = percent > 0 ? "+" : "";
+  return `${valueSign}${priceFormatter.format(value)} · ${percentSign}${percent.toFixed(2).replace(".", ",")}%`;
+}
+
+function formatTime(value: number): string {
+  return new Intl.DateTimeFormat("ru-RU", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    timeZoneName: "short",
+  }).format(new Date(value));
+}
+
+function formatAxisTime(value: number, range: ReferencePriceRange): string {
+  return new Intl.DateTimeFormat("ru-RU", {
+    ...(range === "1d" ? { day: "numeric", month: "short" } : {}),
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(value));
+}
+
+function buildChartModel(history: ReferencePricePoint[], live: ReferencePricePoint[], range: ReferencePriceRange, endTime: number | null): ChartModel | null {
+  const byTime = new Map<number, ReferencePricePoint>();
+  for (const point of [...history, ...live]) {
+    const atMs = Date.parse(point.at);
+    if (Number.isFinite(atMs) && (endTime === null || atMs <= endTime) && Number.isFinite(point.price) && point.price > 0) byTime.set(atMs, point);
+  }
+  const ordered = [...byTime.entries()].sort(([left], [right]) => left - right);
+  if (!ordered.length) return null;
+
+  const latestAt = ordered[ordered.length - 1][0];
+  const cutoff = latestAt - rangeDurations[range];
+  const visible = ordered.filter(([at]) => at >= cutoff);
+  const points = visible.map(([, point]) => point);
+  const times = visible.map(([at]) => at);
+  const prices = points.map((point) => point.price);
+  const firstAt = times[0];
+  const lastAt = times[times.length - 1];
+  const xStart = firstAt === lastAt ? lastAt - rangeDurations[range] : firstAt;
+  const xSpan = Math.max(1, lastAt - xStart);
+  const rawMin = Math.min(...prices);
+  const rawMax = Math.max(...prices);
+  const rawSpan = rawMax - rawMin;
+  const padding = Math.max(rawMax * 0.0004, rawSpan * 0.12, 0.01);
+  const min = rawMin - padding;
+  const max = rawMax + padding;
+  const ySpan = Math.max(0.01, max - min);
+  const coordinates = points.map((point, index) => ({
+    point,
+    atMs: times[index],
+    x: ((times[index] - xStart) / xSpan) * CHART_WIDTH,
+    y: ((max - point.price) / ySpan) * CHART_HEIGHT,
+  }));
+  const line = coordinates.map((coordinate, index) => `${index === 0 ? "M" : "L"}${coordinate.x.toFixed(1)},${coordinate.y.toFixed(1)}`).join(" ");
+  const area = `${line} L${coordinates[coordinates.length - 1].x.toFixed(1)},${CHART_HEIGHT} L${coordinates[0].x.toFixed(1)},${CHART_HEIGHT} Z`;
+
+  return {
+    coordinates,
+    line,
+    area,
+    ticks: Array.from({ length: 4 }, (_, index) => max - (ySpan * index) / 3),
+    xTicks: [xStart, xStart + xSpan / 2, lastAt],
+    firstPrice: points[0].price,
+    currentPrice: points[points.length - 1].price,
+  };
+}
+
+export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BTC-USDT" | "ETH-USDT"; observationEndsAt: string | null }) {
+  const timeReady = useBrowserTimeReady();
+  const [range, setRange] = useState<ReferencePriceRange>("1h");
+  const [snapshot, setSnapshot] = useState<ReferencePriceSnapshot | null>(null);
+  const snapshotRef = useRef<ReferencePriceSnapshot | null>(null);
+  const [livePoints, setLivePoints] = useState<ReferencePricePoint[]>([]);
+  const [requestState, setRequestState] = useState<RequestState>("loading");
+  const [streamState, setStreamState] = useState<StreamState>("connecting");
+  const [lastUpdateAt, setLastUpdateAt] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const [retryRevision, setRetryRevision] = useState(0);
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [clock, setClock] = useState(() => Date.now());
+  const parsedObservationEnd = observationEndsAt ? Date.parse(observationEndsAt) : Number.NaN;
+  const observationEnd = Number.isFinite(parsedObservationEnd) ? parsedObservationEnd : null;
+  const observationComplete = observationEnd !== null && clock >= observationEnd;
+  const historyEndTime = observationComplete ? observationEnd - 1 : null;
+  const streamActive = observationEnd === null || clock < observationEnd + FINAL_CANDLE_GRACE_MS;
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const current = snapshotRef.current;
+    setRequestState(current?.range === range && current.symbol === symbol && current.endTime === historyEndTime ? "refreshing" : "loading");
+    setError("");
+    void fetchReferencePriceHistory(symbol, range, controller.signal, historyEndTime ?? undefined)
+      .then((next) => {
+        snapshotRef.current = next;
+        setSnapshot(next);
+        setRequestState("ready");
+      })
+      .catch((reason: unknown) => {
+        if (reason instanceof DOMException && reason.name === "AbortError") return;
+        setError(reason instanceof Error ? reason.message : "Не удалось загрузить котировки Binance.");
+        setRequestState("error");
+      });
+    return () => controller.abort();
+  }, [historyEndTime, range, retryRevision, symbol]);
+
+  useEffect(() => {
+    if (!streamActive) return;
+    let disposed = false;
+    let socket: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryIndex = 0;
+    let refreshHistoryAfterReconnect = false;
+
+    const reconnect = () => {
+      if (disposed) return;
+      setStreamState("offline");
+      refreshHistoryAfterReconnect = true;
+      const baseDelay = reconnectDelays[Math.min(retryIndex, reconnectDelays.length - 1)];
+      const delay = baseDelay + Math.floor(Math.random() * Math.min(1_000, baseDelay * 0.2));
+      retryIndex += 1;
+      reconnectTimer = setTimeout(connect, delay);
+    };
+
+    function connect() {
+      if (disposed) return;
+      setStreamState(retryIndex === 0 ? "connecting" : "reconnecting");
+      let nextSocket: WebSocket;
+      try {
+        nextSocket = new WebSocket(referencePriceStreamUrl(symbol));
+      } catch {
+        reconnect();
+        return;
+      }
+      socket = nextSocket;
+      nextSocket.onopen = () => {
+        if (!disposed) setStreamState("connected");
+      };
+      nextSocket.onmessage = (event) => {
+        if (disposed || typeof event.data !== "string") return;
+        try {
+          const point = parseReferencePriceStreamEvent(event.data, symbol);
+          const pointAt = Date.parse(point.at);
+          if (observationEnd !== null && pointAt >= observationEnd) return;
+          if (refreshHistoryAfterReconnect) {
+            refreshHistoryAfterReconnect = false;
+            setRetryRevision((value) => value + 1);
+          }
+          retryIndex = 0;
+          setLivePoints((current) => {
+            const next = current[current.length - 1]?.at === point.at
+              ? [...current.slice(0, -1), point]
+              : [...current, point];
+            return next.slice(-3_600);
+          });
+          setLastUpdateAt(Date.parse(point.at));
+        } catch {
+          // Ignore malformed upstream events; a later valid kline keeps the chart live.
+        }
+      };
+      nextSocket.onerror = () => nextSocket.close();
+      nextSocket.onclose = reconnect;
+    }
+
+    connect();
+    return () => {
+      disposed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      socket?.close();
+    };
+  }, [observationEnd, streamActive, symbol]);
+
+  const activeSnapshot = snapshot?.range === range && snapshot.symbol === symbol && snapshot.endTime === historyEndTime ? snapshot : null;
+  const model = useMemo(
+    () => activeSnapshot ? buildChartModel(activeSnapshot.points, livePoints, range, historyEndTime) : null,
+    [activeSnapshot, historyEndTime, livePoints, range],
+  );
+  const hovered = hoverIndex === null || !model ? undefined : model.coordinates[Math.min(hoverIndex, model.coordinates.length - 1)];
+  const delta = model ? model.currentPrice - model.firstPrice : 0;
+  const deltaPercent = model && model.firstPrice > 0 ? (delta / model.firstPrice) * 100 : 0;
+  const isLoading = requestState === "loading" && !model;
+  const isRefreshing = requestState === "refreshing";
+  const isFresh = lastUpdateAt !== null && clock - lastUpdateAt < 5_000;
+  const latestKnownAt = lastUpdateAt ?? (activeSnapshot ? Date.parse(activeSnapshot.asOf) : null);
+  const statusCopy = observationComplete
+    ? latestKnownAt
+      ? `период завершён · данные на ${timeReady ? formatTime(latestKnownAt) : "—"}`
+      : "период наблюдения завершён"
+    : streamState === "connected" && isFresh
+    ? `live · обновлено ${timeReady ? formatTime(lastUpdateAt!) : "—"}`
+    : streamState === "connected"
+      ? "поток подключён · ждём новую цену"
+      : streamState === "reconnecting" || streamState === "connecting"
+        ? "подключаем realtime Binance"
+        : latestKnownAt
+          ? `поток недоступен · данные на ${timeReady ? formatTime(latestKnownAt) : "—"}`
+          : "поток Binance временно недоступен";
+  const statusTone = observationComplete ? "complete" : streamState === "connected" && isFresh ? "live" : streamState === "offline" ? "offline" : "stale";
+
+  function selectRange(nextRange: ReferencePriceRange) {
+    if (nextRange === range) return;
+    setRange(nextRange);
+    setHoverIndex(null);
+    setError("");
+  }
+
+  function moveTooltip(event: PointerEvent<SVGSVGElement>) {
+    if (!model?.coordinates.length) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const pointerX = ((event.clientX - rect.left) / Math.max(1, rect.width)) * CHART_WIDTH;
+    let closest = 0;
+    for (let index = 1; index < model.coordinates.length; index++) {
+      if (Math.abs(model.coordinates[index].x - pointerX) < Math.abs(model.coordinates[closest].x - pointerX)) closest = index;
+    }
+    setHoverIndex(closest);
+  }
+
+  function navigateTooltip(event: KeyboardEvent<SVGSVGElement>) {
+    if (!model?.coordinates.length || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+    event.preventDefault();
+    const direction = event.key === "ArrowRight" ? 1 : -1;
+    setHoverIndex((current) => Math.max(0, Math.min(model.coordinates.length - 1, (current ?? model.coordinates.length - 1) + direction)));
+  }
+
+  const titleId = `reference-price-chart-${symbol.toLocaleLowerCase("en")}`;
+  const gradientId = `reference-price-fill-${symbol.toLocaleLowerCase("en")}`;
+
+  return (
+    <section className="chart-panel reference-price-chart" aria-labelledby={titleId}>
+      <div className="chart-header">
+        <div>
+          <span className="section-kicker">Базовый актив · {symbol.replace("-", "/")}</span>
+          <div className="chart-value-row">
+            <h2 id={titleId}>{model ? formatPrice(model.currentPrice) : "—"}</h2>
+            {model && <span className={delta > 0 ? "positive" : delta < 0 ? "negative" : undefined}>{formatDelta(delta, deltaPercent)}</span>}
+          </div>
+          <span className={`chart-data-status ${statusTone}`}>{statusCopy}</span>
+        </div>
+        <div className="reference-chart-controls">
+          <span>Binance Spot · не цена контракта</span>
+          <div className="range-picker" role="group" aria-label="Период графика базового актива">
+            {rangeOptions.map((item) => <button key={item.value} type="button" className={range === item.value ? "active" : undefined} aria-pressed={range === item.value} onClick={() => selectRange(item.value)}>{item.label}</button>)}
+          </div>
+        </div>
+      </div>
+
+      {model ? (
+        <div className="main-chart">
+          <div className="chart-axis" aria-hidden="true">
+            {model.ticks.map((tick) => <span key={tick}>{priceFormatter.format(tick)}</span>)}
+          </div>
+          <div className="chart-plot">
+            <svg
+              viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
+              role="img"
+              tabIndex={0}
+              aria-label={`Цена Binance Spot ${symbol.replace("-", "/")}: сейчас ${formatPrice(model.currentPrice)}, изменение за выбранный период ${formatDelta(delta, deltaPercent)}`}
+              preserveAspectRatio="none"
+              onPointerMove={moveTooltip}
+              onPointerLeave={() => setHoverIndex(null)}
+              onFocus={() => setHoverIndex(model.coordinates.length - 1)}
+              onBlur={() => setHoverIndex(null)}
+              onKeyDown={navigateTooltip}
+            >
+              <defs>
+                <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#6ee7ff" stopOpacity="0.24" />
+                  <stop offset="100%" stopColor="#6ee7ff" stopOpacity="0" />
+                </linearGradient>
+              </defs>
+              {model.ticks.map((tick, index) => <line key={tick} x1="0" x2={CHART_WIDTH} y1={(CHART_HEIGHT * index) / 3} y2={(CHART_HEIGHT * index) / 3} className="chart-grid-line" />)}
+              <path d={model.area} fill={`url(#${gradientId})`} />
+              <path d={model.line} fill="none" className="reference-price-line" vectorEffect="non-scaling-stroke" />
+              {model.coordinates.length === 1 && <circle cx={model.coordinates[0].x} cy={model.coordinates[0].y} r="5" className="reference-live-point" />}
+              {model.coordinates.length > 1 && <circle cx={model.coordinates[model.coordinates.length - 1].x} cy={model.coordinates[model.coordinates.length - 1].y} r="4" className="reference-live-point" />}
+              {hovered && <>
+                <line x1={hovered.x} x2={hovered.x} y1="0" y2={CHART_HEIGHT} className="chart-crosshair" />
+                <circle cx={hovered.x} cy={hovered.y} r="5" className="reference-hover-point" />
+              </>}
+            </svg>
+            {hovered && <div className={`chart-tooltip ${hovered.x < 125 ? "align-left" : hovered.x > 595 ? "align-right" : ""}`} style={{ left: `${(hovered.x / CHART_WIDTH) * 100}%`, top: `${Math.max(8, Math.min(78, (hovered.y / CHART_HEIGHT) * 100))}%` }} role="status">
+              <span>Binance Spot · {symbol.replace("-", "/")}</span>
+              <strong>{formatPrice(hovered.point.price)}</strong>
+              <time dateTime={hovered.point.at}>{timeReady ? formatTime(hovered.atMs) : "—"}</time>
+            </div>}
+            {isRefreshing && <span className="chart-refreshing" role="status"><RefreshCw size={12} /> обновляем</span>}
+          </div>
+          <div className="chart-dates" aria-hidden="true">
+            {model.xTicks.map((tick) => <span key={tick}>{timeReady ? formatAxisTime(tick, range) : "—"}</span>)}
+          </div>
+          {error && requestState === "error" && <button type="button" className="chart-inline-error" onClick={() => setRetryRevision((value) => value + 1)}>{error} Повторить</button>}
+        </div>
+      ) : isLoading ? (
+        <div className="chart-empty-state chart-loading-state" role="status"><RefreshCw className="spin" size={19} /><strong>Загружаем цену {symbol.replace("-", "/")}</strong><p>Получаем публичные котировки Binance Spot.</p></div>
+      ) : (
+        <div className="chart-empty-state chart-error-state" role="alert">
+          <strong>{error || "Котировки Binance пока недоступны"}</strong>
+          <p>Цена контракта остаётся доступной в соседнем режиме графика.</p>
+          <button type="button" className="button button-ghost" onClick={() => setRetryRevision((value) => value + 1)}>Повторить запрос</button>
+        </div>
+      )}
+    </section>
+  );
+}

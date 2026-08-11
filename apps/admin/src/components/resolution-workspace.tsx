@@ -3,9 +3,10 @@
 import { useState } from "react";
 import { AdminClientApiError, confirmResolution, getMarketOutcomes, previewResolution } from "@/lib/admin-client-api";
 import type { ResolutionCandidate, ResolutionPreviewResult } from "@/lib/admin-types";
-import { formatVusdFromAtoms, formatDateTime } from "@/lib/format";
+import { formatVusdFromAtoms } from "@/lib/format";
 import { Badge } from "./ui";
 import { Icon } from "./icon";
+import { LocalDateTime } from "./local-date-time";
 
 const VOID_CHOICE = "__void__";
 
@@ -187,11 +188,11 @@ export function ResolutionWorkspace({ items, mockMode }: { items: ResolutionCand
 
         <div className="resolution-columns">
           <div className="resolution-document panel">
-            <div className="document-title"><span className="section-icon"><Icon name="document" width={18} height={18} /></span><div><strong>{effectivePreview ? "Подготовленный исход" : "Новый preview"}</strong><small>{effectivePreview ? `${selected.proposedBy} · ${formatDateTime(selected.proposedAt)}` : "Заполните evidence и выберите исход"}</small></div><Badge tone={displayedOutcome === VOID_CHOICE ? "warning" : "info"}>{choiceLabel(selected, displayedOutcome)}</Badge></div>
+            <div className="document-title"><span className="section-icon"><Icon name="document" width={18} height={18} /></span><div><strong>{effectivePreview ? "Подготовленный исход" : "Новый preview"}</strong><small>{effectivePreview ? <>{selected.proposedBy} · <LocalDateTime value={selected.proposedAt} /></> : "Заполните evidence и выберите исход"}</small></div><Badge tone={displayedOutcome === VOID_CHOICE ? "warning" : "info"}>{choiceLabel(selected, displayedOutcome)}</Badge></div>
             {effectivePreview ? <blockquote>{evidenceNote || selected.note}</blockquote> : <label className="field field--wide resolution-evidence-note"><span>Evidence / обоснование</span><textarea rows={5} value={evidenceNote} onChange={(event) => setEvidenceNote(event.target.value)} placeholder="Зафиксируйте опубликованное значение и связь с правилами рынка." /></label>}
             <div className={`evidence-card ${effectivePreview ? "" : "evidence-card--editable"}`}>
               <div className="evidence-card__icon"><Icon name="archive" width={21} height={21} /></div>
-              {effectivePreview ? <div><span>Зафиксированное evidence</span><strong>{sourceName || selected.sourceName}</strong><small>{serverPreview ? `Сохранено сервером · resolution ${serverPreview.id}` : `${formatDateTime(selected.sourceTimestamp)} · SHA-256 ${selected.evidenceHash}`}</small></div> : <div className="evidence-inputs"><label><span>Название источника</span><input value={sourceName} onChange={(event) => setSourceName(event.target.value)} placeholder="Официальный источник" /></label><label><span>URL источника</span><input type="url" value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} placeholder="https://…" /></label></div>}
+              {effectivePreview ? <div><span>Зафиксированное evidence</span><strong>{sourceName || selected.sourceName}</strong><small>{serverPreview ? `Сохранено сервером · resolution ${serverPreview.id}` : <><LocalDateTime value={selected.sourceTimestamp} /> · SHA-256 {selected.evidenceHash}</>}</small></div> : <div className="evidence-inputs"><label><span>Название источника</span><input value={sourceName} onChange={(event) => setSourceName(event.target.value)} placeholder="Официальный источник" /></label><label><span>URL источника</span><input type="url" value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} placeholder="https://…" /></label></div>}
               {sourceUrl ? <a href={sourceUrl} target="_blank" rel="noreferrer" className="table-arrow" aria-label="Открыть источник"><Icon name="external" width={16} height={16} /></a> : null}
             </div>
             <div className="rules-snapshot"><div><strong>Снимок правил · версия 1</strong><Badge tone="neutral"><Icon name="lock" width={11} height={11} /> Неизменяемо</Badge></div><p>{selected.rules || "Решение принимается строго по опубликованным правилам рынка и зафиксированному первичному источнику."}</p></div>

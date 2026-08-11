@@ -12,7 +12,7 @@ import type {
 export const marketRows: MarketSummary[] = [
   {
     id: "btc-hourly-current",
-    eventTitle: "BTC/USDT · 10 августа · 22:00–23:00 UTC",
+    eventTitle: "BTC/USDT · часовой рынок",
     title: "Будет ли цена закрытия BTCUSDT выше цены открытия часа?",
     category: "Крипто · 1 час",
     status: "open",
@@ -26,7 +26,7 @@ export const marketRows: MarketSummary[] = [
   },
   {
     id: "eth-hourly-current",
-    eventTitle: "ETH/USDT · 10 августа · 22:00–23:00 UTC",
+    eventTitle: "ETH/USDT · часовой рынок",
     title: "Будет ли цена закрытия ETHUSDT выше цены открытия часа?",
     category: "Крипто · 1 час",
     status: "open",
@@ -40,7 +40,7 @@ export const marketRows: MarketSummary[] = [
   },
   {
     id: "btc-hourly-next",
-    eventTitle: "BTC/USDT · 10 августа · 23:00–00:00 UTC",
+    eventTitle: "BTC/USDT · следующий часовой рынок",
     title: "Будет ли цена закрытия BTCUSDT выше цены открытия следующего часа?",
     category: "Крипто · 1 час",
     status: "scheduled",
@@ -54,7 +54,7 @@ export const marketRows: MarketSummary[] = [
   },
   {
     id: "eth-hourly-next",
-    eventTitle: "ETH/USDT · 10 августа · 23:00–00:00 UTC",
+    eventTitle: "ETH/USDT · следующий часовой рынок",
     title: "Будет ли цена закрытия ETHUSDT выше цены открытия следующего часа?",
     category: "Крипто · 1 час",
     status: "scheduled",
@@ -68,7 +68,7 @@ export const marketRows: MarketSummary[] = [
   },
   {
     id: "btc-hourly-resolution",
-    eventTitle: "BTC/USDT · 10 августа · 21:00–22:00 UTC",
+    eventTitle: "BTC/USDT · завершённый часовой рынок",
     title: "Была ли цена закрытия BTCUSDT выше цены открытия часа?",
     category: "Крипто · 1 час",
     status: "resolution_pending",
@@ -113,7 +113,7 @@ export const resolutionRows: ResolutionCandidate[] = [
   {
     id: "res-btc-2200",
     marketId: "btc-hourly-resolution",
-    eventTitle: "BTC/USDT · 10 августа · 21:00–22:00 UTC",
+    eventTitle: "BTC/USDT · завершённый часовой рынок",
     marketTitle: "Была ли цена закрытия BTCUSDT выше цены открытия часа?",
     proposedOutcome: "YES / UP",
     sourceName: "Binance Spot · BTCUSDT · 1h",
@@ -130,7 +130,7 @@ export const resolutionRows: ResolutionCandidate[] = [
     note: "Два источника Binance вернули одну и ту же окончательную свечу; close строго выше open.",
     checklist: [
       { label: "Источник совпадает с правилами рынка", passed: true },
-      { label: "UTC-интервал свечи совпадает", passed: true },
+      { label: "Часовой интервал свечи совпадает", passed: true },
       { label: "Хэш evidence сохранён", passed: true },
       { label: "Открытые ордера сняты", passed: true },
     ],
@@ -138,7 +138,7 @@ export const resolutionRows: ResolutionCandidate[] = [
   {
     id: "res-eth-2200",
     marketId: "eth-hourly-resolution",
-    eventTitle: "ETH/USDT · 10 августа · 21:00–22:00 UTC",
+    eventTitle: "ETH/USDT · завершённый часовой рынок",
     marketTitle: "Была ли цена закрытия ETHUSDT выше цены открытия часа?",
     proposedOutcome: "NO / NOT_UP",
     sourceName: "Binance Spot · ETHUSDT · 1h",
@@ -163,7 +163,7 @@ export const resolutionRows: ResolutionCandidate[] = [
   {
     id: "res-btc-source-review",
     marketId: "btc-hourly-source-review",
-    eventTitle: "BTC/USDT · 10 августа · 20:00–21:00 UTC",
+    eventTitle: "BTC/USDT · завершённый часовой рынок",
     marketTitle: "Была ли цена закрытия BTCUSDT выше цены открытия часа?",
     proposedOutcome: "SOURCE_REVIEW",
     sourceName: "Binance Spot · BTCUSDT · 1h",
@@ -416,7 +416,7 @@ export const auditRows: AuditEntry[] = [
     requestId: "req_a88c…c433",
     ip: "10.0.4.15",
     result: "success",
-    detail: "Binance Spot ETHUSDT 1h и точный UTC-интервал зафиксированы до торгов",
+    detail: "Binance Spot ETHUSDT 1h и точный часовой интервал зафиксированы до торгов",
   },
   {
     id: "aud_9169",

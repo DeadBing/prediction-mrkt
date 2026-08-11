@@ -7,7 +7,9 @@ import { BrowserApiError, placeOrder } from "@/lib/browser-api";
 import { formatContractPrice, formatPoints, formatProbability } from "@/lib/format";
 import { useMarketRealtime, type RealtimeConnectionState } from "@/lib/realtime";
 import type { MarketDetail, MarketStatus, OrderBookLevel, OrderSide, OrderTimeInForce, Outcome } from "@/lib/types";
+import { LocalDateTime } from "./local-date-time";
 import { ProbabilityChart } from "./probability-chart";
+import { ReferencePriceChart } from "./reference-price-chart";
 
 const realtimeLabels: Record<RealtimeConnectionState, string> = {
   disabled: "демо-снимок",
@@ -130,7 +132,7 @@ function OrderBook({ market, outcomeId, connectionState, lastSequence }: {
             <div className="trade-row" key={trade.id}>
               <strong className={trade.side ? (trade.side === "buy" ? "positive" : "negative") : undefined}>{formatContractPrice(trade.price)}</strong>
               <span>{trade.quantity}</span>
-              <time dateTime={trade.at}>{new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Europe/Moscow" }).format(new Date(trade.at))} МСК</time>
+              <LocalDateTime value={trade.at} options={{ hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "short" }} />
             </div>
           ))}
           {!recentTrades.length && <div className="trade-empty-state">Сделок по этому исходу пока нет. Заявки в книге не считаются сделками.</div>}
@@ -415,6 +417,12 @@ function QuantityField({ quantity, setQuantity, maximum }: { quantity: number; s
 
 export function MarketWorkspace({ market, liveMode = false }: { market: MarketDetail; liveMode?: boolean }) {
   const [outcomeId, setOutcomeId] = useState(market.outcomes[0].id);
+  const referenceSymbol = market.kind === "price_direction"
+    && market.reference?.provider.toLocaleLowerCase("en") === "binance"
+    && (market.reference.symbol === "BTC-USDT" || market.reference.symbol === "ETH-USDT")
+    ? market.reference.symbol
+    : null;
+  const [chartView, setChartView] = useState<"reference" | "contract">(referenceSymbol ? "reference" : "contract");
   const [now, setNow] = useState<number | null>(null);
   const realtime = useMarketRealtime({
     enabled: liveMode && market.status === "open" && guidPattern.test(market.id),
@@ -457,10 +465,21 @@ export function MarketWorkspace({ market, liveMode = false }: { market: MarketDe
 
       <div className="market-trading-layout">
         <div className="market-data-column">
-          <ProbabilityChart marketId={market.id} outcome={outcome} mockHistory={market.priceHistory[outcome.id] ?? []} liveMode={liveMode} lastTradeSequence={realtime.lastTradeSequence} historyRefreshRevision={realtime.historyRefreshRevision} />
+          <div className="market-chart-stack">
+            {referenceSymbol && <div className="chart-view-switch" role="group" aria-label="Вид ценового графика">
+              <span>График рынка</span>
+              <div>
+                <button type="button" className={chartView === "reference" ? "active" : undefined} aria-pressed={chartView === "reference"} onClick={() => setChartView("reference")}>Базовый актив · {referenceSymbol.replace("-", "/")}</button>
+                <button type="button" className={chartView === "contract" ? "active" : undefined} aria-pressed={chartView === "contract"} onClick={() => setChartView("contract")}>Контракт · {outcome.shortLabel}</button>
+              </div>
+            </div>}
+            {chartView === "reference" && referenceSymbol
+              ? <ReferencePriceChart symbol={referenceSymbol} observationEndsAt={market.observationEndsAt} />
+              : <ProbabilityChart marketId={market.id} outcome={outcome} mockHistory={market.priceHistory[outcome.id] ?? []} liveMode={liveMode} lastTradeSequence={realtime.lastTradeSequence} historyRefreshRevision={realtime.historyRefreshRevision} />}
+          </div>
           <OrderBook market={visibleMarket} outcomeId={outcome.id} connectionState={realtime.connectionState} lastSequence={realtime.lastSequence} />
         </div>
-        {tradeable ? <OrderTicket key={outcome.id} outcome={outcome} marketId={market.id} book={executableBook} liveMode={liveMode} onOrderPlaced={realtime.refreshOrderBook} /> : <TradingUnavailable status={market.status} expired={market.status === "open"} />}
+        {tradeable ? <OrderTicket key={outcome.id} outcome={outcome} marketId={market.id} book={executableBook} liveMode={liveMode} onOrderPlaced={realtime.refreshOrderBook} /> : <TradingUnavailable status={market.status} opensAt={market.opensAt} expired={market.status === "open"} />}
       </div>
     </>
   );
@@ -479,12 +498,14 @@ const unavailableTradingCopy: Record<MarketStatus, string> = {
   cancelled: "Применён нейтральный порядок расчёта, новые заявки не принимаются.",
 };
 
-function TradingUnavailable({ status, expired = false }: { status: MarketStatus; expired?: boolean }) {
+function TradingUnavailable({ status, opensAt, expired = false }: { status: MarketStatus; opensAt: string; expired?: boolean }) {
   return (
     <aside className="ticket ticket-unavailable" aria-labelledby="ticket-unavailable-title">
       <span className="section-kicker">Торговля недоступна</span>
       <h2 id="ticket-unavailable-title">{expired ? "Время торгов истекло" : "Книга только для просмотра"}</h2>
-      <p>{unavailableTradingCopy[status]}</p>
+      <p>{status === "scheduled"
+        ? <>Торги автоматически откроются <LocalDateTime value={opensAt} /> и завершатся до начала наблюдаемого часа.</>
+        : unavailableTradingCopy[status]}</p>
       <div className="resolution-note"><Check size={18} /><span>Заявка и сделка — разные события: в позиции попадут только подтверждённые исполнения.</span></div>
     </aside>
   );

@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CalendarDays, Crown, Flame, Medal, Trophy } from "lucide-react";
+import { LocalDateTime } from "@/components/local-date-time";
 import { UserAvatar } from "@/components/user-avatar";
-import { formatShortDate, formatSignedPoints } from "@/lib/format";
+import { formatSignedPoints } from "@/lib/format";
 import { predictionMarketApi } from "@/lib/api";
 import type { LeaderboardPeriod } from "@/lib/types";
 
@@ -40,9 +41,9 @@ export default async function LeaderboardPage({ searchParams }: LeaderboardPageP
       </header>
 
       <section className="season-strip" aria-label="Информация о сезоне">
-        <div><CalendarDays size={18} /><span>Сезон · {season.label}<strong>{formatShortDate(season.startsAt)} — {season.endsAt ? formatShortDate(season.endsAt) : "без даты окончания"}</strong></span></div>
+        <div><CalendarDays size={18} /><span>Сезон · {season.label}<strong><LocalDateTime value={season.startsAt} options={{ day: "numeric", month: "short", year: "numeric" }} /> — {season.endsAt ? <LocalDateTime value={season.endsAt} options={{ day: "numeric", month: "short", year: "numeric" }} /> : "без даты окончания"}</strong></span></div>
         <div><Medal size={18} /><span>Награда<strong>{season.prizeLabel}</strong></span></div>
-        <div className="season-progress-wrap"><span>Окончание<strong>{season.endsAt ? formatShortDate(season.endsAt) : "без срока"}</strong></span><div className="season-progress"><i style={{ width: `${seasonProgress}%` }} /></div></div>
+        <div className="season-progress-wrap"><span>Окончание<strong>{season.endsAt ? <LocalDateTime value={season.endsAt} options={{ day: "numeric", month: "short", year: "numeric" }} /> : "без срока"}</strong></span><div className="season-progress"><i style={{ width: `${seasonProgress}%` }} /></div></div>
       </section>
 
       {podium.length > 0 ? <section className="podium" aria-label="Три лидера сезона">

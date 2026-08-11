@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { Badge, ButtonLink, PageHeader, SectionHeading } from "@/components/ui";
 import { Icon } from "@/components/icon";
+import { LocalDateTime } from "@/components/local-date-time";
 import { getAdminApi } from "@/lib/admin-api";
 import type { ResolutionCandidate } from "@/lib/admin-types";
-import { formatContractPrice, formatVusdFromAtoms, formatDateTime, marketStatus } from "@/lib/format";
+import { formatContractPrice, formatVusdFromAtoms, marketStatus } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -142,7 +143,7 @@ export default async function DashboardPage() {
                     <td>{market.openOrders}</td>
                     <td>
                       <Badge tone={marketStatus[market.status].tone} dot>{marketStatus[market.status].label}</Badge>
-                      <small className="table-subline">{formatDateTime(market.closeAt)}</small>
+                      <small className="table-subline"><LocalDateTime value={market.closeAt} /></small>
                     </td>
                     <td><Link className="table-arrow" href={`/markets/${market.id}`} aria-label="Открыть монитор"><Icon name="arrow-right" width={17} height={17} /></Link></td>
                   </tr>

@@ -11,10 +11,10 @@ import type {
   Outcome,
   PricePoint,
 } from "@/lib/types";
+import { useBrowserTimeReady } from "./local-date-time";
 
 const CHART_WIDTH = 720;
 const CHART_HEIGHT = 240;
-const MOSCOW_TIME_ZONE = "Europe/Moscow";
 const HISTORY_COALESCE_MS = 250;
 const HISTORY_MAX_WAIT_MS = 2_000;
 const HISTORY_MIN_REQUEST_INTERVAL_MS = 2_000;
@@ -96,7 +96,7 @@ function formatTooltipTime(value: number): string {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-    timeZone: MOSCOW_TIME_ZONE,
+    timeZoneName: "short",
   }).format(new Date(value));
 }
 
@@ -105,14 +105,12 @@ function formatAxisTime(value: number, range: MarketHistoryRange): string {
     return new Intl.DateTimeFormat("ru-RU", {
       hour: "2-digit",
       minute: "2-digit",
-      timeZone: MOSCOW_TIME_ZONE,
     }).format(new Date(value));
   }
   return new Intl.DateTimeFormat("ru-RU", {
     day: "numeric",
     month: "short",
     ...(range === "all" ? { year: "2-digit" as const } : {}),
-    timeZone: MOSCOW_TIME_ZONE,
   }).format(new Date(value));
 }
 
@@ -330,6 +328,7 @@ export function ProbabilityChart({
   lastTradeSequence: number;
   historyRefreshRevision: number;
 }) {
+  const timeReady = useBrowserTimeReady();
   const [range, setRange] = useState<MarketHistoryRange>("1d");
   const [snapshot, setSnapshot] = useState<MarketHistorySnapshot | null>(null);
   const [requestState, setRequestState] = useState<RequestState>(liveMode ? "loading" : "idle");
@@ -513,7 +512,7 @@ export function ProbabilityChart({
         : activeSnapshot?.truncated
           ? "показана доступная часть истории"
           : model
-            ? `bucket ${activeSnapshot!.bucketSeconds >= 60 ? `${Math.round(activeSnapshot!.bucketSeconds / 60)} мин` : `${activeSnapshot!.bucketSeconds} сек`} · на ${formatTooltipTime(model.asOfMs)}`
+            ? `bucket ${activeSnapshot!.bucketSeconds >= 60 ? `${Math.round(activeSnapshot!.bucketSeconds / 60)} мин` : `${activeSnapshot!.bucketSeconds} сек`} · на ${timeReady ? formatTooltipTime(model.asOfMs) : "—"}`
             : "история недоступна";
 
   return (
@@ -578,14 +577,14 @@ export function ProbabilityChart({
               >
                 <span>{hovered.datum.isCarry ? "Последняя известная цена" : hovered.datum.isBaseline ? model.isInitialBaseline ? "Стартовая оценка" : "Цена на начало периода" : hovered.datum.isMock ? "Демо-точка" : "Закрытие bucket"}</span>
                 <strong>{formatProbabilityValue(hovered.datum.close)}</strong>
-                <time>{formatTooltipTime(hovered.datum.atMs)} МСК</time>
+                <time dateTime={hovered.datum.at}>{timeReady ? formatTooltipTime(hovered.datum.atMs) : "—"}</time>
                 <em>Объём {formatVolume(hovered.datum.volumeAtoms)} · сделок {hovered.datum.tradeCount}</em>
               </div>
             )}
             {isRefreshing && <span className="chart-refreshing" role="status"><RefreshCw size={12} /> обновляем</span>}
           </div>
           <div className="chart-dates" aria-hidden="true">
-            {model.xTicks.map((tick) => <span key={tick}>{formatAxisTime(tick, range)}</span>)}
+            {model.xTicks.map((tick) => <span key={tick}>{timeReady ? formatAxisTime(tick, range) : "—"}</span>)}
           </div>
           {error && requestState === "error" && <button type="button" className="chart-inline-error" onClick={retry}>{error} Повторить</button>}
         </div>

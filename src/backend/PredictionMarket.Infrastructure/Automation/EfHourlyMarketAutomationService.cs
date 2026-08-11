@@ -108,8 +108,7 @@ internal sealed class EfHourlyMarketAutomationService(
                 var eventSlug = HourlyWindowPlanner.DailyEventSlug(target.Window.ObservationStart);
                 if (!events.TryGetValue(eventSlug, out var predictionEvent))
                 {
-                    var date = target.Window.ObservationStart.ToString("yyyy-MM-dd");
-                    predictionEvent = PredictionEvent.Create(category.Id, eventSlug, $"Почасовые рынки криптовалют — {date} UTC",
+                    predictionEvent = PredictionEvent.Create(category.Id, eventSlug, "Почасовые рынки криптовалют",
                         "Автоматические часовые рынки BTC/USDT и ETH/USDT по окончательным свечам Binance Spot.", now);
                     var dayStart = new DateTimeOffset(target.Window.ObservationStart.Year, target.Window.ObservationStart.Month,
                         target.Window.ObservationStart.Day, 0, 0, 0, TimeSpan.Zero);
@@ -119,7 +118,7 @@ internal sealed class EfHourlyMarketAutomationService(
 
                 var displaySymbol = target.Symbol.Replace('-', '/');
                 var market = Market.Create(predictionEvent.Id, HourlyWindowPlanner.MarketSlug(target.Symbol, target.Window.ObservationStart),
-                    $"Будет ли цена закрытия {displaySymbol} выше цены открытия за период с {target.Window.ObservationStart:yyyy-MM-dd HH:mm} UTC до {target.Window.ObservationEnd:yyyy-MM-dd HH:mm} UTC?",
+                    $"Будет ли цена закрытия {displaySymbol} выше цены открытия за час наблюдения?",
                     $"Источник результата — окончательная часовая свеча Binance Spot {displaySymbol} за точный указанный период. UP выигрывает, если close > open; NOT_UP выигрывает, если close <= open. Результат публикуется только после двух совпавших подтверждений Binance; недоступные или расходящиеся данные остаются на повторной проверке без автоматического void.",
                     MarketTemplate.PriceDirection, target.Window.MarketOpensAt, target.Window.ObservationStart, now);
                 market.ConfigureBinance(target.Symbol, "1h", target.Window.ObservationEnd);
@@ -168,10 +167,11 @@ internal sealed class EfHourlyMarketAutomationService(
         }
     }
 
-    private async Task<LifecyclePassResult> AdvanceLifecycleAsync(HourlyAutomationSettings settings, CancellationToken cancellationToken)
+    internal async Task<LifecyclePassResult> AdvanceLifecycleAsync(HourlyAutomationSettings settings, CancellationToken cancellationToken)
     {
         var now = clock.GetUtcNow().ToUniversalTime();
-        var jobIds = await db.HourlyMarketJobs.AsNoTracking().Where(x => x.Status != HourlyMarketJobStatus.Completed)
+        var jobIds = await db.HourlyMarketJobs.AsNoTracking().Where(x => x.Status != HourlyMarketJobStatus.Completed &&
+                (x.NextAttemptAt == null || x.NextAttemptAt <= now))
             .OrderBy(x => x.ObservationStart).Select(x => x.Id).Take(500).ToListAsync(cancellationToken);
         var opened = 0; var closed = 0; var completed = 0; var retried = 0; var failed = 0;
         foreach (var jobId in jobIds)
@@ -181,6 +181,7 @@ internal sealed class EfHourlyMarketAutomationService(
                 db.ChangeTracker.Clear();
                 var job = await db.HourlyMarketJobs.SingleAsync(x => x.Id == jobId, cancellationToken);
                 var market = await db.Markets.SingleAsync(x => x.Id == job.MarketId, cancellationToken);
+                await db.Entry(market).Collection(x => x.Outcomes).LoadAsync(cancellationToken);
                 if (market.Status is MarketStatus.Settled or MarketStatus.Cancelled)
                 {
                     if (job.Status != HourlyMarketJobStatus.Completed) { job.MarkCompleted(now); await db.SaveChangesAsync(cancellationToken); completed++; }
@@ -446,7 +447,7 @@ internal sealed class EfHourlyMarketAutomationService(
         finally { await db.Database.CloseConnectionAsync(); }
     }
 
-    private sealed record LifecyclePassResult(int Opened, int Closed, int Completed, int Retried, int Failed);
+    internal sealed record LifecyclePassResult(int Opened, int Closed, int Completed, int Retried, int Failed);
     private sealed record ResolutionPassResult(int Resolved, int Retried, int Failed);
     private enum PersistResolutionOutcome { Created, Retry, AlreadyDone }
 }

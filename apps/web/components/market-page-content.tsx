@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { ArrowLeft, CalendarClock, ChevronRight, CircleDollarSign, Clock3, ShieldCheck, UsersRound } from "lucide-react";
-import { formatCompactPoints, formatContractPrice, formatMarketDate, formatUtcInterval } from "@/lib/format";
+import { formatCompactPoints, formatContractPrice } from "@/lib/format";
 import type { MarketDetail, MarketStatus } from "@/lib/types";
+import { LocalDateInterval, LocalDateTime } from "./local-date-time";
 import { MarketWorkspace } from "./market-workspace";
 
 const marketStatusLabels: Record<MarketStatus, string> = {
@@ -59,11 +60,11 @@ export function MarketPageContent({ market, liveMode }: { market: MarketDetail; 
         <div><CircleDollarSign size={18} /><span>Объём сделок<strong>{formatCompactPoints(market.volume)}</strong></span></div>
         <div><UsersRound size={18} /><span>Участников<strong>{market.traders.toLocaleString("ru-RU")}</strong></span></div>
         <div><ShieldCheck size={18} /><span>Ликвидность<strong>{formatCompactPoints(market.liquidity)}</strong></span></div>
-        <div><CalendarClock size={18} /><span>Торговля до<strong>{formatMarketDate(market.closesAt)} МСК</strong></span></div>
+        <div><CalendarClock size={18} /><span>{market.status === "scheduled" ? "Торги откроются" : "Торговля до"}<strong><LocalDateTime value={market.status === "scheduled" ? market.opensAt : market.closesAt} /></strong></span></div>
       </div>
 
       <section className="market-contract-summary" aria-label="Что именно торгуется">
-        <div><Clock3 size={19} /><span>Период результата{observationKnown ? <><strong>{formatUtcInterval(market.observationStartsAt!, market.observationEndsAt!)}</strong><small>Локально: {formatMarketDate(market.observationStartsAt!)} — {formatMarketDate(market.observationEndsAt!)} МСК</small></> : <><strong>Зафиксирован в правилах рынка</strong><small>API не передал отдельный структурированный интервал; ориентируйтесь на опубликованные условия.</small></>}</span></div>
+        <div><Clock3 size={19} /><span>Период результата{observationKnown ? <><strong><LocalDateInterval start={market.observationStartsAt!} end={market.observationEndsAt!} /></strong><small>Время показано в часовом поясе вашего браузера.</small></> : <><strong>Зафиксирован в правилах рынка</strong><small>API не передал отдельный структурированный интервал; ориентируйтесь на опубликованные условия.</small></>}</span></div>
         <div><ShieldCheck size={19} /><span>Как работает контракт<strong>Цена 0,62 VUSD ≈ оценка 62%</strong><small>Победивший контракт погашается по 1 VUSD, проигравший — по 0.</small></span></div>
         <div><CircleDollarSign size={19} /><span>Что такое VUSD<strong>Virtual balance · No cash value</strong><small>VUSD нельзя купить, вывести, обменять или конвертировать в деньги.</small></span></div>
       </section>
@@ -94,17 +95,17 @@ export function MarketPageContent({ market, liveMode }: { market: MarketDetail; 
             })}</div>
             {resolution.sourceUrl && <a className="source-contract-label" href={resolution.sourceUrl} target="_blank" rel="noreferrer">Открыть первичное доказательство</a>}
             <div className="resolution-note"><ShieldCheck size={18} /><span>{terminal && resolution.confirmedAt
-              ? `Финальный результат подтверждён ${formatMarketDate(resolution.confirmedAt)} МСК.`
+              ? <>Финальный результат подтверждён <LocalDateTime value={resolution.confirmedAt} />.</>
               : challengeEndsAt
-                ? `Подтверждено ${formatMarketDate(resolution.confirmedAt!)} МСК; подать допустимый спор можно до ${formatMarketDate(challengeEndsAt)} МСК.`
+                ? <>Подтверждено <LocalDateTime value={resolution.confirmedAt!} />; подать допустимый спор можно до <LocalDateTime value={challengeEndsAt} />.</>
                 : market.challengeWindowMinutes !== null
-                  ? `Опубликовано ${formatMarketDate(resolution.proposedAt)} МСК; после подтверждения действует окно оспаривания ${market.challengeWindowMinutes} минут.`
-                  : `Опубликовано ${formatMarketDate(resolution.proposedAt)} МСК. Порядок проверки указан в правилах рынка.`}</span></div>
+                  ? <>Опубликовано <LocalDateTime value={resolution.proposedAt} />; после подтверждения действует окно оспаривания {market.challengeWindowMinutes} минут.</>
+                  : <>Опубликовано <LocalDateTime value={resolution.proposedAt} />. Порядок проверки указан в правилах рынка.</>}</span></div>
           </> : <>
             <span className="section-kicker">Источник истины</span>
             <h2>{market.sourceLabel}</h2>
             <p>{market.resolvedAt
-              ? `После ${formatMarketDate(market.resolvedAt)} МСК система ждёт окончательные данные, повторно подтверждает их и публикует доказательства.`
+              ? <>После <LocalDateTime value={market.resolvedAt} /> система ждёт окончательные данные, повторно подтверждает их и публикует доказательства.</>
               : "Система применит источник и срок, зафиксированные в опубликованных правилах рынка."}</p>
             <strong className="source-contract-label">{market.sourceUrlLabel}</strong>
             <div className="resolution-note"><ShieldCheck size={18} /><span>{market.challengeWindowMinutes !== null

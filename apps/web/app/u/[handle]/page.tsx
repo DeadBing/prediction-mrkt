@@ -2,9 +2,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowUpRight, CalendarDays, CheckCircle2, Layers3, Share2, TrendingUp } from "lucide-react";
+import { LocalDateTime } from "@/components/local-date-time";
 import { MiniLine } from "@/components/mini-line";
 import { UserAvatar } from "@/components/user-avatar";
-import { formatShortDate, formatSignedPoints } from "@/lib/format";
+import { formatSignedPoints } from "@/lib/format";
 import { predictionMarketApi } from "@/lib/api";
 
 interface ProfilePageProps { params: Promise<{ handle: string }> }
@@ -33,7 +34,7 @@ export default async function PublicProfilePage({ params }: ProfilePageProps) {
       </header>
 
       <div className="profile-context-row">
-        <span><CalendarDays size={15} /> В Qanta с {formatShortDate(profile.joinedAt)}</span>
+        <span><CalendarDays size={15} /> В Qanta с <LocalDateTime value={profile.joinedAt} options={{ day: "numeric", month: "short", year: "numeric" }} /></span>
         <span><Layers3 size={15} /> Завершено рынков: {profile.marketsTraded}</span>
       </div>
 
@@ -50,7 +51,7 @@ export default async function PublicProfilePage({ params }: ProfilePageProps) {
           {profile.equityCurve.length > 1 ? (
             <>
               <MiniLine points={profile.equityCurve.map((point) => point.value)} label={`Динамика результата пользователя ${profile.displayName}`} className="profile-equity-line" />
-              <div className="profile-chart-axis"><span>{formatShortDate(profile.joinedAt)}</span><span>Сейчас</span></div>
+              <div className="profile-chart-axis"><span><LocalDateTime value={profile.joinedAt} options={{ day: "numeric", month: "short", year: "numeric" }} /></span><span>Сейчас</span></div>
             </>
           ) : <div className="profile-history-unavailable">Временной ряд счёта пока не предоставляется API. Текущий результат показан выше.</div>}
         </section>
@@ -61,7 +62,7 @@ export default async function PublicProfilePage({ params }: ProfilePageProps) {
             {profile.recentCalls.map((call) => (
               <article key={call.id}>
                 <span className={`call-result ${call.result}`}>{call.result === "won" ? "Верно" : "Мимо"}</span>
-                <div><strong>{call.title}</strong><span>Исход: {call.outcome} · {formatShortDate(call.resolvedAt)}</span></div>
+                <div><strong>{call.title}</strong><span>Исход: {call.outcome} · <LocalDateTime value={call.resolvedAt} options={{ day: "numeric", month: "short", year: "numeric" }} /></span></div>
                 <em className={call.pnl >= 0 ? "positive" : "negative"}>{formatSignedPoints(call.pnl)}</em>
               </article>
             ))}

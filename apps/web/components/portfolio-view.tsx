@@ -5,9 +5,10 @@ import { useRouter } from "next/navigation";
 import { ChangeEvent, FormEvent, KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Check, Clock3, Eye, ImageUp, Layers3, LockKeyhole, MoreHorizontal, Plus, Radio, Save, TrendingUp, UserRound, WalletCards, X } from "lucide-react";
 import { BrowserApiError, cancelAccountOrder, updateAccountProfile, uploadAccountAvatar } from "@/lib/browser-api";
-import { formatContractPrice, formatMarketDate, formatPoints, formatProbability, formatSignedPoints } from "@/lib/format";
+import { formatContractPrice, formatPoints, formatProbability, formatSignedPoints } from "@/lib/format";
 import { usePrivateRealtime, type RealtimeConnectionState } from "@/lib/realtime";
 import type { AccountOrder, AccountOrderStatus, PortfolioSnapshot } from "@/lib/types";
+import { LocalDateTime } from "./local-date-time";
 import { MiniLine } from "./mini-line";
 import { UserAvatar } from "./user-avatar";
 
@@ -258,7 +259,7 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
                   <tr key={position.id}>
                     <td>
                       <Link href={`/markets/id/${position.marketId}`} className="table-market-name">{position.marketTitle}</Link>
-                      <span className="table-outcome"><i style={{ background: position.color }} />{position.outcome}<em><Clock3 size={12} />{formatMarketDate(position.closesAt)}</em></span>
+                      <span className="table-outcome"><i style={{ background: position.color }} />{position.outcome}<em><Clock3 size={12} /><LocalDateTime value={position.closesAt} /></em></span>
                     </td>
                     <td data-label="Контрактов"><strong>{position.quantity}</strong></td>
                     <td data-label="Средняя цена">{formatContractPrice(position.averagePrice)}</td>
@@ -283,7 +284,7 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
                     <td data-label="Сторона"><span className={`side-badge ${order.side}`}>{order.side === "buy" ? "Покупка" : "Продажа"}</span></td>
                     <td data-label="Лимит"><strong>{formatContractPrice(order.price)}</strong><small className="table-secondary">{order.timeInForce === "IOC" ? "сразу или отменить" : "до отмены"}</small></td>
                     <td data-label="Исполнено">{order.filled} / {order.quantity}</td>
-                    <td data-label="Создана">{formatMarketDate(order.createdAt)}</td>
+                    <td data-label="Создана"><LocalDateTime value={order.createdAt} /></td>
                     <td>{(order.status === "open" || order.status === "partially_filled") && <button className="cancel-order" type="button" disabled={pendingOrderId === order.id} onClick={() => void cancelOrder(order)}><X size={15} /> {pendingOrderId === order.id ? "Отменяем…" : "Отменить остаток"}</button>}</td>
                   </tr>
                 ))}
@@ -300,7 +301,7 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
                 <td data-label="Цена"><strong>{formatContractPrice(trade.price)}</strong></td>
                 <td data-label="Контрактов">{trade.quantity}</td>
                 <td data-label="Фактически">{formatPoints(trade.total)}</td>
-                <td data-label="Время">{formatMarketDate(trade.createdAt)}</td>
+                <td data-label="Время"><LocalDateTime value={trade.createdAt} /></td>
               </tr>)}</tbody>
             </table>
           </div> : <div className="empty-state"><strong>Сделок пока нет</strong><p>Открытая заявка с нулевым исполнением не считается сделкой.</p></div>
@@ -312,7 +313,7 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
                 <td><strong>{ledgerTypeLabels[movement.type] ?? movement.type}</strong></td>
                 <td data-label="Часть баланса">{movement.bucket === "available" ? "Доступно" : movement.bucket === "reserved" ? "Зарезервировано" : "Обеспечение"}</td>
                 <td data-label="Изменение"><strong className={movement.amount >= 0 ? "positive" : "negative"}>{formatSignedPoints(movement.amount)}</strong></td>
-                <td data-label="Время">{formatMarketDate(movement.createdAt)}</td>
+                <td data-label="Время"><LocalDateTime value={movement.createdAt} /></td>
                 <td data-label="Ссылка"><code>{movement.reference}</code></td>
               </tr>)}</tbody>
             </table>

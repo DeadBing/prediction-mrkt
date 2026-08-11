@@ -9,7 +9,7 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
     {
         var marketMakerOptions = MarketMakerRuntimeOptions.Read(configuration);
         var refreshSeconds = marketMakerOptions.RefreshSeconds;
-        var automationSeconds = Math.Clamp(configuration.GetValue("HourlyAutomation:CycleSeconds", 120), 30, 300);
+        var automationSeconds = Math.Clamp(configuration.GetValue("HourlyAutomation:CycleSeconds", 30), 30, 300);
         var lifecycleSeconds = Math.Clamp(configuration.GetValue("MarketLifecycle:CycleSeconds", 30), 5, 300);
         var lifecycleMaxMarkets = Math.Clamp(configuration.GetValue("MarketLifecycle:MaxMarketsPerCycle", 100), 1, 500);
         var maxMarkets = marketMakerOptions.MaxMarketsPerCycle;

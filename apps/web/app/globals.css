@@ -349,6 +349,12 @@ h1, h2, h3, p { margin-top: 0; }
 
 .market-trading-layout { display: grid; grid-template-columns: minmax(0, 1fr) 345px; align-items: start; gap: 14px; }
 .market-data-column { display: grid; min-width: 0; gap: 14px; }
+.market-chart-stack { display: grid; min-width: 0; gap: 8px; }
+.chart-view-switch { display: flex; min-height: 45px; align-items: center; justify-content: space-between; gap: 14px; padding: 6px 7px 6px 14px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
+.chart-view-switch > span { color: var(--muted); font-size: 9px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; }
+.chart-view-switch > div { display: inline-flex; padding: 3px; border: 1px solid var(--line-soft); border-radius: 8px; background: #0c1012; }
+.chart-view-switch button { min-height: 29px; padding: 0 11px; border: 0; border-radius: 6px; color: var(--muted); background: transparent; font-size: 9px; font-weight: 750; }
+.chart-view-switch button.active { color: var(--text); background: var(--panel-hover); box-shadow: inset 0 0 0 1px rgb(110 231 255 / 13%); }
 .chart-panel, .book-panel, .ticket { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
 .chart-panel { padding: 20px; }
 .chart-header { display: flex; align-items: start; justify-content: space-between; gap: 20px; }
@@ -358,6 +364,8 @@ h1, h2, h3, p { margin-top: 0; }
 .chart-data-status { display: inline-flex; align-items: center; gap: 6px; margin-top: 5px; color: var(--muted); font-size: 9px; font-weight: 650; }
 .chart-data-status::before { width: 5px; height: 5px; border-radius: 50%; background: var(--lime-dark); content: ""; }
 .chart-data-status.mock::before { background: var(--orange); }
+.chart-data-status.stale::before { background: var(--orange); }
+.chart-data-status.offline::before { background: var(--red); }
 .range-picker { display: inline-flex; padding: 3px; border: 1px solid var(--line-soft); border-radius: 8px; background: #0c1012; }
 .range-picker button { min-width: 39px; height: 29px; padding: 0 8px; border: 0; border-radius: 6px; color: var(--muted); background: transparent; font-size: 9px; font-weight: 750; }
 .range-picker button.active { color: var(--text); background: var(--panel-hover); }
@@ -385,6 +393,15 @@ h1, h2, h3, p { margin-top: 0; }
 .chart-empty-state p { max-width: 430px; margin: 8px 0 0; color: var(--muted); font-size: 10px; line-height: 1.6; }
 .chart-loading-state svg { margin-bottom: 10px; color: var(--lime); }
 .chart-error-state .button { margin-top: 14px; }
+.reference-chart-controls { display: grid; justify-items: end; gap: 7px; }
+.reference-chart-controls > span { color: var(--cyan); font-size: 8px; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; }
+.reference-price-chart .chart-value-row { flex-wrap: wrap; }
+.reference-price-chart .chart-value-row h2 { font-size: clamp(25px, 4vw, 35px); font-variant-numeric: tabular-nums; }
+.reference-price-chart .main-chart { padding-left: 64px; }
+.reference-price-chart .chart-axis { width: 58px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.reference-price-line { stroke: var(--cyan); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.reference-live-point { fill: var(--cyan); stroke: #081013; stroke-width: 2; filter: drop-shadow(0 0 6px rgb(110 231 255 / 75%)); }
+.reference-hover-point { fill: var(--cyan); stroke: #081013; stroke-width: 2; }
 @keyframes chart-spin { to { transform: rotate(360deg); } }
 
 .book-panel { overflow: hidden; }
@@ -843,8 +860,15 @@ h1, h2, h3, p { margin-top: 0; }
   .market-meta-strip > div { padding: 13px 8px; }
   .outcome-selector { display: flex; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
   .outcome-selector button { min-width: 178px; }
+  .chart-view-switch { align-items: stretch; flex-direction: column; padding: 10px; }
+  .chart-view-switch > div { display: grid; grid-template-columns: 1fr 1fr; }
+  .chart-view-switch button { padding-inline: 8px; }
   .chart-panel { padding: 15px; }
   .chart-header { align-items: stretch; flex-direction: column; }
+  .reference-chart-controls { justify-items: start; }
+  .reference-chart-controls .range-picker { width: 100%; }
+  .reference-price-chart .main-chart { padding-left: 60px; }
+  .reference-price-chart .chart-axis { width: 54px; font-size: 8px; }
   .range-picker { width: 100%; justify-content: space-between; }
   .main-chart { padding-left: 34px; }
   .chart-plot svg, .chart-axis { height: 190px; }

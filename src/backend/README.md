@@ -15,7 +15,7 @@ The defaults follow the official [Binance Spot REST API](https://developers.bina
 Useful environment overrides use standard .NET configuration names:
 
 - `HourlyAutomation__Enabled`
-- `HourlyAutomation__CycleSeconds` (default `120`)
+- `HourlyAutomation__CycleSeconds` (default `30`)
 - `HourlyAutomation__ForwardWindows` (default `4`)
 - `HourlyAutomation__CompleteSets` (default `50`)
 - `HourlyAutomation__CandleGraceMinutes` (default `3`)

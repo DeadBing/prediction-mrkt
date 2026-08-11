@@ -29,16 +29,6 @@ const marketSeed = [
   { id: "m-eth-next", symbol: "ETH", start: isoAt(firstWindowStartMs + hourMs), end: isoAt(firstWindowStartMs + 2 * hourMs), probability: 50, status: "scheduled" as const, volume: 0, traders: 0 },
 ];
 
-function utcLabel(value: string) {
-  return new Intl.DateTimeFormat("ru-RU", {
-    day: "numeric",
-    month: "long",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "UTC",
-  }).format(new Date(value));
-}
-
 function createBook(center: number) {
   const probability = center / 100;
   return {
@@ -59,10 +49,11 @@ const marketSummaries: MarketSummary[] = marketSeed.map((seed, index) => ({
   id: seed.id,
   slug: `${seed.symbol.toLowerCase()}-usdt-${seed.start.slice(0, 13).replace(/[-T]/g, "")}`,
   eyebrow: `${seed.symbol}/USDT · 1 час · Binance Spot`,
-  title: `${seed.symbol}/USDT: будет ли цена закрытия ${utcLabel(seed.end)} UTC выше цены открытия ${utcLabel(seed.start)} UTC?`,
+  title: `${seed.symbol}/USDT: будет ли цена закрытия часа выше цены открытия?`,
   category: "crypto",
   kind: "price_direction",
   status: seed.status,
+  opensAt: isoAt(Date.parse(seed.start) - hourMs),
   closesAt: seed.start,
   featured: index === 0,
   outcomes: [
@@ -88,13 +79,14 @@ const marketDetails: Record<string, MarketDetail> = Object.fromEntries(marketSum
     eventTitle: `${seed.symbol}/USDT · часовой рынок`,
     description: `Торговля заканчивается до начала наблюдаемого часа. Контракт «Да / UP» выигрывает, только если окончательная цена закрытия Binance Spot строго выше цены открытия; при равенстве выигрывает «Нет / NOT_UP».`,
     rules: [
-      `Период наблюдения: ${utcLabel(seed.start)} — ${utcLabel(seed.end)} UTC.`,
+      "Период наблюдения показан выше в часовом поясе вашего браузера.",
       `Источник: окончательная часовая свеча Binance Spot ${seed.symbol}USDT, подтверждённая повторным запросом.`,
       "Если close > open — выигрывает «Да / UP». Если close ≤ open — выигрывает «Нет / NOT_UP».",
       "После предварительного результата действует окно оспаривания 5 минут.",
     ],
     sourceLabel: `Binance Spot · ${seed.symbol}USDT · 1h`,
-    sourceUrlLabel: "Два совпадающих подтверждения точного UTC-интервала",
+    sourceUrlLabel: "Два совпадающих подтверждения точного часового интервала",
+    reference: { provider: "binance", symbol: `${seed.symbol}-USDT`, interval: "1h" },
     observationStartsAt: seed.start,
     observationEndsAt: seed.end,
     challengeWindowMinutes: 5,

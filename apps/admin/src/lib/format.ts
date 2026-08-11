@@ -15,17 +15,6 @@ export const formatContractPrice = (probabilityPercent: number) =>
 export const formatNumber = (value: number) =>
   new Intl.NumberFormat("ru-RU").format(value);
 
-export const formatDateTime = (value: string) => {
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return "—";
-  return new Intl.DateTimeFormat("ru-RU", {
-    day: "2-digit",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(parsed);
-};
-
 export const marketStatus: Record<MarketStatus, { label: string; tone: Tone }> = {
   draft: { label: "Черновик", tone: "neutral" },
   scheduled: { label: "Запланирован", tone: "info" },

@@ -1,7 +1,8 @@
 import { Icon } from "@/components/icon";
+import { LocalDateTime } from "@/components/local-date-time";
 import { Badge, ButtonLink, PageHeader, Stat } from "@/components/ui";
 import { getAdminApi } from "@/lib/admin-api";
-import { eventStatus, formatVusdFromAtoms, formatDateTime } from "@/lib/format";
+import { eventStatus, formatVusdFromAtoms } from "@/lib/format";
 
 export const metadata = { title: "События и рынки" };
 export const dynamic = "force-dynamic";
@@ -79,7 +80,7 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
                   <td><Badge tone={eventStatus[event.status].tone} dot>{eventStatus[event.status].label}</Badge></td>
                   <td><strong>{event.marketsCount}</strong><small className="table-subline">{event.liveMarketsCount ? `${event.liveMarketsCount} торгуются` : "нет активных"}</small>{event.markets?.length ? <span className="event-market-links">{event.markets.slice(0, 3).map((market) => <a href={`/admin/markets/${market.id}`} title={market.title} key={market.id}>#{market.id.slice(0, 8)}</a>)}</span> : null}</td>
                   <td><strong>{event.volumeAtoms ? formatVusdFromAtoms(event.volumeAtoms, true) : "—"}</strong></td>
-                  <td>{formatDateTime(event.startsAt)}</td>
+                  <td><LocalDateTime value={event.startsAt} /></td>
                   <td><div className="owner-cell"><span>{event.owner.slice(0, 2).toUpperCase()}</span>{event.owner}</div></td>
                   <td>{event.markets?.[0] ? <a className="table-arrow" href={`/admin/markets/${event.markets[0].id}`} aria-label="Открыть монитор первого рынка"><Icon name="arrow-right" width={17} height={17} /></a> : <span className="muted-value">—</span>}</td>
                 </tr>

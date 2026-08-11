@@ -97,6 +97,7 @@ export interface MarketSummary {
   category: string;
   kind: MarketKind;
   status: MarketStatus;
+  opensAt: string;
   closesAt: string;
   outcomes: Outcome[];
   volume: number;
@@ -112,6 +113,11 @@ export interface MarketDetail extends MarketSummary {
   rules: string[];
   sourceLabel: string;
   sourceUrlLabel: string;
+  reference: {
+    provider: string;
+    symbol: string;
+    interval: string;
+  } | null;
   observationStartsAt: string | null;
   observationEndsAt: string | null;
   challengeWindowMinutes: number | null;

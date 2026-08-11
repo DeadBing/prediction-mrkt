@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { Icon } from "@/components/icon";
+import { LocalDateTime } from "@/components/local-date-time";
 import { MmControl } from "@/components/mm-control";
 import { MarketLifecycleControl } from "@/components/market-lifecycle-control";
 import { Badge, LineChart, SectionHeading, Stat } from "@/components/ui";
 import { getAdminApi, isAdminApiConfigured } from "@/lib/admin-api";
-import { formatContractPrice, formatVusdFromAtoms, formatDateTime, marketStatus } from "@/lib/format";
+import { formatContractPrice, formatVusdFromAtoms, marketStatus } from "@/lib/format";
 
 export const metadata = { title: "Мониторинг рынка" };
 export const dynamic = "force-dynamic";
@@ -54,7 +55,7 @@ export default async function MarketMonitorPage({ params }: { params: Promise<{ 
           <div className="monitor-meta">
             <Badge tone={marketStatus[market.status].tone} dot>{marketStatus[market.status].label}</Badge>
             <span>ID · {market.id}</span>
-            <span>Закрытие · {formatDateTime(market.closeAt)}</span>
+            <span>Закрытие · <LocalDateTime value={market.closeAt} /></span>
             <span>Sequence · {data.sequence.toLocaleString("ru-RU")}</span>
           </div>
         </div>
@@ -72,14 +73,14 @@ export default async function MarketMonitorPage({ params }: { params: Promise<{ 
         <Stat label="Оборот" value={formatVusdFromAtoms(market.volumeAtoms, true)} hint="с открытия" />
         <Stat label="Collateral" value={formatVusdFromAtoms(data.collateralAtoms, true)} hint={`${data.mintedPairs.toLocaleString("ru-RU")} полных комплектов`} tone={collateralSnapshotMatches ? "positive" : data.mintedPairs === 0 ? "neutral" : "warning"} />
         <Stat label="Открытые ордера" value={String(market.openOrders)} hint="в текущем снимке" />
-        <div className="market-heartbeat"><span /><div><strong>Снимок API</strong><small>{data.mm.runtimeEnabled ? `MM · ${formatDateTime(data.mm.lastHeartbeat)}` : "System MM · launch off"}</small></div></div>
+        <div className="market-heartbeat"><span /><div><strong>Снимок API</strong><small>{data.mm.runtimeEnabled ? <>MM · <LocalDateTime value={data.mm.lastHeartbeat} /></> : "System MM · launch off"}</small></div></div>
       </section>
 
       <div className="monitor-grid">
         <div className="monitor-main">
           <section className="panel chart-panel">
             <div className="panel__header panel__header--chart">
-              <div><h2>Цена основного исхода и объём</h2><p>Серверный ряд наблюдений · UTC</p></div>
+              <div><h2>Цена основного исхода и объём</h2><p>Серверный ряд наблюдений · время браузера</p></div>
               <Badge tone="neutral">{data.probabilityPoints.length} точек</Badge>
             </div>
             <div className="chart-legend"><span><i className="legend-dot legend-dot--indigo" /> {primary.title} <b>{formatContractPrice(primary.price)}</b></span><span><i className="legend-dot legend-dot--green" /> Объём <b>{formatVusdFromAtoms(market.volumeAtoms, true)}</b></span></div>
@@ -105,7 +106,7 @@ export default async function MarketMonitorPage({ params }: { params: Promise<{ 
 
           <section className="panel panel--flush fills-panel">
             <div className="panel__header"><div><h2>Последние сделки</h2><p>После sequence {data.sequence - 5}</p></div></div>
-            <div className="table-scroll"><table className="data-table"><thead><tr><th>Время</th><th>Исход</th><th>Цена</th><th>Количество</th><th>Maker</th><th>Taker</th><th>ID</th></tr></thead><tbody>{data.fills.map((fill) => <tr key={fill.id}><td>{formatDateTime(fill.time)}</td><td><Badge tone="info">{fill.outcomeTitle ?? fill.outcome}</Badge></td><td><strong>{formatContractPrice(fill.price)}</strong></td><td>{fill.quantity.toLocaleString("ru-RU")}</td><td>{fill.maker}</td><td>{fill.taker}</td><td><code>{fill.id}</code></td></tr>)}</tbody></table></div>
+            <div className="table-scroll"><table className="data-table"><thead><tr><th>Время</th><th>Исход</th><th>Цена</th><th>Количество</th><th>Maker</th><th>Taker</th><th>ID</th></tr></thead><tbody>{data.fills.map((fill) => <tr key={fill.id}><td><LocalDateTime value={fill.time} /></td><td><Badge tone="info">{fill.outcomeTitle ?? fill.outcome}</Badge></td><td><strong>{formatContractPrice(fill.price)}</strong></td><td>{fill.quantity.toLocaleString("ru-RU")}</td><td>{fill.maker}</td><td>{fill.taker}</td><td><code>{fill.id}</code></td></tr>)}</tbody></table></div>
           </section>
         </div>
 
@@ -117,7 +118,7 @@ export default async function MarketMonitorPage({ params }: { params: Promise<{ 
               <div><span className="check-pending"><Icon name="layers" width={13} height={13} /></span><span><strong>Полные комплекты</strong><small>{outcomes.length} исхода · {data.mintedPairs.toLocaleString("ru-RU")} комплектов</small></span></div>
               <div><span className={collateralSnapshotMatches ? "check-ok" : "check-pending"}><Icon name={collateralSnapshotMatches ? "check" : "flag"} width={13} height={13} /></span><span><strong>Collateral snapshot</strong><small>{formatVusdFromAtoms(data.collateralAtoms)} / ожидается {formatVusdFromAtoms(expectedCollateral)}</small></span></div>
               <div><span className="check-pending"><Icon name="activity" width={13} height={13} /></span><span><strong>Снимок стакана</strong><small>Sequence {data.sequence.toLocaleString("ru-RU")} · {market.openOrders} открытых ордеров</small></span></div>
-              <div><span className={data.mm.runtimeEnabled ? "check-pending" : "check-ok"}><Icon name={data.mm.runtimeEnabled ? "clock" : "shield"} width={13} height={13} /></span><span><strong>System MM runtime</strong><small>{data.mm.runtimeEnabled ? formatDateTime(data.mm.lastHeartbeat) : "Отключён конфигурацией запуска"}</small></span></div>
+              <div><span className={data.mm.runtimeEnabled ? "check-pending" : "check-ok"}><Icon name={data.mm.runtimeEnabled ? "clock" : "shield"} width={13} height={13} /></span><span><strong>System MM runtime</strong><small>{data.mm.runtimeEnabled ? <LocalDateTime value={data.mm.lastHeartbeat} /> : "Отключён конфигурацией запуска"}</small></span></div>
             </div>
             <a href={`/api/admin/markets/${market.id}/reconciliation`} target="_blank" rel="noreferrer" className="panel__footer-link">Открыть reconciliation JSON <Icon name="external" width={15} height={15} /></a>
           </section>

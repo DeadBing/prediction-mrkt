@@ -2,6 +2,7 @@ name: prediction-market
 
 x-dotnet-environment: &dotnet-environment
   ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
+  DOTNET_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
   ASPNETCORE_URLS: http://+:8080
   ConnectionStrings__Postgres: ${DATABASE_URL:-Host=postgres;Port=5432;Database=prediction_market;Username=prediction_market;Password=prediction_market_local}
   Auth__PublicUrl: ${APP_PUBLIC_URL:-http://localhost:8080}
