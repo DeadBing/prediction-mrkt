@@ -35,9 +35,16 @@ export interface QueueSummary {
 
 export interface MarketSummary {
   id: string;
+  eventId?: string;
+  eventSlug?: string;
   eventTitle: string;
   title: string;
   category: string;
+  categorySlug?: string;
+  template?: string;
+  sourceProvider?: string | null;
+  sourceSymbol?: string | null;
+  sourceInterval?: string | null;
   status: MarketStatus;
   yesPrice: number;
   noPrice: number;
@@ -55,10 +62,30 @@ export interface MarketSummary {
   }>;
 }
 
-export interface EventSummary {
+export interface EventMarketSummary {
   id: string;
   title: string;
+  template: string;
+  sourceProvider: string | null;
+  sourceSymbol: string | null;
+  sourceInterval: string | null;
+  status: MarketStatus;
+  opensAt: string;
+  closesAt: string;
+  openOrders: number;
+  uniqueParticipants: number;
+  fillCount: number;
+  traderCount: number;
+  volumeAtoms: number;
+  volumeVusd: number;
+}
+
+export interface EventSummary {
+  id: string;
+  slug?: string;
+  title: string;
   category: string;
+  categorySlug?: string;
   status: EventStatus;
   marketsCount: number;
   liveMarketsCount: number;
@@ -66,13 +93,7 @@ export interface EventSummary {
   volumeVusd: number;
   startsAt: string;
   owner: string;
-  markets?: Array<{
-    id: string;
-    title: string;
-    status: MarketStatus;
-    opensAt: string;
-    closesAt: string;
-  }>;
+  markets?: EventMarketSummary[];
 }
 
 export interface ResolutionCandidate {
@@ -80,6 +101,10 @@ export interface ResolutionCandidate {
   marketId: string;
   eventTitle: string;
   marketTitle: string;
+  template?: string | null;
+  sourceProvider?: string | null;
+  sourceSymbol?: string | null;
+  sourceInterval?: string | null;
   /** Human-readable legacy hint. The authoritative selection is the outcome ID below. */
   proposedOutcome: string;
   proposedWinningOutcomeId?: string | null;
@@ -111,16 +136,58 @@ export interface OrderBookLevel {
   total: number;
 }
 
+export interface AdminUserIdentity {
+  id: string;
+  displayName: string;
+  handle: string;
+  email: string;
+}
+
+export interface AdminMarketActor {
+  accountId: string;
+  accountKind: string;
+  accountName: string;
+  user: AdminUserIdentity | null;
+}
+
+export interface AdminOpenOrder {
+  id: string;
+  outcomeId: string;
+  outcomeTitle: string;
+  side: string;
+  source: string;
+  timeInForce: string;
+  status: string;
+  limitPriceAtoms: number;
+  priceAtoms: number;
+  price: number;
+  quantity: number;
+  filledQuantity: number;
+  remainingQuantity: number;
+  createdAt: string;
+  accountId: string;
+  accountKind: string;
+  accountName: string;
+  user: AdminUserIdentity | null;
+}
+
 export interface FillSummary {
   id: string;
   time: string;
   outcomeId?: string;
   outcomeTitle?: string;
   outcome: string;
+  priceAtoms: number;
   price: number;
   quantity: number;
+  kind: string;
+  executionGroupId: string;
+  matchSequence: number;
+  executionIndex: number;
   maker: string;
   taker: string;
+  makerActor: AdminMarketActor | null;
+  takerActor: AdminMarketActor | null;
 }
 
 export interface MarketMonitor {
@@ -144,6 +211,12 @@ export interface MarketMonitor {
   }>;
   volumePoints: number[];
   probabilityPoints: number[];
+  openOrdersTotal: number;
+  openOrdersPage?: number;
+  openOrdersPageSize?: number;
+  openOrdersHasMore: boolean;
+  openOrderHumanParticipantsTotal?: number;
+  openOrders: AdminOpenOrder[];
   fills: FillSummary[];
   mm: {
     runtimeEnabled: boolean;
@@ -329,9 +402,10 @@ export interface DashboardData {
 export interface AdminApi {
   getDashboard(): Promise<DashboardData>;
   getEvents(): Promise<EventSummary[]>;
-  getMarket(id: string): Promise<MarketMonitor>;
+  getEvent(id: string): Promise<EventSummary | null>;
+  getMarket(id: string, options?: { openOrdersPage?: number; openOrdersPageSize?: number }): Promise<MarketMonitor>;
   getResolutions(): Promise<ResolutionCandidate[]>;
-  getUsers(): Promise<UserSummary[]>;
+  getUsers(query?: string): Promise<UserSummary[]>;
   getJobs(): Promise<JobSummary[]>;
   getAudit(): Promise<AuditEntry[]>;
 }

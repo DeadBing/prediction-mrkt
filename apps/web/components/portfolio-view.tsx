@@ -9,30 +9,14 @@ import { formatContractPrice, formatPoints, formatProbability, formatSignedPoint
 import { usePrivateRealtime, type RealtimeConnectionState } from "@/lib/realtime";
 import type { AccountOrder, AccountOrderStatus, PortfolioSnapshot } from "@/lib/types";
 import { LocalDateTime } from "./local-date-time";
+import { useI18n } from "./i18n-provider";
 import { MiniLine } from "./mini-line";
 import { UserAvatar } from "./user-avatar";
-
-const privateRealtimeLabels: Record<RealtimeConnectionState, string> = {
-  disabled: "Демо-данные",
-  connecting: "Подключаем обновления",
-  connected: "Данные обновляются live",
-  reconnecting: "Восстанавливаем обновления",
-  disconnected: "Realtime временно недоступен",
-};
 
 const allowedAvatarTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
 const maxAvatarBytes = 5 * 1024 * 1024;
 type PortfolioTab = "positions" | "orders" | "trades" | "balance";
 const portfolioTabOrder: PortfolioTab[] = ["positions", "orders", "trades", "balance"];
-
-const orderStatusLabels: Record<AccountOrderStatus, string> = {
-  open: "Открыта · сделок пока нет",
-  partially_filled: "Частично исполнена",
-  filled: "Исполнена",
-  cancelled: "Отменена",
-  rejected: "Отклонена",
-  expired: "Истекла",
-};
 
 function mapOrderStatus(status: string): AccountOrderStatus {
   switch (status.toLocaleLowerCase("en").replaceAll("_", "")) {
@@ -46,19 +30,34 @@ function mapOrderStatus(status: string): AccountOrderStatus {
   }
 }
 
-const ledgerTypeLabels: Record<string, string> = {
-  Genesis: "Создание баланса",
-  Grant: "Стартовый грант",
-  OrderReserve: "Резерв под заявку",
-  OrderRelease: "Освобождение резерва",
-  Fill: "Исполненная сделка",
-  Split: "Создание полного набора",
-  Merge: "Объединение полного набора",
-  Settlement: "Выплата по результату",
-  Adjustment: "Корректирующая операция",
-};
-
 export function PortfolioView({ portfolio, liveMode = false }: { portfolio: PortfolioSnapshot; liveMode?: boolean }) {
+  const { locale, localeTag, t } = useI18n();
+  const privateRealtimeLabels: Record<RealtimeConnectionState, string> = {
+    disabled: t("Демо-данные", "Demo data"),
+    connecting: t("Подключаем обновления", "Connecting updates"),
+    connected: t("Данные обновляются live", "Data updates live"),
+    reconnecting: t("Восстанавливаем обновления", "Restoring updates"),
+    disconnected: t("Realtime временно недоступен", "Realtime temporarily unavailable"),
+  };
+  const orderStatusLabels: Record<AccountOrderStatus, string> = {
+    open: t("Открыта · сделок пока нет", "Open · no trades yet"),
+    partially_filled: t("Частично исполнена", "Partially filled"),
+    filled: t("Исполнена", "Filled"),
+    cancelled: t("Отменена", "Cancelled"),
+    rejected: t("Отклонена", "Rejected"),
+    expired: t("Истекла", "Expired"),
+  };
+  const ledgerTypeLabels: Record<string, string> = {
+    Genesis: t("Создание баланса", "Balance creation"),
+    Grant: t("Стартовый грант", "Starting grant"),
+    OrderReserve: t("Резерв под заявку", "Order reserve"),
+    OrderRelease: t("Освобождение резерва", "Reserve release"),
+    Fill: t("Исполненная сделка", "Executed trade"),
+    Split: t("Создание полного набора", "Complete set creation"),
+    Merge: t("Объединение полного набора", "Complete set merge"),
+    Settlement: t("Выплата по результату", "Outcome payout"),
+    Adjustment: t("Корректирующая операция", "Adjustment"),
+  };
   const router = useRouter();
   const refreshPortfolio = useCallback(() => router.refresh(), [router]);
   const realtimeState = usePrivateRealtime(liveMode, refreshPortfolio);
@@ -94,40 +93,40 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
 
     if (!allowedAvatarTypes.has(file.type)) {
       setAvatarFeedbackTone("error");
-      setAvatarFeedback("Выберите изображение JPEG, PNG или WebP.");
+      setAvatarFeedback(t("Выберите изображение JPEG, PNG или WebP.", "Choose a JPEG, PNG, or WebP image."));
       return;
     }
     if (file.size > maxAvatarBytes) {
       setAvatarFeedbackTone("error");
-      setAvatarFeedback("Файл больше 5 МБ. Выберите изображение меньшего размера.");
+      setAvatarFeedback(t("Файл больше 5 МБ. Выберите изображение меньшего размера.", "The file is larger than 5 MB. Choose a smaller image."));
       return;
     }
     if (file.size === 0) {
       setAvatarFeedbackTone("error");
-      setAvatarFeedback("Пустой файл нельзя использовать как аватар.");
+      setAvatarFeedback(t("Пустой файл нельзя использовать как аватар.", "An empty file cannot be used as an avatar."));
       return;
     }
 
     replaceAvatarPreview(URL.createObjectURL(file), true);
     if (!liveMode) {
       setAvatarFeedbackTone("muted");
-      setAvatarFeedback("Предпросмотр готов. В mock-режиме фото не отправляется и сохранится только до обновления страницы.");
+      setAvatarFeedback(t("Предпросмотр готов. В mock-режиме фото не отправляется и сохранится только до обновления страницы.", "Preview ready. In mock mode, the photo is not uploaded and lasts only until refresh."));
       return;
     }
 
     setAvatarPending(true);
     setAvatarFeedbackTone("muted");
-    setAvatarFeedback("Загружаем фото…");
+    setAvatarFeedback(t("Загружаем фото…", "Uploading photo…"));
     try {
       const result = await uploadAccountAvatar(file);
       replaceAvatarPreview(result.avatarUrl);
       setAvatarFeedbackTone("success");
-      setAvatarFeedback("Фото профиля обновлено.");
+      setAvatarFeedback(t("Фото профиля обновлено.", "Profile photo updated."));
       window.dispatchEvent(new Event("qanta:session-changed"));
       router.refresh();
     } catch (error) {
       setAvatarFeedbackTone("error");
-      setAvatarFeedback(error instanceof BrowserApiError ? error.message : "Не удалось загрузить фото. Попробуйте ещё раз.");
+      setAvatarFeedback(error instanceof BrowserApiError ? error.message : t("Не удалось загрузить фото. Попробуйте ещё раз.", "Could not upload the photo. Try again."));
     } finally {
       setAvatarPending(false);
     }
@@ -145,15 +144,15 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
         closedAt: resultStatus === "open" || resultStatus === "partially_filled" ? item.closedAt : new Date().toISOString(),
       } : item));
       if (resultStatus === "filled") {
-        setNotice(`Отменить остаток не удалось: заявка «${order.marketTitle}» уже полностью исполнилась. Обновляем сделки и баланс.`);
+        setNotice(t(`Отменить остаток не удалось: заявка «${order.marketTitle}» уже полностью исполнилась. Обновляем сделки и баланс.`, `The remainder could not be cancelled: the order for “${order.marketTitle}” has already filled. Refreshing trades and balance.`));
       } else if (resultStatus === "cancelled") {
-        setNotice(`Неисполненный остаток заявки «${order.marketTitle}» отменён${liveMode ? "" : " только в локальном предпросмотре"}. Уже совершённые сделки сохранены.`);
+        setNotice(t(`Неисполненный остаток заявки «${order.marketTitle}» отменён${liveMode ? "" : " только в локальном предпросмотре"}. Уже совершённые сделки сохранены.`, `The unfilled remainder of the “${order.marketTitle}” order was cancelled${liveMode ? "" : " in local preview only"}. Completed trades are preserved.`));
       } else {
-        setNotice(`Сервер вернул статус «${orderStatusLabels[resultStatus]}». Обновляем актуальное состояние заявки.`);
+        setNotice(t(`Сервер вернул статус «${orderStatusLabels[resultStatus]}». Обновляем актуальное состояние заявки.`, `The server returned “${orderStatusLabels[resultStatus]}”. Refreshing the order state.`));
       }
       if (liveMode) router.refresh();
     } catch (error) {
-      setNotice(error instanceof BrowserApiError ? error.message : "Не удалось отменить заявку. Попробуйте ещё раз.");
+      setNotice(error instanceof BrowserApiError ? error.message : t("Не удалось отменить заявку. Попробуйте ещё раз.", "Could not cancel the order. Try again."));
     } finally {
       setPendingOrderId(null);
     }
@@ -163,7 +162,7 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
     event.preventDefault();
     const normalizedName = displayName.trim();
     if (normalizedName.length < 2 || normalizedName.length > 40) {
-      setProfileFeedback("Публичное имя должно содержать от 2 до 40 символов.");
+      setProfileFeedback(t("Публичное имя должно содержать от 2 до 40 символов.", "Public name must contain 2 to 40 characters."));
       return;
     }
     setProfilePending(true);
@@ -172,10 +171,10 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
       if (liveMode) await updateAccountProfile({ displayName: normalizedName, bio: bio.trim(), isPublic });
       setDisplayName(normalizedName);
       setBio((value) => value.trim());
-      setProfileFeedback(liveMode ? "Профиль сохранён." : "Изменения сохранены локально в mock-режиме.");
+      setProfileFeedback(liveMode ? t("Профиль сохранён.", "Profile saved.") : t("Изменения сохранены локально в mock-режиме.", "Changes saved locally in mock mode."));
       if (liveMode) window.dispatchEvent(new Event("qanta:session-changed"));
     } catch (error) {
-      setProfileFeedback(error instanceof BrowserApiError ? error.message : "Не удалось сохранить профиль. Попробуйте ещё раз.");
+      setProfileFeedback(error instanceof BrowserApiError ? error.message : t("Не удалось сохранить профиль. Попробуйте ещё раз.", "Could not save the profile. Try again."));
     } finally {
       setProfilePending(false);
     }
@@ -199,61 +198,61 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
     <>
       <section className="portfolio-hero">
         <div>
-          <span className="section-kicker">Личный кабинет</span>
-          <h1>Портфель</h1>
-          <p>Позиции, заявки, совершённые сделки и все движения виртуального баланса.</p>
+          <span className="section-kicker">{t("Личный кабинет", "Account")}</span>
+          <h1>{t("Портфель", "Portfolio")}</h1>
+          <p>{t("Позиции, заявки, совершённые сделки и все движения виртуального баланса.", "Positions, orders, completed trades, and every virtual balance movement.")}</p>
           {liveMode && (
             <span className={`account-realtime-state ${realtimeState}`} role="status" aria-live="polite">
               <Radio size={13} /> {privateRealtimeLabels[realtimeState]}
             </span>
           )}
         </div>
-        <Link href="/" className="button button-primary"><Plus size={18} /> Найти рынок</Link>
+        <Link href="/" className="button button-primary"><Plus size={18} /> {t("Найти рынок", "Find a market")}</Link>
       </section>
 
-      <section className="portfolio-summary" aria-label="Сводка портфеля">
+      <section className="portfolio-summary" aria-label={t("Сводка портфеля", "Portfolio summary")}>
         <article className="summary-card summary-primary">
           <div className="summary-icon"><WalletCards size={20} /></div>
-          <span>Стоимость портфеля</span>
-          <strong>{formatPoints(portfolio.portfolioValue)}</strong>
+          <span>{t("Стоимость портфеля", "Portfolio value")}</span>
+          <strong>{formatPoints(portfolio.portfolioValue, locale)}</strong>
           {portfolio.pnlChange30d === null
-            ? <em>История за 30 дней пока недоступна</em>
-            : <em className={portfolio.pnlChange30d >= 0 ? "positive" : "negative"}>{portfolio.pnlChange30d > 0 ? "+" : ""}{portfolio.pnlChange30d.toFixed(1).replace(".", ",")}% за 30 дней</em>}
-          {portfolio.equityCurve.length > 1 ? <MiniLine points={portfolio.equityCurve.map((point) => point.value)} label="Динамика портфеля за 30 дней" /> : null}
+            ? <em>{t("История за 30 дней пока недоступна", "30-day history is not available yet")}</em>
+            : <em className={portfolio.pnlChange30d >= 0 ? "positive" : "negative"}>{portfolio.pnlChange30d > 0 ? "+" : ""}{new Intl.NumberFormat(localeTag, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(portfolio.pnlChange30d)}% {t("за 30 дней", "over 30 days")}</em>}
+          {portfolio.equityCurve.length > 1 ? <MiniLine points={portfolio.equityCurve.map((point) => point.value)} label={t("Динамика портфеля за 30 дней", "30-day portfolio history")} /> : null}
         </article>
         <article className="summary-card">
           <div className="summary-icon"><TrendingUp size={20} /></div>
-          <span>Текущий результат позиций</span>
-          <strong className={portfolio.positionsPnl >= 0 ? "positive" : "negative"}>{formatSignedPoints(portfolio.positionsPnl)}</strong>
-          <em>Открытые позиции по текущей оценке</em>
+          <span>{t("Текущий результат позиций", "Current position result")}</span>
+          <strong className={portfolio.positionsPnl >= 0 ? "positive" : "negative"}>{formatSignedPoints(portfolio.positionsPnl, locale)}</strong>
+          <em>{t("Открытые позиции по текущей оценке", "Open positions at current estimates")}</em>
         </article>
         <article className="summary-card">
           <div className="summary-icon"><Layers3 size={20} /></div>
-          <span>Открытых позиций</span>
-          <strong>{portfolio.positions.length}</strong>
-          <em>{portfolio.positions.reduce((sum, position) => sum + position.quantity, 0).toLocaleString("ru-RU")} контрактов</em>
+          <span>{t("Открытых позиций", "Open positions")}</span>
+          <strong>{portfolio.positions.length.toLocaleString(localeTag)}</strong>
+          <em>{portfolio.positions.reduce((sum, position) => sum + position.quantity, 0).toLocaleString(localeTag)} {t("контрактов", "contracts")}</em>
         </article>
         <article className="summary-card balance-card">
-          <div className="balance-line"><span>Доступно</span><strong>{formatPoints(portfolio.availableBalance)}</strong></div>
-          <div className="balance-line"><span><LockKeyhole size={14} /> В заявках</span><strong>{formatPoints(portfolio.reservedBalance)}</strong></div>
+          <div className="balance-line"><span>{t("Доступно", "Available")}</span><strong>{formatPoints(portfolio.availableBalance, locale)}</strong></div>
+          <div className="balance-line"><span><LockKeyhole size={14} /> {t("В заявках", "In orders")}</span><strong>{formatPoints(portfolio.reservedBalance, locale)}</strong></div>
           <div className="balance-meter"><span style={{ width: `${portfolio.availableBalance + portfolio.reservedBalance > 0 ? (portfolio.reservedBalance / (portfolio.availableBalance + portfolio.reservedBalance)) * 100 : 0}%` }} /></div>
-          <em>VUSD · Virtual balance · No cash value</em>
+          <em>{t("VUSD · виртуальный баланс · без денежной стоимости", "VUSD · Virtual balance · No cash value")}</em>
         </article>
       </section>
 
       <section className="portfolio-content">
-        <div className="portfolio-tabs" role="tablist" aria-label="Раздел портфеля">
-          <button id="portfolio-tab-positions" type="button" role="tab" aria-controls="portfolio-tabpanel" aria-selected={tab === "positions"} tabIndex={tab === "positions" ? 0 : -1} className={tab === "positions" ? "active" : undefined} onKeyDown={(event) => movePortfolioTab(event, "positions")} onClick={() => setTab("positions")}>Позиции <span>{portfolio.positions.length}</span></button>
-          <button id="portfolio-tab-orders" type="button" role="tab" aria-controls="portfolio-tabpanel" aria-selected={tab === "orders"} tabIndex={tab === "orders" ? 0 : -1} className={tab === "orders" ? "active" : undefined} onKeyDown={(event) => movePortfolioTab(event, "orders")} onClick={() => setTab("orders")}>Заявки <span>{orders.length}</span></button>
-          <button id="portfolio-tab-trades" type="button" role="tab" aria-controls="portfolio-tabpanel" aria-selected={tab === "trades"} tabIndex={tab === "trades" ? 0 : -1} className={tab === "trades" ? "active" : undefined} onKeyDown={(event) => movePortfolioTab(event, "trades")} onClick={() => setTab("trades")}>Сделки <span>{portfolio.trades.length}</span></button>
-          <button id="portfolio-tab-balance" type="button" role="tab" aria-controls="portfolio-tabpanel" aria-selected={tab === "balance"} tabIndex={tab === "balance" ? 0 : -1} className={tab === "balance" ? "active" : undefined} onKeyDown={(event) => movePortfolioTab(event, "balance")} onClick={() => setTab("balance")}>Баланс <span>{portfolio.balanceHistory.length}</span></button>
+        <div className="portfolio-tabs" role="tablist" aria-label={t("Раздел портфеля", "Portfolio section")}>
+          <button id="portfolio-tab-positions" type="button" role="tab" aria-controls="portfolio-tabpanel" aria-selected={tab === "positions"} tabIndex={tab === "positions" ? 0 : -1} className={tab === "positions" ? "active" : undefined} onKeyDown={(event) => movePortfolioTab(event, "positions")} onClick={() => setTab("positions")}>{t("Позиции", "Positions")} <span>{portfolio.positions.length}</span></button>
+          <button id="portfolio-tab-orders" type="button" role="tab" aria-controls="portfolio-tabpanel" aria-selected={tab === "orders"} tabIndex={tab === "orders" ? 0 : -1} className={tab === "orders" ? "active" : undefined} onKeyDown={(event) => movePortfolioTab(event, "orders")} onClick={() => setTab("orders")}>{t("Заявки", "Orders")} <span>{orders.length}</span></button>
+          <button id="portfolio-tab-trades" type="button" role="tab" aria-controls="portfolio-tabpanel" aria-selected={tab === "trades"} tabIndex={tab === "trades" ? 0 : -1} className={tab === "trades" ? "active" : undefined} onKeyDown={(event) => movePortfolioTab(event, "trades")} onClick={() => setTab("trades")}>{t("Сделки", "Trades")} <span>{portfolio.trades.length}</span></button>
+          <button id="portfolio-tab-balance" type="button" role="tab" aria-controls="portfolio-tabpanel" aria-selected={tab === "balance"} tabIndex={tab === "balance" ? 0 : -1} className={tab === "balance" ? "active" : undefined} onKeyDown={(event) => movePortfolioTab(event, "balance")} onClick={() => setTab("balance")}>{t("Баланс", "Balance")} <span>{portfolio.balanceHistory.length}</span></button>
         </div>
 
         <div id="portfolio-tabpanel" role="tabpanel" aria-labelledby={`portfolio-tab-${tab}`} tabIndex={0}>
         {tab === "positions" ? (
           portfolio.positions.length ? <div className="data-table-wrap">
             <table className="data-table positions-table">
-              <thead><tr><th>Рынок / позиция</th><th>Контрактов</th><th>Средняя цена</th><th>Сейчас</th><th>Стоимость</th><th>Результат</th><th><span className="sr-only">Действия</span></th></tr></thead>
+              <thead><tr><th>{t("Рынок / позиция", "Market / position")}</th><th>{t("Контрактов", "Contracts")}</th><th>{t("Средняя цена", "Average price")}</th><th>{t("Сейчас", "Now")}</th><th>{t("Стоимость", "Value")}</th><th>{t("Результат", "Result")}</th><th><span className="sr-only">{t("Действия", "Actions")}</span></th></tr></thead>
               <tbody>
                 {portfolio.positions.map((position) => (
                   <tr key={position.id}>
@@ -261,63 +260,63 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
                       <Link href={`/markets/id/${position.marketId}`} className="table-market-name">{position.marketTitle}</Link>
                       <span className="table-outcome"><i style={{ background: position.color }} />{position.outcome}<em><Clock3 size={12} /><LocalDateTime value={position.closesAt} /></em></span>
                     </td>
-                    <td data-label="Контрактов"><strong>{position.quantity}</strong></td>
-                    <td data-label="Средняя цена">{formatContractPrice(position.averagePrice)}</td>
-                    <td data-label="Сейчас"><strong>{formatProbability(position.probability)}</strong></td>
-                    <td data-label="Стоимость">{formatPoints(position.currentValue)}</td>
-                    <td data-label="Результат"><strong className={position.pnl >= 0 ? "positive" : "negative"}>{formatSignedPoints(position.pnl)}</strong></td>
-                    <td><Link className="row-action" href={`/markets/id/${position.marketId}`} aria-label={`Открыть ${position.marketTitle}`}><ArrowUpRight size={17} /></Link></td>
+                    <td data-label={t("Контрактов", "Contracts")}><strong>{position.quantity.toLocaleString(localeTag)}</strong></td>
+                    <td data-label={t("Средняя цена", "Average price")}>{formatContractPrice(position.averagePrice, locale)}</td>
+                    <td data-label={t("Сейчас", "Now")}><strong>{formatProbability(position.probability)}</strong></td>
+                    <td data-label={t("Стоимость", "Value")}>{formatPoints(position.currentValue, locale)}</td>
+                    <td data-label={t("Результат", "Result")}><strong className={position.pnl >= 0 ? "positive" : "negative"}>{formatSignedPoints(position.pnl, locale)}</strong></td>
+                    <td><Link className="row-action" href={`/markets/id/${position.marketId}`} aria-label={t(`Открыть ${position.marketTitle}`, `Open ${position.marketTitle}`)}><ArrowUpRight size={17} /></Link></td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div> : <div className="empty-state"><strong>Исполненных позиций пока нет</strong><p>Принятая заявка появится здесь только после фактической сделки.</p><Link href="/">Перейти к рынкам</Link></div>
+          </div> : <div className="empty-state"><strong>{t("Исполненных позиций пока нет", "No filled positions yet")}</strong><p>{t("Принятая заявка появится здесь только после фактической сделки.", "An accepted order appears here only after an actual trade.")}</p><Link href="/">{t("Перейти к рынкам", "Browse markets")}</Link></div>
         ) : tab === "orders" ? (
           orders.length ? <div className="data-table-wrap">
             <table className="data-table orders-table">
-              <thead><tr><th>Рынок / исход</th><th>Статус</th><th>Сторона</th><th>Лимит</th><th>Исполнено</th><th>Создана</th><th><span className="sr-only">Действия</span></th></tr></thead>
+              <thead><tr><th>{t("Рынок / исход", "Market / outcome")}</th><th>{t("Статус", "Status")}</th><th>{t("Сторона", "Side")}</th><th>{t("Лимит", "Limit")}</th><th>{t("Исполнено", "Filled")}</th><th>{t("Создана", "Created")}</th><th><span className="sr-only">{t("Действия", "Actions")}</span></th></tr></thead>
               <tbody>
                 {orders.map((order) => (
                   <tr key={order.id}>
                     <td><Link href={`/markets/id/${order.marketId}`} className="table-market-name">{order.marketTitle}</Link><span className="table-outcome">{order.outcome}</span></td>
-                    <td data-label="Статус"><span className={`order-status-badge ${order.status}`}>{orderStatusLabels[order.status]}</span></td>
-                    <td data-label="Сторона"><span className={`side-badge ${order.side}`}>{order.side === "buy" ? "Покупка" : "Продажа"}</span></td>
-                    <td data-label="Лимит"><strong>{formatContractPrice(order.price)}</strong><small className="table-secondary">{order.timeInForce === "IOC" ? "сразу или отменить" : "до отмены"}</small></td>
-                    <td data-label="Исполнено">{order.filled} / {order.quantity}</td>
-                    <td data-label="Создана"><LocalDateTime value={order.createdAt} /></td>
-                    <td>{(order.status === "open" || order.status === "partially_filled") && <button className="cancel-order" type="button" disabled={pendingOrderId === order.id} onClick={() => void cancelOrder(order)}><X size={15} /> {pendingOrderId === order.id ? "Отменяем…" : "Отменить остаток"}</button>}</td>
+                    <td data-label={t("Статус", "Status")}><span className={`order-status-badge ${order.status}`}>{orderStatusLabels[order.status]}</span></td>
+                    <td data-label={t("Сторона", "Side")}><span className={`side-badge ${order.side}`}>{order.side === "buy" ? t("Покупка", "Buy") : t("Продажа", "Sell")}</span></td>
+                    <td data-label={t("Лимит", "Limit")}><strong>{formatContractPrice(order.price, locale)}</strong><small className="table-secondary">{order.timeInForce === "IOC" ? t("сразу или отменить", "immediate or cancel") : t("до отмены", "good till cancelled")}</small></td>
+                    <td data-label={t("Исполнено", "Filled")}>{order.filled.toLocaleString(localeTag)} / {order.quantity.toLocaleString(localeTag)}</td>
+                    <td data-label={t("Создана", "Created")}><LocalDateTime value={order.createdAt} /></td>
+                    <td>{(order.status === "open" || order.status === "partially_filled") && <button className="cancel-order" type="button" disabled={pendingOrderId === order.id} onClick={() => void cancelOrder(order)}><X size={15} /> {pendingOrderId === order.id ? t("Отменяем…", "Cancelling…") : t("Отменить остаток", "Cancel remainder")}</button>}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div> : <div className="empty-state"><strong>Заявок пока нет</strong><p>Здесь отдельно отображаются заявка, её исполненная часть и окончательный статус.</p><Link href="/">Перейти к рынкам</Link></div>
+          </div> : <div className="empty-state"><strong>{t("Заявок пока нет", "No orders yet")}</strong><p>{t("Здесь отдельно отображаются заявка, её исполненная часть и окончательный статус.", "Orders, their filled portions, and final status appear here separately.")}</p><Link href="/">{t("Перейти к рынкам", "Browse markets")}</Link></div>
         ) : tab === "trades" ? (
           portfolio.trades.length ? <div className="data-table-wrap">
             <table className="data-table trades-history-table">
-              <thead><tr><th>Рынок / исход</th><th>Действие</th><th>Цена</th><th>Контрактов</th><th>Фактически</th><th>Время</th></tr></thead>
+              <thead><tr><th>{t("Рынок / исход", "Market / outcome")}</th><th>{t("Действие", "Action")}</th><th>{t("Цена", "Price")}</th><th>{t("Контрактов", "Contracts")}</th><th>{t("Фактически", "Total")}</th><th>{t("Время", "Time")}</th></tr></thead>
               <tbody>{portfolio.trades.map((trade) => <tr key={trade.id}>
                 <td><Link href={`/markets/id/${trade.marketId}`} className="table-market-name">{trade.marketTitle}</Link><span className="table-outcome">{trade.outcome}</span></td>
-                <td data-label="Действие"><span className={`side-badge ${trade.side}`}>{trade.side === "buy" ? "Куплено" : "Продано"}</span><small className="table-secondary">{trade.isMaker ? "заявка ждала в книге" : "исполнено сразу"}</small></td>
-                <td data-label="Цена"><strong>{formatContractPrice(trade.price)}</strong></td>
-                <td data-label="Контрактов">{trade.quantity}</td>
-                <td data-label="Фактически">{formatPoints(trade.total)}</td>
-                <td data-label="Время"><LocalDateTime value={trade.createdAt} /></td>
+                <td data-label={t("Действие", "Action")}><span className={`side-badge ${trade.side}`}>{trade.side === "buy" ? t("Куплено", "Bought") : t("Продано", "Sold")}</span><small className="table-secondary">{trade.isMaker ? t("заявка ждала в книге", "order rested in the book") : t("исполнено сразу", "filled immediately")}</small></td>
+                <td data-label={t("Цена", "Price")}><strong>{formatContractPrice(trade.price, locale)}</strong></td>
+                <td data-label={t("Контрактов", "Contracts")}>{trade.quantity.toLocaleString(localeTag)}</td>
+                <td data-label={t("Фактически", "Total")}>{formatPoints(trade.total, locale)}</td>
+                <td data-label={t("Время", "Time")}><LocalDateTime value={trade.createdAt} /></td>
               </tr>)}</tbody>
             </table>
-          </div> : <div className="empty-state"><strong>Сделок пока нет</strong><p>Открытая заявка с нулевым исполнением не считается сделкой.</p></div>
+          </div> : <div className="empty-state"><strong>{t("Сделок пока нет", "No trades yet")}</strong><p>{t("Открытая заявка с нулевым исполнением не считается сделкой.", "An open order with zero fills is not a trade.")}</p></div>
         ) : (
           portfolio.balanceHistory.length ? <div className="data-table-wrap">
             <table className="data-table balance-history-table">
-              <thead><tr><th>Операция</th><th>Часть баланса</th><th>Изменение</th><th>Время</th><th>Ссылка</th></tr></thead>
+              <thead><tr><th>{t("Операция", "Operation")}</th><th>{t("Часть баланса", "Balance bucket")}</th><th>{t("Изменение", "Change")}</th><th>{t("Время", "Time")}</th><th>{t("Ссылка", "Reference")}</th></tr></thead>
               <tbody>{portfolio.balanceHistory.map((movement) => <tr key={movement.id}>
                 <td><strong>{ledgerTypeLabels[movement.type] ?? movement.type}</strong></td>
-                <td data-label="Часть баланса">{movement.bucket === "available" ? "Доступно" : movement.bucket === "reserved" ? "Зарезервировано" : "Обеспечение"}</td>
-                <td data-label="Изменение"><strong className={movement.amount >= 0 ? "positive" : "negative"}>{formatSignedPoints(movement.amount)}</strong></td>
-                <td data-label="Время"><LocalDateTime value={movement.createdAt} /></td>
-                <td data-label="Ссылка"><code>{movement.reference}</code></td>
+                <td data-label={t("Часть баланса", "Balance bucket")}>{movement.bucket === "available" ? t("Доступно", "Available") : movement.bucket === "reserved" ? t("Зарезервировано", "Reserved") : t("Обеспечение", "Collateral")}</td>
+                <td data-label={t("Изменение", "Change")}><strong className={movement.amount >= 0 ? "positive" : "negative"}>{formatSignedPoints(movement.amount, locale)}</strong></td>
+                <td data-label={t("Время", "Time")}><LocalDateTime value={movement.createdAt} /></td>
+                <td data-label={t("Ссылка", "Reference")}><code>{movement.reference}</code></td>
               </tr>)}</tbody>
             </table>
-          </div> : <div className="empty-state"><strong>История баланса пока пуста</strong><p>Гранты, резервы, сделки, освобождения и выплаты появятся здесь отдельными неизменяемыми записями.</p></div>
+          </div> : <div className="empty-state"><strong>{t("История баланса пока пуста", "Balance history is empty")}</strong><p>{t("Гранты, резервы, сделки, освобождения и выплаты появятся здесь отдельными неизменяемыми записями.", "Grants, reserves, trades, releases, and payouts appear here as separate immutable entries.")}</p></div>
         )}
         </div>
       </section>
@@ -326,13 +325,13 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
         <div className="account-profile-intro">
           <div className="account-avatar-editor">
             <UserAvatar
-              initials={displayName.split(/\s+/).slice(0, 2).map((part) => part[0] ?? "").join("").toLocaleUpperCase("ru")}
+              initials={displayName.split(/\s+/).slice(0, 2).map((part) => part[0] ?? "").join("").toLocaleUpperCase(localeTag)}
               imageUrl={avatarPreview}
               size="lg"
             />
             <label className={`account-avatar-upload ${avatarPending ? "disabled" : ""}`} aria-disabled={avatarPending}>
               <ImageUp size={14} />
-              <span>{avatarPending ? "Загрузка…" : "Загрузить фото"}</span>
+              <span>{avatarPending ? t("Загрузка…", "Uploading…") : t("Загрузить фото", "Upload photo")}</span>
               <input
                 className="sr-only"
                 type="file"
@@ -341,21 +340,21 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
                 onChange={(event) => void selectAvatar(event)}
               />
             </label>
-            <small>JPEG, PNG или WebP · до 5 МБ</small>
+            <small>{t("JPEG, PNG или WebP · до 5 МБ", "JPEG, PNG, or WebP · up to 5 MB")}</small>
             <span className={`account-avatar-feedback ${avatarFeedbackTone}`} role="status" aria-live="polite">{avatarFeedback}</span>
           </div>
-          <div><span className="section-kicker">Публичный профиль</span><h2 id="account-profile-title">Настройте, как вас видит рынок</h2><p>Никнейм <strong>@{portfolio.handle}</strong> закреплён за аккаунтом. Фото будет видно в профиле и рейтинге.</p></div>
+          <div><span className="section-kicker">{t("Публичный профиль", "Public profile")}</span><h2 id="account-profile-title">{t("Настройте, как вас видит рынок", "Choose how the market sees you")}</h2><p>{t("Никнейм", "Handle")} <strong>@{portfolio.handle}</strong> {t("закреплён за аккаунтом. Фото будет видно в профиле и рейтинге.", "is tied to your account. Your photo is visible in your profile and the leaderboard.")}</p></div>
         </div>
         <form className="account-profile-form" onSubmit={saveProfile}>
-          <label><span><UserRound size={15} /> Публичное имя</span><input value={displayName} minLength={2} maxLength={40} onChange={(event) => setDisplayName(event.target.value)} required /></label>
-          <label><span>О себе <em>{bio.length}/280</em></span><textarea value={bio} maxLength={280} rows={4} placeholder="Какие темы вы знаете лучше всего?" onChange={(event) => setBio(event.target.value)} /></label>
+          <label><span><UserRound size={15} /> {t("Публичное имя", "Public name")}</span><input value={displayName} minLength={2} maxLength={40} onChange={(event) => setDisplayName(event.target.value)} required /></label>
+          <label><span>{t("О себе", "About")} <em>{bio.length.toLocaleString(localeTag)}/{(280).toLocaleString(localeTag)}</em></span><textarea value={bio} maxLength={280} rows={4} placeholder={t("Какие темы вы знаете лучше всего?", "Which topics do you know best?")} onChange={(event) => setBio(event.target.value)} /></label>
           <label className="profile-visibility-toggle">
             <input type="checkbox" checked={isPublic} onChange={(event) => setIsPublic(event.target.checked)} />
-            <span><i><Check size={12} /></i><span><strong><Eye size={14} /> Публичный профиль</strong><em>Другие участники увидят bio и статистику рассчитанных рынков.</em></span></span>
+            <span><i><Check size={12} /></i><span><strong><Eye size={14} /> {t("Публичный профиль", "Public profile")}</strong><em>{t("Другие участники увидят bio и статистику рассчитанных рынков.", "Other participants will see your bio and resolved-market statistics.")}</em></span></span>
           </label>
           <div className="profile-form-footer">
             <span role="status" aria-live="polite">{profileFeedback}</span>
-            <button className="button button-primary" type="submit" disabled={profilePending}><Save size={16} />{profilePending ? "Сохраняем…" : "Сохранить профиль"}</button>
+            <button className="button button-primary" type="submit" disabled={profilePending}><Save size={16} />{profilePending ? t("Сохраняем…", "Saving…") : t("Сохранить профиль", "Save profile")}</button>
           </div>
         </form>
       </section>

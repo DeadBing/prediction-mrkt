@@ -1,8 +1,13 @@
 import type { Metadata } from "next";
 import { AuthCard } from "@/components/auth-card";
 import { AuthScene } from "@/components/auth-scene";
+import { pick } from "@/lib/locale";
+import { getServerLocale } from "@/lib/server-locale";
 
-export const metadata: Metadata = { title: "Регистрация" };
+export async function generateMetadata(): Promise<Metadata> {
+  const locale = await getServerLocale();
+  return { title: pick(locale, "Регистрация", "Registration") };
+}
 
 interface RegisterPageProps {
   searchParams: Promise<{ oauth_error?: string | string[] }>;

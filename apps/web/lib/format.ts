@@ -1,35 +1,36 @@
-const vusdFormatter = new Intl.NumberFormat("ru-RU", {
-  minimumFractionDigits: 0,
-  maximumFractionDigits: 2,
-});
+import { localeTag, pick, type Locale } from "./locale";
 
-const compactFormatter = new Intl.NumberFormat("ru-RU", {
-  notation: "compact",
-  maximumFractionDigits: 1,
-});
-
-export function formatPoints(value: number): string {
-  return `${vusdFormatter.format(value)} VUSD`;
+function vusdFormatter(locale: Locale) {
+  return new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 }
 
-export function formatCompactPoints(value: number): string {
-  return `${compactFormatter.format(value)} VUSD`;
+function compactFormatter(locale: Locale) {
+  return new Intl.NumberFormat(localeTag(locale), { notation: "compact", maximumFractionDigits: 1 });
 }
 
-export function formatSignedPoints(value: number): string {
+export function formatPoints(value: number, locale: Locale): string {
+  return `${vusdFormatter(locale).format(value)} VUSD`;
+}
+
+export function formatCompactPoints(value: number, locale: Locale): string {
+  return `${compactFormatter(locale).format(value)} VUSD`;
+}
+
+export function formatSignedPoints(value: number, locale: Locale): string {
   const sign = value > 0 ? "+" : "";
-  return `${sign}${vusdFormatter.format(value)} VUSD`;
+  return `${sign}${vusdFormatter(locale).format(value)} VUSD`;
 }
 
-export function formatContractPrice(value: number): string {
-  return `${new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)} VUSD`;
+export function formatContractPrice(value: number, locale: Locale): string {
+  return `${new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)} VUSD`;
 }
 
 export function formatProbability(value: number): string {
   return `${Math.round(value)}%`;
 }
 
-export function formatSignedPercent(value: number): string {
+export function formatSignedPercent(value: number, locale: Locale): string {
   const sign = value > 0 ? "+" : "";
-  return `${sign}${value.toFixed(1).replace(".", ",")} п.п.`;
+  const formatted = new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
+  return `${sign}${formatted} ${pick(locale, "п.п.", "pp")}`;
 }

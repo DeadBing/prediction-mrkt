@@ -7,18 +7,22 @@ import { MiniLine } from "@/components/mini-line";
 import { UserAvatar } from "@/components/user-avatar";
 import { formatSignedPoints } from "@/lib/format";
 import { predictionMarketApi } from "@/lib/api";
+import { localeTag, pick } from "@/lib/locale";
+import { getServerLocale } from "@/lib/server-locale";
 
 interface ProfilePageProps { params: Promise<{ handle: string }> }
 
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata({ params }: ProfilePageProps): Promise<Metadata> {
+  const locale = await getServerLocale();
   const { handle } = await params;
   const profile = await predictionMarketApi.getPublicProfile(handle);
-  return { title: profile ? `${profile.displayName} (@${profile.handle})` : "Профиль не найден" };
+  return { title: profile ? `${profile.displayName} (@${profile.handle})` : pick(locale, "Профиль не найден", "Profile not found") };
 }
 
 export default async function PublicProfilePage({ params }: ProfilePageProps) {
+  const locale = await getServerLocale();
   const { handle } = await params;
   const profile = await predictionMarketApi.getPublicProfile(handle);
   if (!profile) notFound();
@@ -30,48 +34,48 @@ export default async function PublicProfilePage({ params }: ProfilePageProps) {
           <UserAvatar initials={profile.initials} imageUrl={profile.avatarUrl} size="xl" />
           <div><span className="profile-handle">@{profile.handle}<CheckCircle2 size={15} /></span><h1>{profile.displayName}</h1><p>{profile.bio}</p></div>
         </div>
-        <button className="button button-ghost" type="button"><Share2 size={17} /> Поделиться</button>
+        <button className="button button-ghost" type="button"><Share2 size={17} /> {pick(locale, "Поделиться", "Share")}</button>
       </header>
 
       <div className="profile-context-row">
-        <span><CalendarDays size={15} /> В Qanta с <LocalDateTime value={profile.joinedAt} options={{ day: "numeric", month: "short", year: "numeric" }} /></span>
-        <span><Layers3 size={15} /> Завершено рынков: {profile.marketsTraded}</span>
+        <span><CalendarDays size={15} /> {pick(locale, "В Qanta с", "On Qanta since")} <LocalDateTime value={profile.joinedAt} options={{ day: "numeric", month: "short", year: "numeric" }} /></span>
+        <span><Layers3 size={15} /> {pick(locale, "Завершено рынков", "Markets settled")}: {profile.marketsTraded.toLocaleString(localeTag(locale))}</span>
       </div>
 
-      <section className="profile-stats" aria-label="Публичная статистика">
-        <article className="profile-rank-card"><span>Место в сезоне</span><strong>{profile.rank > 0 ? `#${profile.rank}` : "—"}</strong><Link href="/leaderboard">Весь рейтинг <ArrowUpRight size={15} /></Link></article>
-        <article><span>Счёт</span><strong className="positive">{formatSignedPoints(profile.score)}</strong><em>по формуле сезона</em></article>
-        <article><span>Реализованный результат</span><strong className={profile.settledPnl >= 0 ? "positive" : "negative"}>{formatSignedPoints(profile.settledPnl)}</strong><em>только рассчитанные рынки</em></article>
-        <article><span>Точность</span><strong>{profile.accuracy.toFixed(1).replace(".", ",")}%</strong><em>{profile.marketsTraded} завершённых рынков</em></article>
+      <section className="profile-stats" aria-label={pick(locale, "Публичная статистика", "Public statistics")}>
+        <article className="profile-rank-card"><span>{pick(locale, "Место в сезоне", "Season rank")}</span><strong>{profile.rank > 0 ? `#${profile.rank.toLocaleString(localeTag(locale))}` : "—"}</strong><Link href="/leaderboard">{pick(locale, "Весь рейтинг", "Full leaderboard")} <ArrowUpRight size={15} /></Link></article>
+        <article><span>{pick(locale, "Счёт", "Score")}</span><strong className="positive">{formatSignedPoints(profile.score, locale)}</strong><em>{pick(locale, "по формуле сезона", "using the season formula")}</em></article>
+        <article><span>{pick(locale, "Реализованный результат", "Realized result")}</span><strong className={profile.settledPnl >= 0 ? "positive" : "negative"}>{formatSignedPoints(profile.settledPnl, locale)}</strong><em>{pick(locale, "только рассчитанные рынки", "settled markets only")}</em></article>
+        <article><span>{pick(locale, "Точность", "Accuracy")}</span><strong>{new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(profile.accuracy)}%</strong><em>{profile.marketsTraded.toLocaleString(localeTag(locale))} {pick(locale, "завершённых рынков", "settled markets")}</em></article>
       </section>
 
       <div className="profile-grid">
         <section className="profile-chart-panel">
-          <div className="profile-panel-heading"><div><span className="section-kicker">Динамика</span><h2>Счёт профиля</h2></div><span className="positive"><TrendingUp size={15} /> {formatSignedPoints(profile.score)}</span></div>
+          <div className="profile-panel-heading"><div><span className="section-kicker">{pick(locale, "Динамика", "Trend")}</span><h2>{pick(locale, "Счёт профиля", "Profile score")}</h2></div><span className="positive"><TrendingUp size={15} /> {formatSignedPoints(profile.score, locale)}</span></div>
           {profile.equityCurve.length > 1 ? (
             <>
-              <MiniLine points={profile.equityCurve.map((point) => point.value)} label={`Динамика результата пользователя ${profile.displayName}`} className="profile-equity-line" />
-              <div className="profile-chart-axis"><span><LocalDateTime value={profile.joinedAt} options={{ day: "numeric", month: "short", year: "numeric" }} /></span><span>Сейчас</span></div>
+              <MiniLine points={profile.equityCurve.map((point) => point.value)} label={pick(locale, `Динамика результата пользователя ${profile.displayName}`, `Score history for ${profile.displayName}`)} className="profile-equity-line" />
+              <div className="profile-chart-axis"><span><LocalDateTime value={profile.joinedAt} options={{ day: "numeric", month: "short", year: "numeric" }} /></span><span>{pick(locale, "Сейчас", "Now")}</span></div>
             </>
-          ) : <div className="profile-history-unavailable">Временной ряд счёта пока не предоставляется API. Текущий результат показан выше.</div>}
+          ) : <div className="profile-history-unavailable">{pick(locale, "Временной ряд счёта пока не предоставляется API. Текущий результат показан выше.", "The API does not provide score history yet. The current result is shown above.")}</div>}
         </section>
 
         <section className="recent-calls-panel">
-          <div className="profile-panel-heading"><div><span className="section-kicker">История</span><h2>Последние прогнозы</h2></div></div>
+          <div className="profile-panel-heading"><div><span className="section-kicker">{pick(locale, "История", "History")}</span><h2>{pick(locale, "Последние прогнозы", "Recent forecasts")}</h2></div></div>
           <div className="recent-calls">
             {profile.recentCalls.map((call) => (
               <article key={call.id}>
-                <span className={`call-result ${call.result}`}>{call.result === "won" ? "Верно" : "Мимо"}</span>
-                <div><strong>{call.title}</strong><span>Исход: {call.outcome} · <LocalDateTime value={call.resolvedAt} options={{ day: "numeric", month: "short", year: "numeric" }} /></span></div>
-                <em className={call.pnl >= 0 ? "positive" : "negative"}>{formatSignedPoints(call.pnl)}</em>
+                <span className={`call-result ${call.result}`}>{call.result === "won" ? pick(locale, "Верно", "Correct") : pick(locale, "Мимо", "Missed")}</span>
+                <div><strong>{call.title}</strong><span>{pick(locale, "Исход", "Outcome")}: {call.outcome} · <LocalDateTime value={call.resolvedAt} options={{ day: "numeric", month: "short", year: "numeric" }} /></span></div>
+                <em className={call.pnl >= 0 ? "positive" : "negative"}>{formatSignedPoints(call.pnl, locale)}</em>
               </article>
             ))}
-            {!profile.recentCalls.length && <div className="recent-calls-empty">Завершённых рынков пока нет.</div>}
+            {!profile.recentCalls.length && <div className="recent-calls-empty">{pick(locale, "Завершённых рынков пока нет.", "No settled markets yet.")}</div>}
           </div>
         </section>
       </div>
 
-      <aside className="privacy-note">Публичная статистика не показывает баланс, открытые заявки и текущие позиции пользователя.</aside>
+      <aside className="privacy-note">{pick(locale, "Публичная статистика не показывает баланс, открытые заявки и текущие позиции пользователя.", "Public statistics do not reveal the user’s balance, open orders, or current positions.")}</aside>
     </div>
   );
 }

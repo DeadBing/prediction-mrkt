@@ -40,6 +40,22 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                 (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
             .Select(x => new { x.MarketId, x.OutcomeId, x.Side, x.Source, x.LimitPriceAtoms, Remaining = x.Quantity - x.FilledQuantity })
             .ToListAsync(cancellationToken);
+        // "Participants" on the public UI means real users who submitted at least one accepted order,
+        // including an order that is still resting. Counting fill account ids under-reported markets with
+        // unmatched orders and could over-report a human-vs-system-MM trade as two people.
+        var participantCounts = await (from participantOrder in db.Orders.AsNoTracking()
+                                       join account in db.WalletAccounts.AsNoTracking()
+                                           on participantOrder.AccountId equals account.Id
+                                       where ids.Contains(participantOrder.MarketId) &&
+                                             participantOrder.Status != OrderStatus.Rejected &&
+                                             account.OwnerUserId.HasValue
+                                       group account by participantOrder.MarketId into marketAccounts
+                                       select new
+                                       {
+                                           MarketId = marketAccounts.Key,
+                                           Count = marketAccounts.Select(account => account.OwnerUserId).Distinct().Count()
+                                       })
+            .ToDictionaryAsync(x => x.MarketId, x => x.Count, cancellationToken);
         // MVP history is intentionally bounded by the local play-money deployment. Loading the selected markets' fills once
         // keeps volume, unique-trader counts and per-market recent trades mutually consistent without N+1 queries.
         var fills = await db.Fills.AsNoTracking().Where(x => ids.Contains(x.MarketId))
@@ -78,8 +94,7 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                     last?.PriceAtoms);
             }).ToArray();
             var volume = marketFills.Aggregate(0L, (total, fill) => checked(total + fill.GrossAtoms));
-            var traders = marketFills.SelectMany(fill => new Guid?[] { fill.BuyerAccountId, fill.SellerAccountId })
-                .Where(accountId => accountId.HasValue).Select(accountId => accountId!.Value).Distinct().Count();
+            var traders = participantCounts.GetValueOrDefault(market.Id);
             var liquidity = marketOrders.Aggregate(0L, (total, resting) =>
                 checked(total + checked(resting.Remaining * (long)resting.LimitPriceAtoms)));
             var recent = marketFills.Take(20).Select(fill => new RecentTradeDto(fill.Id, fill.OutcomeId, fill.PriceAtoms, fill.Quantity, fill.CreatedAt)).ToArray();

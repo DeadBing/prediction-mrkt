@@ -21,7 +21,8 @@ public static class AdminReadEndpoints
 
         admin.MapGet("/dashboard", GetDashboardAsync);
         admin.MapGet("/events", GetEventsAsync);
-        admin.MapGet("/markets/{id:guid}/monitor", GetMarketMonitorAsync);
+        admin.MapGet("/events/{id:guid}", GetEventAsync);
+        admin.MapGet("/markets/{id:guid}/monitor", GetMarketMonitorPageAsync);
         admin.MapGet("/resolutions/pending", GetPendingResolutionsAsync);
         admin.MapGet("/users", GetUsersAsync);
         admin.MapGet("/jobs", GetJobsAsync);
@@ -148,12 +149,48 @@ public static class AdminReadEndpoints
     private static async Task<IResult> GetEventsAsync(PredictionMarketDbContext db, CancellationToken ct) =>
         Results.Ok(await LoadEventsAsync(db, ct));
 
-    internal static async Task<IResult> GetMarketMonitorAsync(
+    private static async Task<IResult> GetEventAsync(Guid id, PredictionMarketDbContext db, CancellationToken ct)
+    {
+        var rows = await LoadEventsAsync(db, ct, id);
+        return rows.Count == 0 ? Results.NotFound() : Results.Ok(rows[0]);
+    }
+
+    private static Task<IResult> GetMarketMonitorPageAsync(
         Guid id,
+        int? openOrdersPage,
+        int? openOrdersPageSize,
+        PredictionMarketDbContext db,
+        IConfiguration configuration,
+        CancellationToken ct) =>
+        BuildMarketMonitorAsync(id, openOrdersPage ?? 1, openOrdersPageSize ?? 50, db, configuration, ct);
+
+    internal static Task<IResult> GetMarketMonitorAsync(
+        Guid id,
+        PredictionMarketDbContext db,
+        IConfiguration configuration,
+        CancellationToken ct) =>
+        BuildMarketMonitorAsync(id, 1, 200, db, configuration, ct);
+
+    internal static Task<IResult> GetMarketMonitorAsync(
+        Guid id,
+        int openOrdersPage,
+        int openOrdersPageSize,
+        PredictionMarketDbContext db,
+        IConfiguration configuration,
+        CancellationToken ct) =>
+        BuildMarketMonitorAsync(id, openOrdersPage, openOrdersPageSize, db, configuration, ct);
+
+    private static async Task<IResult> BuildMarketMonitorAsync(
+        Guid id,
+        int requestedOpenOrdersPage,
+        int requestedOpenOrdersPageSize,
         PredictionMarketDbContext db,
         IConfiguration configuration,
         CancellationToken ct)
     {
+        await using var snapshotTransaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct)
+            : null;
         var marketRows = await LoadMarketSummariesAsync(db, 200, ct, id);
         var summary = marketRows.SingleOrDefault();
         if (summary is null) return Results.NotFound();
@@ -161,9 +198,34 @@ public static class AdminReadEndpoints
         var market = await db.Markets.AsNoTracking().SingleAsync(x => x.Id == id, ct);
         var outcomes = await db.Outcomes.AsNoTracking().Where(x => x.MarketId == id).OrderBy(x => x.SortOrder).ToListAsync(ct);
         var primary = outcomes.First();
-        var bookRows = await db.Orders.AsNoTracking()
-            .Where(x => x.MarketId == id && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
-            .Select(x => new { x.OutcomeId, x.Side, x.LimitPriceAtoms, Remaining = x.Quantity - x.FilledQuantity }).ToListAsync(ct);
+        var openOrderQuery = db.Orders.AsNoTracking()
+            .Where(x => x.MarketId == id && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled));
+        var bookRows = await openOrderQuery
+            .Select(x => new
+            {
+                x.OutcomeId,
+                x.Side,
+                x.LimitPriceAtoms,
+                Remaining = x.Quantity - x.FilledQuantity
+            })
+            .ToListAsync(ct);
+        var openOrdersPageSize = Math.Clamp(requestedOpenOrdersPageSize, 1, 200);
+        var openOrdersTotal = bookRows.Count;
+        var openOrdersTotalPages = Math.Max(1, (openOrdersTotal + openOrdersPageSize - 1) / openOrdersPageSize);
+        var openOrdersPage = Math.Clamp(requestedOpenOrdersPage, 1, openOrdersTotalPages);
+        var openOrders = await openOrderQuery
+            .OrderByDescending(x => x.CreatedAt)
+            .ThenByDescending(x => x.BookSequence)
+            .ThenByDescending(x => x.Id)
+            .Skip((openOrdersPage - 1) * openOrdersPageSize)
+            .Take(openOrdersPageSize)
+            .ToListAsync(ct);
+        var openOrderHumanParticipantsTotal = await (from order in openOrderQuery
+                                                     join account in db.WalletAccounts.AsNoTracking()
+                                                         on order.AccountId equals account.Id
+                                                     where account.OwnerUserId.HasValue
+                                                     select account.OwnerUserId!.Value)
+            .Distinct().CountAsync(ct);
         var books = outcomes.Select(outcome =>
         {
             var outcomeOrders = bookRows.Where(x => x.OutcomeId == outcome.Id).ToArray();
@@ -193,10 +255,24 @@ public static class AdminReadEndpoints
         var executionOrderIds = fills.SelectMany(x => new[] { x.MakerOrderId, x.TakerOrderId }).Distinct().ToArray();
         var executionAccounts = await db.Orders.AsNoTracking().Where(x => executionOrderIds.Contains(x.Id))
             .ToDictionaryAsync(x => x.Id, x => x.AccountId, ct);
-        var accountIds = fills.SelectMany(x => new Guid?[] { x.BuyerAccountId, x.SellerAccountId })
-            .Where(x => x.HasValue).Select(x => x!.Value)
-            .Concat(executionAccounts.Values).Distinct().ToArray();
-        var accountNames = await db.WalletAccounts.AsNoTracking().Where(x => accountIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.Name, ct);
+        var accountIds = openOrders.Select(x => x.AccountId).Concat(executionAccounts.Values).Distinct().ToArray();
+        var accounts = await db.WalletAccounts.AsNoTracking().Where(x => accountIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, ct);
+        var ownerUserIds = accounts.Values.Where(x => x.OwnerUserId.HasValue).Select(x => x.OwnerUserId!.Value).Distinct().ToArray();
+        var userRows = await (from user in db.Users.AsNoTracking()
+                              join profile in db.UserProfiles.AsNoTracking() on user.Id equals profile.UserId
+                              where ownerUserIds.Contains(user.Id)
+                              select new AdminUserIdentityRow(user.Id, profile.DisplayName, profile.Handle, user.Email))
+            .ToDictionaryAsync(x => x.Id, ct);
+
+        AdminActorRow? Actor(Guid accountId)
+        {
+            if (!accounts.TryGetValue(accountId, out var account)) return null;
+            var user = account.OwnerUserId is Guid userId ? userRows.GetValueOrDefault(userId) : null;
+            return new AdminActorRow(account.Id, account.Kind.ToString(), account.Name, user);
+        }
+
+        static string ActorLabel(AdminActorRow? actor, string fallback) =>
+            actor?.User?.DisplayName ?? actor?.AccountName ?? fallback;
         var config = await db.MarketMakerConfigs.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == id, ct);
         var state = await db.MarketMakerStates.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == id, ct);
         var collateral = await db.MarketCollaterals.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == id, ct);
@@ -209,7 +285,7 @@ public static class AdminReadEndpoints
         var bestAsk = asks.FirstOrDefault()?.Price ?? 0;
         var fair = bestBid > 0 && bestAsk > 0 ? (bestBid + bestAsk) / 2m : primary.InitialProbabilityBps / 100m;
 
-        return Results.Ok(new
+        var response = Results.Ok(new
         {
             Market = summary,
             Sequence = market.BookVersion,
@@ -223,19 +299,60 @@ public static class AdminReadEndpoints
             YesAsks = asks,
             VolumePoints = primaryFills.Select(fill => (double)fill.Quantity).ToArray(),
             ProbabilityPoints = primaryFills.Select(fill => (double)(fill.PriceAtoms / 100m)).ToArray(),
-            Fills = fills.Select(fill => new
+            OpenOrdersTotal = openOrdersTotal,
+            OpenOrdersPage = openOrdersPage,
+            OpenOrdersPageSize = openOrdersPageSize,
+            OpenOrdersHasMore = openOrdersPage < openOrdersTotalPages,
+            OpenOrderHumanParticipantsTotal = openOrderHumanParticipantsTotal,
+            OpenOrders = openOrders.Select(order =>
             {
-                fill.Id,
-                Time = fill.CreatedAt,
-                fill.OutcomeId,
-                OutcomeTitle = outcomeById.GetValueOrDefault(fill.OutcomeId)?.Title ?? "Неизвестный исход",
-                Outcome = outcomeById.GetValueOrDefault(fill.OutcomeId)?.Title ?? "Неизвестный исход",
-                fill.PriceAtoms,
-                Price = fill.PriceAtoms / 100m,
-                fill.Quantity,
-                Maker = accountNames.GetValueOrDefault(executionAccounts.GetValueOrDefault(fill.MakerOrderId)) ?? "maker",
-                Taker = accountNames.GetValueOrDefault(executionAccounts.GetValueOrDefault(fill.TakerOrderId)) ?? "taker"
-            }),
+                var actor = Actor(order.AccountId);
+                return new
+                {
+                    order.Id,
+                    order.OutcomeId,
+                    OutcomeTitle = outcomeById.GetValueOrDefault(order.OutcomeId)?.Title ?? "Неизвестный исход",
+                    Side = order.Side.ToString(),
+                    Source = order.Source.ToString(),
+                    TimeInForce = order.TimeInForce.ToString(),
+                    Status = order.Status.ToString(),
+                    order.LimitPriceAtoms,
+                    PriceAtoms = order.LimitPriceAtoms,
+                    Price = order.LimitPriceAtoms / 100m,
+                    order.Quantity,
+                    order.FilledQuantity,
+                    RemainingQuantity = order.Quantity - order.FilledQuantity,
+                    order.CreatedAt,
+                    AccountId = actor?.AccountId ?? order.AccountId,
+                    AccountKind = actor?.AccountKind ?? "Unknown",
+                    AccountName = actor?.AccountName ?? "Unknown account",
+                    User = actor?.User
+                };
+            }).ToArray(),
+            Fills = fills.Select(fill =>
+            {
+                var makerActor = Actor(executionAccounts.GetValueOrDefault(fill.MakerOrderId));
+                var takerActor = Actor(executionAccounts.GetValueOrDefault(fill.TakerOrderId));
+                return new
+                {
+                    fill.Id,
+                    Time = fill.CreatedAt,
+                    fill.OutcomeId,
+                    OutcomeTitle = outcomeById.GetValueOrDefault(fill.OutcomeId)?.Title ?? "Неизвестный исход",
+                    Outcome = outcomeById.GetValueOrDefault(fill.OutcomeId)?.Title ?? "Неизвестный исход",
+                    fill.PriceAtoms,
+                    Price = fill.PriceAtoms / 100m,
+                    fill.Quantity,
+                    Kind = fill.Kind.ToString(),
+                    fill.ExecutionGroupId,
+                    fill.MatchSequence,
+                    fill.ExecutionIndex,
+                    Maker = ActorLabel(makerActor, "maker"),
+                    Taker = ActorLabel(takerActor, "taker"),
+                    MakerActor = makerActor,
+                    TakerActor = takerActor
+                };
+            }).ToArray(),
             Mm = new
             {
                 RuntimeEnabled = MarketMakerRuntimeOptions.Read(configuration).Enabled,
@@ -262,19 +379,31 @@ public static class AdminReadEndpoints
             },
             EligibleSystemAccounts = eligibleSystemAccounts
         });
+        if (snapshotTransaction is not null) await snapshotTransaction.CommitAsync(ct);
+        return response;
     }
 
     private static async Task<IResult> GetPendingResolutionsAsync(PredictionMarketDbContext db, CancellationToken ct) =>
         Results.Ok(await LoadResolutionCandidatesAsync(db, 100, ct));
 
-    private static async Task<IResult> GetUsersAsync(PredictionMarketDbContext db, CancellationToken ct)
+    private static async Task<IResult> GetUsersAsync(string? q, PredictionMarketDbContext db, CancellationToken ct)
     {
-        var baseRows = await (from user in db.Users.AsNoTracking()
-                              join profile in db.UserProfiles.AsNoTracking() on user.Id equals profile.UserId
-                              join wallet in db.WalletAccounts.AsNoTracking() on user.Id equals wallet.OwnerUserId
-                              where user.Role == UserRole.User
-                              orderby user.CreatedAt descending
-                              select new { user, profile, wallet }).Take(200).ToListAsync(ct);
+        var usersQuery = from user in db.Users.AsNoTracking()
+                         join profile in db.UserProfiles.AsNoTracking() on user.Id equals profile.UserId
+                         join wallet in db.WalletAccounts.AsNoTracking() on user.Id equals wallet.OwnerUserId
+                         where user.Role == UserRole.User
+                         select new { user, profile, wallet };
+        if (!string.IsNullOrWhiteSpace(q))
+        {
+            var normalized = q.Trim().ToLowerInvariant();
+            var hasUserId = Guid.TryParse(normalized, out var userId);
+            usersQuery = usersQuery.Where(row =>
+                row.user.Email.ToLower().Contains(normalized) ||
+                row.profile.DisplayName.ToLower().Contains(normalized) ||
+                row.profile.Handle.ToLower().Contains(normalized) ||
+                (hasUserId && row.user.Id == userId));
+        }
+        var baseRows = await usersQuery.OrderByDescending(row => row.user.CreatedAt).Take(200).ToListAsync(ct);
         var accountIds = baseRows.Select(x => x.wallet.Id).ToArray();
         var openOrders = await db.Orders.AsNoTracking().Where(x => accountIds.Contains(x.AccountId) &&
                 (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
@@ -341,44 +470,91 @@ public static class AdminReadEndpoints
         }));
     }
 
-    private static async Task<List<object>> LoadEventsAsync(PredictionMarketDbContext db, CancellationToken ct)
+    internal static async Task<List<object>> LoadEventsAsync(PredictionMarketDbContext db, CancellationToken ct, Guid? onlyId = null)
     {
-        var rows = await (from predictionEvent in db.Events.AsNoTracking()
+        var eventsQuery = from predictionEvent in db.Events.AsNoTracking()
                           join category in db.Categories.AsNoTracking() on predictionEvent.CategoryId equals category.Id
-                          orderby predictionEvent.CreatedAt descending
-                          select new { predictionEvent, category }).Take(200).ToListAsync(ct);
+                          select new { predictionEvent, category };
+        if (onlyId.HasValue) eventsQuery = eventsQuery.Where(row => row.predictionEvent.Id == onlyId.Value);
+        var rows = await eventsQuery.OrderByDescending(row => row.predictionEvent.CreatedAt).Take(200).ToListAsync(ct);
         var ids = rows.Select(x => x.predictionEvent.Id).ToArray();
         var markets = await db.Markets.AsNoTracking().Where(x => ids.Contains(x.EventId)).ToListAsync(ct);
         var marketIds = markets.Select(x => x.Id).ToArray();
-        var volumes = await db.Fills.AsNoTracking().Where(x => marketIds.Contains(x.MarketId)).GroupBy(x => x.MarketId)
-            .Select(x => new { MarketId = x.Key, Volume = x.Sum(y => y.GrossAtoms) }).ToDictionaryAsync(x => x.MarketId, x => x.Volume, ct);
+        var fillStats = await db.Fills.AsNoTracking().Where(x => marketIds.Contains(x.MarketId)).GroupBy(x => x.MarketId)
+            .Select(x => new { MarketId = x.Key, Count = x.Count(), Volume = x.Sum(y => y.GrossAtoms) })
+            .ToDictionaryAsync(x => x.MarketId, ct);
+        var openOrders = await db.Orders.AsNoTracking().Where(x => marketIds.Contains(x.MarketId) &&
+                (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
+            .GroupBy(x => x.MarketId).Select(x => new { MarketId = x.Key, Count = x.Count() })
+            .ToDictionaryAsync(x => x.MarketId, x => x.Count, ct);
+        var participantPairs = await (from order in db.Orders.AsNoTracking()
+                                      join account in db.WalletAccounts.AsNoTracking() on order.AccountId equals account.Id
+                                      where marketIds.Contains(order.MarketId) &&
+                                            order.Status != OrderStatus.Rejected &&
+                                            account.OwnerUserId.HasValue
+                                      select new { order.MarketId, UserId = account.OwnerUserId!.Value })
+            .Distinct().ToListAsync(ct);
+        var participantCounts = participantPairs.GroupBy(x => x.MarketId)
+            .ToDictionary(x => x.Key, x => x.Select(y => y.UserId).Distinct().Count());
+        var makerTraderPairs = await (from fill in db.Fills.AsNoTracking()
+                                      join order in db.Orders.AsNoTracking() on fill.MakerOrderId equals order.Id
+                                      join account in db.WalletAccounts.AsNoTracking() on order.AccountId equals account.Id
+                                      where marketIds.Contains(fill.MarketId) && account.OwnerUserId.HasValue
+                                      select new { fill.MarketId, UserId = account.OwnerUserId!.Value })
+            .Distinct().ToListAsync(ct);
+        var takerTraderPairs = await (from fill in db.Fills.AsNoTracking()
+                                      join order in db.Orders.AsNoTracking() on fill.TakerOrderId equals order.Id
+                                      join account in db.WalletAccounts.AsNoTracking() on order.AccountId equals account.Id
+                                      where marketIds.Contains(fill.MarketId) && account.OwnerUserId.HasValue
+                                      select new { fill.MarketId, UserId = account.OwnerUserId!.Value })
+            .Distinct().ToListAsync(ct);
+        var traderCounts = makerTraderPairs.Concat(takerTraderPairs).Distinct().GroupBy(x => x.MarketId)
+            .ToDictionary(x => x.Key, x => x.Select(y => y.UserId).Distinct().Count());
         return rows.Select(row =>
         {
             var eventMarkets = markets.Where(x => x.EventId == row.predictionEvent.Id).ToArray();
+            var orderedEventMarkets = eventMarkets
+                .OrderBy(x => EventMarketSortBucket(x.Status))
+                .ThenBy(x => EventMarketSortBucket(x.Status) <= 1 ? x.ClosesAt.UtcTicks : -x.ClosesAt.UtcTicks)
+                .ThenBy(x => x.Id)
+                .ToArray();
             var live = eventMarkets.Count(x => x.Status is MarketStatus.Open or MarketStatus.Suspended or MarketStatus.Closing);
             var status = eventMarkets.Length == 0 || eventMarkets.All(x => x.Status == MarketStatus.Draft) ? "draft"
                 : live > 0 ? "live"
-                : eventMarkets.All(x => x.Status is MarketStatus.Settled or MarketStatus.Cancelled) ? "finished"
-                : "scheduled";
+                : eventMarkets.Any(x => x.Status is MarketStatus.Draft or MarketStatus.Scheduled) ? "scheduled"
+                : "finished";
+            var eventVolume = eventMarkets.Sum(x => fillStats.GetValueOrDefault(x.Id)?.Volume ?? 0);
             return (object)new
             {
                 row.predictionEvent.Id,
+                row.predictionEvent.Slug,
                 row.predictionEvent.Title,
                 Category = row.category.Title,
+                CategorySlug = row.category.Slug,
                 Status = status,
                 MarketsCount = eventMarkets.Length,
                 LiveMarketsCount = live,
-                VolumeAtoms = eventMarkets.Sum(x => volumes.GetValueOrDefault(x.Id)),
-                VolumeVusd = MarketConstants.AtomsToVusd(eventMarkets.Sum(x => volumes.GetValueOrDefault(x.Id))),
+                VolumeAtoms = eventVolume,
+                VolumeVusd = MarketConstants.AtomsToVusd(eventVolume),
                 StartsAt = row.predictionEvent.StartsAt ?? row.predictionEvent.CreatedAt,
                 Owner = "Система",
-                Markets = eventMarkets.OrderBy(x => x.ClosesAt).Select(market => new
+                Markets = orderedEventMarkets.Select(market => new
                 {
                     market.Id,
                     market.Title,
+                    Template = market.Template.ToString(),
+                    market.SourceProvider,
+                    market.SourceSymbol,
+                    market.SourceInterval,
                     Status = MarketStatusName(market.Status),
                     market.OpensAt,
-                    market.ClosesAt
+                    market.ClosesAt,
+                    OpenOrders = openOrders.GetValueOrDefault(market.Id),
+                    UniqueParticipants = participantCounts.GetValueOrDefault(market.Id),
+                    FillCount = fillStats.GetValueOrDefault(market.Id)?.Count ?? 0,
+                    TraderCount = traderCounts.GetValueOrDefault(market.Id),
+                    VolumeAtoms = fillStats.GetValueOrDefault(market.Id)?.Volume ?? 0,
+                    VolumeVusd = MarketConstants.AtomsToVusd(fillStats.GetValueOrDefault(market.Id)?.Volume ?? 0)
                 })
             };
         }).ToList();
@@ -417,9 +593,16 @@ public static class AdminReadEndpoints
             return (object)new
             {
                 row.market.Id,
+                EventId = row.predictionEvent.Id,
+                EventSlug = row.predictionEvent.Slug,
                 EventTitle = row.predictionEvent.Title,
                 row.market.Title,
                 Category = row.category.Title,
+                CategorySlug = row.category.Slug,
+                Template = row.market.Template.ToString(),
+                row.market.SourceProvider,
+                row.market.SourceSymbol,
+                row.market.SourceInterval,
                 Status = MarketStatusName(row.market.Status),
                 Outcomes = outcomePrices,
                 // Compatibility aliases for binary dashboard cards.
@@ -464,6 +647,10 @@ public static class AdminReadEndpoints
                 MarketId = row.market.Id.ToString(),
                 EventTitle = row.predictionEvent.Title,
                 MarketTitle = row.market.Title,
+                Template = row.market.Template.ToString(),
+                row.market.SourceProvider,
+                row.market.SourceSymbol,
+                row.market.SourceInterval,
                 Rules = row.market.Rules,
                 Outcomes = marketOutcomes.Select(outcome => new { outcome.Id, outcome.Slug, outcome.Title, outcome.SortOrder }),
                 ProposedWinningOutcomeId = resolution?.WinningOutcomeId,
@@ -566,6 +753,13 @@ public static class AdminReadEndpoints
         _ => "draft"
     };
 
+    private static int EventMarketSortBucket(MarketStatus status) => status switch
+    {
+        MarketStatus.Open or MarketStatus.Suspended or MarketStatus.Closing => 0,
+        MarketStatus.Draft or MarketStatus.Scheduled => 1,
+        _ => 2
+    };
+
     private static string FormatVusd(long atoms) => $"{MarketConstants.AtomsToVusd(atoms):N2} VUSD";
 
     private static string Initials(string value) => string.Concat(value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
@@ -584,4 +778,6 @@ public static class AdminReadEndpoints
     }
 
     private sealed record BookLevelRow(decimal Price, long Quantity, decimal Total);
+    private sealed record AdminUserIdentityRow(Guid Id, string DisplayName, string Handle, string Email);
+    private sealed record AdminActorRow(Guid AccountId, string AccountKind, string AccountName, AdminUserIdentityRow? User);
 }

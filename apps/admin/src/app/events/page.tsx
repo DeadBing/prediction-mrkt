@@ -1,10 +1,18 @@
+import type { Metadata } from "next";
+import Link from "next/link";
 import { Icon } from "@/components/icon";
 import { LocalDateTime } from "@/components/local-date-time";
 import { Badge, ButtonLink, PageHeader, Stat } from "@/components/ui";
 import { getAdminApi } from "@/lib/admin-api";
-import { eventStatus, formatVusdFromAtoms } from "@/lib/format";
+import { formatNumber, formatVusdFromAtoms, translatedEventStatus } from "@/lib/format";
+import { getAdminI18n } from "@/i18n/server";
+import { localeTag } from "@/i18n/core";
+import { localizedCategoryTitle, localizedEventTitle } from "@/lib/catalog-localization";
 
-export const metadata = { title: "События и рынки" };
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getAdminI18n();
+  return { title: t("События и рынки") };
+}
 export const dynamic = "force-dynamic";
 
 const statusTabs = [
@@ -16,42 +24,43 @@ const statusTabs = [
 ] as const;
 
 export default async function EventsPage({ searchParams }: { searchParams: Promise<{ status?: string; q?: string }> }) {
+  const { locale, t } = await getAdminI18n();
   const events = await getAdminApi().getEvents();
   const query = await searchParams;
   const activeStatus = statusTabs.some((tab) => tab.value === query.status) ? query.status! : "all";
-  const search = query.q?.trim().toLocaleLowerCase("ru-RU") ?? "";
+  const search = query.q?.trim().toLocaleLowerCase(localeTag(locale)) ?? "";
   const live = events.filter((event) => event.status === "live");
   const drafts = events.filter((event) => event.status === "draft");
   const visibleEvents = events.filter((event) =>
     (activeStatus === "all" || event.status === activeStatus) &&
-    (!search || `${event.title} ${event.id} ${event.category}`.toLocaleLowerCase("ru-RU").includes(search)));
+    (!search || `${event.title} ${localizedEventTitle(event, locale)} ${event.id} ${event.category} ${localizedCategoryTitle(event.category, event.categorySlug, locale)}`.toLocaleLowerCase(localeTag(locale)).includes(search)));
 
   return (
     <div className="page-stack">
       <PageHeader
-        eyebrow="Каталог"
-        title="События и рынки"
-        description="Конструируйте события, фиксируйте правила и управляйте жизненным циклом рынков."
-        actions={<ButtonLink href="/events/new" icon="plus">Новое событие</ButtonLink>}
+        eyebrow={t("Каталог")}
+        title={t("События и рынки")}
+        description={t("Конструируйте события, фиксируйте правила и управляйте жизненным циклом рынков.")}
+        actions={<ButtonLink href="/events/new" icon="plus">{t("Новое событие")}</ButtonLink>}
       />
 
       <div className="summary-row">
-        <Stat label="Всего событий" value={String(events.length)} hint="в текущем каталоге" />
-        <Stat label="В эфире" value={String(live.length)} hint={`${live.reduce((sum, event) => sum + event.liveMarketsCount, 0)} активных рынков`} tone="positive" />
-        <Stat label="Черновики" value={String(drafts.length)} hint="1 требует ревью правил" tone="warning" />
-        <Stat label="Оборот каталога" value={formatVusdFromAtoms(events.reduce((sum, event) => sum + event.volumeAtoms, 0), true)} hint="за всё время" tone="info" />
+        <Stat label={t("Всего событий")} value={formatNumber(events.length, locale)} hint={t("в текущем каталоге")} />
+        <Stat label={t("В эфире")} value={formatNumber(live.length, locale)} hint={t("Активные рынки · {count}", { count: formatNumber(live.reduce((sum, event) => sum + event.liveMarketsCount, 0), locale) })} tone="positive" />
+        <Stat label={t("Черновики")} value={formatNumber(drafts.length, locale)} hint={t("Требуют ревью правил")} tone="warning" />
+        <Stat label={t("Оборот каталога")} value={formatVusdFromAtoms(events.reduce((sum, event) => sum + event.volumeAtoms, 0), true, locale)} hint={t("за всё время")} tone="info" />
       </div>
 
       <section className="panel panel--flush">
         <div className="list-toolbar">
-          <div className="segmented-control" aria-label="Статус события">
-            {statusTabs.map((tab) => <a className={activeStatus === tab.value ? "segmented-control__active" : ""} href={`?status=${tab.value}${search ? `&q=${encodeURIComponent(search)}` : ""}`} key={tab.value}>{tab.label} <b>{tab.value === "all" ? events.length : events.filter((event) => event.status === tab.value).length}</b></a>)}
+          <div className="segmented-control" aria-label={t("Статус события")}>
+            {statusTabs.map((tab) => <a className={activeStatus === tab.value ? "segmented-control__active" : ""} href={`?status=${tab.value}${search ? `&q=${encodeURIComponent(search)}` : ""}`} key={tab.value}>{t(tab.label)} <b>{formatNumber(tab.value === "all" ? events.length : events.filter((event) => event.status === tab.value).length, locale)}</b></a>)}
           </div>
           <div className="toolbar-actions">
             <form className="compact-search" action="/admin/events">
               <Icon name="search" width={16} height={16} />
               <input type="hidden" name="status" value={activeStatus} />
-              <input name="q" defaultValue={query.q ?? ""} aria-label="Поиск событий" placeholder="Название или ID · Enter" />
+              <input name="q" defaultValue={query.q ?? ""} aria-label={t("Поиск событий")} placeholder={t("Название или ID · Enter")} />
             </form>
           </div>
         </div>
@@ -59,36 +68,34 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
           <table className="data-table events-table">
             <thead>
               <tr>
-                <th>Событие</th>
-                <th>Статус</th>
-                <th>Рынки</th>
-                <th>Оборот</th>
-                <th>Старт</th>
-                <th>Ответственный</th>
-                <th><span className="sr-only">Действия</span></th>
+                <th>{t("Событие")}</th><th>{t("Статус")}</th><th>{t("Рынки")}</th><th>{t("Оборот")}</th><th>{t("Старт")}</th><th>{t("Ответственный")}</th>
+                <th><span className="sr-only">{t("Действия")}</span></th>
               </tr>
             </thead>
             <tbody>
-              {visibleEvents.map((event) => (
-                <tr key={event.id}>
+              {visibleEvents.map((event) => {
+                const displayTitle = localizedEventTitle(event, locale);
+                const displayCategory = localizedCategoryTitle(event.category, event.categorySlug, locale);
+                return <tr key={event.id}>
                   <td>
                     <div className="event-title-cell">
-                      <span className={`category-mark category-mark--${event.category.toLowerCase()}`}>{event.category.slice(0, 1)}</span>
-                      <span><strong>{event.title}</strong><small>{event.category} · {event.id}</small></span>
+                      <span className={`category-mark category-mark--${event.categorySlug ?? "default"}`}>{displayCategory.slice(0, 1)}</span>
+                      <span><strong><Link href={`/events/${event.id}`}>{displayTitle}</Link></strong><small>{displayCategory} · {event.id}</small></span>
                     </div>
                   </td>
-                  <td><Badge tone={eventStatus[event.status].tone} dot>{eventStatus[event.status].label}</Badge></td>
-                  <td><strong>{event.marketsCount}</strong><small className="table-subline">{event.liveMarketsCount ? `${event.liveMarketsCount} торгуются` : "нет активных"}</small>{event.markets?.length ? <span className="event-market-links">{event.markets.slice(0, 3).map((market) => <a href={`/admin/markets/${market.id}`} title={market.title} key={market.id}>#{market.id.slice(0, 8)}</a>)}</span> : null}</td>
-                  <td><strong>{event.volumeAtoms ? formatVusdFromAtoms(event.volumeAtoms, true) : "—"}</strong></td>
+                  <td><Badge tone={translatedEventStatus(event.status, t).tone} dot>{translatedEventStatus(event.status, t).label}</Badge></td>
+                  <td><strong>{formatNumber(event.marketsCount, locale)}</strong><small className="table-subline">{event.liveMarketsCount ? t("Торгуются · {count}", { count: formatNumber(event.liveMarketsCount, locale) }) : t("Нет активных рынков")}</small><Link className="text-link" href={`/events/${event.id}`}>{t("Открыть все рынки")} <Icon name="arrow-right" width={14} height={14} /></Link></td>
+                  <td><strong>{event.volumeAtoms ? formatVusdFromAtoms(event.volumeAtoms, true, locale) : "—"}</strong></td>
                   <td><LocalDateTime value={event.startsAt} /></td>
-                  <td><div className="owner-cell"><span>{event.owner.slice(0, 2).toUpperCase()}</span>{event.owner}</div></td>
-                  <td>{event.markets?.[0] ? <a className="table-arrow" href={`/admin/markets/${event.markets[0].id}`} aria-label="Открыть монитор первого рынка"><Icon name="arrow-right" width={17} height={17} /></a> : <span className="muted-value">—</span>}</td>
+                  <td><div className="owner-cell"><span>{event.owner.slice(0, 2).toUpperCase()}</span>{t(event.owner)}</div></td>
+                  <td><Link className="table-arrow" href={`/events/${event.id}`} aria-label={t("Открыть событие")}><Icon name="arrow-right" width={17} height={17} /></Link></td>
                 </tr>
-              ))}
+              })}
+              {!visibleEvents.length ? <tr><td colSpan={7}><div className="table-empty"><strong>{t("События не найдены")}</strong><span>{t("Измените статус или поисковый запрос.")}</span></div></td></tr> : null}
             </tbody>
           </table>
         </div>
-        <div className="table-footer"><span>Показано {visibleEvents.length} из {events.length}</span></div>
+        <div className="table-footer"><span>{t("Показано {visible} из {total}", { visible: formatNumber(visibleEvents.length, locale), total: formatNumber(events.length, locale) })}</span></div>
       </section>
     </div>
   );

@@ -1,46 +1,56 @@
 import type { Metadata } from "next";
+import { I18nProvider } from "@/components/i18n-provider";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
+import { pick } from "@/lib/locale";
+import { getServerLocale } from "@/lib/server-locale";
 import "./globals.css";
 
-export const metadata: Metadata = {
-  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:8080"),
-  title: {
-    default: "Qanta — часовой рынок прогнозов",
-    template: "%s · Qanta",
-  },
-  description: "Qanta — часовые рынки BTC/USDT и ETH/USDT на виртуальный баланс VUSD без денежной стоимости.",
-  openGraph: {
-    type: "website",
-    locale: "ru_RU",
-    siteName: "Qanta",
-    title: "Qanta — часовой рынок прогнозов",
-    description: "BTC/USDT и ETH/USDT на один час. Открытая книга заявок и подтверждение результата по Binance Spot.",
-    images: [{
-      url: "/qanta-social-preview.png",
-      width: 1200,
-      height: 630,
-      alt: "Qanta — часовой рынок прогнозов",
-    }],
-  },
-  twitter: {
-    card: "summary_large_image",
-    title: "Qanta — часовой рынок прогнозов",
-    description: "BTC/USDT и ETH/USDT на один час. VUSD не имеет денежной стоимости.",
-    images: ["/qanta-social-preview.png"],
-  },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const locale = await getServerLocale();
+  const title = pick(locale, "Qanta — часовой рынок прогнозов", "Qanta — hourly prediction markets");
+  const description = pick(locale,
+    "Qanta — часовые рынки BTC/USDT и ETH/USDT на виртуальный баланс VUSD без денежной стоимости.",
+    "Qanta offers hourly BTC/USDT and ETH/USDT markets using a virtual VUSD balance with no cash value.");
+  const socialDescription = pick(locale,
+    "BTC/USDT и ETH/USDT на один час. Открытая книга заявок и подтверждение результата по Binance Spot.",
+    "One-hour BTC/USDT and ETH/USDT markets with an open order book and settlement using Binance Spot.");
+  return {
+    metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:8080"),
+    title: { default: title, template: "%s · Qanta" },
+    description,
+    openGraph: {
+      type: "website",
+      locale: locale === "en" ? "en_US" : "ru_RU",
+      siteName: "Qanta",
+      title,
+      description: socialDescription,
+      images: [{ url: "/qanta-social-preview.png", width: 1200, height: 630, alt: title }],
+    },
+    twitter: {
+      card: "summary_large_image",
+      title,
+      description: pick(locale,
+        "BTC/USDT и ETH/USDT на один час. VUSD не имеет денежной стоимости.",
+        "One-hour BTC/USDT and ETH/USDT markets. VUSD has no cash value."),
+      images: ["/qanta-social-preview.png"],
+    },
+  };
+}
 
-export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  const locale = await getServerLocale();
   return (
-    <html lang="ru">
+    <html lang={locale}>
       <body>
-        <a className="skip-link" href="#main-content">Перейти к содержанию</a>
-        <div className="app-frame">
-          <SiteHeader />
-          <main id="main-content">{children}</main>
-          <SiteFooter />
-        </div>
+        <I18nProvider locale={locale}>
+          <a className="skip-link" href="#main-content">{pick(locale, "Перейти к содержанию", "Skip to content")}</a>
+          <div className="app-frame">
+            <SiteHeader />
+            <main id="main-content">{children}</main>
+            <SiteFooter />
+          </div>
+        </I18nProvider>
       </body>
     </html>
   );

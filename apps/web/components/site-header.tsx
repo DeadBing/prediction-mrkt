@@ -6,24 +6,21 @@ import { LogOut, Menu, WalletCards, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getCurrentUser, logout, type AuthenticatedUser } from "@/lib/browser-api";
 import { formatPoints } from "@/lib/format";
+import { LanguageSwitch } from "./language-switch";
+import { useI18n } from "./i18n-provider";
 import { UserAvatar } from "./user-avatar";
-
-const navigation = [
-  { href: "/", label: "Рынки" },
-  { href: "/portfolio", label: "Портфель" },
-  { href: "/leaderboard", label: "Рейтинг" },
-];
 
 type SessionState =
   | { status: "loading"; user: null }
   | { status: "anonymous"; user: null }
   | { status: "authenticated"; user: AuthenticatedUser };
 
-function initialsFor(displayName: string): string {
-  return displayName.trim().split(/\s+/).slice(0, 2).map((part) => part[0] ?? "").join("").toLocaleUpperCase("ru") || "?";
+function initialsFor(displayName: string, localeTag: string): string {
+  return displayName.trim().split(/\s+/).slice(0, 2).map((part) => part[0] ?? "").join("").toLocaleUpperCase(localeTag) || "?";
 }
 
 export function SiteHeader() {
+  const { locale, localeTag, t } = useI18n();
   const pathname = usePathname();
   const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -70,17 +67,22 @@ export function SiteHeader() {
 
   const user = session.user;
   const profileHref = user ? `/u/${encodeURIComponent(user.handle)}` : "/login";
+  const navigation = [
+    { href: "/", label: t("Рынки", "Markets") },
+    { href: "/portfolio", label: t("Портфель", "Portfolio") },
+    { href: "/leaderboard", label: t("Рейтинг", "Leaderboard") },
+  ];
 
   return (
     <header className="site-header">
       <div className="shell header-inner">
-        <Link href="/" className="brand" aria-label="Qanta — на главную">
+        <Link href="/" className="brand" aria-label={t("Qanta — на главную", "Qanta — home")}>
           <span className="brand-mark"><span /></span>
           <span className="brand-word">QANTA</span>
-          <span className="beta-tag">pilot</span>
+          <span className="beta-tag">{t("пилот", "pilot")}</span>
         </Link>
 
-        <nav className="desktop-nav" aria-label="Основная навигация">
+        <nav className="desktop-nav" aria-label={t("Основная навигация", "Main navigation")}>
           {navigation.map((item) => {
             const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
             return <Link key={item.href} href={item.href} className={active ? "active" : undefined}>{item.label}</Link>;
@@ -88,30 +90,34 @@ export function SiteHeader() {
         </nav>
 
         <div className="header-actions">
-          {session.status === "loading" ? <span className="header-session-loading" aria-label="Проверяем сессию" /> : null}
+          <LanguageSwitch />
+          {session.status === "loading" ? <span className="header-session-loading" aria-label={t("Проверяем сессию", "Checking session")} /> : null}
           {user ? (
             <>
-              <Link className="balance-pill" href="/portfolio" aria-label={`Доступный виртуальный баланс: ${formatPoints(user.availableAtoms / 10_000)}. Денежной стоимости нет.`}>
+              <Link className="balance-pill" href="/portfolio" aria-label={t(
+                `Доступный виртуальный баланс: ${formatPoints(user.availableAtoms / 10_000, locale)}. Денежной стоимости нет.`,
+                `Available virtual balance: ${formatPoints(user.availableAtoms / 10_000, locale)}. No cash value.`,
+              )}>
                 <WalletCards size={17} />
-                <span>{formatPoints(user.availableAtoms / 10_000)}</span>
+                <span>{formatPoints(user.availableAtoms / 10_000, locale)}</span>
               </Link>
-              <Link className="profile-link" href={profileHref} aria-label={`Профиль ${user.displayName}`}>
-                <UserAvatar initials={initialsFor(user.displayName)} imageUrl={user.avatarUrl} size="sm" />
+              <Link className="profile-link" href={profileHref} aria-label={t(`Профиль ${user.displayName}`, `${user.displayName}'s profile`)}>
+                <UserAvatar initials={initialsFor(user.displayName, localeTag)} imageUrl={user.avatarUrl} size="sm" />
               </Link>
-              <button className="icon-button header-logout" type="button" aria-label="Выйти из аккаунта" disabled={logoutPending} onClick={() => void signOut()}>
+              <button className="icon-button header-logout" type="button" aria-label={t("Выйти из аккаунта", "Sign out")} disabled={logoutPending} onClick={() => void signOut()}>
                 <LogOut size={17} />
               </button>
             </>
           ) : session.status === "anonymous" ? (
             <div className="header-auth-links">
-              <Link href="/login">Войти</Link>
-              <Link className="header-register-link" href="/register">Регистрация</Link>
+              <Link href="/login">{t("Войти", "Sign in")}</Link>
+              <Link className="header-register-link" href="/register">{t("Регистрация", "Register")}</Link>
             </div>
           ) : null}
           <button
             className="icon-button mobile-menu-button"
             type="button"
-            aria-label={menuOpen ? "Закрыть меню" : "Открыть меню"}
+            aria-label={menuOpen ? t("Закрыть меню", "Close menu") : t("Открыть меню", "Open menu")}
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((value) => !value)}
           >
@@ -121,17 +127,18 @@ export function SiteHeader() {
       </div>
 
       {menuOpen && (
-        <nav className="mobile-nav shell" aria-label="Мобильная навигация">
+        <nav className="mobile-nav shell" aria-label={t("Мобильная навигация", "Mobile navigation")}>
+          <LanguageSwitch mobile />
           {navigation.map((item) => <Link key={item.href} href={item.href} onClick={() => setMenuOpen(false)}>{item.label}</Link>)}
           {user ? (
             <>
-              <Link href={profileHref} onClick={() => setMenuOpen(false)}>Профиль @{user.handle}</Link>
-              <button type="button" disabled={logoutPending} onClick={() => void signOut()}>Выйти</button>
+              <Link href={profileHref} onClick={() => setMenuOpen(false)}>{t("Профиль", "Profile")} @{user.handle}</Link>
+              <button type="button" disabled={logoutPending} onClick={() => void signOut()}>{t("Выйти", "Sign out")}</button>
             </>
           ) : (
             <>
-              <Link href="/login" onClick={() => setMenuOpen(false)}>Войти</Link>
-              <Link href="/register" onClick={() => setMenuOpen(false)}>Регистрация</Link>
+              <Link href="/login" onClick={() => setMenuOpen(false)}>{t("Войти", "Sign in")}</Link>
+              <Link href="/register" onClick={() => setMenuOpen(false)}>{t("Регистрация", "Register")}</Link>
             </>
           )}
         </nav>

@@ -66,7 +66,7 @@ export function SectionHeading({ title, description, action }: { title: string; 
   );
 }
 
-export function Sparkline({ points, tone = "info", id }: { points: number[]; tone?: Tone; id: string }) {
+export function Sparkline({ points, tone = "info", id, label = "Динамика показателя" }: { points: number[]; tone?: Tone; id: string; label?: string }) {
   const width = 120;
   const height = 38;
   const min = Math.min(...points);
@@ -78,7 +78,7 @@ export function Sparkline({ points, tone = "info", id }: { points: number[]; ton
   const area = `0,${height} ${coords} ${width},${height}`;
 
   return (
-    <svg className={`sparkline sparkline--${tone}`} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label="Динамика показателя">
+    <svg className={`sparkline sparkline--${tone}`} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={label}>
       <defs>
         <linearGradient id={`spark-${id}`} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0" stopColor="currentColor" stopOpacity=".22" />
@@ -96,11 +96,13 @@ export function LineChart({
   id,
   color = "indigo",
   height = 220,
+  label = "График динамики",
 }: {
   points: number[];
   id: string;
   color?: "indigo" | "green" | "amber";
   height?: number;
+  label?: string;
 }) {
   const width = 700;
   const padding = 8;
@@ -116,7 +118,7 @@ export function LineChart({
   const last = coords.at(-1)!;
 
   return (
-    <svg className={`line-chart line-chart--${color}`} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label="График динамики">
+    <svg className={`line-chart line-chart--${color}`} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={label}>
       <defs>
         <linearGradient id={`area-${id}`} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0" stopColor="currentColor" stopOpacity=".2" />

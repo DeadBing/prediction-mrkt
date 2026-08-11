@@ -1,9 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import { AdminClientApiError, changeUserBlock } from "@/lib/admin-client-api";
 import type { UserSummary } from "@/lib/admin-types";
 import { formatVusdFromAtoms } from "@/lib/format";
+import { useAdminI18n } from "@/i18n/provider";
 import { Badge } from "./ui";
 import { Icon } from "./icon";
 import { LocalDateTime } from "./local-date-time";
@@ -14,18 +16,17 @@ const userStatus = {
   blocked: { label: "Заблокирован", tone: "danger" as const },
 };
 
-export function UsersTable({ initialUsers, mockMode }: { initialUsers: UserSummary[]; mockMode: boolean }) {
+export function UsersTable({ initialUsers, initialQuery = "", mockMode }: { initialUsers: UserSummary[]; initialQuery?: string; mockMode: boolean }) {
+  const { locale, t } = useAdminI18n();
+  const router = useRouter();
   const [users, setUsers] = useState(initialUsers);
   const [statusFilter, setStatusFilter] = useState<"all" | UserSummary["status"]>("all");
-  const [query, setQuery] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Record<string, { tone: "success" | "error"; text: string }>>({});
-  const normalizedQuery = query.trim().toLocaleLowerCase("ru-RU");
   const visibleUsers = users.filter((user) =>
-    (statusFilter === "all" || user.status === statusFilter) &&
-    (!normalizedQuery || `${user.displayName} ${user.email} ${user.id}`.toLocaleLowerCase("ru-RU").includes(normalizedQuery)));
+    statusFilter === "all" || user.status === statusFilter);
 
   const beginBlockChange = (userId: string) => {
     setEditingId(userId);
@@ -38,14 +39,21 @@ export function UsersTable({ initialUsers, mockMode }: { initialUsers: UserSumma
     setReason("");
   };
 
+  const submitSearch = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    cancelBlockChange();
+    const query = String(new FormData(event.currentTarget).get("q") ?? "").trim();
+    router.push(query ? `/users?q=${encodeURIComponent(query)}` : "/users");
+  };
+
   const changeBlock = async (user: UserSummary) => {
     const action = user.status === "blocked" ? "unblock" : "block";
     const normalizedReason = reason.trim();
     if (normalizedReason.length < 5) {
-      setFeedback((current) => ({ ...current, [user.id]: { tone: "error", text: "Укажите содержательную причину" } }));
+      setFeedback((current) => ({ ...current, [user.id]: { tone: "error", text: t("Укажите содержательную причину") } }));
       return;
     }
-    if (action === "block" && !window.confirm(`Заблокировать ${user.email}? Активные cookie-сессии будут отозваны.`)) return;
+    if (action === "block" && !window.confirm(t("Заблокировать {email}? Активные cookie-сессии будут отозваны.", { email: user.email }))) return;
     setPendingId(user.id);
     setFeedback((current) => { const next = { ...current }; delete next[user.id]; return next; });
     try {
@@ -54,9 +62,9 @@ export function UsersTable({ initialUsers, mockMode }: { initialUsers: UserSumma
       setUsers((current) => current.map((item) => item.id === user.id ? { ...item, status: action === "block" ? "blocked" : "active" } : item));
       setEditingId(null);
       setReason("");
-      setFeedback((current) => ({ ...current, [user.id]: { tone: "success", text: action === "block" ? "Заблокирован" : "Разблокирован" } }));
+      setFeedback((current) => ({ ...current, [user.id]: { tone: "success", text: t(action === "block" ? "Заблокирован" : "Разблокирован") } }));
     } catch (error) {
-      setFeedback((current) => ({ ...current, [user.id]: { tone: "error", text: error instanceof AdminClientApiError ? error.message : "Ошибка операции" } }));
+      setFeedback((current) => ({ ...current, [user.id]: { tone: "error", text: t(error instanceof AdminClientApiError ? error.message : "Ошибка операции") } }));
     } finally {
       setPendingId(null);
     }
@@ -66,22 +74,23 @@ export function UsersTable({ initialUsers, mockMode }: { initialUsers: UserSumma
     <>
       <div className="list-toolbar">
         <div className="segmented-control">
-          {(["all", "active", "review", "blocked"] as const).map((status) => <button className={statusFilter === status ? "segmented-control__active" : ""} type="button" onClick={() => { setStatusFilter(status); cancelBlockChange(); }} key={status}>{status === "all" ? "Все" : userStatus[status].label} <b>{status === "all" ? users.length : users.filter((user) => user.status === status).length}</b></button>)}
+          {(["all", "active", "review", "blocked"] as const).map((status) => <button className={statusFilter === status ? "segmented-control__active" : ""} type="button" onClick={() => { setStatusFilter(status); cancelBlockChange(); }} key={status}>{t(status === "all" ? "Все" : userStatus[status].label)} <b>{status === "all" ? users.length : users.filter((user) => user.status === status).length}</b></button>)}
         </div>
-        <div className="toolbar-actions"><label className="compact-search"><Icon name="search" width={16} height={16} /><input value={query} onChange={(event) => { setQuery(event.target.value); cancelBlockChange(); }} aria-label="Поиск пользователей" placeholder="Email, имя или ID" /></label></div>
+        <div className="toolbar-actions"><form className="compact-search" action="/admin/users" onSubmit={submitSearch}><button className="compact-search__submit" type="submit" aria-label={t("Искать")}><Icon name="search" width={16} height={16} /></button><input name="q" defaultValue={initialQuery} onChange={cancelBlockChange} aria-label={t("Поиск пользователей")} placeholder={t("Email, имя или ID")} /></form></div>
       </div>
       <div className="table-scroll">
       <table className="data-table users-table">
-        <thead><tr><th>Пользователь</th><th>Статус</th><th>Доступно</th><th>В резерве</th><th>Ордера</th><th>Рынки</th><th>Регистрация</th><th>Сигнал</th><th>Действие</th></tr></thead>
+        <thead><tr><th>{t("Пользователь")}</th><th>{t("Статус")}</th><th>{t("Доступно")}</th><th>{t("В резерве")}</th><th>{t("Ордера")}</th><th>{t("Рынки")}</th><th>{t("Регистрация")}</th><th>{t("Сигнал")}</th><th>{t("Действие")}</th></tr></thead>
         <tbody>{visibleUsers.map((user) => {
           const rowFeedback = feedback[user.id];
           const editing = editingId === user.id;
           const actionLabel = user.status === "blocked" ? "Разблокировать" : "Блокировать";
-          return <tr key={user.id}><td><div className="user-cell"><span className="avatar">{user.initials}</span><span><strong>{user.displayName}</strong><small>{user.email} · {user.id}</small></span></div></td><td><Badge tone={userStatus[user.status].tone} dot>{userStatus[user.status].label}</Badge></td><td><strong>{formatVusdFromAtoms(user.balanceAtoms)}</strong></td><td>{formatVusdFromAtoms(user.reservedAtoms)}</td><td>{user.openOrders}</td><td>{user.markets}</td><td><LocalDateTime value={user.joinedAt} /></td><td>{user.flag ? <span className="risk-flag"><Icon name="flag" width={13} height={13} /> {user.flag}</span> : <span className="muted-value">Нет сигналов</span>}</td><td><div className="user-action-cell">{editing ? <div className="user-action-editor"><input value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} aria-label={`Причина: ${actionLabel.toLocaleLowerCase("ru-RU")} ${user.email}`} placeholder="Обязательная причина" disabled={pendingId !== null} autoFocus /><div><button className="button button--ghost" type="button" onClick={cancelBlockChange} disabled={pendingId !== null}>Отмена</button><button className={`button ${user.status === "blocked" ? "button--secondary" : "button--danger"}`} type="button" onClick={() => void changeBlock(user)} disabled={pendingId !== null || reason.trim().length < 5}>{pendingId === user.id ? <span className={user.status === "blocked" ? "button-spinner button-spinner--dark" : "button-spinner"} /> : null}{pendingId === user.id ? "…" : "Подтвердить"}</button></div></div> : <button className={`button ${user.status === "blocked" ? "button--secondary" : "button--danger"}`} type="button" onClick={() => beginBlockChange(user.id)} disabled={pendingId !== null || editingId !== null}><Icon name={user.status === "blocked" ? "play" : "lock"} width={14} height={14} /> {actionLabel}</button>}{rowFeedback ? <small className={`inline-feedback inline-feedback--${rowFeedback.tone}`} role="status">{rowFeedback.text}</small> : null}</div></td></tr>;
+          return <tr key={user.id}><td><div className="user-cell"><span className="avatar">{user.initials}</span><span><strong>{user.displayName}</strong><small>{user.email} · {user.id}</small></span></div></td><td><Badge tone={userStatus[user.status].tone} dot>{t(userStatus[user.status].label)}</Badge></td><td><strong>{formatVusdFromAtoms(user.balanceAtoms, false, locale)}</strong></td><td>{formatVusdFromAtoms(user.reservedAtoms, false, locale)}</td><td>{user.openOrders}</td><td>{user.markets}</td><td><LocalDateTime value={user.joinedAt} /></td><td>{user.flag ? <span className="risk-flag"><Icon name="flag" width={13} height={13} /> {t(user.flag)}</span> : <span className="muted-value">{t("Нет сигналов")}</span>}</td><td><div className="user-action-cell">{editing ? <div className="user-action-editor"><input value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} aria-label={t("Причина операции · {action} · {email}", { action: t(actionLabel), email: user.email })} placeholder={t("Обязательная причина")} disabled={pendingId !== null} autoFocus /><div><button className="button button--ghost" type="button" onClick={cancelBlockChange} disabled={pendingId !== null}>{t("Отмена")}</button><button className={`button ${user.status === "blocked" ? "button--secondary" : "button--danger"}`} type="button" onClick={() => void changeBlock(user)} disabled={pendingId !== null || reason.trim().length < 5}>{pendingId === user.id ? <span className={user.status === "blocked" ? "button-spinner button-spinner--dark" : "button-spinner"} /> : null}{pendingId === user.id ? "…" : t("Подтвердить")}</button></div></div> : <button className={`button ${user.status === "blocked" ? "button--secondary" : "button--danger"}`} type="button" onClick={() => beginBlockChange(user.id)} disabled={pendingId !== null || editingId !== null}><Icon name={user.status === "blocked" ? "play" : "lock"} width={14} height={14} /> {t(actionLabel)}</button>}{rowFeedback ? <small className={`inline-feedback inline-feedback--${rowFeedback.tone}`} role="status">{rowFeedback.text}</small> : null}</div></td></tr>;
         })}</tbody>
+        {!visibleUsers.length ? <tbody><tr><td colSpan={9}><div className="table-empty"><strong>{t("Пользователи не найдены")}</strong><span>{t("Измените статус или поисковый запрос.")}</span></div></td></tr></tbody> : null}
       </table>
       </div>
-      <div className="table-footer"><span>Показано {visibleUsers.length} из {users.length}</span></div>
+      <div className="table-footer"><span>{t("Показано {visible} из {total}", { visible: visibleUsers.length, total: users.length })}</span></div>
     </>
   );
 }

@@ -1,4 +1,5 @@
 import type { OrderSide, OrderTimeInForce } from "./types";
+import { localeCookieName, parseLocale, pick, type Locale } from "./locale";
 
 const browserApiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL?.trim() || "/api").replace(/\/+$/, "");
 
@@ -66,6 +67,37 @@ export class BrowserApiError extends Error {
   }
 }
 
+function browserLocale(): Locale {
+  if (typeof document === "undefined") return "ru";
+  const value = document.cookie.split("; ").find((part) => part.startsWith(`${localeCookieName}=`))?.split("=")[1];
+  return parseLocale(value);
+}
+
+function localizedServerDetail(detail: string | undefined, locale: Locale): string | undefined {
+  if (!detail) return undefined;
+  const translations: Record<string, [string, string]> = {
+    "Insufficient available VUSD balance.": ["Недостаточно доступного баланса VUSD.", "Insufficient available VUSD balance."],
+    "A blocked user cannot place an order.": ["Заблокированный пользователь не может подать заявку.", "A blocked user cannot place an order."],
+    "Market is not open for trading.": ["Рынок не открыт для торговли.", "The market is not open for trading."],
+    "Outcome does not belong to the market.": ["Исход не относится к этому рынку.", "The outcome does not belong to this market."],
+    "No outcome position is available to sell.": ["Нет доступной позиции по этому исходу для продажи.", "No position in this outcome is available to sell."],
+    "Order notional exceeds the pilot limit.": ["Сумма заявки превышает лимит пилота.", "The order value exceeds the pilot limit."],
+    "Image exceeds the 5 MiB limit.": ["Изображение превышает лимит 5 МиБ.", "The image exceeds the 5 MiB limit."],
+    "Only JPEG, PNG and WebP images are supported.": ["Поддерживаются только изображения JPEG, PNG и WebP.", "Only JPEG, PNG, and WebP images are supported."],
+    "Welcome grant treasury is not funded.": ["Регистрация временно недоступна: резерв приветственного начисления не пополнен.", "Registration is temporarily unavailable because the welcome-grant treasury is not funded."],
+  };
+  const translation = translations[detail];
+  return translation ? pick(locale, translation[0], translation[1]) : undefined;
+}
+
+function localizedServerCode(code: string | undefined, locale: Locale): string | undefined {
+  const translations: Record<string, [string, string]> = {
+    empty_file: ["Файл пуст.", "The file is empty."],
+  };
+  const translation = code ? translations[code] : undefined;
+  return translation ? pick(locale, translation[0], translation[1]) : undefined;
+}
+
 export function browserApiPath(path: string): string {
   return `${browserApiBaseUrl}${path.startsWith("/") ? path : `/${path}`}`;
 }
@@ -76,6 +108,7 @@ export function googleOAuthStartPath(source: "login" | "register"): string {
 }
 
 async function readError(response: Response): Promise<BrowserApiError> {
+  const locale = browserLocale();
   let payload: ErrorPayload | null = null;
   try {
     payload = await response.json() as ErrorPayload;
@@ -83,9 +116,12 @@ async function readError(response: Response): Promise<BrowserApiError> {
     // A status-specific message below is more useful than a JSON parse error.
   }
   const code = payload?.error;
-  const message = payload?.detail
-    ?? payload?.title
-    ?? (response.status === 401 ? "Неверная почта или пароль." : "Не удалось выполнить запрос. Попробуйте ещё раз.");
+  const message = localizedServerCode(code, locale)
+    ?? localizedServerDetail(payload?.detail, locale)
+    ?? localizedServerDetail(payload?.title, locale)
+    ?? (response.status === 401
+      ? pick(locale, "Неверная почта или пароль.", "Incorrect email or password.")
+      : pick(locale, "Не удалось выполнить запрос. Попробуйте ещё раз.", "Could not complete the request. Try again."));
   return new BrowserApiError(message, response.status, code);
 }
 
@@ -167,7 +203,7 @@ export async function uploadAccountAvatar(file: File): Promise<UploadAvatarRespo
   });
   if (!response.ok) throw await readError(response);
   const payload = await response.json() as UploadAvatarResponse;
-  if (!payload.avatarUrl) throw new BrowserApiError("Сервер не вернул адрес загруженного аватара.", 502);
+  if (!payload.avatarUrl) throw new BrowserApiError(pick(browserLocale(), "Сервер не вернул адрес загруженного аватара.", "The server did not return the uploaded avatar URL."), 502);
   return payload;
 }
 
@@ -178,13 +214,13 @@ export function cancelAccountOrder(orderId: string): Promise<{ orderId: string; 
 export function placeOrder(input: PlaceOrderInput): Promise<PlaceOrderResponse> {
   const limitPriceAtoms = Math.round(input.priceVusd * 10_000);
   if (!Number.isSafeInteger(input.quantity) || input.quantity <= 0) {
-    throw new BrowserApiError("Количество контрактов должно быть положительным целым числом.", 400, "invalid_quantity");
+    throw new BrowserApiError(pick(browserLocale(), "Количество контрактов должно быть положительным целым числом.", "Contract quantity must be a positive integer."), 400, "invalid_quantity");
   }
   if (!Number.isInteger(limitPriceAtoms) || limitPriceAtoms < 100 || limitPriceAtoms > 9_900) {
-    throw new BrowserApiError("Цена контракта должна быть от 0,01 до 0,99 VUSD.", 400, "invalid_price");
+    throw new BrowserApiError(pick(browserLocale(), "Цена контракта должна быть от 0,01 до 0,99 VUSD.", "Contract price must be between 0.01 and 0.99 VUSD."), 400, "invalid_price");
   }
   if (limitPriceAtoms * input.quantity > 25 * 10_000) {
-    throw new BrowserApiError("Максимальная стоимость одной заявки в пилоте — 25 VUSD.", 400, "order_limit_exceeded");
+    throw new BrowserApiError(pick(browserLocale(), "Максимальная стоимость одной заявки в пилоте — 25 VUSD.", "The maximum value of one pilot order is 25 VUSD."), 400, "order_limit_exceeded");
   }
   return postWithCsrf<PlaceOrderResponse>("/orders", {
     marketId: input.marketId,

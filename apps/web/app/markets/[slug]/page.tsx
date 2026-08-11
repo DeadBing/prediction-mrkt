@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { notFound, permanentRedirect } from "next/navigation";
 import { predictionMarketApi } from "@/lib/api";
+import { pick } from "@/lib/locale";
+import { getServerLocale } from "@/lib/server-locale";
 
 export const dynamic = "force-dynamic";
 
@@ -9,9 +11,10 @@ interface MarketPageProps {
 }
 
 export async function generateMetadata({ params }: MarketPageProps): Promise<Metadata> {
+  const locale = await getServerLocale();
   const { slug } = await params;
   const market = await predictionMarketApi.getMarket(slug);
-  return { title: market?.title ?? "Рынок не найден" };
+  return { title: market?.title ?? pick(locale, "Рынок не найден", "Market not found") };
 }
 
 export default async function MarketPage({ params }: MarketPageProps) {

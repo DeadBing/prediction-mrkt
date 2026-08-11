@@ -1,6 +1,8 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { localeTag, type Locale } from "@/lib/locale";
+import { useI18n } from "./i18n-provider";
 
 const subscribe = () => () => {};
 const clientSnapshot = () => true;
@@ -19,10 +21,11 @@ export function useBrowserTimeReady(): boolean {
 
 export function formatBrowserDateTime(
   value: string | number | Date,
+  locale: Locale,
   options: Intl.DateTimeFormatOptions = defaultOptions,
 ): string {
   const date = value instanceof Date ? value : new Date(value);
-  return Number.isNaN(date.getTime()) ? "—" : new Intl.DateTimeFormat("ru-RU", options).format(date);
+  return Number.isNaN(date.getTime()) ? "—" : new Intl.DateTimeFormat(localeTag(locale), options).format(date);
 }
 
 export function LocalDateTime({
@@ -34,15 +37,17 @@ export function LocalDateTime({
   options?: Intl.DateTimeFormatOptions;
   placeholder?: string;
 }) {
+  const { locale } = useI18n();
   const ready = useBrowserTimeReady();
-  return <time dateTime={value}>{ready ? formatBrowserDateTime(value, options) : placeholder}</time>;
+  return <time dateTime={value}>{ready ? formatBrowserDateTime(value, locale, options) : placeholder}</time>;
 }
 
 export function LocalDateInterval({ start, end }: { start: string; end: string }) {
+  const { locale } = useI18n();
   const ready = useBrowserTimeReady();
   return <>{ready ? <>
-    <time dateTime={start}>{formatBrowserDateTime(start)}</time>
+    <time dateTime={start}>{formatBrowserDateTime(start, locale)}</time>
     {" — "}
-    <time dateTime={end}>{formatBrowserDateTime(end)}</time>
+    <time dateTime={end}>{formatBrowserDateTime(end, locale)}</time>
   </> : "—"}</>;
 }

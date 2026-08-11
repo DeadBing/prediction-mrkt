@@ -149,6 +149,11 @@ h1, h2, h3, p { margin-top: 0; }
 .desktop-nav a:hover, .desktop-nav a.active { color: var(--text); }
 .desktop-nav a.active::after { position: absolute; right: 14px; bottom: -1px; left: 14px; height: 2px; background: var(--lime); content: ""; }
 .header-actions { display: flex; align-items: center; gap: 9px; margin-left: auto; }
+.language-switch { display: inline-flex; align-items: center; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: rgb(255 255 255 / 2%); }
+.language-switch button { min-width: 30px; height: 26px; padding: 0 6px; border: 0; border-radius: 6px; color: var(--muted); background: transparent; font-size: 9px; font-weight: 850; letter-spacing: .06em; cursor: pointer; }
+.language-switch button:hover { color: var(--text); }
+.language-switch button.active { color: #0a1005; background: var(--lime); }
+.language-switch button:disabled { cursor: wait; opacity: .7; }
 .balance-pill { display: inline-flex; height: 40px; align-items: center; gap: 8px; padding: 0 13px; border: 1px solid var(--line); border-radius: 10px; color: var(--lime); background: rgb(201 255 101 / 5%); font-size: 13px; font-weight: 800; }
 .profile-link { border-radius: 50%; }
 .header-auth-links { display: flex; align-items: center; gap: 5px; }
@@ -730,6 +735,7 @@ h1, h2, h3, p { margin-top: 0; }
 .not-found-page h1 { margin: 10px 0; font-size: clamp(45px, 7vw, 90px); letter-spacing: -.06em; }
 .not-found-page p { color: var(--muted); }
 .not-found-page .button { margin-top: 12px; }
+.error-page-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 
 /* Qanta product guidance */
 .market-contract-summary { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 1px; margin: 0 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--line-soft); overflow: hidden; }
@@ -807,6 +813,9 @@ h1, h2, h3, p { margin-top: 0; }
   .mobile-menu-button { display: inline-grid; }
   .mobile-nav { display: grid; gap: 2px; border-top: 1px solid var(--line-soft); }
   .mobile-nav a, .mobile-nav button { padding: 11px 3px; border: 0; color: var(--muted-bright); background: transparent; font-size: 13px; text-align: left; }
+  .header-actions > .language-switch { display: none; }
+  .mobile-nav .language-switch-mobile { display: inline-flex; justify-self: start; margin: 7px 0 5px; padding: 2px; border: 1px solid var(--line); }
+  .mobile-nav .language-switch-mobile button { min-width: 42px; height: 30px; padding: 0 9px; text-align: center; }
   .hero { min-height: auto; grid-template-columns: 1fr; padding-block: 60px; }
   .hero::before { display: none; }
   .hero-copy { text-align: center; }

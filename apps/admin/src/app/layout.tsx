@@ -1,22 +1,27 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { AdminShell } from "@/components/admin-shell";
-import { isAdminApiConfigured } from "@/lib/admin-api";
+import { AdminI18nProvider } from "@/i18n/provider";
+import { getAdminI18n } from "@/i18n/server";
+import { isAdminMockMode } from "@/lib/admin-api";
 import "./globals.css";
 
-export const metadata: Metadata = {
-  title: {
-    default: "Qanta · Управление рынком",
-    template: "%s · Qanta",
-  },
-  description: "Операционная панель prediction market",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getAdminI18n();
+  return {
+    title: { default: `Qanta · ${t("Управление рынком")}`, template: "%s · Qanta" },
+    description: t("Операционная панель prediction market"),
+  };
+}
 
-export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
+export default async function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
+  const { locale } = await getAdminI18n();
   return (
-    <html lang="ru">
+    <html lang={locale}>
       <body>
-        <AdminShell mockMode={!isAdminApiConfigured()}>{children}</AdminShell>
+        <AdminI18nProvider locale={locale}>
+          <AdminShell mockMode={isAdminMockMode()}>{children}</AdminShell>
+        </AdminI18nProvider>
       </body>
     </html>
   );

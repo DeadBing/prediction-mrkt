@@ -17,6 +17,7 @@ import {
   eventRows,
   jobRows,
   marketMonitor,
+  marketRows,
   resolutionRows,
   userRows,
 } from "./mock-data";
@@ -30,16 +31,87 @@ class MockAdminApi implements AdminApi {
     return eventRows;
   }
 
-  async getMarket(id: string): Promise<MarketMonitor> {
-    return { ...marketMonitor, market: { ...marketMonitor.market, id } };
+  async getEvent(id: string): Promise<EventSummary | null> {
+    return eventRows.find((event) => event.id === id) ?? null;
+  }
+
+  async getMarket(id: string, options?: { openOrdersPage?: number; openOrdersPageSize?: number }): Promise<MarketMonitor> {
+    const market = marketRows.find((candidate) => candidate.id === id) ?? { ...marketMonitor.market, id };
+    if (market.openOrders === 0) {
+      return {
+        ...marketMonitor,
+        market,
+        sequence: 0,
+        yesBids: [],
+        yesAsks: [],
+        books: [],
+        volumePoints: [],
+        probabilityPoints: [],
+        openOrdersTotal: 0,
+        openOrdersPage: 1,
+        openOrdersPageSize: Math.max(1, options?.openOrdersPageSize ?? 50),
+        openOrdersHasMore: false,
+        openOrderHumanParticipantsTotal: 0,
+        openOrders: [],
+        fills: [],
+        mm: { ...marketMonitor.mm, fairValue: market.yesPrice },
+      };
+    }
+
+    const asset = market.sourceSymbol?.toLocaleLowerCase("en").replace("usdt", "") || "btc";
+    const mapActor = (actor: NonNullable<MarketMonitor["fills"][number]["makerActor"]>) =>
+      actor.user ? actor : { ...actor, accountName: `system:mm:${asset}-hourly` };
+    const baseOpenOrders = marketMonitor.openOrders.map((order) => {
+      const actor = mapActor({ accountId: order.accountId, accountKind: order.accountKind, accountName: order.accountName, user: order.user });
+      return {
+        ...order,
+        outcomeId: order.outcomeId.replace("btc", asset),
+        accountId: actor.accountId,
+        accountKind: actor.accountKind,
+        accountName: actor.accountName,
+        user: actor.user,
+      };
+    });
+    const allOpenOrders = Array.from({ length: market.openOrders }, (_, index) => {
+      const order = baseOpenOrders[index % baseOpenOrders.length];
+      return {
+        ...order,
+        id: index < baseOpenOrders.length ? order.id : `${order.id}_${index + 1}`,
+        createdAt: new Date(Date.parse(order.createdAt) - index * 1_000).toISOString(),
+      };
+    }).sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
+    const openOrdersPageSize = Math.min(200, Math.max(1, options?.openOrdersPageSize ?? 50));
+    const openOrdersTotalPages = Math.max(1, Math.ceil(allOpenOrders.length / openOrdersPageSize));
+    const openOrdersPage = Math.min(openOrdersTotalPages, Math.max(1, options?.openOrdersPage ?? 1));
+    const openOrders = allOpenOrders.slice((openOrdersPage - 1) * openOrdersPageSize, openOrdersPage * openOrdersPageSize);
+    const fills = marketMonitor.fills.map((fill) => ({
+      ...fill,
+      outcomeId: fill.outcomeId?.replace("btc", asset),
+      makerActor: fill.makerActor ? mapActor(fill.makerActor) : null,
+      takerActor: fill.takerActor ? mapActor(fill.takerActor) : null,
+    }));
+    return {
+      ...marketMonitor,
+      market,
+      openOrdersTotal: allOpenOrders.length,
+      openOrdersPage,
+      openOrdersPageSize,
+      openOrdersHasMore: openOrdersPage < openOrdersTotalPages,
+      openOrderHumanParticipantsTotal: new Set(allOpenOrders.map((order) => order.user?.id).filter(Boolean)).size,
+      openOrders,
+      fills,
+      mm: { ...marketMonitor.mm, fairValue: market.yesPrice },
+    };
   }
 
   async getResolutions(): Promise<ResolutionCandidate[]> {
     return resolutionRows;
   }
 
-  async getUsers(): Promise<UserSummary[]> {
-    return userRows;
+  async getUsers(query?: string): Promise<UserSummary[]> {
+    const normalized = query?.trim().toLocaleLowerCase("en");
+    if (!normalized) return userRows;
+    return userRows.filter((user) => `${user.displayName} ${user.email} ${user.id}`.toLocaleLowerCase("en").includes(normalized));
   }
 
   async getJobs(): Promise<JobSummary[]> {
@@ -54,7 +126,7 @@ class MockAdminApi implements AdminApi {
 class HttpAdminApi implements AdminApi {
   constructor(private readonly baseUrl: string) {}
 
-  private async request<T>(path: string): Promise<T> {
+  private async fetchResponse(path: string): Promise<Response> {
     const incomingHeaders = await headers();
     const cookie = incomingHeaders.get("cookie");
     const response = await fetch(`${this.baseUrl}${path}`, {
@@ -69,10 +141,23 @@ class HttpAdminApi implements AdminApi {
       redirect("/admin/login");
     }
 
+    return response;
+  }
+
+  private async request<T>(path: string): Promise<T> {
+    const response = await this.fetchResponse(path);
+
     if (!response.ok) {
       throw new Error(`Admin API ${response.status}: ${path}`);
     }
 
+    return response.json() as Promise<T>;
+  }
+
+  private async requestOptional<T>(path: string): Promise<T | null> {
+    const response = await this.fetchResponse(path);
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(`Admin API ${response.status}: ${path}`);
     return response.json() as Promise<T>;
   }
 
@@ -84,16 +169,25 @@ class HttpAdminApi implements AdminApi {
     return this.request<EventSummary[]>("/admin/events");
   }
 
-  getMarket(id: string) {
-    return this.request<MarketMonitor>(`/admin/markets/${encodeURIComponent(id)}/monitor`);
+  getEvent(id: string) {
+    return this.requestOptional<EventSummary>(`/admin/events/${encodeURIComponent(id)}`);
+  }
+
+  getMarket(id: string, options?: { openOrdersPage?: number; openOrdersPageSize?: number }) {
+    const query = new URLSearchParams();
+    if (options?.openOrdersPage) query.set("openOrdersPage", String(options.openOrdersPage));
+    if (options?.openOrdersPageSize) query.set("openOrdersPageSize", String(options.openOrdersPageSize));
+    const suffix = query.size ? `?${query.toString()}` : "";
+    return this.request<MarketMonitor>(`/admin/markets/${encodeURIComponent(id)}/monitor${suffix}`);
   }
 
   getResolutions() {
     return this.request<ResolutionCandidate[]>("/admin/resolutions/pending");
   }
 
-  getUsers() {
-    return this.request<UserSummary[]>("/admin/users");
+  getUsers(query?: string) {
+    const suffix = query?.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
+    return this.request<UserSummary[]>(`/admin/users${suffix}`);
   }
 
   getJobs() {
@@ -107,7 +201,13 @@ class HttpAdminApi implements AdminApi {
 
 export const getAdminApi = (): AdminApi => {
   const baseUrl = process.env.ADMIN_API_URL;
-  return baseUrl ? new HttpAdminApi(baseUrl.replace(/\/$/, "")) : new MockAdminApi();
+  if (baseUrl) return new HttpAdminApi(baseUrl.replace(/\/$/, ""));
+  if (isAdminMockMode()) return new MockAdminApi();
+  throw new Error("ADMIN_API_URL is required when admin mock mode is disabled.");
 };
 
 export const isAdminApiConfigured = () => Boolean(process.env.ADMIN_API_URL);
+export const isAdminMockMode = () => !isAdminApiConfigured() && (
+  process.env.ADMIN_MOCK_MODE?.trim().toLocaleLowerCase("en") === "true" ||
+  process.env.NODE_ENV !== "production"
+);

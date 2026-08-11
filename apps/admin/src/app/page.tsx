@@ -4,7 +4,9 @@ import { Icon } from "@/components/icon";
 import { LocalDateTime } from "@/components/local-date-time";
 import { getAdminApi } from "@/lib/admin-api";
 import type { ResolutionCandidate } from "@/lib/admin-types";
-import { formatContractPrice, formatVusdFromAtoms, marketStatus } from "@/lib/format";
+import { formatContractPrice, formatNumber, formatVusdFromAtoms, translatedCadence, translatedMarketStatus } from "@/lib/format";
+import { getAdminI18n } from "@/i18n/server";
+import { localizedCategoryTitle, localizedEventTitle, localizedMarketTitle } from "@/lib/catalog-localization";
 
 export const dynamic = "force-dynamic";
 
@@ -21,64 +23,65 @@ const resolutionTone = (resolution: ResolutionCandidate) => {
 };
 
 export default async function DashboardPage() {
+  const { locale, t } = await getAdminI18n();
   const data = await getAdminApi().getDashboard();
 
   return (
     <div className="page-stack">
       <PageHeader
-        eyebrow="Операционный обзор"
-        title="Панель управления"
-        description="Актуальный снимок каталогов, расчётов и фоновых процессов."
+        eyebrow={t("Операционный обзор")}
+        title={t("Панель управления")}
+        description={t("Актуальный снимок каталогов, расчётов и фоновых процессов.")}
         actions={
           <>
-            <ButtonLink href="/audit" variant="secondary" icon="shield">Системный журнал</ButtonLink>
-            <ButtonLink href="/events/new" icon="plus">Создать событие</ButtonLink>
+            <ButtonLink href="/audit" variant="secondary" icon="shield">{t("Системный журнал")}</ButtonLink>
+            <ButtonLink href="/events/new" icon="plus">{t("Создать событие")}</ButtonLink>
           </>
         }
       />
 
-      <section className="trust-ribbon" aria-label="Операционный пульс платформы">
+      <section className="trust-ribbon" aria-label={t("Операционный пульс платформы")}>
         <div className="trust-ribbon__title">
           <span className="trust-ribbon__orb"><i /></span>
           <div>
-            <strong>Операционный пульс</strong>
-            <span>Текущий серверный снимок</span>
+            <strong>{t("Операционный пульс")}</strong>
+            <span>{t("Текущий серверный снимок")}</span>
           </div>
         </div>
         <div className="trust-ribbon__signal">
-          <span>Journal entry sum</span>
-          <strong>{formatVusdFromAtoms(data.platform.ledgerDriftAtoms)}</strong>
+          <span>{t("Сумма проводок")}</span>
+          <strong>{formatVusdFromAtoms(data.platform.ledgerDriftAtoms, false, locale)}</strong>
         </div>
         <div className="trust-ribbon__signal">
-          <span>Outbox lag</span>
-          <strong>{data.platform.outboxLagSeconds} сек</strong>
+          <span>{t("Задержка outbox")}</span>
+          <strong>{formatNumber(data.platform.outboxLagSeconds, locale)} {t("сек")}</strong>
         </div>
         <div className="trust-ribbon__signal">
-          <span>Outbox dead letters</span>
-          <strong>{data.platform.outboxDeadLetters.toLocaleString("ru-RU")}</strong>
+          <span>{t("Dead letter в outbox")}</span>
+          <strong>{formatNumber(data.platform.outboxDeadLetters, locale)}</strong>
         </div>
         <div className="trust-ribbon__signal">
-          <span>Ждут решения</span>
-          <strong>{data.resolutions.length.toLocaleString("ru-RU")}</strong>
+          <span>{t("Ждут решения")}</span>
+          <strong>{formatNumber(data.resolutions.length, locale)}</strong>
         </div>
-        <Link href="/jobs" className="trust-ribbon__link">Диагностика <Icon name="arrow-right" width={15} height={15} /></Link>
+        <Link href="/jobs" className="trust-ribbon__link">{t("Диагностика")} <Icon name="arrow-right" width={15} height={15} /></Link>
       </section>
 
-      <section className="metric-grid" aria-label="Ключевые показатели">
+      <section className="metric-grid" aria-label={t("Ключевые показатели")}>
         {data.metrics.map((metric) => (
           <article className="metric-card" key={metric.label}>
             <div className="metric-card__header">
-              <span>{metric.label}</span>
-              <Badge tone="neutral">snapshot</Badge>
+              <span>{t(metric.label)}</span>
+              <Badge tone="neutral">{t("снимок")}</Badge>
             </div>
             <div className="metric-card__body">
               <div>
-                <strong>{metric.value}</strong>
+                <strong>{t(metric.value)}</strong>
                 <div className={`metric-card__delta metric-card__delta--${metric.tone}`}>
                   {metric.delta.startsWith("+") ? <Icon name="arrow-up" width={13} height={13} /> : null}
-                  {metric.delta}
+                  {t(metric.delta)}
                 </div>
-                <small>{metric.detail}</small>
+                <small>{t(metric.detail)}</small>
               </div>
             </div>
           </article>
@@ -86,7 +89,7 @@ export default async function DashboardPage() {
       </section>
 
       <section>
-        <SectionHeading title="Очереди внимания" description="Приоритеты собраны по SLA и риску для расчётов" />
+        <SectionHeading title={t("Очереди внимания")} description={t("Приоритеты собраны по SLA и риску для расчётов")} />
         <div className="queue-grid">
           {data.queues.map((queue) => (
             <Link href={queue.href} className={`queue-card queue-card--${queue.tone}`} key={queue.id}>
@@ -94,9 +97,9 @@ export default async function DashboardPage() {
                 <Icon name={queue.id === "resolution" ? "flag" : queue.id === "users" ? "users" : queue.id === "jobs" ? "terminal" : "document"} width={20} height={20} />
               </span>
               <span className="queue-card__copy">
-                <strong>{queue.title}</strong>
-                <small>{queue.description}</small>
-                <em>{queue.sla}</em>
+                <strong>{t(queue.title)}</strong>
+                <small>{t(queue.description)}</small>
+                <em>{translatedCadence(queue.sla, t)}</em>
               </span>
               <b>{queue.count}</b>
               <Icon name="arrow-right" width={17} height={17} />
@@ -109,45 +112,45 @@ export default async function DashboardPage() {
         <section className="panel panel--flush dashboard-markets">
           <div className="panel__header">
             <div>
-              <h2>Рынки в эфире</h2>
-              <p>Ликвидность, цены и открытые ордера</p>
+              <h2>{t("Рынки в эфире")}</h2>
+              <p>{t("Ликвидность, цены и открытые ордера")}</p>
             </div>
-            <Link href="/events" className="text-link">Все рынки <Icon name="arrow-right" width={15} height={15} /></Link>
+            <Link href="/events" className="text-link">{t("Все рынки")} <Icon name="arrow-right" width={15} height={15} /></Link>
           </div>
           <div className="table-scroll">
             <table className="data-table markets-table">
               <thead>
                 <tr>
-                  <th>Рынок</th>
-                  <th>Цена</th>
-                  <th>Оборот</th>
-                  <th>Ордера</th>
-                  <th>Закрытие</th>
-                  <th><span className="sr-only">Открыть</span></th>
+                  <th>{t("Рынок")}</th><th>{t("Цена")}</th><th>{t("Оборот")}</th><th>{t("Ордера")}</th><th>{t("Закрытие")}</th>
+                  <th><span className="sr-only">{t("Открыть")}</span></th>
                 </tr>
               </thead>
               <tbody>
-                {data.liveMarkets.map((market) => (
-                  <tr key={market.id}>
+                {data.liveMarkets.map((market) => {
+                  const marketTitle = localizedMarketTitle(market, locale);
+                  const eventTitle = localizedEventTitle({ title: market.eventTitle, markets: [market] }, locale);
+                  const categoryTitle = localizedCategoryTitle(market.category, market.categorySlug, locale);
+                  return <tr key={market.id}>
                     <td>
                       <Link className="market-cell" href={`/markets/${market.id}`}>
-                        <span className={`category-mark category-mark--${market.category.toLowerCase()}`}>{market.category.slice(0, 1)}</span>
+                        <span className={`category-mark category-mark--${market.categorySlug ?? "default"}`}>{categoryTitle.slice(0, 1)}</span>
                         <span>
-                          <strong>{market.title}</strong>
-                          <small>{market.eventTitle}</small>
+                          <strong>{marketTitle}</strong>
+                          <small>{eventTitle}</small>
                         </span>
                       </Link>
                     </td>
-                    <td><div className="binary-price"><b>Да {formatContractPrice(market.yesPrice)}</b><span>Нет {formatContractPrice(market.noPrice)}</span></div></td>
-                    <td><strong>{formatVusdFromAtoms(market.volumeAtoms, true)}</strong></td>
+                    <td><div className="binary-price"><b>{t("Да {price}", { price: formatContractPrice(market.yesPrice, locale) })}</b><span>{t("Нет {price}", { price: formatContractPrice(market.noPrice, locale) })}</span></div></td>
+                    <td><strong>{formatVusdFromAtoms(market.volumeAtoms, true, locale)}</strong></td>
                     <td>{market.openOrders}</td>
                     <td>
-                      <Badge tone={marketStatus[market.status].tone} dot>{marketStatus[market.status].label}</Badge>
+                      <Badge tone={translatedMarketStatus(market.status, t).tone} dot>{translatedMarketStatus(market.status, t).label}</Badge>
                       <small className="table-subline"><LocalDateTime value={market.closeAt} /></small>
                     </td>
-                    <td><Link className="table-arrow" href={`/markets/${market.id}`} aria-label="Открыть монитор"><Icon name="arrow-right" width={17} height={17} /></Link></td>
-                  </tr>
-                ))}
+                    <td><Link className="table-arrow" href={`/markets/${market.id}`} aria-label={t("Открыть монитор")}><Icon name="arrow-right" width={17} height={17} /></Link></td>
+                  </tr>;
+                })}
+                {!data.liveMarkets.length ? <tr><td colSpan={6}><div className="table-empty"><strong>{t("Нет рынков в эфире")}</strong><span>{t("Опубликованные рынки появятся здесь после открытия торгов.")}</span></div></td></tr> : null}
               </tbody>
             </table>
           </div>
@@ -156,8 +159,8 @@ export default async function DashboardPage() {
         <section className="panel resolution-queue">
           <div className="panel__header panel__header--compact">
             <div>
-              <h2>Ждут решения</h2>
-              <p>Ручная проверка результата</p>
+              <h2>{t("Ждут решения")}</h2>
+              <p>{t("Ручная проверка результата")}</p>
             </div>
             <Badge tone="warning">{data.resolutions.length}</Badge>
           </div>
@@ -166,30 +169,31 @@ export default async function DashboardPage() {
               <Link href={`/resolution?selected=${resolution.id}`} className="resolution-mini" key={resolution.id}>
                 <span className={`outcome-badge outcome-badge--${resolutionTone(resolution)}`}>{resolutionLabel(resolution)}</span>
                 <span>
-                  <strong>{resolution.marketTitle}</strong>
+                  <strong>{localizedMarketTitle({ title: resolution.marketTitle }, locale)}</strong>
                   <small>{resolution.sourceName}</small>
-                  <em>{formatVusdFromAtoms(resolution.exposureAtoms, true)} экспозиции</em>
+                  <em>{t("Экспозиция · {value}", { value: formatVusdFromAtoms(resolution.exposureAtoms, true, locale) })}</em>
                 </span>
                 <span className="resolution-mini__rank">0{index + 1}</span>
               </Link>
             ))}
+            {!data.resolutions.length ? <div className="panel-empty"><strong>{t("Нет решений в очереди")}</strong><span>{t("Закрытые рынки, требующие проверки, появятся здесь.")}</span></div> : null}
           </div>
-          <Link href="/resolution" className="panel__footer-link">Открыть центр решений <Icon name="arrow-right" width={15} height={15} /></Link>
+          <Link href="/resolution" className="panel__footer-link">{t("Открыть центр решений")} <Icon name="arrow-right" width={15} height={15} /></Link>
         </section>
       </div>
 
       <section className="panel jobs-strip">
         <div className="jobs-strip__intro">
           <span className="section-icon"><Icon name="terminal" width={20} height={20} /></span>
-          <div><strong>Фоновые процессы</strong><small>{data.jobs.filter((job) => job.status === "healthy").length} из {data.jobs.length} работают штатно</small></div>
+          <div><strong>{t("Фоновые процессы")}</strong><small>{t("Работают штатно: {healthy}/{total}", { healthy: data.jobs.filter((job) => job.status === "healthy").length, total: data.jobs.length })}</small></div>
         </div>
         {data.jobs.slice(0, 4).map((job) => (
           <div className="job-pulse" key={job.id}>
             <span className={`status-light status-light--${job.status}`} />
-            <span><strong>{job.name}</strong><small>{job.durationMs} мс · {job.processed.toLocaleString("ru-RU")} обработано</small></span>
+            <span><strong>{t(job.name)}</strong><small>{t("{duration} мс · обработано {processed}", { duration: formatNumber(job.durationMs, locale), processed: formatNumber(job.processed, locale) })}</small></span>
           </div>
         ))}
-        <Link href="/jobs" className="table-arrow" aria-label="Все фоновые задачи"><Icon name="arrow-right" width={17} height={17} /></Link>
+        <Link href="/jobs" className="table-arrow" aria-label={t("Все фоновые задачи")}><Icon name="arrow-right" width={17} height={17} /></Link>
       </section>
     </div>
   );

@@ -8,16 +8,9 @@ import { formatContractPrice, formatPoints, formatProbability } from "@/lib/form
 import { useMarketRealtime, type RealtimeConnectionState } from "@/lib/realtime";
 import type { MarketDetail, MarketStatus, OrderBookLevel, OrderSide, OrderTimeInForce, Outcome } from "@/lib/types";
 import { LocalDateTime } from "./local-date-time";
+import { useI18n } from "./i18n-provider";
 import { ProbabilityChart } from "./probability-chart";
 import { ReferencePriceChart } from "./reference-price-chart";
-
-const realtimeLabels: Record<RealtimeConnectionState, string> = {
-  disabled: "демо-снимок",
-  connecting: "подключение",
-  connected: "live",
-  reconnecting: "синхронизация",
-  disconnected: "офлайн",
-};
 
 type ExecutableBookLevel = OrderBookLevel & { includesImpliedLiquidity?: boolean };
 type ExecutableBook = { bids: ExecutableBookLevel[]; asks: ExecutableBookLevel[] };
@@ -69,6 +62,14 @@ function OrderBook({ market, outcomeId, connectionState, lastSequence }: {
   connectionState: RealtimeConnectionState;
   lastSequence: number;
 }) {
+  const { locale, localeTag, t } = useI18n();
+  const realtimeLabels: Record<RealtimeConnectionState, string> = {
+    disabled: t("демо-снимок", "demo snapshot"),
+    connecting: t("подключение", "connecting"),
+    connected: "live",
+    reconnecting: t("синхронизация", "syncing"),
+    disconnected: t("офлайн", "offline"),
+  };
   const [tab, setTab] = useState<"book" | "trades">("book");
   const book = executableBookForOutcome(market, outcomeId);
   const bestBid = book.bids[0]?.price;
@@ -81,11 +82,11 @@ function OrderBook({ market, outcomeId, connectionState, lastSequence }: {
   const tradesPanelId = `trades-panel-${outcomeId}`;
 
   return (
-    <section className="book-panel" aria-label="Книга заявок и состоявшиеся сделки">
-      <div className="panel-tabs" role="tablist" aria-label="Данные рынка">
-        <button id={bookTabId} type="button" role="tab" aria-selected={tab === "book"} aria-controls={bookPanelId} className={tab === "book" ? "active" : undefined} onClick={() => setTab("book")}>Книга заявок</button>
-        <button id={tradesTabId} type="button" role="tab" aria-selected={tab === "trades"} aria-controls={tradesPanelId} className={tab === "trades" ? "active" : undefined} onClick={() => setTab("trades")}>Состоявшиеся сделки</button>
-        <span className={`live-indicator ${connectionState}`} title={lastSequence > 0 ? `Последнее realtime-событие: #${lastSequence}` : "Статус обновлений"} role="status" aria-live="polite">
+    <section className="book-panel" aria-label={t("Книга заявок и состоявшиеся сделки", "Order book and completed trades")}>
+      <div className="panel-tabs" role="tablist" aria-label={t("Данные рынка", "Market data")}>
+        <button id={bookTabId} type="button" role="tab" aria-selected={tab === "book"} aria-controls={bookPanelId} className={tab === "book" ? "active" : undefined} onClick={() => setTab("book")}>{t("Книга заявок", "Order book")}</button>
+        <button id={tradesTabId} type="button" role="tab" aria-selected={tab === "trades"} aria-controls={tradesPanelId} className={tab === "trades" ? "active" : undefined} onClick={() => setTab("trades")}>{t("Состоявшиеся сделки", "Completed trades")}</button>
+        <span className={`live-indicator ${connectionState}`} title={lastSequence > 0 ? t(`Последнее realtime-событие: #${lastSequence}`, `Latest realtime event: #${lastSequence}`) : t("Статус обновлений", "Update status")} role="status" aria-live="polite">
           <Radio size={13} /> {realtimeLabels[connectionState]}
         </span>
       </div>
@@ -93,49 +94,49 @@ function OrderBook({ market, outcomeId, connectionState, lastSequence }: {
       {tab === "book" ? (
         <div id={bookPanelId} role="tabpanel" aria-labelledby={bookTabId}>
           <div className="quote-explainer" role="note">
-            <span><i className="ask-dot" />Купить сейчас<strong>{bestAsk === undefined ? "нет цены" : formatContractPrice(bestAsk)}</strong></span>
-            <span><i className="bid-dot" />Продать сейчас<strong>{bestBid === undefined ? "нет цены" : formatContractPrice(bestBid)}</strong></span>
+            <span><i className="ask-dot" />{t("Купить сейчас", "Buy now")}<strong>{bestAsk === undefined ? t("нет цены", "no price") : formatContractPrice(bestAsk, locale)}</strong></span>
+            <span><i className="bid-dot" />{t("Продать сейчас", "Sell now")}<strong>{bestBid === undefined ? t("нет цены", "no price") : formatContractPrice(bestBid, locale)}</strong></span>
           </div>
           <div className="order-book">
-            <div className="book-head"><span>Цена, VUSD</span><span>Контрактов</span><span>Накопительно</span></div>
+            <div className="book-head"><span>{t("Цена, VUSD", "Price, VUSD")}</span><span>{t("Контрактов", "Contracts")}</span><span>{t("Накопительно", "Cumulative")}</span></div>
             <div className="book-side asks">
               {[...book.asks].reverse().map((level) => (
                 <div className="book-row" key={`ask-${level.price}`}>
                   <span className="depth-fill" style={{ width: `${Math.min(100, level.total / 6)}%` }} />
-                  <strong title={level.includesImpliedLiquidity ? "Исполнимо через покупку противоположного исхода и создание полного набора" : "Прямая заявка на продажу"}>
-                    {formatContractPrice(level.price)}{level.includesImpliedLiquidity && <small className="implied-liquidity-badge">набор</small>}
-                  </strong><span>{level.quantity.toLocaleString("ru-RU")}</span><span>{level.total.toLocaleString("ru-RU")}</span>
+                  <strong title={level.includesImpliedLiquidity ? t("Исполнимо через покупку противоположного исхода и создание полного набора", "Executable through an opposite-outcome buy and complete-set creation") : t("Прямая заявка на продажу", "Direct sell order")}>
+                    {formatContractPrice(level.price, locale)}{level.includesImpliedLiquidity && <small className="implied-liquidity-badge">{t("набор", "set")}</small>}
+                  </strong><span>{level.quantity.toLocaleString(localeTag)}</span><span>{level.total.toLocaleString(localeTag)}</span>
                 </div>
               ))}
-              {!book.asks.length && <div className="trade-empty-state">Заявок на продажу пока нет.</div>}
+              {!book.asks.length && <div className="trade-empty-state">{t("Заявок на продажу пока нет.", "No sell orders yet.")}</div>}
             </div>
             <div className="book-spread">
-              <strong>{hasSpread ? formatContractPrice((bestBid + bestAsk) / 2) : "Нет двухсторонней цены"}</strong>
-              <span>{hasSpread ? `спред ${formatContractPrice(bestAsk - bestBid)}` : "ждём встречные заявки участников"}</span>
+              <strong>{hasSpread ? formatContractPrice((bestBid + bestAsk) / 2, locale) : t("Нет двухсторонней цены", "No two-sided price")}</strong>
+              <span>{hasSpread ? t(`спред ${formatContractPrice(bestAsk - bestBid, locale)}`, `spread ${formatContractPrice(bestAsk - bestBid, locale)}`) : t("ждём встречные заявки участников", "waiting for matching participant orders")}</span>
             </div>
             <div className="book-side bids">
               {book.bids.map((level) => (
                 <div className="book-row" key={`bid-${level.price}`}>
                   <span className="depth-fill" style={{ width: `${Math.min(100, level.total / 6)}%` }} />
-                  <strong>{formatContractPrice(level.price)}</strong><span>{level.quantity.toLocaleString("ru-RU")}</span><span>{level.total.toLocaleString("ru-RU")}</span>
+                  <strong>{formatContractPrice(level.price, locale)}</strong><span>{level.quantity.toLocaleString(localeTag)}</span><span>{level.total.toLocaleString(localeTag)}</span>
                 </div>
               ))}
-              {!book.bids.length && <div className="trade-empty-state">Заявок на покупку пока нет.</div>}
+              {!book.bids.length && <div className="trade-empty-state">{t("Заявок на покупку пока нет.", "No buy orders yet.")}</div>}
             </div>
-            <p className="implied-liquidity-note">Метка «набор» означает исполнимую встречную покупку противоположного исхода. Два участника вместе вносят ровно 1 VUSD обеспечения.</p>
+            <p className="implied-liquidity-note">{t("Метка «набор» означает исполнимую встречную покупку противоположного исхода. Два участника вместе вносят ровно 1 VUSD обеспечения.", "The “set” label means an executable opposite-outcome buy. Two participants jointly provide exactly 1 VUSD of collateral.")}</p>
           </div>
         </div>
       ) : (
         <div id={tradesPanelId} role="tabpanel" aria-labelledby={tradesTabId} className="trade-tape">
-          <div className="book-head"><span>Цена, VUSD</span><span>Контрактов</span><span>Время</span></div>
+          <div className="book-head"><span>{t("Цена, VUSD", "Price, VUSD")}</span><span>{t("Контрактов", "Contracts")}</span><span>{t("Время", "Time")}</span></div>
           {recentTrades.map((trade) => (
             <div className="trade-row" key={trade.id}>
-              <strong className={trade.side ? (trade.side === "buy" ? "positive" : "negative") : undefined}>{formatContractPrice(trade.price)}</strong>
+              <strong className={trade.side ? (trade.side === "buy" ? "positive" : "negative") : undefined}>{formatContractPrice(trade.price, locale)}</strong>
               <span>{trade.quantity}</span>
               <LocalDateTime value={trade.at} options={{ hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "short" }} />
             </div>
           ))}
-          {!recentTrades.length && <div className="trade-empty-state">Сделок по этому исходу пока нет. Заявки в книге не считаются сделками.</div>}
+          {!recentTrades.length && <div className="trade-empty-state">{t("Сделок по этому исходу пока нет. Заявки в книге не считаются сделками.", "No trades for this outcome yet. Orders in the book are not trades.")}</div>}
         </div>
       )}
     </section>
@@ -180,6 +181,7 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced }: {
   liveMode: boolean;
   onOrderPlaced: () => void;
 }) {
+  const { locale, t } = useI18n();
   const router = useRouter();
   const [mode, setMode] = useState<TicketMode>("quick");
   const [side, setSide] = useState<OrderSide>("buy");
@@ -225,22 +227,22 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced }: {
     setNotice("");
     if (submitPrice === undefined || !Number.isSafeInteger(submitQuantity) || submitQuantity <= 0) {
       setNoticeTone("error");
-      setNotice(side === "buy" ? "Сейчас нет заявок на продажу в выбранном диапазоне цены." : "Сейчас нет заявок на покупку в выбранном диапазоне цены.");
+      setNotice(side === "buy" ? t("Сейчас нет заявок на продажу в выбранном диапазоне цены.", "There are no sell orders in the selected price range.") : t("Сейчас нет заявок на покупку в выбранном диапазоне цены.", "There are no buy orders in the selected price range."));
       return;
     }
     if (exceedsPilotLimit) {
       setNoticeTone("error");
-      setNotice(`Пилотный лимит одной заявки — ${MAX_USER_ORDER_VUSD} VUSD. Уменьшите сумму или количество контрактов.`);
+      setNotice(t(`Пилотный лимит одной заявки — ${MAX_USER_ORDER_VUSD} VUSD. Уменьшите сумму или количество контрактов.`, `The pilot limit per order is ${MAX_USER_ORDER_VUSD} VUSD. Reduce the amount or contract quantity.`));
       return;
     }
     if (!liveMode) {
       setNoticeTone("neutral");
-      setNotice(`Демонстрация: заявка не отправлена. В live-режиме ${mode === "quick" ? "IOC-заявка" : "лимитная заявка"} будет подтверждена сервером.`);
+      setNotice(t(`Демонстрация: заявка не отправлена. В live-режиме ${mode === "quick" ? "IOC-заявка" : "лимитная заявка"} будет подтверждена сервером.`, `Demo: no order was sent. In live mode, the ${mode === "quick" ? "IOC order" : "limit order"} would be confirmed by the server.`));
       return;
     }
     if (!guidPattern.test(marketId) || !guidPattern.test(outcome.id)) {
       setNoticeTone("error");
-      setNotice("Рынок ещё не связан с торговым идентификатором backend.");
+      setNotice(t("Рынок ещё не связан с торговым идентификатором backend.", "This market is not linked to a backend trading identifier yet."));
       return;
     }
 
@@ -266,27 +268,27 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced }: {
       setNoticeTone(result.filledQuantity > 0 ? "success" : "neutral");
       if (result.filledQuantity === 0) {
         setNotice(mode === "quick"
-          ? "Сделка не состоялась: подходящей встречной цены не было. Резерв полностью освобождён."
-          : `Заявка принята, сделок пока 0. В книге ожидает ${result.remainingQuantity} контрактов.`);
+          ? t("Сделка не состоялась: подходящей встречной цены не было. Резерв полностью освобождён.", "No trade occurred because no matching price was available. The reserve was fully released.")
+          : t(`Заявка принята, сделок пока 0. В книге ожидает ${result.remainingQuantity} контрактов.`, `Order accepted with 0 trades so far. ${result.remainingQuantity} contracts are resting in the book.`));
       } else if (result.remainingQuantity > 0) {
         setNotice(mode === "quick"
-          ? `Сделка исполнена частично: ${result.filledQuantity} контрактов. Неиспользованный резерв освобождён.`
-          : `Состоялась сделка на ${result.filledQuantity} контрактов; ещё ${result.remainingQuantity} остаётся в заявке.`);
+          ? t(`Сделка исполнена частично: ${result.filledQuantity} контрактов. Неиспользованный резерв освобождён.`, `Trade partially filled: ${result.filledQuantity} contracts. Unused reserve was released.`)
+          : t(`Состоялась сделка на ${result.filledQuantity} контрактов; ещё ${result.remainingQuantity} остаётся в заявке.`, `${result.filledQuantity} contracts traded; ${result.remainingQuantity} remain in the order.`));
       } else {
-        setNotice(`Сделка подтверждена: исполнено ${result.filledQuantity} контрактов.`);
+        setNotice(t(`Сделка подтверждена: исполнено ${result.filledQuantity} контрактов.`, `Trade confirmed: ${result.filledQuantity} contracts filled.`));
       }
       onOrderPlaced();
     } catch (error) {
       setNoticeTone("error");
       if (error instanceof BrowserApiError && error.status === 401) {
         retryIntentRef.current = null;
-        setNotice("Для размещения заявки нужно войти в аккаунт.");
+        setNotice(t("Для размещения заявки нужно войти в аккаунт.", "Sign in to place an order."));
         router.push("/login");
       } else if (error instanceof BrowserApiError) {
         if (error.status >= 400 && error.status < 500) retryIntentRef.current = null;
         setNotice(error.message);
       } else {
-        setNotice("Статус заявки не удалось подтвердить. Проверьте портфель или повторите ту же заявку: будет использован прежний идентификатор, поэтому дубликат не создастся.");
+        setNotice(t("Статус заявки не удалось подтвердить. Проверьте портфель или повторите ту же заявку: будет использован прежний идентификатор, поэтому дубликат не создастся.", "The order status could not be confirmed. Check your portfolio or retry the same order; the previous identifier will be reused, so no duplicate will be created."));
       }
     } finally {
       pendingRef.current = false;
@@ -297,35 +299,35 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced }: {
   return (
     <aside className="ticket" aria-labelledby="ticket-title">
       <div className="ticket-heading">
-        <div><span className="section-kicker">Торговля исходом</span><h2 id="ticket-title">{outcome.shortLabel}</h2></div>
+        <div><span className="section-kicker">{t("Торговля исходом", "Trade outcome")}</span><h2 id="ticket-title">{outcome.shortLabel}</h2></div>
         <span className="ticket-probability" style={{ color: outcome.color }}>{outcome.probability}%</span>
       </div>
 
-      <div className="ticket-mode-switch" role="group" aria-label="Режим заявки">
-        <button type="button" aria-pressed={mode === "quick"} className={mode === "quick" ? "active" : undefined} onClick={() => chooseMode("quick")}><Zap size={15} /> По текущей цене</button>
-        <button type="button" aria-pressed={mode === "limit"} className={mode === "limit" ? "active" : undefined} onClick={() => chooseMode("limit")}>Лимитная</button>
+      <div className="ticket-mode-switch" role="group" aria-label={t("Режим заявки", "Order mode")}>
+        <button type="button" aria-pressed={mode === "quick"} className={mode === "quick" ? "active" : undefined} onClick={() => chooseMode("quick")}><Zap size={15} /> {t("По текущей цене", "Current price")}</button>
+        <button type="button" aria-pressed={mode === "limit"} className={mode === "limit" ? "active" : undefined} onClick={() => chooseMode("limit")}>{t("Лимитная", "Limit")}</button>
       </div>
 
-      <div className="side-switch" role="group" aria-label="Направление заявки">
-        <button type="button" className={side === "buy" ? "active buy" : undefined} aria-pressed={side === "buy"} onClick={() => chooseSide("buy")}>Купить</button>
-        <button type="button" className={side === "sell" ? "active sell" : undefined} aria-pressed={side === "sell"} onClick={() => chooseSide("sell")}>Продать</button>
+      <div className="side-switch" role="group" aria-label={t("Направление заявки", "Order side")}>
+        <button type="button" className={side === "buy" ? "active buy" : undefined} aria-pressed={side === "buy"} onClick={() => chooseSide("buy")}>{t("Купить", "Buy")}</button>
+        <button type="button" className={side === "sell" ? "active sell" : undefined} aria-pressed={side === "sell"} onClick={() => chooseSide("sell")}>{t("Продать", "Sell")}</button>
       </div>
 
       {mode === "quick" ? (
         <>
           <div className="best-quote-card">
-            <span>{side === "buy" ? "Лучшая цена продажи" : "Лучшая цена покупки"}</span>
-            <strong>{immediatePrice === undefined ? "Нет доступной цены" : <>{formatContractPrice(immediatePrice)} <em>· {formatProbability(immediatePrice * 100)}</em></>}</strong>
-            <small>Это исполнимая цена другого участника: прямая продажа либо совместимая покупка противоположного исхода. Это не последняя сделка на графике.</small>
+            <span>{side === "buy" ? t("Лучшая цена продажи", "Best ask") : t("Лучшая цена покупки", "Best bid")}</span>
+            <strong>{immediatePrice === undefined ? t("Нет доступной цены", "No available price") : <>{formatContractPrice(immediatePrice, locale)} <em>· {formatProbability(immediatePrice * 100)}</em></>}</strong>
+            <small>{t("Это исполнимая цена другого участника: прямая продажа либо совместимая покупка противоположного исхода. Это не последняя сделка на графике.", "This is an executable price from another participant: either a direct sell or a compatible buy of the opposite outcome. It is not the last trade shown on the chart.")}</small>
           </div>
           {side === "buy" ? (
             <div className="ticket-field">
-              <div className="field-label"><label htmlFor="quick-amount">Сколько использовать</label><span>VUSD</span></div>
+              <div className="field-label"><label htmlFor="quick-amount">{t("Сколько использовать", "Amount to use")}</label><span>VUSD</span></div>
               <div className="number-control quick-amount-control">
-                <button type="button" aria-label="Уменьшить сумму" onClick={() => setAmount((value) => normalizeAmount(value - 5))}><Minus size={17} /></button>
+                <button type="button" aria-label={t("Уменьшить сумму", "Decrease amount")} onClick={() => setAmount((value) => normalizeAmount(value - 5))}><Minus size={17} /></button>
                 <input id="quick-amount" inputMode="decimal" value={amount} onChange={(event) => setAmount(normalizeAmount(Number(event.target.value.replace(",", "."))))} />
                 <span>VUSD</span>
-                <button type="button" aria-label="Увеличить сумму" onClick={() => setAmount((value) => normalizeAmount(value + 5))}><Plus size={17} /></button>
+                <button type="button" aria-label={t("Увеличить сумму", "Increase amount")} onClick={() => setAmount((value) => normalizeAmount(value + 5))}><Plus size={17} /></button>
               </div>
               <div className="quantity-presets">{[5, 10, 15, 25].map((value) => <button key={value} type="button" onClick={() => setAmount(value)}>{value}</button>)}</div>
             </div>
@@ -333,13 +335,13 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced }: {
             <QuantityField quantity={quantity} setQuantity={setQuantity} maximum={maximumQuantity} />
           )}
           <div className="tif-row">
-            <span>Защита цены <button type="button" className="info-button" title="Заявка не исполнится хуже указанной максимальной или минимальной цены." aria-label="Что такое защита цены"><Info size={14} /></button></span>
+            <span>{t("Защита цены", "Price protection")} <button type="button" className="info-button" title={t("Заявка не исполнится хуже указанной максимальной или минимальной цены.", "The order will not fill beyond the specified maximum or minimum price.")} aria-label={t("Что такое защита цены", "What is price protection?")}><Info size={14} /></button></span>
             <div className="select-wrap">
-              <select value={guard} aria-label="Допустимое отклонение цены" onChange={(event) => setGuard(Number(event.target.value))}>
-                <option value={0}>без отклонения</option>
-                <option value={0.01}>±0,01 VUSD</option>
-                <option value={0.02}>±0,02 VUSD</option>
-                <option value={0.05}>±0,05 VUSD</option>
+              <select value={guard} aria-label={t("Допустимое отклонение цены", "Allowed price deviation")} onChange={(event) => setGuard(Number(event.target.value))}>
+                <option value={0}>{t("без отклонения", "no deviation")}</option>
+                <option value={0.01}>{t("±0,01 VUSD", "±0.01 VUSD")}</option>
+                <option value={0.02}>{t("±0,02 VUSD", "±0.02 VUSD")}</option>
+                <option value={0.05}>{t("±0,05 VUSD", "±0.05 VUSD")}</option>
               </select>
               <ChevronDown size={15} aria-hidden="true" />
             </div>
@@ -348,21 +350,21 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced }: {
       ) : (
         <>
           <div className="ticket-field">
-            <div className="field-label"><label htmlFor="order-price">Лимитная цена</label><span>{side === "buy" ? "не выше" : "не ниже"}</span></div>
+            <div className="field-label"><label htmlFor="order-price">{t("Лимитная цена", "Limit price")}</label><span>{side === "buy" ? t("не выше", "at most") : t("не ниже", "at least")}</span></div>
             <div className="number-control">
-              <button type="button" aria-label="Уменьшить цену" onClick={() => setLimitPrice((value) => Math.max(0.01, Number((value - 0.01).toFixed(2))))}><Minus size={17} /></button>
+              <button type="button" aria-label={t("Уменьшить цену", "Decrease price")} onClick={() => setLimitPrice((value) => Math.max(0.01, Number((value - 0.01).toFixed(2))))}><Minus size={17} /></button>
               <input id="order-price" inputMode="decimal" value={limitPrice.toFixed(2)} onChange={(event) => setLimitPrice(Math.round(Math.min(0.99, Math.max(0.01, Number(event.target.value.replace(",", ".")) || 0.01)) * 100) / 100)} />
               <span>VUSD</span>
-              <button type="button" aria-label="Увеличить цену" onClick={() => setLimitPrice((value) => Math.min(0.99, Number((value + 0.01).toFixed(2))))}><Plus size={17} /></button>
+              <button type="button" aria-label={t("Увеличить цену", "Increase price")} onClick={() => setLimitPrice((value) => Math.min(0.99, Number((value + 0.01).toFixed(2))))}><Plus size={17} /></button>
             </div>
           </div>
           <QuantityField quantity={quantity} setQuantity={setQuantity} maximum={maximumQuantity} />
           <div className="tif-row">
-            <span>Срок заявки <button type="button" className="info-button" title="«До отмены» может ждать встречную сторону; IOC снимет весь неисполненный остаток сразу." aria-label="Подробнее о сроке заявки"><Info size={14} /></button></span>
+            <span>{t("Срок заявки", "Order duration")} <button type="button" className="info-button" title={t("«До отмены» может ждать встречную сторону; IOC снимет весь неисполненный остаток сразу.", "Good-till-cancelled may wait for a counterparty; IOC cancels any unfilled remainder immediately.")} aria-label={t("Подробнее о сроке заявки", "About order duration")}><Info size={14} /></button></span>
             <div className="select-wrap">
-              <select value={timeInForce} aria-label="Срок действия заявки" onChange={(event) => setTimeInForce(event.target.value as OrderTimeInForce)}>
-                <option value="GTC">До отмены</option>
-                <option value="IOC">Сразу или отменить</option>
+              <select value={timeInForce} aria-label={t("Срок действия заявки", "Order time in force")} onChange={(event) => setTimeInForce(event.target.value as OrderTimeInForce)}>
+                <option value="GTC">{t("До отмены", "Good till cancelled")}</option>
+                <option value="IOC">{t("Сразу или отменить", "Immediate or cancel")}</option>
               </select>
               <ChevronDown size={15} aria-hidden="true" />
             </div>
@@ -371,51 +373,53 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced }: {
       )}
 
       <div className="ticket-summary">
-        <div><span>Запрошено контрактов</span><strong>{submitQuantity || "—"}</strong></div>
-        <div><span>{mode === "quick" ? "Ожидаемое исполнение" : "Исполнится сразу по текущей книге"}</span><strong>{execution.filledQuantity} из {submitQuantity || 0}</strong></div>
-        {execution.averagePrice !== null && <div><span>Средняя цена ожидаемых сделок</span><strong>{formatContractPrice(execution.averagePrice)}</strong></div>}
+        <div><span>{t("Запрошено контрактов", "Contracts requested")}</span><strong>{submitQuantity || "—"}</strong></div>
+        <div><span>{mode === "quick" ? t("Ожидаемое исполнение", "Expected execution") : t("Исполнится сразу по текущей книге", "Immediate fill from current book")}</span><strong>{execution.filledQuantity} {t("из", "of")} {submitQuantity || 0}</strong></div>
+        {execution.averagePrice !== null && <div><span>{t("Средняя цена ожидаемых сделок", "Average expected trade price")}</span><strong>{formatContractPrice(execution.averagePrice, locale)}</strong></div>}
         {side === "buy" ? <>
-          <div><span>Оценка фактического списания</span><strong>{formatPoints(execution.gross)}</strong></div>
-          <div><span>Максимальный резерв</span><strong>{formatPoints(maximumCost)}</strong></div>
-          <div><span>{mode === "quick" ? "Выплата по ожидаемому исполнению" : "Максимальная выплата при полном исполнении"}</span><strong>{formatPoints(payout)}</strong></div>
+          <div><span>{t("Оценка фактического списания", "Estimated actual debit")}</span><strong>{formatPoints(execution.gross, locale)}</strong></div>
+          <div><span>{t("Максимальный резерв", "Maximum reserve")}</span><strong>{formatPoints(maximumCost, locale)}</strong></div>
+          <div><span>{mode === "quick" ? t("Выплата по ожидаемому исполнению", "Payout for expected fill") : t("Максимальная выплата при полном исполнении", "Maximum payout if fully filled")}</span><strong>{formatPoints(payout, locale)}</strong></div>
         </> : <>
-          <div><span>Оценка поступления</span><strong>{formatPoints(execution.gross)}</strong></div>
-          <div><span>Минимальная цена контракта</span><strong>{submitPrice === undefined ? "—" : formatContractPrice(submitPrice)}</strong></div>
+          <div><span>{t("Оценка поступления", "Estimated proceeds")}</span><strong>{formatPoints(execution.gross, locale)}</strong></div>
+          <div><span>{t("Минимальная цена контракта", "Minimum contract price")}</span><strong>{submitPrice === undefined ? "—" : formatContractPrice(submitPrice, locale)}</strong></div>
         </>}
-        <div><span>Максимальная комиссия</span><strong>0 VUSD</strong></div>
+        <div><span>{t("Максимальная комиссия", "Maximum fee")}</span><strong>0 VUSD</strong></div>
       </div>
 
-      {exceedsPilotLimit && <p className="ticket-limit-warning" role="alert">Стоимость заявки выше пилотного лимита {MAX_USER_ORDER_VUSD} VUSD.</p>}
+      {exceedsPilotLimit && <p className="ticket-limit-warning" role="alert">{t(`Стоимость заявки выше пилотного лимита ${MAX_USER_ORDER_VUSD} VUSD.`, `Order value exceeds the ${MAX_USER_ORDER_VUSD} VUSD pilot limit.`)}</p>}
 
       <button type="button" className={`button ticket-submit ${side}`} onClick={() => void submitOrder()} disabled={pending || submitPrice === undefined || submitQuantity <= 0 || exceedsPilotLimit}>
         {side === "buy" ? <ArrowUp size={18} /> : <ArrowDown size={18} />}
-        {pending ? "Ждём подтверждение…" : mode === "quick" ? side === "buy" ? "Купить по доступной цене" : "Продать по доступной цене" : side === "buy" ? "Разместить заявку на покупку" : "Разместить заявку на продажу"}
+        {pending ? t("Ждём подтверждение…", "Waiting for confirmation…") : mode === "quick" ? side === "buy" ? t("Купить по доступной цене", "Buy at available price") : t("Продать по доступной цене", "Sell at available price") : side === "buy" ? t("Разместить заявку на покупку", "Place buy order") : t("Разместить заявку на продажу", "Place sell order")}
       </button>
-      <p className="ticket-balance">{liveMode ? "Баланс и позиция проверяются сервером" : "Локальная демонстрация без списаний"}<button type="button" aria-label="Обновить данные" onClick={() => router.refresh()}><RotateCcw size={13} /></button></p>
-      <p className="ticket-note"><Check size={14} /> VUSD · Virtual balance · No cash value</p>
-      <p className="ticket-order-warning">Принятая заявка ещё не означает сделку. Сделкой считается только подтверждённое исполнение.</p>
+      <p className="ticket-balance">{liveMode ? t("Баланс и позиция проверяются сервером", "Balance and position are checked by the server") : t("Локальная демонстрация без списаний", "Local demo with no debits")}<button type="button" aria-label={t("Обновить данные", "Refresh data")} onClick={() => router.refresh()}><RotateCcw size={13} /></button></p>
+      <p className="ticket-note"><Check size={14} /> {t("VUSD · виртуальный баланс · без денежной стоимости", "VUSD · Virtual balance · No cash value")}</p>
+      <p className="ticket-order-warning">{t("Принятая заявка ещё не означает сделку. Сделкой считается только подтверждённое исполнение.", "An accepted order is not a trade. Only confirmed execution counts as a trade.")}</p>
       {notice && <div className={`ticket-toast ${noticeTone}`} role="status">{notice}</div>}
     </aside>
   );
 }
 
 function QuantityField({ quantity, setQuantity, maximum }: { quantity: number; setQuantity: (value: number | ((current: number) => number)) => void; maximum: number }) {
+  const { t } = useI18n();
   const presets = [...new Set([5, 10, 25, maximum].filter((value) => value <= maximum))].sort((left, right) => left - right);
   return (
     <div className="ticket-field">
-      <div className="field-label"><label htmlFor="order-quantity">Контрактов</label><span>целое количество</span></div>
+      <div className="field-label"><label htmlFor="order-quantity">{t("Контрактов", "Contracts")}</label><span>{t("целое количество", "whole number")}</span></div>
       <div className="number-control quantity-control">
-        <button type="button" aria-label="Уменьшить количество" onClick={() => setQuantity((value) => normalizeQuantity(value - 10, maximum))}><Minus size={17} /></button>
+        <button type="button" aria-label={t("Уменьшить количество", "Decrease quantity")} onClick={() => setQuantity((value) => normalizeQuantity(value - 10, maximum))}><Minus size={17} /></button>
         <input id="order-quantity" inputMode="numeric" value={quantity} onChange={(event) => setQuantity(normalizeQuantity(Number(event.target.value), maximum))} />
-        <button type="button" aria-label="Увеличить количество" onClick={() => setQuantity((value) => normalizeQuantity(value + 10, maximum))}><Plus size={17} /></button>
+        <button type="button" aria-label={t("Увеличить количество", "Increase quantity")} onClick={() => setQuantity((value) => normalizeQuantity(value + 10, maximum))}><Plus size={17} /></button>
       </div>
       <div className="quantity-presets">{presets.map((value) => <button key={value} type="button" onClick={() => setQuantity(value)}>{value}</button>)}</div>
-      <small className="field-help">Максимум при этой цене: {maximum} контрактов · не более {MAX_USER_ORDER_VUSD} VUSD на заявку.</small>
+      <small className="field-help">{t(`Максимум при этой цене: ${maximum} контрактов · не более ${MAX_USER_ORDER_VUSD} VUSD на заявку.`, `Maximum at this price: ${maximum} contracts · no more than ${MAX_USER_ORDER_VUSD} VUSD per order.`)}</small>
     </div>
   );
 }
 
 export function MarketWorkspace({ market, liveMode = false }: { market: MarketDetail; liveMode?: boolean }) {
+  const { locale, localeTag, t } = useI18n();
   const [outcomeId, setOutcomeId] = useState(market.outcomes[0].id);
   const referenceSymbol = market.kind === "price_direction"
     && market.reference?.provider.toLocaleLowerCase("en") === "binance"
@@ -453,12 +457,12 @@ export function MarketWorkspace({ market, liveMode = false }: { market: MarketDe
 
   return (
     <>
-      <div className="outcome-selector" role="group" aria-label="Выберите исход">
+      <div className="outcome-selector" role="group" aria-label={t("Выберите исход", "Choose an outcome")}>
         {liveOutcomes.map((item) => (
           <button key={item.id} type="button" aria-pressed={item.id === outcomeId} className={item.id === outcomeId ? "active" : undefined} onClick={() => setOutcomeId(item.id)}>
             <span className="outcome-selector-label"><i style={{ background: item.color }} />{item.label}</span>
-            <strong>{item.probability}% <small>· {formatContractPrice(item.probability / 100)}</small></strong>
-            {item.change24h === null ? <em>история · —</em> : <em className={item.change24h >= 0 ? "positive" : "negative"}>{item.change24h > 0 ? "+" : ""}{item.change24h.toFixed(1)} п.п.</em>}
+            <strong>{item.probability.toLocaleString(localeTag)}% <small>· {formatContractPrice(item.probability / 100, locale)}</small></strong>
+            {item.change24h === null ? <em>{t("история", "history")} · —</em> : <em className={item.change24h >= 0 ? "positive" : "negative"}>{item.change24h > 0 ? "+" : ""}{new Intl.NumberFormat(localeTag, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(item.change24h)} {t("п.п.", "pp")}</em>}
           </button>
         ))}
       </div>
@@ -466,11 +470,11 @@ export function MarketWorkspace({ market, liveMode = false }: { market: MarketDe
       <div className="market-trading-layout">
         <div className="market-data-column">
           <div className="market-chart-stack">
-            {referenceSymbol && <div className="chart-view-switch" role="group" aria-label="Вид ценового графика">
-              <span>График рынка</span>
+            {referenceSymbol && <div className="chart-view-switch" role="group" aria-label={t("Вид ценового графика", "Price chart view")}>
+              <span>{t("График рынка", "Market chart")}</span>
               <div>
-                <button type="button" className={chartView === "reference" ? "active" : undefined} aria-pressed={chartView === "reference"} onClick={() => setChartView("reference")}>Базовый актив · {referenceSymbol.replace("-", "/")}</button>
-                <button type="button" className={chartView === "contract" ? "active" : undefined} aria-pressed={chartView === "contract"} onClick={() => setChartView("contract")}>Контракт · {outcome.shortLabel}</button>
+                <button type="button" className={chartView === "reference" ? "active" : undefined} aria-pressed={chartView === "reference"} onClick={() => setChartView("reference")}>{t("Базовый актив", "Underlying asset")} · {referenceSymbol.replace("-", "/")}</button>
+                <button type="button" className={chartView === "contract" ? "active" : undefined} aria-pressed={chartView === "contract"} onClick={() => setChartView("contract")}>{t("Контракт", "Contract")} · {outcome.shortLabel}</button>
               </div>
             </div>}
             {chartView === "reference" && referenceSymbol
@@ -485,28 +489,28 @@ export function MarketWorkspace({ market, liveMode = false }: { market: MarketDe
   );
 }
 
-const unavailableTradingCopy: Record<MarketStatus, string> = {
-  draft: "Рынок ещё находится в черновике.",
-  scheduled: "Торги откроются по расписанию до начала наблюдаемого часа.",
-  open: "Время приёма заявок уже истекло. Обновляем состояние рынка.",
-  suspended: "Торги временно приостановлены. Причина должна быть зафиксирована оператором.",
-  closing: "Приём новых заявок завершён; неисполненные остатки снимаются.",
-  closed: "Торги завершены. Идёт наблюдение или ожидание окончательных данных Binance.",
-  resolving: "Предварительный результат и доказательства проходят проверку.",
-  settling: "Окно оспаривания завершено; выплаты рассчитываются.",
-  settled: "Рынок рассчитан, новые заявки не принимаются.",
-  cancelled: "Применён нейтральный порядок расчёта, новые заявки не принимаются.",
-};
-
 function TradingUnavailable({ status, opensAt, expired = false }: { status: MarketStatus; opensAt: string; expired?: boolean }) {
+  const { t } = useI18n();
+  const unavailableTradingCopy: Record<MarketStatus, string> = {
+    draft: t("Рынок ещё находится в черновике.", "The market is still a draft."),
+    scheduled: t("Торги откроются по расписанию до начала наблюдаемого часа.", "Trading will open on schedule before the observed hour begins."),
+    open: t("Время приёма заявок уже истекло. Обновляем состояние рынка.", "Order entry has ended. Refreshing market state."),
+    suspended: t("Торги временно приостановлены. Причина должна быть зафиксирована оператором.", "Trading is temporarily suspended. The operator must record a reason."),
+    closing: t("Приём новых заявок завершён; неисполненные остатки снимаются.", "New orders are closed; unfilled remainders are being cancelled."),
+    closed: t("Торги завершены. Идёт наблюдение или ожидание окончательных данных Binance.", "Trading has ended. The system is observing the period or waiting for final Binance data."),
+    resolving: t("Предварительный результат и доказательства проходят проверку.", "The preliminary result and evidence are under review."),
+    settling: t("Окно оспаривания завершено; выплаты рассчитываются.", "The review window has ended; payouts are being calculated."),
+    settled: t("Рынок рассчитан, новые заявки не принимаются.", "The market is settled and no longer accepts orders."),
+    cancelled: t("Применён нейтральный порядок расчёта, новые заявки не принимаются.", "Neutral settlement applies and no new orders are accepted."),
+  };
   return (
     <aside className="ticket ticket-unavailable" aria-labelledby="ticket-unavailable-title">
-      <span className="section-kicker">Торговля недоступна</span>
-      <h2 id="ticket-unavailable-title">{expired ? "Время торгов истекло" : "Книга только для просмотра"}</h2>
+      <span className="section-kicker">{t("Торговля недоступна", "Trading unavailable")}</span>
+      <h2 id="ticket-unavailable-title">{expired ? t("Время торгов истекло", "Trading window ended") : t("Книга только для просмотра", "View-only order book")}</h2>
       <p>{status === "scheduled"
-        ? <>Торги автоматически откроются <LocalDateTime value={opensAt} /> и завершатся до начала наблюдаемого часа.</>
+        ? <>{t("Торги автоматически откроются", "Trading will open automatically")} <LocalDateTime value={opensAt} /> {t("и завершатся до начала наблюдаемого часа.", "and close before the observed hour begins.")}</>
         : unavailableTradingCopy[status]}</p>
-      <div className="resolution-note"><Check size={18} /><span>Заявка и сделка — разные события: в позиции попадут только подтверждённые исполнения.</span></div>
+      <div className="resolution-note"><Check size={18} /><span>{t("Заявка и сделка — разные события: в позиции попадут только подтверждённые исполнения.", "Orders and trades are different events: only confirmed executions become positions.")}</span></div>
     </aside>
   );
 }

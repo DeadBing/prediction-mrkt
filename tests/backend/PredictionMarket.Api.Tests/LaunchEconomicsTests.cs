@@ -98,6 +98,64 @@ public sealed class LaunchEconomicsTests
     }
 
     [Fact]
+    public void Disabled_seed_validation_does_not_require_identity_passwords()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Seed:Enabled"] = "false"
+        }).Build();
+
+        DemoDataSeeder.ValidateConfiguration(configuration);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("ChangeMe123!")]
+    [InlineData("lowercase-only-password")]
+    public void Enabled_seed_validation_rejects_missing_public_or_weak_admin_password(string? password)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Seed:Enabled"] = "true",
+            ["Seed:AdminPassword"] = password,
+            ["Seed:DemoPassword"] = "Demo-Test-Secret-581!"
+        }).Build();
+
+        Assert.Throws<InvalidOperationException>(() => DemoDataSeeder.ValidateConfiguration(configuration));
+    }
+
+    [Fact]
+    public void Enabled_seed_validation_rejects_a_shared_admin_and_demo_password()
+    {
+        var sharedPassword = "Shared-Seed-Secret-947!";
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Seed:Enabled"] = "true",
+            ["Seed:AdminPassword"] = sharedPassword,
+            ["Seed:DemoPassword"] = sharedPassword
+        }).Build();
+
+        Assert.Throws<InvalidOperationException>(() => DemoDataSeeder.ValidateConfiguration(configuration));
+    }
+
+    [Fact]
+    public async Task Seeder_rejects_matching_admin_and_demo_emails_before_mutating_the_database()
+    {
+        await using var db = CreateDb();
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Seed:Enabled"] = "true",
+            ["Seed:AdminEmail"] = "same@example.test",
+            ["Seed:DemoEmail"] = " SAME@example.test "
+        }).Build();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => CreateSeeder(db, configuration).SeedAsync());
+        Assert.Empty(await db.Users.ToListAsync());
+        Assert.Empty(await db.WalletAccounts.ToListAsync());
+        Assert.Empty(await db.LedgerJournals.ToListAsync());
+    }
+
+    [Fact]
     public async Task Password_seed_account_can_coexist_with_an_external_identity_using_the_same_email()
     {
         await using var db = CreateDb();
@@ -150,10 +208,76 @@ public sealed class LaunchEconomicsTests
         Assert.Equal(UserRole.User, user.Role);
     }
 
+    [Fact]
+    public async Task Seeder_rotates_an_existing_admin_password_when_the_configured_secret_changes()
+    {
+        await using var db = CreateDb();
+        var firstConfiguration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Seed:Enabled"] = "true",
+            ["Seed:AdminPassword"] = "First-Admin-Secret-947!"
+        }).Build();
+        await CreateSeeder(db, firstConfiguration).SeedAsync();
+        var admin = await db.Users.SingleAsync(user => user.Role == UserRole.Admin);
+        var hasher = new PasswordHasher<User>();
+        Assert.Equal(PasswordVerificationResult.Success,
+            hasher.VerifyHashedPassword(admin, admin.PasswordHash!, "First-Admin-Secret-947!"));
+
+        var rotatedConfiguration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Seed:Enabled"] = "true",
+            ["Seed:AdminPassword"] = "Rotated-Admin-Secret-581!"
+        }).Build();
+        await CreateSeeder(db, rotatedConfiguration).SeedAsync();
+
+        Assert.Equal(PasswordVerificationResult.Failed,
+            hasher.VerifyHashedPassword(admin, admin.PasswordHash!, "First-Admin-Secret-947!"));
+        Assert.Equal(PasswordVerificationResult.Success,
+            hasher.VerifyHashedPassword(admin, admin.PasswordHash!, "Rotated-Admin-Secret-581!"));
+    }
+
+    [Fact]
+    public async Task Demo_seed_path_never_replaces_an_existing_admin_password()
+    {
+        await using var db = CreateDb();
+        var now = DateTimeOffset.UtcNow;
+        var existingAdmin = User.Register("existing-admin@example.test", "existing_admin", "Existing Admin", now);
+        existingAdmin.PromoteToAdmin(now);
+        var hasher = new PasswordHasher<User>();
+        existingAdmin.SetPasswordHash(hasher.HashPassword(existingAdmin, "Existing-Admin-Secret-947!"), now);
+        db.Users.Add(existingAdmin);
+        await db.SaveChangesAsync();
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Seed:Enabled"] = "true",
+            ["Seed:AdminEmail"] = "new-seed-admin@example.test",
+            ["Seed:DemoEmail"] = "existing-admin@example.test"
+        }).Build();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => CreateSeeder(db, configuration).SeedAsync());
+
+        Assert.Equal(UserRole.Admin, existingAdmin.Role);
+        Assert.Equal(PasswordVerificationResult.Success,
+            hasher.VerifyHashedPassword(existingAdmin, existingAdmin.PasswordHash!, "Existing-Admin-Secret-947!"));
+        Assert.Equal(PasswordVerificationResult.Failed,
+            hasher.VerifyHashedPassword(existingAdmin, existingAdmin.PasswordHash!, "Demo-Test-Secret-581!"));
+    }
+
     private static PredictionMarketDbContext CreateDb() => new(
         new DbContextOptionsBuilder<PredictionMarketDbContext>()
             .UseInMemoryDatabase($"launch-economics-{Guid.NewGuid():N}").Options);
 
-    private static DemoDataSeeder CreateSeeder(PredictionMarketDbContext db, IConfiguration configuration) =>
-        new(db, configuration, new PasswordHasher<User>(), TimeProvider.System, NullLogger<DemoDataSeeder>.Instance);
+    private static DemoDataSeeder CreateSeeder(PredictionMarketDbContext db, IConfiguration configuration)
+    {
+        var testConfiguration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Seed:AdminPassword"] = "Admin-Test-Secret-947!",
+                ["Seed:DemoPassword"] = "Demo-Test-Secret-581!"
+            })
+            .AddConfiguration(configuration)
+            .Build();
+        return new DemoDataSeeder(db, testConfiguration, new PasswordHasher<User>(), TimeProvider.System,
+            NullLogger<DemoDataSeeder>.Instance);
+    }
 }

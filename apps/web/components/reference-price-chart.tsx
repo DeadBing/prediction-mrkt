@@ -10,6 +10,7 @@ import {
   type ReferencePriceRange,
   type ReferencePriceSnapshot,
 } from "@/lib/reference-price";
+import { useI18n } from "./i18n-provider";
 import { useBrowserTimeReady } from "./local-date-time";
 
 const CHART_WIDTH = 720;
@@ -22,13 +23,12 @@ const rangeDurations: Record<ReferencePriceRange, number> = {
   "4h": 4 * 60 * 60 * 1_000,
   "1d": 24 * 60 * 60 * 1_000,
 };
-const rangeOptions: Array<{ value: ReferencePriceRange; label: string }> = [
-  { value: "15m", label: "15М" },
-  { value: "1h", label: "1Ч" },
-  { value: "4h", label: "4Ч" },
-  { value: "1d", label: "1Д" },
+const rangeOptions: Array<{ value: ReferencePriceRange; ru: string; en: string }> = [
+  { value: "15m", ru: "15М", en: "15M" },
+  { value: "1h", ru: "1Ч", en: "1H" },
+  { value: "4h", ru: "4Ч", en: "4H" },
+  { value: "1d", ru: "1Д", en: "1D" },
 ];
-const priceFormatter = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 type StreamState = "connecting" | "connected" | "reconnecting" | "offline";
 type RequestState = "loading" | "refreshing" | "ready" | "error";
@@ -50,18 +50,19 @@ interface ChartModel {
   currentPrice: number;
 }
 
-function formatPrice(value: number): string {
-  return `${priceFormatter.format(value)} USDT`;
+function formatPrice(value: number, localeTag: "ru-RU" | "en-US"): string {
+  return `${new Intl.NumberFormat(localeTag, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)} USDT`;
 }
 
-function formatDelta(value: number, percent: number): string {
+function formatDelta(value: number, percent: number, localeTag: "ru-RU" | "en-US"): string {
   const valueSign = value > 0 ? "+" : "";
   const percentSign = percent > 0 ? "+" : "";
-  return `${valueSign}${priceFormatter.format(value)} · ${percentSign}${percent.toFixed(2).replace(".", ",")}%`;
+  const formatter = new Intl.NumberFormat(localeTag, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${valueSign}${formatter.format(value)} · ${percentSign}${formatter.format(percent)}%`;
 }
 
-function formatTime(value: number): string {
-  return new Intl.DateTimeFormat("ru-RU", {
+function formatTime(value: number, localeTag: "ru-RU" | "en-US"): string {
+  return new Intl.DateTimeFormat(localeTag, {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
@@ -69,8 +70,8 @@ function formatTime(value: number): string {
   }).format(new Date(value));
 }
 
-function formatAxisTime(value: number, range: ReferencePriceRange): string {
-  return new Intl.DateTimeFormat("ru-RU", {
+function formatAxisTime(value: number, range: ReferencePriceRange, localeTag: "ru-RU" | "en-US"): string {
+  return new Intl.DateTimeFormat(localeTag, {
     ...(range === "1d" ? { day: "numeric", month: "short" } : {}),
     hour: "2-digit",
     minute: "2-digit",
@@ -124,6 +125,7 @@ function buildChartModel(history: ReferencePricePoint[], live: ReferencePricePoi
 }
 
 export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BTC-USDT" | "ETH-USDT"; observationEndsAt: string | null }) {
+  const { localeTag, t } = useI18n();
   const timeReady = useBrowserTimeReady();
   const [range, setRange] = useState<ReferencePriceRange>("1h");
   const [snapshot, setSnapshot] = useState<ReferencePriceSnapshot | null>(null);
@@ -160,11 +162,11 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
       })
       .catch((reason: unknown) => {
         if (reason instanceof DOMException && reason.name === "AbortError") return;
-        setError(reason instanceof Error ? reason.message : "Не удалось загрузить котировки Binance.");
+        setError(t("Не удалось загрузить котировки Binance.", "Could not load Binance quotes."));
         setRequestState("error");
       });
     return () => controller.abort();
-  }, [historyEndTime, range, retryRevision, symbol]);
+  }, [historyEndTime, range, retryRevision, symbol, t]);
 
   useEffect(() => {
     if (!streamActive) return;
@@ -246,17 +248,17 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
   const latestKnownAt = lastUpdateAt ?? (activeSnapshot ? Date.parse(activeSnapshot.asOf) : null);
   const statusCopy = observationComplete
     ? latestKnownAt
-      ? `период завершён · данные на ${timeReady ? formatTime(latestKnownAt) : "—"}`
-      : "период наблюдения завершён"
+      ? t(`период завершён · данные на ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`, `period complete · data as of ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`)
+      : t("период наблюдения завершён", "observation period complete")
     : streamState === "connected" && isFresh
-    ? `live · обновлено ${timeReady ? formatTime(lastUpdateAt!) : "—"}`
+    ? t(`live · обновлено ${timeReady ? formatTime(lastUpdateAt!, localeTag) : "—"}`, `live · updated ${timeReady ? formatTime(lastUpdateAt!, localeTag) : "—"}`)
     : streamState === "connected"
-      ? "поток подключён · ждём новую цену"
+      ? t("поток подключён · ждём новую цену", "stream connected · waiting for a new price")
       : streamState === "reconnecting" || streamState === "connecting"
-        ? "подключаем realtime Binance"
+        ? t("подключаем realtime Binance", "connecting Binance realtime")
         : latestKnownAt
-          ? `поток недоступен · данные на ${timeReady ? formatTime(latestKnownAt) : "—"}`
-          : "поток Binance временно недоступен";
+          ? t(`поток недоступен · данные на ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`, `stream unavailable · data as of ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`)
+          : t("поток Binance временно недоступен", "Binance stream is temporarily unavailable");
   const statusTone = observationComplete ? "complete" : streamState === "connected" && isFresh ? "live" : streamState === "offline" ? "offline" : "stale";
 
   function selectRange(nextRange: ReferencePriceRange) {
@@ -291,17 +293,17 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
     <section className="chart-panel reference-price-chart" aria-labelledby={titleId}>
       <div className="chart-header">
         <div>
-          <span className="section-kicker">Базовый актив · {symbol.replace("-", "/")}</span>
+          <span className="section-kicker">{t("Базовый актив", "Underlying asset")} · {symbol.replace("-", "/")}</span>
           <div className="chart-value-row">
-            <h2 id={titleId}>{model ? formatPrice(model.currentPrice) : "—"}</h2>
-            {model && <span className={delta > 0 ? "positive" : delta < 0 ? "negative" : undefined}>{formatDelta(delta, deltaPercent)}</span>}
+            <h2 id={titleId}>{model ? formatPrice(model.currentPrice, localeTag) : "—"}</h2>
+            {model && <span className={delta > 0 ? "positive" : delta < 0 ? "negative" : undefined}>{formatDelta(delta, deltaPercent, localeTag)}</span>}
           </div>
           <span className={`chart-data-status ${statusTone}`}>{statusCopy}</span>
         </div>
         <div className="reference-chart-controls">
-          <span>Binance Spot · не цена контракта</span>
-          <div className="range-picker" role="group" aria-label="Период графика базового актива">
-            {rangeOptions.map((item) => <button key={item.value} type="button" className={range === item.value ? "active" : undefined} aria-pressed={range === item.value} onClick={() => selectRange(item.value)}>{item.label}</button>)}
+          <span>{t("Binance Spot · не цена контракта", "Binance Spot · not the contract price")}</span>
+          <div className="range-picker" role="group" aria-label={t("Период графика базового актива", "Underlying asset chart range")}>
+            {rangeOptions.map((item) => <button key={item.value} type="button" className={range === item.value ? "active" : undefined} aria-pressed={range === item.value} onClick={() => selectRange(item.value)}>{t(item.ru, item.en)}</button>)}
           </div>
         </div>
       </div>
@@ -309,14 +311,14 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
       {model ? (
         <div className="main-chart">
           <div className="chart-axis" aria-hidden="true">
-            {model.ticks.map((tick) => <span key={tick}>{priceFormatter.format(tick)}</span>)}
+            {model.ticks.map((tick) => <span key={tick}>{new Intl.NumberFormat(localeTag, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(tick)}</span>)}
           </div>
           <div className="chart-plot">
             <svg
               viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
               role="img"
               tabIndex={0}
-              aria-label={`Цена Binance Spot ${symbol.replace("-", "/")}: сейчас ${formatPrice(model.currentPrice)}, изменение за выбранный период ${formatDelta(delta, deltaPercent)}`}
+              aria-label={t(`Цена Binance Spot ${symbol.replace("-", "/")}: сейчас ${formatPrice(model.currentPrice, localeTag)}, изменение за выбранный период ${formatDelta(delta, deltaPercent, localeTag)}`, `Binance Spot ${symbol.replace("-", "/")} price: currently ${formatPrice(model.currentPrice, localeTag)}, change over selected range ${formatDelta(delta, deltaPercent, localeTag)}`)}
               preserveAspectRatio="none"
               onPointerMove={moveTooltip}
               onPointerLeave={() => setHoverIndex(null)}
@@ -342,23 +344,23 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
             </svg>
             {hovered && <div className={`chart-tooltip ${hovered.x < 125 ? "align-left" : hovered.x > 595 ? "align-right" : ""}`} style={{ left: `${(hovered.x / CHART_WIDTH) * 100}%`, top: `${Math.max(8, Math.min(78, (hovered.y / CHART_HEIGHT) * 100))}%` }} role="status">
               <span>Binance Spot · {symbol.replace("-", "/")}</span>
-              <strong>{formatPrice(hovered.point.price)}</strong>
-              <time dateTime={hovered.point.at}>{timeReady ? formatTime(hovered.atMs) : "—"}</time>
+              <strong>{formatPrice(hovered.point.price, localeTag)}</strong>
+              <time dateTime={hovered.point.at}>{timeReady ? formatTime(hovered.atMs, localeTag) : "—"}</time>
             </div>}
-            {isRefreshing && <span className="chart-refreshing" role="status"><RefreshCw size={12} /> обновляем</span>}
+            {isRefreshing && <span className="chart-refreshing" role="status"><RefreshCw size={12} /> {t("обновляем", "refreshing")}</span>}
           </div>
           <div className="chart-dates" aria-hidden="true">
-            {model.xTicks.map((tick) => <span key={tick}>{timeReady ? formatAxisTime(tick, range) : "—"}</span>)}
+            {model.xTicks.map((tick) => <span key={tick}>{timeReady ? formatAxisTime(tick, range, localeTag) : "—"}</span>)}
           </div>
-          {error && requestState === "error" && <button type="button" className="chart-inline-error" onClick={() => setRetryRevision((value) => value + 1)}>{error} Повторить</button>}
+          {error && requestState === "error" && <button type="button" className="chart-inline-error" onClick={() => setRetryRevision((value) => value + 1)}>{error} {t("Повторить", "Retry")}</button>}
         </div>
       ) : isLoading ? (
-        <div className="chart-empty-state chart-loading-state" role="status"><RefreshCw className="spin" size={19} /><strong>Загружаем цену {symbol.replace("-", "/")}</strong><p>Получаем публичные котировки Binance Spot.</p></div>
+        <div className="chart-empty-state chart-loading-state" role="status"><RefreshCw className="spin" size={19} /><strong>{t(`Загружаем цену ${symbol.replace("-", "/")}`, `Loading ${symbol.replace("-", "/")} price`)}</strong><p>{t("Получаем публичные котировки Binance Spot.", "Fetching public Binance Spot quotes.")}</p></div>
       ) : (
         <div className="chart-empty-state chart-error-state" role="alert">
-          <strong>{error || "Котировки Binance пока недоступны"}</strong>
-          <p>Цена контракта остаётся доступной в соседнем режиме графика.</p>
-          <button type="button" className="button button-ghost" onClick={() => setRetryRevision((value) => value + 1)}>Повторить запрос</button>
+          <strong>{error || t("Котировки Binance пока недоступны", "Binance quotes are currently unavailable")}</strong>
+          <p>{t("Цена контракта остаётся доступной в соседнем режиме графика.", "The contract price remains available in the adjacent chart mode.")}</p>
+          <button type="button" className="button button-ghost" onClick={() => setRetryRevision((value) => value + 1)}>{t("Повторить запрос", "Retry request")}</button>
         </div>
       )}
     </section>
