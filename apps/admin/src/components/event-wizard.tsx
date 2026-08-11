@@ -79,6 +79,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
   const [rules, setRules] = useState("Рынок рассчитывается как ДА, если в официальном пресс-релизе ЕЦБ по итогам заседания 17 сентября 2026 года депозитная ставка будет снижена не менее чем на 0,25 процентного пункта относительно значения до заседания. Во всех иных случаях — НЕТ.");
   const [sourceName, setSourceName] = useState("European Central Bank");
   const [sourceUrl, setSourceUrl] = useState("https://www.ecb.europa.eu/press/pr/date/2026/");
+  const [publishReason, setPublishReason] = useState("");
   const [categories, setCategories] = useState<CategoryOption[]>(mockMode ? mockCategories : []);
   const [categoryId, setCategoryId] = useState(mockMode ? mockCategories[0].id : "");
   const [categoryError, setCategoryError] = useState<string | null>(null);
@@ -109,6 +110,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
     { label: "Вопросы, исходы и вероятности валидны", passed: marketStructureValid, hint: "2–10 исходов, сумма 100%" },
     { label: "Правила и HTTP(S)-источник указаны", passed: Boolean(rules.trim()) && sourceValid, hint: "Будут сохранены в rules snapshot" },
     { label: "Торговое окно упорядочено", passed: scheduleValid, hint: "Закрытие позже открытия; future-check выполняется при отправке" },
+    { label: "Причина публикации указана", passed: publishReason.trim().length >= 5, hint: "Сохранится в audit для каждого рынка" },
     { label: "Provisioning полного набора", passed: false, hint: "Выполнится атомарно перед schedule/open" },
   ];
   const readiness = Math.round(reviewChecks.filter((check) => check.passed).length / reviewChecks.length * 100);
@@ -204,6 +206,10 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
       setPublish({ status: "error", message: "Исправьте файл обложки либо пропустите загрузку." });
       return;
     }
+    if (publishReason.trim().length < 5) {
+      setPublish({ status: "error", message: "Укажите содержательную причину публикации для системного аудита." });
+      return;
+    }
 
     let eventId = createdEventId ?? "";
     let marketsCreated = marketsCreatedCheckpoint;
@@ -288,7 +294,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
         }
         const action = Date.now() >= new Date(opensAtIso).getTime() ? "open" : "schedule";
         setPublish({ status: "pending", message: `${action === "open" ? "Открываем" : "Планируем"} рынок ${index + 1} из ${markets.length}…` });
-        await changeMarketLifecycle(marketId, action);
+        await changeMarketLifecycle(marketId, action, { reason: publishReason.trim() });
         marketsCreated += 1;
         setMarketsCreatedCheckpoint(marketsCreated);
       }
@@ -342,7 +348,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
 
           {step === 1 ? (
             <div className="form-section">
-              <div className="form-section__heading"><span>02</span><div><h2>Рынки события</h2><p>Каждый рынок содержит от 2 до 10 взаимоисключающих исходов; payout полного набора — 100 demo credits.</p></div><button type="button" className="button button--secondary" onClick={addMarket}><Icon name="plus" width={16} height={16} /> Добавить рынок</button></div>
+              <div className="form-section__heading"><span>02</span><div><h2>Рынки события</h2><p>Каждый рынок содержит от 2 до 10 взаимоисключающих исходов; payout полного набора — 1 VUSD.</p></div><button type="button" className="button button--secondary" onClick={addMarket}><Icon name="plus" width={16} height={16} /> Добавить рынок</button></div>
               <div className="market-builder-list">
                 {markets.map((market, index) => (
                   <article className="market-builder" key={market.id}>
@@ -380,7 +386,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
                 <label className="field"><span>Основной источник</span><input value={sourceName} maxLength={200} onChange={(event) => setSourceName(event.target.value)} /></label>
                 <label className="field"><span>URL источника</span><input type="url" value={sourceUrl} maxLength={500} onChange={(event) => setSourceUrl(event.target.value)} /></label>
               </div>
-              <div className="policy-box"><Icon name="shield" width={19} height={19} /><div><strong>Политика отмены</strong><p>При недоступности согласованного источника 100 кр. делятся поровну между всеми исходами. Открытые ордера снимаются до расчёта.</p></div><Badge tone="warning">100 / N</Badge></div>
+              <div className="policy-box"><Icon name="shield" width={19} height={19} /><div><strong>Нейтральный расчёт</strong><p>Только для заранее предусмотренного неопределимого события 1 VUSD делится поровну между исходами. Временная недоступность Binance не запускает отмену.</p></div><Badge tone="warning">1 VUSD / N</Badge></div>
             </div>
           ) : null}
 
@@ -405,6 +411,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
               <div className="review-checks">
                 {reviewChecks.map((check) => <div key={check.label}><span className={check.passed ? "check-ok" : "check-pending"}>{check.passed ? <Icon name="check" width={14} height={14} /> : "!"}</span><span><strong>{check.label}</strong><small>{check.hint}</small></span></div>)}
               </div>
+              <label className="field field--wide"><span>Причина публикации</span><textarea rows={3} maxLength={500} value={publishReason} onChange={(event) => setPublishReason(event.target.value)} placeholder="Например: правила и первичный источник проверены редактором" /><small>Обязательно · одна причина будет записана для schedule/open каждого рынка.</small></label>
               <div className="publish-note"><Icon name="lock" width={18} height={18} /><p><strong>Публикация зафиксирует условия рынка.</strong> Действие попадёт в системный журнал, а правила получат версию 1.</p></div>
             </div>
           ) : null}
@@ -412,7 +419,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
           <footer className="wizard-footer">
             <button type="button" className="button button--secondary" onClick={() => setStep((current) => Math.max(0, current - 1))} disabled={step === 0 || Boolean(createdEventId)}><Icon name="arrow-left" width={16} height={16} /> Назад</button>
             <span>Шаг {step + 1} из {steps.length}</span>
-            {step < steps.length - 1 ? <button type="button" className="button button--primary" onClick={() => setStep((current) => Math.min(steps.length - 1, current + 1))}>Продолжить <Icon name="arrow-right" width={16} height={16} /></button> : <button type="button" className="button button--primary" onClick={() => void publishEvent()} disabled={publish.status === "pending" || publish.status === "success"}>{publish.status === "pending" ? <span className="button-spinner" /> : <Icon name={createdEventId ? "arrow-right" : "lock"} width={16} height={16} />} {publish.status === "pending" ? "Публикуем…" : publish.status === "success" ? "Опубликовано" : createdEventId ? "Продолжить" : "Опубликовать"}</button>}
+            {step < steps.length - 1 ? <button type="button" className="button button--primary" onClick={() => setStep((current) => Math.min(steps.length - 1, current + 1))}>Продолжить <Icon name="arrow-right" width={16} height={16} /></button> : <button type="button" className="button button--primary" onClick={() => void publishEvent()} disabled={publish.status === "pending" || publish.status === "success" || publishReason.trim().length < 5}>{publish.status === "pending" ? <span className="button-spinner" /> : <Icon name={createdEventId ? "arrow-right" : "lock"} width={16} height={16} />} {publish.status === "pending" ? "Публикуем…" : publish.status === "success" ? "Опубликовано" : createdEventId ? "Продолжить" : "Опубликовать"}</button>}
           </footer>
           {publish.status !== "idle" ? <div className={`action-feedback action-feedback--${publish.status}`} role="status"><Icon name={publish.status === "success" ? "check" : publish.status === "error" ? "flag" : "refresh"} width={16} height={16} /><span>{publish.status === "success" ? <>Событие <code>{publish.eventId}</code> и {publish.marketsCreated} рынка созданы. <Link href="/events">Каталог</Link>{!mockMode ? publish.marketIds.map((marketId, index) => <Link href={`/markets/${marketId}`} key={marketId}>Рынок {index + 1}</Link>) : null}</> : publish.message}</span></div> : null}
         </section>
@@ -425,7 +432,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
           <p>Следите за вероятностями и торгуйте исходами заседания.</p>
           <div className="preview-market">
             <small>{markets[0]?.title ?? "Первый рынок"}</small>
-            <div>{(markets[0]?.outcomes ?? makeOutcomes(2)).slice(0, 3).map((outcome) => <span key={outcome.id}>{outcome.title} <b>{outcome.probability} кр.</b></span>)}</div>
+            <div>{(markets[0]?.outcomes ?? makeOutcomes(2)).slice(0, 3).map((outcome) => <span key={outcome.id}>{outcome.title} <b>{(outcome.probability / 100).toFixed(2).replace(".", ",")} VUSD</b></span>)}</div>
           </div>
           <div className="preview-meta"><span><Icon name="layers" width={14} height={14} /> {markets.length} рынка</span><span><Icon name="calendar" width={14} height={14} /> 18 авг</span></div>
         </aside>

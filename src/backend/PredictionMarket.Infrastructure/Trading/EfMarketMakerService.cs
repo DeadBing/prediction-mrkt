@@ -1,11 +1,14 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Application.Trading;
 using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Integration;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Persistence;
@@ -15,11 +18,14 @@ namespace PredictionMarket.Infrastructure.Trading;
 internal sealed class EfMarketMakerService(
     PredictionMarketDbContext db,
     IOrderCommandService orderCommands,
+    IConfiguration configuration,
     TimeProvider clock,
     ILogger<EfMarketMakerService> logger) : IMarketMakerService
 {
     public async Task<MarketMakerRefreshResult> RefreshMarketAsync(Guid marketId, CancellationToken cancellationToken = default)
     {
+        if (!MarketMakerRuntimeOptions.Read(configuration).Enabled)
+            return await EnforceDisabledRuntimeAsync(marketId, cancellationToken);
         if (!await TryAcquireLockAsync(marketId, cancellationToken))
         {
             await db.Database.CloseConnectionAsync();
@@ -107,6 +113,26 @@ internal sealed class EfMarketMakerService(
 
     public async Task<MarketMakerBatchResult> RefreshConfiguredMarketsAsync(int maxMarkets, CancellationToken cancellationToken = default)
     {
+        if (!MarketMakerRuntimeOptions.Read(configuration).Enabled)
+        {
+            var staleMarketIds = await db.Orders.AsNoTracking()
+                .Where(order => order.Source == OrderSource.MarketMaker &&
+                    (order.Status == OrderStatus.Open || order.Status == OrderStatus.PartiallyFilled))
+                .OrderBy(order => order.CreatedAt)
+                .Select(order => order.MarketId)
+                .Distinct()
+                .Take(Math.Clamp(maxMarkets, 1, 100))
+                .ToListAsync(cancellationToken);
+            var disabledHalted = 0; var disabledFailed = 0;
+            foreach (var marketId in staleMarketIds)
+            {
+                var result = await EnforceDisabledRuntimeAsync(marketId, cancellationToken);
+                db.ChangeTracker.Clear();
+                if (result.Error is not null) disabledFailed++;
+                else if (result.Halted) disabledHalted++;
+            }
+            return new MarketMakerBatchResult(0, disabledHalted, 0, disabledFailed);
+        }
         var ids = await db.MarketMakerConfigs.AsNoTracking()
             .Where(config =>
                 (config.Enabled && !config.KillSwitch && db.Markets.Any(market => market.Id == config.MarketId && market.Status == MarketStatus.Open)) ||
@@ -124,6 +150,64 @@ internal sealed class EfMarketMakerService(
             else skipped++;
         }
         return new MarketMakerBatchResult(refreshed, halted, skipped, failed);
+    }
+
+    private async Task<MarketMakerRefreshResult> EnforceDisabledRuntimeAsync(Guid marketId, CancellationToken cancellationToken)
+    {
+        var staleOrders = await db.Orders.AsNoTracking()
+            .Where(order => order.MarketId == marketId && order.Source == OrderSource.MarketMaker &&
+                (order.Status == OrderStatus.Open || order.Status == OrderStatus.PartiallyFilled))
+            .Select(order => new { order.Id, order.AccountId })
+            .ToListAsync(cancellationToken);
+        if (staleOrders.Count == 0)
+            return new MarketMakerRefreshResult(marketId, false, false, 0, 0, null);
+
+        try
+        {
+            var now = clock.GetUtcNow();
+            var market = await db.Markets.SingleOrDefaultAsync(x => x.Id == marketId, cancellationToken)
+                ?? throw new DomainException("Market with a stale market-maker order was not found.");
+            if (market.Status == MarketStatus.Open)
+            {
+                market.Suspend(now);
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            db.ChangeTracker.Clear();
+
+            var openOrders = await db.Orders.AsNoTracking()
+                .Where(order => order.MarketId == marketId &&
+                    (order.Status == OrderStatus.Open || order.Status == OrderStatus.PartiallyFilled))
+                .Select(order => new { order.Id, order.AccountId })
+                .ToListAsync(cancellationToken);
+            foreach (var order in openOrders)
+                await orderCommands.CancelAsync(order.AccountId, order.Id, cancellationToken);
+
+            db.ChangeTracker.Clear();
+            var config = await db.MarketMakerConfigs.SingleOrDefaultAsync(x => x.MarketId == marketId, cancellationToken);
+            if (config is not null && !config.KillSwitch) config.SetKillSwitch(true, now);
+            var state = await db.MarketMakerStates.SingleOrDefaultAsync(x => x.MarketId == marketId, cancellationToken);
+            state?.RecordError("Active market-maker order detected while runtime is disabled.", now);
+            market = await db.Markets.SingleAsync(x => x.Id == marketId, cancellationToken);
+            var payload = JsonSerializer.Serialize(new
+            {
+                MarketId = marketId,
+                Status = market.Status.ToString(),
+                Incident = "stale-market-maker-orders",
+                MarketMakerOrders = staleOrders.Count,
+                CancelledOrders = openOrders.Count,
+                DetectedAt = now
+            }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.lifecycle-changed", marketId, payload, now));
+            db.OutboxMessages.Add(OutboxMessage.CreateSystem("system.critical-incident", payload, now));
+            await db.SaveChangesAsync(cancellationToken);
+            logger.LogCritical("Market {MarketId} was suspended because {Count} market-maker orders existed while the runtime was disabled", marketId, staleOrders.Count);
+            return new MarketMakerRefreshResult(marketId, false, true, 0, openOrders.Count, null);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogCritical(exception, "Unable to enforce disabled market-maker invariant for market {MarketId}", marketId);
+            return new MarketMakerRefreshResult(marketId, false, true, 0, 0, exception.Message);
+        }
     }
 
     private async Task<int> CancelOwnOrdersAsync(Guid marketId, Guid accountId, CancellationToken cancellationToken)

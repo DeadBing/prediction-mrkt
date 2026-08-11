@@ -1,4 +1,5 @@
 import type {
+  AdminActionInput,
   CategoryOption,
   CreateEventInput,
   CreateMarketInput,
@@ -91,10 +92,10 @@ export const uploadEventImage = (eventId: string, file: File) => {
 export const createMarket = (input: CreateMarketInput) =>
   csrfRequest<{ id: string }>("/api/admin/markets", { method: "POST", body: JSON.stringify(input) });
 
-export const changeMarketLifecycle = (marketId: string, action: MarketLifecycleAction) =>
+export const changeMarketLifecycle = (marketId: string, action: MarketLifecycleAction, input: AdminActionInput) =>
   csrfRequest<{ id: string; status: string }>(`/api/admin/markets/${encodeURIComponent(marketId)}/lifecycle/${action}`, {
     method: "POST",
-    body: "{}",
+    body: JSON.stringify(input),
   });
 
 export const previewResolution = (marketId: string, input: ResolutionPreviewInput) =>
@@ -109,10 +110,10 @@ export const confirmResolution = (resolutionId: string) =>
     body: "{}",
   });
 
-export const changeUserBlock = (userId: string, action: "block" | "unblock") =>
+export const changeUserBlock = (userId: string, action: "block" | "unblock", input: AdminActionInput) =>
   csrfRequest<void>(`/api/admin/users/${encodeURIComponent(userId)}/${action}`, {
     method: "POST",
-    body: "{}",
+    body: JSON.stringify(input),
   });
 
 export const getMarketMaker = (marketId: string) =>

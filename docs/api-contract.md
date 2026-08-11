@@ -1,8 +1,8 @@
 # HTTP and realtime contract (MVP)
 
-The running API is rooted at `/api`. JSON uses camelCase, timestamps are ISO-8601 UTC, enums are serialized as strings, identifiers are GUIDs, and economic values are integer atoms. `10_000` atoms is the payout of one winning token (`100` demo credits).
+The running API is rooted at `/api`. JSON uses camelCase, timestamps are ISO-8601 UTC, enums are serialized as strings, identifiers are GUIDs, and canonical economic values are integer atoms. `10_000` atoms equals `1 VUSD` and is the payout of one winning token. Derived `...Vusd` fields use this exact conversion and are never a separate balance.
 
-The product is play-money only. Cookie-authenticated mutations require the antiforgery token returned by `GET /api/auth/csrf` in the `X-CSRF-TOKEN` header.
+VUSD is a virtual balance with no cash value: it cannot be purchased, withdrawn, exchanged, or automatically converted to money or cryptocurrency. Cookie-authenticated mutations require the antiforgery token returned by `GET /api/auth/csrf` in the `X-CSRF-TOKEN` header.
 
 ## Public catalog and market data
 
@@ -18,9 +18,19 @@ The product is play-money only. Cookie-authenticated mutations require the antif
 - `GET /api/profiles/{handle}`
 - `GET /api/media/{objectName}`
 
-Public market details contain authored rules, template and lifecycle status, open/close/resolution timestamps, source metadata, all outcomes, best bid/ask/last price, real volume/trader/liquidity aggregates, and bounded recent trades. Draft markets are never public. The web application uses the GUID route as its canonical trading URL.
+Public market details contain authored rules, template and lifecycle status, open/close/resolution timestamps, source metadata, outcomes, best bid/ask/last price, volume/trader/liquidity aggregates, recent fills, and public resolution evidence. Draft markets are never public. The web application uses the GUID route as its canonical trading URL.
 
-Price history is derived only from this exchange's immutable fills, never generated or imported from another prediction market. The server chooses a bounded bucket size for the requested range and returns per-outcome OHLC, traded notional, trade count, a baseline (last pre-range trade or authored initial probability), `asOf`, and a truncation flag. Empty buckets carry the last known price with zero volume/trades so low-liquidity markets remain readable without fabricating executions.
+For a binary `ManualBinary` or `PriceDirection` market, outcome `bestAsk` includes executable implied liquidity from the best opposite participant bid: `10_000 − oppositeBid` atoms. This does not make Qanta the seller; the matching engine can mint one fully backed complete set from the two participant BUY orders.
+
+`GET /book` is the reconnect/event recovery snapshot and sends `Cache-Control: no-store`. It returns:
+
+- current `bookVersion`;
+- up to 20 aggregated native bid and ask levels per outcome;
+- the latest 50 immutable fill legs ordered by `createdAt`, `matchSequence`, `executionIndex`, then ID.
+
+Each recent fill leg includes `kind` (`Trade` or `CompleteSetMint`) and `executionGroupId`. A binary complete-set execution has two `CompleteSetMint` legs with the same group ID. The raw book keeps opposite bids on their authored outcome; clients may derive the same implied ask used by the matcher.
+
+Price history is derived only from this exchange's immutable fills, never generated or imported from another prediction market. The server chooses a bounded bucket size and returns per-outcome OHLC, traded notional, trade count, a baseline, `asOf`, and a truncation flag. Queries read at most 50,000 source fills and return at most 500 points per outcome. Empty buckets carry the last known price with zero volume/trades so low-liquidity markets remain readable without fabricating executions. This bounded PostgreSQL contract does not require ClickHouse for the current MVP.
 
 ## Authentication and account
 
@@ -38,6 +48,10 @@ Price history is derived only from this exchange's immutable fills, never genera
 - `POST /api/account/avatar` (`multipart/form-data`, field `file`, JPEG/PNG/WebP, at most 5 MiB)
 
 Public profiles never expose email, wallet balance, orders, fills, ledger entries, or open positions.
+
+The first successful registration receives exactly one welcome grant of `10_000 VUSD` (`100_000_000` atoms). Its ledger journal has a stable per-user idempotency key, so retries cannot create a second grant. Wallet and authenticated-user responses expose canonical atom balances plus derived `availableVusd` and `reservedVusd` values.
+
+The current list contract is intentionally bounded, not paginated: orders, fills and ledger accept `take` up to 200. Portfolio returns only positions with positive current quantity; a separate completed-position and fee-history contract remains future work.
 
 ## Trading commands
 
@@ -57,12 +71,29 @@ Public profiles never expose email, wallet balance, orders, fills, ledger entrie
 
 - Side is `Buy` or `Sell`.
 - Time in force is `GoodTillCancelled` or `ImmediateOrCancel`.
-- Price is constrained to `1..9999`; a winning token redeems for `10000` atoms.
-- `(accountId, clientOrderId)` is idempotent.
-- BUY reserves available credits; SELL reserves owned free position quantity. Naked shorting is rejected.
-- Matching uses price-time priority and the resting order's price.
+- Price is constrained to the inclusive range `100..9900` atoms (`0.01..0.99 VUSD`). The same bounds are enforced by the domain boundary and PostgreSQL constraints for orders and fills.
+- `(accountId, clientOrderId)` is idempotent. A replay must have the same market, outcome, side, TIF, source, price and quantity; otherwise it is rejected.
+- BUY reserves available VUSD atoms; SELL reserves owned free position quantity. Naked shorting is rejected.
+- A non-MarketMaker order may have at most `25 VUSD` (`250_000` atoms) of limit-price notional. Validation happens before funds or positions are reserved.
+- Direct BUY/SELL matching uses price-time priority and executes at the resting order's price.
+- Self-trade prevention applies before execution and its result is stable on idempotent replay.
 
-`DELETE /api/orders/{orderId}` cancels an owned open/partially-filled order and releases only its remaining hold.
+For binary `ManualBinary` and `PriceDirection` markets, a participant BUY can match either a direct SELL on the same outcome or a participant BUY on the opposite outcome. A complementary match is eligible when both BUY limits sum to at least `10_000` atoms. The resting buyer pays its authored price, the later taker pays the complement, and any excess in the submitted limit is released to the taker. Both positions, collateral, supply, balanced journals and linked fill legs are committed together.
+
+`DELETE /api/orders/{orderId}` cancels an owned open/partially-filled order and releases only its remaining hold. Market-close automation uses the same cancellation primitive; the current terminal status is `Cancelled`, not `Expired`.
+
+## Automation, resolution and settlement
+
+The hourly worker owns the exact BTC/USDT and ETH/USDT UTC-window lifecycle. A separate generic lifecycle cycle handles non-hourly scheduled markets: it opens due markets, transitions due markets through closing, cancels open order remainders, releases holds, and closes only after no active orders remain. It is bounded and isolates a failed market from the rest of the cycle.
+
+Hourly resolution accepts only two matching final Binance Spot candles for the exact configured window and provider identity. Provider failure or mismatch remains retryable and never causes an automatic void.
+
+Manual resolution is a two-person flow:
+
+1. `POST /api/admin/markets/{marketId}/resolution-preview` creates a proposed winner or equal void payout with evidence/source and records the proposing admin.
+2. `POST /api/admin/resolutions/{resolutionId}/confirm` requires a different authenticated admin. The proposing admin receives `409 second_admin_required` if attempting self-confirmation.
+
+Settlement requires a confirmed resolution and cannot execute until at least five minutes after the applicable proposal/confirmation boundary. This is currently a safety delay only: no public dispute entity or endpoint exists yet, so clients must not present it as a functional challenge workflow.
 
 ## Admin API
 
@@ -71,13 +102,23 @@ All routes below require the `Admin` role. Mutations also require CSRF.
 - CRUD commands: `POST|PUT /api/admin/categories`, `POST|PUT /api/admin/events`, `POST /api/admin/markets`
 - Media: `POST /api/admin/events/{eventId}/image`
 - Lifecycle: `POST /api/admin/markets/{marketId}/lifecycle/{schedule|open|suspend|resume|close}`
-- Resolution: `POST /api/admin/markets/{marketId}/resolution-preview`, then `POST /api/admin/resolutions/{resolutionId}/confirm`
+- Resolution: preview and second-admin confirmation described above
 - Reconciliation: `GET /api/admin/markets/{marketId}/reconciliation`
-- Market maker: eligible accounts, per-market config, state and kill switch under `/api/admin/market-maker` and `/api/admin/markets/{marketId}/market-maker`
+- Future market maker controls: eligible accounts, per-market config, state and kill switch under `/api/admin/market-maker` and `/api/admin/markets/{marketId}/market-maker`
 - Read models: `/api/admin/dashboard`, `/events`, `/markets/{marketId}/monitor`, `/resolutions/pending`, `/users`, `/jobs`, `/audit`
 - User access: `POST /api/admin/users/{userId}/block|unblock`
 
-Admin-created markets are provisioned before they can be scheduled/opened: a complete-set inventory is fully backed by market collateral and the System MM uses the same order/matching path as users. Resolution is a two-step preview/confirm operation with authored rules, evidence and an explicit winning outcome ID (or an equal `100/N` void vector).
+Manual lifecycle and user block/unblock mutations require a JSON body such as:
+
+```json
+{ "reason": "Источник проверен оператором" }
+```
+
+The reason must be meaningful and 5–500 characters. Their audit records contain authenticated actor, entity, action, reason, before/after and timestamp. Audit/jobs/dashboard distinguish `pending`, `retrying`, `success` and `dead_letter` delivery states. This is not yet a complete WORM audit contract for every admin command.
+
+Admin-created markets are provisioned before schedule/open: initial complete-set inventory is fully backed by market collateral. The System MM implementation is retained for a separately approved future phase, but `MarketMaker:Enabled` defaults to `false`. Enabling a per-market config while the runtime is off returns `409 market_maker_runtime_disabled`.
+
+While the runtime is off, the worker still scans for stale active MarketMaker orders. Detection suspends the affected market, cancels active orders, activates the MM kill switch/error state, and writes lifecycle plus critical-incident events. The order command path also suspends and rejects immediately if such stale liquidity is present, so it cannot cross a participant order.
 
 ## Realtime
 
@@ -87,12 +128,17 @@ SignalR is exposed at `/hubs/market`.
 - `marketEvent` carries a sequenced public envelope.
 - Authenticated connections are automatically placed in the private group derived from their cookie claim; there is no client-supplied user-group method.
 - `privateEvent` carries user-specific order/portfolio notifications.
+- Non-order public/private payloads use the common web JSON profile and camelCase fields. Trade events preserve fill grouping and execution order.
 
-Delivery is at least once. Clients deduplicate by event `sequence`, use `bookVersion` for book freshness, and reload the HTTP snapshot after a gap or reconnect.
+Delivery is at least once. Clients deduplicate by event `sequence`, use `bookVersion` for book freshness, and reload HTTP snapshots after a gap or reconnect.
+
+The durable outbox retries in sequence. A retryable failure temporarily stops later delivery to preserve order. At `Realtime:OutboxMaxAttempts` (default 5), the row remains unprocessed with `Attempts` and `LastError` as a dead letter, is skipped by later batches, and no longer poisons subsequent events.
 
 ## Health and operational boundary
 
 - `GET /health/live`
 - `GET /health/ready`
 
-The Compose profile is a local single-node demo bound to loopback. TLS termination, durable backups, HA, WORM audit storage and real-money compliance are explicitly outside this MVP.
+`Seed:Enabled=false` is a strict no-op. An operator using it must provision treasury, system collateral account, an active admin and the required catalog externally, or also disable hourly automation.
+
+The Compose profile is a local single-node demo bound to loopback. TLS termination, durable backups, HA, WORM audit storage, global reconciliation safe-stop, disputes and real-money compliance are explicitly outside the current MVP implementation.

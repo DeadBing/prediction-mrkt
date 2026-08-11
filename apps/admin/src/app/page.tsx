@@ -3,7 +3,7 @@ import { Badge, ButtonLink, PageHeader, SectionHeading } from "@/components/ui";
 import { Icon } from "@/components/icon";
 import { getAdminApi } from "@/lib/admin-api";
 import type { ResolutionCandidate } from "@/lib/admin-types";
-import { formatCredits, formatDateTime, marketStatus } from "@/lib/format";
+import { formatContractPrice, formatVusdFromAtoms, formatDateTime, marketStatus } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -46,15 +46,15 @@ export default async function DashboardPage() {
         </div>
         <div className="trust-ribbon__signal">
           <span>Journal entry sum</span>
-          <strong>{formatCredits(data.platform.ledgerDriftCents)}</strong>
+          <strong>{formatVusdFromAtoms(data.platform.ledgerDriftAtoms)}</strong>
         </div>
         <div className="trust-ribbon__signal">
           <span>Outbox lag</span>
           <strong>{data.platform.outboxLagSeconds} сек</strong>
         </div>
         <div className="trust-ribbon__signal">
-          <span>Matching telemetry</span>
-          <strong>не настроена</strong>
+          <span>Outbox dead letters</span>
+          <strong>{data.platform.outboxDeadLetters.toLocaleString("ru-RU")}</strong>
         </div>
         <div className="trust-ribbon__signal">
           <span>Ждут решения</span>
@@ -137,8 +137,8 @@ export default async function DashboardPage() {
                         </span>
                       </Link>
                     </td>
-                    <td><div className="binary-price"><b>Да {market.yesPrice} кр.</b><span>Нет {market.noPrice} кр.</span></div></td>
-                    <td><strong>{formatCredits(market.volumeCents, true)}</strong></td>
+                    <td><div className="binary-price"><b>Да {formatContractPrice(market.yesPrice)}</b><span>Нет {formatContractPrice(market.noPrice)}</span></div></td>
+                    <td><strong>{formatVusdFromAtoms(market.volumeAtoms, true)}</strong></td>
                     <td>{market.openOrders}</td>
                     <td>
                       <Badge tone={marketStatus[market.status].tone} dot>{marketStatus[market.status].label}</Badge>
@@ -167,7 +167,7 @@ export default async function DashboardPage() {
                 <span>
                   <strong>{resolution.marketTitle}</strong>
                   <small>{resolution.sourceName}</small>
-                  <em>{formatCredits(resolution.exposureCents, true)} экспозиции</em>
+                  <em>{formatVusdFromAtoms(resolution.exposureAtoms, true)} экспозиции</em>
                 </span>
                 <span className="resolution-mini__rank">0{index + 1}</span>
               </Link>

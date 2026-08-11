@@ -41,7 +41,8 @@ export interface MarketSummary {
   status: MarketStatus;
   yesPrice: number;
   noPrice: number;
-  volumeCents: number;
+  volumeAtoms: number;
+  volumeVusd: number;
   openOrders: number;
   closeAt: string;
   risk: Tone;
@@ -61,7 +62,8 @@ export interface EventSummary {
   status: EventStatus;
   marketsCount: number;
   liveMarketsCount: number;
-  volumeCents: number;
+  volumeAtoms: number;
+  volumeVusd: number;
   startsAt: string;
   owner: string;
   markets?: Array<{
@@ -87,9 +89,11 @@ export interface ResolutionCandidate {
   evidenceHash: string;
   proposedBy: string;
   proposedAt: string;
-  exposureCents: number;
+  exposureAtoms: number;
+  exposureVusd: number;
   holdersCount: number;
-  payoutCents: number;
+  payoutAtoms: number;
+  payoutVusd: number;
   rules?: string;
   note: string;
   checklist: Array<{ label: string; passed: boolean }>;
@@ -122,7 +126,8 @@ export interface FillSummary {
 export interface MarketMonitor {
   market: MarketSummary;
   sequence: number;
-  collateralCents: number;
+  collateralAtoms: number;
+  collateralVusd: number;
   mintedPairs: number;
   spread: number;
   yesBids: OrderBookLevel[];
@@ -141,6 +146,7 @@ export interface MarketMonitor {
   probabilityPoints: number[];
   fills: FillSummary[];
   mm: {
+    runtimeEnabled: boolean;
     enabled: boolean;
     strategy: string;
     fairValue: number;
@@ -156,8 +162,10 @@ export interface MarketMonitor {
       quantity: number;
       reservedQuantity: number;
     }>;
-    treasuryLimitCents: number;
-    treasuryUsedCents: number;
+    treasuryLimitAtoms: number;
+    treasuryLimitVusd: number;
+    treasuryUsedAtoms: number;
+    treasuryUsedVusd: number;
     lastHeartbeat: string;
     systemAccountId?: string;
     killSwitch?: boolean;
@@ -211,6 +219,10 @@ export interface CreateMarketInput {
 
 export type MarketLifecycleAction = "schedule" | "open" | "suspend" | "resume" | "close";
 
+export interface AdminActionInput {
+  reason: string;
+}
+
 export interface ResolutionPreviewInput {
   winningOutcomeId: string | null;
   void: boolean;
@@ -260,8 +272,10 @@ export interface UserSummary {
   email: string;
   initials: string;
   status: "active" | "review" | "blocked";
-  balanceCents: number;
-  reservedCents: number;
+  balanceAtoms: number;
+  balanceVusd: number;
+  reservedAtoms: number;
+  reservedVusd: number;
   openOrders: number;
   markets: number;
   joinedAt: string;
@@ -291,7 +305,7 @@ export interface AuditEntry {
   entityId: string;
   requestId: string;
   ip: string;
-  result: "success" | "rejected";
+  result: "success" | "pending" | "retrying" | "dead_letter";
   detail: string;
 }
 
@@ -303,8 +317,10 @@ export interface DashboardData {
   jobs: JobSummary[];
   platform: {
     status: "operational" | "degraded";
-    ledgerDriftCents: number;
+    ledgerDriftAtoms: number;
+    ledgerDriftVusd: number;
     outboxLagSeconds: number;
+    outboxDeadLetters: number;
     matchingP95Ms: number;
     activeConnections: number;
   };

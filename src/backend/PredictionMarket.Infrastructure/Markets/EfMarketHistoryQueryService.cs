@@ -80,8 +80,7 @@ internal sealed class EfMarketHistoryQueryService(
         var orderedRows = sourceRows
             .OrderBy(x => x.CreatedAt)
             .ThenBy(x => x.MatchSequence)
-            .ThenBy(x => x.ExecutionPriceKey)
-            .ThenBy(x => x.MakerBookSequence)
+            .ThenBy(x => x.ExecutionIndex)
             .ThenBy(x => x.Id)
             .ToArray();
         var bucketCount = CountBuckets(start, asOf, bucket);
@@ -128,13 +127,10 @@ internal sealed class EfMarketHistoryQueryService(
         DateTimeOffset start,
         DateTimeOffset asOf) =>
         from fill in db.Fills.AsNoTracking()
-        join taker in db.Orders.AsNoTracking() on fill.TakerOrderId equals taker.Id
-        join maker in db.Orders.AsNoTracking() on fill.MakerOrderId equals maker.Id
         where fill.MarketId == marketId && fill.CreatedAt >= start && fill.CreatedAt <= asOf
         orderby fill.CreatedAt descending,
-            taker.BookSequence descending,
-            (taker.Side == OrderSide.Buy ? fill.PriceAtoms : -fill.PriceAtoms) descending,
-            maker.BookSequence descending,
+            fill.MatchSequence descending,
+            fill.ExecutionIndex descending,
             fill.Id descending
         select new FillHistoryRow(
             fill.Id,
@@ -142,19 +138,15 @@ internal sealed class EfMarketHistoryQueryService(
             fill.PriceAtoms,
             fill.GrossAtoms,
             fill.CreatedAt,
-            taker.BookSequence,
-            taker.Side == OrderSide.Buy ? fill.PriceAtoms : -fill.PriceAtoms,
-            maker.BookSequence);
+            fill.MatchSequence,
+            fill.ExecutionIndex);
 
     internal IQueryable<FillHistoryRow> LatestBeforeStartRow(Guid outcomeId, DateTimeOffset start) =>
         (from fill in db.Fills.AsNoTracking()
-         join taker in db.Orders.AsNoTracking() on fill.TakerOrderId equals taker.Id
-         join maker in db.Orders.AsNoTracking() on fill.MakerOrderId equals maker.Id
          where fill.OutcomeId == outcomeId && fill.CreatedAt < start
          orderby fill.CreatedAt descending,
-             taker.BookSequence descending,
-             (taker.Side == OrderSide.Buy ? fill.PriceAtoms : -fill.PriceAtoms) descending,
-             maker.BookSequence descending,
+             fill.MatchSequence descending,
+             fill.ExecutionIndex descending,
              fill.Id descending
          select new FillHistoryRow(
              fill.Id,
@@ -162,9 +154,8 @@ internal sealed class EfMarketHistoryQueryService(
              fill.PriceAtoms,
              fill.GrossAtoms,
              fill.CreatedAt,
-             taker.BookSequence,
-             taker.Side == OrderSide.Buy ? fill.PriceAtoms : -fill.PriceAtoms,
-             maker.BookSequence))
+             fill.MatchSequence,
+             fill.ExecutionIndex))
         .Take(1);
 
     private static DateTimeOffset GetRequestedStart(
@@ -213,6 +204,5 @@ internal sealed class EfMarketHistoryQueryService(
         long GrossAtoms,
         DateTimeOffset CreatedAt,
         long MatchSequence,
-        int ExecutionPriceKey,
-        long MakerBookSequence);
+        int ExecutionIndex);
 }

@@ -7,6 +7,7 @@ using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Api;
 
@@ -26,9 +27,16 @@ public static class AdminReadEndpoints
         admin.MapGet("/jobs", GetJobsAsync);
         admin.MapGet("/audit", GetAuditAsync);
 
-        admin.MapPost("/users/{id:guid}/block", async (Guid id, PredictionMarketDbContext db,
-            IOrderCommandService orders, TimeProvider clock, CancellationToken ct) =>
+        admin.MapPost("/users/{id:guid}/block", async (Guid id, AdminActionRequest request, PredictionMarketDbContext db,
+            IOrderCommandService orders, System.Security.Claims.ClaimsPrincipal principal, TimeProvider clock, CancellationToken ct) =>
         {
+            if (!AdminActionAudit.TryNormalizeReason(request.Reason, out var reason))
+                return Results.BadRequest(new
+                {
+                    error = "admin_reason_required",
+                    detail = $"Укажите содержательную причину длиной от 5 до {AdminActionAudit.MaxReasonLength} символов."
+                });
+
             // PlaceAsync holds the same user row through its trading transaction. Once this update commits,
             // every earlier placement has finished and every later placement observes IsBlocked=true.
             await using var blockTransaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
@@ -36,7 +44,10 @@ public static class AdminReadEndpoints
                 .SingleOrDefaultAsync(ct);
             if (user is null) return Results.NotFound();
             if (user.Role == UserRole.Admin) return Results.Conflict(new { error = "admin_cannot_be_blocked" });
-            user.Block(clock.GetUtcNow());
+            var beforeBlocked = user.IsBlocked;
+            var now = clock.GetUtcNow();
+            user.Block(now);
+            db.OutboxMessages.Add(AdminActionAudit.UserAccess(principal.GetUserId(), user.Id, "block", beforeBlocked, user.IsBlocked, reason, now));
             await db.SaveChangesAsync(ct);
             await blockTransaction.CommitAsync(ct);
             db.ChangeTracker.Clear();
@@ -51,12 +62,21 @@ public static class AdminReadEndpoints
             return Results.Ok(new { user.Id, user.IsBlocked, CancelledOrders = openOrderIds.Count });
         }).RequireAntiforgery();
 
-        admin.MapPost("/users/{id:guid}/unblock", async (Guid id, PredictionMarketDbContext db,
-            TimeProvider clock, CancellationToken ct) =>
+        admin.MapPost("/users/{id:guid}/unblock", async (Guid id, AdminActionRequest request, PredictionMarketDbContext db,
+            System.Security.Claims.ClaimsPrincipal principal, TimeProvider clock, CancellationToken ct) =>
         {
+            if (!AdminActionAudit.TryNormalizeReason(request.Reason, out var reason))
+                return Results.BadRequest(new
+                {
+                    error = "admin_reason_required",
+                    detail = $"Укажите содержательную причину длиной от 5 до {AdminActionAudit.MaxReasonLength} символов."
+                });
             var user = await db.Users.SingleOrDefaultAsync(x => x.Id == id, ct);
             if (user is null) return Results.NotFound();
-            user.Unblock(clock.GetUtcNow());
+            var beforeBlocked = user.IsBlocked;
+            var now = clock.GetUtcNow();
+            user.Unblock(now);
+            db.OutboxMessages.Add(AdminActionAudit.UserAccess(principal.GetUserId(), user.Id, "unblock", beforeBlocked, user.IsBlocked, reason, now));
             await db.SaveChangesAsync(ct);
             return Results.Ok(new { user.Id, user.IsBlocked });
         }).RequireAntiforgery();
@@ -64,11 +84,15 @@ public static class AdminReadEndpoints
         return endpoints;
     }
 
-    private static async Task<IResult> GetDashboardAsync(PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
+    private static async Task<IResult> GetDashboardAsync(
+        PredictionMarketDbContext db,
+        TimeProvider clock,
+        IConfiguration configuration,
+        CancellationToken ct)
     {
         var markets = await LoadMarketSummariesAsync(db, 8, ct);
         var resolutions = await LoadResolutionCandidatesAsync(db, 5, ct);
-        var jobs = await LoadJobsAsync(db, clock.GetUtcNow(), ct);
+        var jobs = await LoadJobsAsync(db, clock.GetUtcNow(), configuration, ct);
         var userCount = await db.Users.CountAsync(x => x.Role == UserRole.User, ct);
         var openMarketCount = await db.Markets.CountAsync(x => x.Status == MarketStatus.Open, ct);
         var fillVolume = await db.Fills.SumAsync(x => (long?)x.GrossAtoms, ct) ?? 0;
@@ -76,7 +100,11 @@ public static class AdminReadEndpoints
         var settlementQueue = await db.Markets.CountAsync(x => x.Status == MarketStatus.Resolving || x.Status == MarketStatus.Settling, ct);
         var failedMm = await db.MarketMakerStates.CountAsync(x => x.ConsecutiveErrors > 0, ct);
         var ledgerDrift = await db.LedgerEntries.SumAsync(x => (long?)x.AmountAtoms, ct) ?? 0;
-        var oldestOutbox = await db.OutboxMessages.Where(x => x.ProcessedAt == null && x.Audience != OutboxAudience.System)
+        var outboxMaxAttempts = GetOutboxMaxAttempts(configuration);
+        var deadLetters = await db.OutboxMessages.CountAsync(
+            x => x.ProcessedAt == null && x.Attempts >= outboxMaxAttempts, ct);
+        var oldestOutbox = await db.OutboxMessages.Where(x => x.ProcessedAt == null &&
+                x.Audience != OutboxAudience.System && x.Attempts < outboxMaxAttempts)
             .MinAsync(x => (DateTimeOffset?)x.OccurredAt, ct);
         var now = clock.GetUtcNow();
         var outboxLag = oldestOutbox is null ? 0 : Math.Max(0, (int)(now - oldestOutbox.Value).TotalSeconds);
@@ -85,13 +113,14 @@ public static class AdminReadEndpoints
         {
             Metric("Рынки в эфире", openMarketCount.ToString(CultureInfo.InvariantCulture), "live", "текущий снимок", [openMarketCount]),
             Metric("Открытые заявки", openOrders.ToString("N0", CultureInfo.InvariantCulture), "GTC + частичные", "текущий снимок", [openOrders]),
-            Metric("Оборот", FormatCredits(fillVolume), "demo credits", "за всё время", [0]),
+            Metric("Оборот", FormatVusd(fillVolume), "VUSD", "за всё время", [0]),
             Metric("Пользователи", userCount.ToString(CultureInfo.InvariantCulture), "зарегистрировано", "без системных счетов", [userCount])
         };
         var queues = new object[]
         {
             Queue("resolution", "Ждут решения", "Закрытые рынки и preview результата", resolutions.Count, "ручная очередь", resolutions.Count > 0 ? "warning" : "positive", "/resolution"),
             Queue("settlement", "Очередь расчёта", "Подтверждённые payout-векторы", settlementQueue, "worker cycle", settlementQueue > 0 ? "info" : "positive", "/jobs"),
+            Queue("outbox", "Dead letters", "Realtime-события после исчерпания попыток", deadLetters, "ручной разбор", deadLetters > 0 ? "danger" : "positive", "/jobs"),
             Queue("jobs", "Ошибки ликвидности", "MM kill switch и повторные попытки", failedMm, "текущие ошибки", failedMm > 0 ? "danger" : "positive", "/jobs"),
             Queue("users", "Пользователи", "Контроль блокировок и резервов", userCount, "текущий снимок", "neutral", "/users")
         };
@@ -105,9 +134,11 @@ public static class AdminReadEndpoints
             Jobs = jobs,
             Platform = new
             {
-                Status = ledgerDrift == 0 && failedMm == 0 ? "operational" : "degraded",
-                LedgerDriftCents = ledgerDrift,
+                Status = ledgerDrift == 0 && failedMm == 0 && deadLetters == 0 ? "operational" : "degraded",
+                LedgerDriftAtoms = ledgerDrift,
+                LedgerDriftVusd = MarketConstants.AtomsToVusd(ledgerDrift),
                 OutboxLagSeconds = outboxLag,
+                OutboxDeadLetters = deadLetters,
                 MatchingP95Ms = 0,
                 ActiveConnections = 0
             }
@@ -117,7 +148,11 @@ public static class AdminReadEndpoints
     private static async Task<IResult> GetEventsAsync(PredictionMarketDbContext db, CancellationToken ct) =>
         Results.Ok(await LoadEventsAsync(db, ct));
 
-    internal static async Task<IResult> GetMarketMonitorAsync(Guid id, PredictionMarketDbContext db, CancellationToken ct)
+    internal static async Task<IResult> GetMarketMonitorAsync(
+        Guid id,
+        PredictionMarketDbContext db,
+        IConfiguration configuration,
+        CancellationToken ct)
     {
         var marketRows = await LoadMarketSummariesAsync(db, 200, ct, id);
         var summary = marketRows.SingleOrDefault();
@@ -145,10 +180,22 @@ public static class AdminReadEndpoints
         var primaryBook = books[0];
         var bids = primaryBook.Bids;
         var asks = primaryBook.Asks;
-        var fills = await db.Fills.AsNoTracking().Where(x => x.MarketId == id).OrderByDescending(x => x.CreatedAt).Take(50).ToListAsync(ct);
-        var primaryFills = fills.Where(x => x.OutcomeId == primary.Id).OrderBy(x => x.CreatedAt).ToArray();
+        var fills = await db.Fills.AsNoTracking().Where(x => x.MarketId == id)
+            .OrderByDescending(x => x.CreatedAt)
+            .ThenByDescending(x => x.MatchSequence)
+            .ThenByDescending(x => x.ExecutionIndex)
+            .ThenByDescending(x => x.Id)
+            .Take(50).ToListAsync(ct);
+        var primaryFills = fills.Where(x => x.OutcomeId == primary.Id)
+            .OrderBy(x => x.CreatedAt).ThenBy(x => x.MatchSequence).ThenBy(x => x.ExecutionIndex).ThenBy(x => x.Id)
+            .ToArray();
         var outcomeById = outcomes.ToDictionary(x => x.Id);
-        var accountIds = fills.SelectMany(x => new[] { x.BuyerAccountId, x.SellerAccountId }).Distinct().ToArray();
+        var executionOrderIds = fills.SelectMany(x => new[] { x.MakerOrderId, x.TakerOrderId }).Distinct().ToArray();
+        var executionAccounts = await db.Orders.AsNoTracking().Where(x => executionOrderIds.Contains(x.Id))
+            .ToDictionaryAsync(x => x.Id, x => x.AccountId, ct);
+        var accountIds = fills.SelectMany(x => new Guid?[] { x.BuyerAccountId, x.SellerAccountId })
+            .Where(x => x.HasValue).Select(x => x!.Value)
+            .Concat(executionAccounts.Values).Distinct().ToArray();
         var accountNames = await db.WalletAccounts.AsNoTracking().Where(x => accountIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.Name, ct);
         var config = await db.MarketMakerConfigs.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == id, ct);
         var state = await db.MarketMakerStates.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == id, ct);
@@ -166,7 +213,8 @@ public static class AdminReadEndpoints
         {
             Market = summary,
             Sequence = market.BookVersion,
-            CollateralCents = collateral?.LockedAtoms ?? 0,
+            CollateralAtoms = collateral?.LockedAtoms ?? 0,
+            CollateralVusd = MarketConstants.AtomsToVusd(collateral?.LockedAtoms ?? 0),
             MintedPairs = collateral?.OutstandingSets ?? 0,
             Spread = bestBid > 0 && bestAsk > 0 ? bestAsk - bestBid : 0,
             Books = books,
@@ -185,11 +233,12 @@ public static class AdminReadEndpoints
                 fill.PriceAtoms,
                 Price = fill.PriceAtoms / 100m,
                 fill.Quantity,
-                Maker = accountNames.GetValueOrDefault(fill.MakerOrderId == fill.BuyOrderId ? fill.BuyerAccountId : fill.SellerAccountId) ?? "maker",
-                Taker = accountNames.GetValueOrDefault(fill.TakerOrderId == fill.BuyOrderId ? fill.BuyerAccountId : fill.SellerAccountId) ?? "taker"
+                Maker = accountNames.GetValueOrDefault(executionAccounts.GetValueOrDefault(fill.MakerOrderId)) ?? "maker",
+                Taker = accountNames.GetValueOrDefault(executionAccounts.GetValueOrDefault(fill.TakerOrderId)) ?? "taker"
             }),
             Mm = new
             {
+                RuntimeEnabled = MarketMakerRuntimeOptions.Read(configuration).Enabled,
                 SystemAccountId = config?.SystemAccountId,
                 Enabled = config?.Enabled ?? false,
                 Strategy = config is null ? "disabled" : "normalized-depth",
@@ -205,8 +254,10 @@ public static class AdminReadEndpoints
                     Quantity = mmPositions.SingleOrDefault(position => position.OutcomeId == outcome.Id)?.Quantity ?? 0,
                     ReservedQuantity = mmPositions.SingleOrDefault(position => position.OutcomeId == outcome.Id)?.ReservedQuantity ?? 0
                 }),
-                TreasuryLimitCents = config?.MaxCashBudgetAtoms ?? 0,
-                TreasuryUsedCents = mmWallet?.ReservedAtoms ?? 0,
+                TreasuryLimitAtoms = config?.MaxCashBudgetAtoms ?? 0,
+                TreasuryLimitVusd = MarketConstants.AtomsToVusd(config?.MaxCashBudgetAtoms ?? 0),
+                TreasuryUsedAtoms = mmWallet?.ReservedAtoms ?? 0,
+                TreasuryUsedVusd = MarketConstants.AtomsToVusd(mmWallet?.ReservedAtoms ?? 0),
                 LastHeartbeat = state?.LastRefreshAt ?? state?.UpdatedAt ?? market.UpdatedAt
             },
             EligibleSystemAccounts = eligibleSystemAccounts
@@ -238,8 +289,10 @@ public static class AdminReadEndpoints
             row.user.Email,
             Initials = Initials(row.profile.DisplayName),
             Status = row.user.IsBlocked ? "blocked" : "active",
-            BalanceCents = row.wallet.AvailableAtoms,
-            ReservedCents = row.wallet.ReservedAtoms,
+            BalanceAtoms = row.wallet.AvailableAtoms,
+            BalanceVusd = MarketConstants.AtomsToVusd(row.wallet.AvailableAtoms),
+            ReservedAtoms = row.wallet.ReservedAtoms,
+            ReservedVusd = MarketConstants.AtomsToVusd(row.wallet.ReservedAtoms),
             OpenOrders = openOrders.GetValueOrDefault(row.wallet.Id),
             Markets = marketCounts.GetValueOrDefault(row.wallet.Id),
             JoinedAt = row.user.CreatedAt,
@@ -247,25 +300,44 @@ public static class AdminReadEndpoints
         }));
     }
 
-    private static async Task<IResult> GetJobsAsync(PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct) =>
-        Results.Ok(await LoadJobsAsync(db, clock.GetUtcNow(), ct));
+    private static async Task<IResult> GetJobsAsync(
+        PredictionMarketDbContext db,
+        TimeProvider clock,
+        IConfiguration configuration,
+        CancellationToken ct) =>
+        Results.Ok(await LoadJobsAsync(db, clock.GetUtcNow(), configuration, ct));
 
-    private static async Task<IResult> GetAuditAsync(PredictionMarketDbContext db, CancellationToken ct)
+    private static async Task<IResult> GetAuditAsync(
+        PredictionMarketDbContext db,
+        IConfiguration configuration,
+        CancellationToken ct)
     {
+        var maxAttempts = GetOutboxMaxAttempts(configuration);
         var rows = await db.OutboxMessages.AsNoTracking().OrderByDescending(x => x.OccurredAt).Take(200).ToListAsync(ct);
-        return Results.Ok(rows.Select(row => new
+        return Results.Ok(rows.Select(row =>
         {
-            row.Id,
-            At = row.OccurredAt,
-            Actor = row.Audience == OutboxAudience.System ? "worker" : "platform",
-            ActorType = row.Type.Contains("market-maker", StringComparison.OrdinalIgnoreCase) ? "mm" : "system",
-            Action = row.Type,
-            Entity = row.MarketId.HasValue ? "market" : row.UserId.HasValue ? "user" : "system",
-            EntityId = (row.MarketId ?? row.UserId)?.ToString() ?? "platform",
-            RequestId = row.Id.ToString("N"),
-            Ip = "internal",
-            Result = row.ProcessedAt.HasValue ? "success" : row.LastError is null ? "success" : "rejected",
-            Detail = row.LastError ?? Compact(row.PayloadJson, 280)
+            var metadata = AdminActionAudit.ReadMetadata(row.PayloadJson);
+            var deliveryResult = row.ProcessedAt.HasValue ? "success"
+                : row.Attempts >= maxAttempts ? "dead_letter"
+                : row.LastError is not null ? "retrying"
+                : "pending";
+            return new
+            {
+                row.Id,
+                At = row.OccurredAt,
+                Actor = metadata?.ActorId.ToString() ?? (row.Audience == OutboxAudience.System ? "worker" : "platform"),
+                ActorType = metadata is not null ? "admin"
+                    : row.Type.Contains("market-maker", StringComparison.OrdinalIgnoreCase) ? "mm" : "system",
+                Action = metadata?.Action ?? row.Type,
+                Entity = metadata?.EntityType ?? (row.MarketId.HasValue ? "market" : row.UserId.HasValue ? "user" : "system"),
+                EntityId = metadata?.EntityId ?? (row.MarketId ?? row.UserId)?.ToString() ?? "platform",
+                RequestId = row.Id.ToString("N"),
+                Ip = "internal",
+                Result = deliveryResult,
+                Detail = metadata is not null
+                    ? $"{metadata.Reason} · {metadata.Before} → {metadata.After}"
+                    : row.LastError ?? Compact(row.PayloadJson, 280)
+            };
         }));
     }
 
@@ -296,7 +368,8 @@ public static class AdminReadEndpoints
                 Status = status,
                 MarketsCount = eventMarkets.Length,
                 LiveMarketsCount = live,
-                VolumeCents = eventMarkets.Sum(x => volumes.GetValueOrDefault(x.Id)),
+                VolumeAtoms = eventMarkets.Sum(x => volumes.GetValueOrDefault(x.Id)),
+                VolumeVusd = MarketConstants.AtomsToVusd(eventMarkets.Sum(x => volumes.GetValueOrDefault(x.Id))),
                 StartsAt = row.predictionEvent.StartsAt ?? row.predictionEvent.CreatedAt,
                 Owner = "Система",
                 Markets = eventMarkets.OrderBy(x => x.ClosesAt).Select(market => new
@@ -352,7 +425,8 @@ public static class AdminReadEndpoints
                 // Compatibility aliases for binary dashboard cards.
                 YesPrice = outcomePrices.ElementAtOrDefault(0)?.Price ?? 0,
                 NoPrice = outcomePrices.ElementAtOrDefault(1)?.Price ?? 0,
-                VolumeCents = fills.Where(x => x.MarketId == row.market.Id).Sum(x => x.GrossAtoms),
+                VolumeAtoms = fills.Where(x => x.MarketId == row.market.Id).Sum(x => x.GrossAtoms),
+                VolumeVusd = MarketConstants.AtomsToVusd(fills.Where(x => x.MarketId == row.market.Id).Sum(x => x.GrossAtoms)),
                 OpenOrders = openOrders.GetValueOrDefault(row.market.Id),
                 CloseAt = row.market.ClosesAt,
                 Risk = row.market.Status is MarketStatus.Suspended or MarketStatus.Closing or MarketStatus.Closed ? "warning" : "positive"
@@ -402,9 +476,11 @@ public static class AdminReadEndpoints
                 EvidenceHash = Hash(evidence),
                 ProposedBy = resolution is null ? "Не назначен" : "Администратор",
                 ProposedAt = resolution?.ProposedAt ?? row.market.ClosesAt,
-                ExposureCents = collateral.GetValueOrDefault(row.market.Id)?.LockedAtoms ?? 0,
+                ExposureAtoms = collateral.GetValueOrDefault(row.market.Id)?.LockedAtoms ?? 0,
+                ExposureVusd = MarketConstants.AtomsToVusd(collateral.GetValueOrDefault(row.market.Id)?.LockedAtoms ?? 0),
                 HoldersCount = holders.GetValueOrDefault(row.market.Id),
-                PayoutCents = collateral.GetValueOrDefault(row.market.Id)?.LockedAtoms ?? 0,
+                PayoutAtoms = collateral.GetValueOrDefault(row.market.Id)?.LockedAtoms ?? 0,
+                PayoutVusd = MarketConstants.AtomsToVusd(collateral.GetValueOrDefault(row.market.Id)?.LockedAtoms ?? 0),
                 Note = resolution is null ? "Выберите исход, добавьте evidence и выполните preview перед подтверждением." : Compact(evidence, 500),
                 Checklist = new[]
                 {
@@ -417,10 +493,19 @@ public static class AdminReadEndpoints
         }).ToList();
     }
 
-    private static async Task<List<object>> LoadJobsAsync(PredictionMarketDbContext db, DateTimeOffset now, CancellationToken ct)
+    private static async Task<List<object>> LoadJobsAsync(
+        PredictionMarketDbContext db,
+        DateTimeOffset now,
+        IConfiguration configuration,
+        CancellationToken ct)
     {
-        var outboxPending = await db.OutboxMessages.CountAsync(x => x.ProcessedAt == null && x.Audience != OutboxAudience.System, ct);
-        var outboxFailed = await db.OutboxMessages.CountAsync(x => x.ProcessedAt == null && x.Attempts > 0, ct);
+        var maxAttempts = GetOutboxMaxAttempts(configuration);
+        var outboxPending = await db.OutboxMessages.CountAsync(
+            x => x.ProcessedAt == null && x.Attempts < maxAttempts, ct);
+        var outboxRetrying = await db.OutboxMessages.CountAsync(
+            x => x.ProcessedAt == null && x.Attempts > 0 && x.Attempts < maxAttempts, ct);
+        var outboxDeadLetters = await db.OutboxMessages.CountAsync(
+            x => x.ProcessedAt == null && x.Attempts >= maxAttempts, ct);
         var settlement = await db.Markets.CountAsync(x => x.Status == MarketStatus.Resolving || x.Status == MarketStatus.Settling, ct);
         var mmErrors = await db.MarketMakerStates.SumAsync(x => (int?)x.ConsecutiveErrors, ct) ?? 0;
         var lastMm = await db.MarketMakerStates.MaxAsync(x => (DateTimeOffset?)x.LastRefreshAt, ct);
@@ -429,7 +514,9 @@ public static class AdminReadEndpoints
         var lastHourly = await db.HourlyMarketJobs.MaxAsync(x => (DateTimeOffset?)x.UpdatedAt, ct);
         return
         [
-            Job("realtime-outbox", "Доставка realtime событий", "Outbox", outboxFailed > 0 ? "warning" : "healthy", "250 мс", now, now.AddMilliseconds(250), outboxPending, outboxFailed),
+            Job("realtime-outbox", "Доставка realtime событий", "Outbox",
+                outboxDeadLetters > 0 ? "failed" : outboxRetrying > 0 ? "warning" : "healthy",
+                "250 мс", now, now.AddMilliseconds(250), outboxPending, outboxDeadLetters),
             Job("market-maker", "Системная ликвидность", "Matching", mmErrors > 0 ? "warning" : "healthy", "каждые 5 сек", lastMm ?? now, now.AddSeconds(5), 0, mmErrors),
             Job("settlement", "Пакетный расчёт позиций", "Settlement", "healthy", "каждые 2 сек", now, now.AddSeconds(2), settlement, 0),
             Job("hourly-markets", "BTC/ETH: создание и разрешение", "Lifecycle", hourlyErrors > 0 ? "warning" : "healthy",
@@ -449,6 +536,9 @@ public static class AdminReadEndpoints
             Id = id, Name = name, Group = group, Status = status, Cadence = cadence, LastRunAt = last,
             DurationMs = 0, NextRunAt = next, Processed = processed, Failed = failed
         };
+
+    private static int GetOutboxMaxAttempts(IConfiguration configuration) =>
+        Math.Clamp(configuration.GetValue("Realtime:OutboxMaxAttempts", 5), 1, 100);
 
     private static List<BookLevelRow> Levels(IEnumerable<(int Price, long Quantity)> source, bool descending)
     {
@@ -476,7 +566,7 @@ public static class AdminReadEndpoints
         _ => "draft"
     };
 
-    private static string FormatCredits(long atoms) => $"{atoms / (decimal)MarketConstants.AtomsPerCredit:N0} кр.";
+    private static string FormatVusd(long atoms) => $"{MarketConstants.AtomsToVusd(atoms):N2} VUSD";
 
     private static string Initials(string value) => string.Concat(value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
         .Take(2).Select(x => char.ToUpperInvariant(x[0])));

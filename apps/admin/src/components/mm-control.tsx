@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { AdminClientApiError, getMarketMaker, setMarketMakerKillSwitch, updateMarketMaker } from "@/lib/admin-client-api";
 import type { MarketMakerConfigInput, MarketMonitor } from "@/lib/admin-types";
-import { formatCredits } from "@/lib/format";
+import { formatContractPrice, formatVusdFromAtoms } from "@/lib/format";
 import { Badge } from "./ui";
 import { Icon } from "./icon";
 
@@ -18,11 +18,12 @@ const configFromInitial = (initial: MmState): MarketMakerConfigInput => ({
   levels: initial.levels ?? 3,
   levelSpacingAtoms: initial.levelSpacingAtoms ?? 100,
   quoteSize: initial.quoteSize ?? initial.orderSize,
-  maxCashBudgetAtoms: initial.maxCashBudgetAtoms ?? initial.treasuryLimitCents,
+  maxCashBudgetAtoms: initial.maxCashBudgetAtoms ?? initial.treasuryLimitAtoms,
   maxInventoryPerOutcome: initial.maxInventoryPerOutcome ?? initial.maxInventory,
 });
 
 export function MmControl({ marketId, initial, eligibleSystemAccounts, mockMode }: { marketId: string; initial: MmState; eligibleSystemAccounts: EligibleSystemAccount[]; mockMode: boolean }) {
+  const runtimeLocked = !initial.runtimeEnabled;
   const [config, setConfig] = useState(() => ({
     ...configFromInitial(initial),
     systemAccountId: initial.systemAccountId ?? eligibleSystemAccounts[0]?.id ?? (mockMode ? "mock-system-mm" : ""),
@@ -32,7 +33,7 @@ export function MmControl({ marketId, initial, eligibleSystemAccounts, mockMode 
   const [expanded, setExpanded] = useState(false);
   const [requestState, setRequestState] = useState<RequestState>(mockMode ? "idle" : "loading");
   const [feedback, setFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
-  const usage = initial.treasuryLimitCents > 0 ? Math.round((initial.treasuryUsedCents / initial.treasuryLimitCents) * 100) : 0;
+  const usage = initial.treasuryLimitAtoms > 0 ? Math.round((initial.treasuryUsedAtoms / initial.treasuryLimitAtoms) * 100) : 0;
   const inventories = initial.inventories?.length ? [...initial.inventories].sort((left, right) => left.sortOrder - right.sortOrder) : [
     { outcomeId: "yes", title: "ДА", sortOrder: 0, quantity: initial.currentYesInventory, reservedQuantity: 0 },
     { outcomeId: "no", title: "НЕТ", sortOrder: 1, quantity: initial.currentNoInventory, reservedQuantity: 0 },
@@ -62,10 +63,10 @@ export function MmControl({ marketId, initial, eligibleSystemAccounts, mockMode 
       .catch((error) => {
         if (cancelled) return;
         setRequestState("idle");
-        setFeedback({ tone: error instanceof AdminClientApiError && error.status === 404 ? "success" : "error", text: error instanceof AdminClientApiError && error.status === 404 ? "MM ещё не настроен: выберите параметры и создайте конфигурацию." : error instanceof Error ? error.message : "Не удалось загрузить MM" });
+        setFeedback({ tone: error instanceof AdminClientApiError && error.status === 404 ? "success" : "error", text: error instanceof AdminClientApiError && error.status === 404 ? runtimeLocked ? "MM не настроен — это ожидаемо для режима запуска между участниками." : "MM ещё не настроен: выберите параметры и создайте конфигурацию." : error instanceof Error ? error.message : "Не удалось загрузить MM" });
       });
     return () => { cancelled = true; };
-  }, [marketId, mockMode]);
+  }, [marketId, mockMode, runtimeLocked]);
 
   const setNumber = (key: keyof MarketMakerConfigInput, value: string) => {
     setConfig((current) => ({ ...current, [key]: Number(value) }));
@@ -113,22 +114,22 @@ export function MmControl({ marketId, initial, eligibleSystemAccounts, mockMode 
     }
   };
 
-  const active = config.enabled && !killSwitch;
+  const active = initial.runtimeEnabled && config.enabled && !killSwitch;
 
   return (
     <section className="panel mm-panel">
       <div className="mm-panel__top">
-        <div><span className="section-icon"><Icon name="zap" width={19} height={19} /></span><div><h2>System MM</h2><p>{initial.strategy}</p></div></div>
-        <label className="switch"><input type="checkbox" checked={config.enabled} onChange={(event) => setConfig((current) => ({ ...current, enabled: event.target.checked }))} disabled={requestState !== "idle"} /><span /></label>
+        <div><span className="section-icon"><Icon name="zap" width={19} height={19} /></span><div><h2>System MM · будущий этап</h2><p>{runtimeLocked ? "На запуске Qanta не выставляет собственные заявки" : initial.strategy}</p></div></div>
+        <label className="switch" title={runtimeLocked ? "Функция физически отключена конфигурацией запуска" : undefined}><input type="checkbox" checked={active} onChange={(event) => setConfig((current) => ({ ...current, enabled: event.target.checked }))} disabled={runtimeLocked || requestState !== "idle"} /><span /></label>
       </div>
-      <div className={`mm-state mm-state--${active ? "on" : "off"}`}><span /><strong>{killSwitch ? "Kill switch активен" : active ? "Котирование активно" : "Котирование остановлено"}</strong><small>{requestState === "loading" ? "загрузка конфигурации…" : "heartbeat · 2 сек назад"}</small></div>
-      <div className="mm-quote-grid"><div><span>Fair value</span><strong>{initial.fairValue} кр.</strong></div><div><span>Целевой спред</span><strong>{formatCredits(config.spreadAtoms)}</strong></div><div><span>Размер ордера</span><strong>{config.quoteSize}</strong></div></div>
+      <div className={`mm-state mm-state--${active ? "on" : "off"}`}><span /><strong>{runtimeLocked ? "Отключён на запуске" : killSwitch ? "Kill switch активен" : active ? "Котирование активно" : "Котирование остановлено"}</strong><small>{runtimeLocked ? "торгуют только участники" : requestState === "loading" ? "загрузка конфигурации…" : "heartbeat · 2 сек назад"}</small></div>
+      <div className="mm-quote-grid"><div><span>Fair value</span><strong>{formatContractPrice(initial.fairValue)}</strong></div><div><span>Целевой спред</span><strong>{formatVusdFromAtoms(config.spreadAtoms)}</strong></div><div><span>Размер ордера</span><strong>{config.quoteSize}</strong></div></div>
       <div className="inventory-block">
         <div className="inventory-head"><span>Инвентарь</span><b>{inventoryTotal.toLocaleString("ru-RU")} / {config.maxInventoryPerOutcome.toLocaleString("ru-RU")}</b></div>
         <div className="inventory-outcomes">{inventories.map((inventory) => <span key={inventory.outcomeId}><strong>{inventory.title}</strong><b>{inventory.quantity.toLocaleString("ru-RU")}</b><small>{inventory.reservedQuantity.toLocaleString("ru-RU")} reserved</small></span>)}</div>
       </div>
-      <div className="treasury-block"><div><span>Treasury</span><strong>{formatCredits(initial.treasuryUsedCents, true)} <small>из {formatCredits(config.maxCashBudgetAtoms, true)}</small></strong></div><div className="progress-bar"><span style={{ width: `${Math.min(100, usage)}%` }} /></div></div>
-      {expanded ? <div className="mm-settings mm-settings--api">
+      <div className="treasury-block"><div><span>Treasury</span><strong>{formatVusdFromAtoms(initial.treasuryUsedAtoms, true)} <small>из {formatVusdFromAtoms(config.maxCashBudgetAtoms, true)}</small></strong></div><div className="progress-bar"><span style={{ width: `${Math.min(100, usage)}%` }} /></div></div>
+      {!runtimeLocked && expanded ? <div className="mm-settings mm-settings--api">
         <label>System account <div><select value={config.systemAccountId} onChange={(event) => setConfig((current) => ({ ...current, systemAccountId: event.target.value }))} disabled={Boolean(initial.systemAccountId)}>{eligibleSystemAccounts.length ? eligibleSystemAccounts.map((account) => <option value={account.id} key={account.id}>{account.name}</option>) : <option value={config.systemAccountId}>{config.systemAccountId || "Нет доступного аккаунта"}</option>}</select></div></label>
         <label>Spread atoms <div><input type="number" min="2" max="9999" value={config.spreadAtoms} onChange={(event) => setNumber("spreadAtoms", event.target.value)} /></div></label>
         <label>Quote levels <div><input type="number" min="1" max="10" value={config.levels} onChange={(event) => setNumber("levels", event.target.value)} /></div></label>
@@ -139,10 +140,12 @@ export function MmControl({ marketId, initial, eligibleSystemAccounts, mockMode 
       </div> : null}
       {feedback ? <div className={`inline-feedback inline-feedback--${feedback.tone}`}>{feedback.text}</div> : null}
       <div className="mm-actions">
-        {expanded ? <button className="button button--primary" type="button" onClick={() => void save()} disabled={requestState !== "idle"}>{requestState === "saving" ? <span className="button-spinner" /> : <Icon name="check" width={15} height={15} />} {requestState === "saving" ? "Сохраняем…" : "Сохранить"}</button> : <button className="button button--secondary" type="button" onClick={() => setExpanded(true)} disabled={requestState === "loading"}><Icon name="sliders" width={15} height={15} /> Параметры</button>}
-        <button className={`button ${killSwitch ? "button--secondary" : "button--danger"}`} type="button" onClick={() => void toggleKillSwitch()} disabled={requestState !== "idle" || !hasRemoteConfig}>{requestState === "kill" ? <span className={killSwitch ? "button-spinner button-spinner--dark" : "button-spinner"} /> : <Icon name={killSwitch ? "play" : "pause"} width={15} height={15} />} {killSwitch ? "Снять kill switch" : "Kill switch"}</button>
+        {runtimeLocked ? <Badge tone="neutral">Feature gate · MarketMaker:Enabled=false</Badge> : <>
+          {expanded ? <button className="button button--primary" type="button" onClick={() => void save()} disabled={requestState !== "idle"}>{requestState === "saving" ? <span className="button-spinner" /> : <Icon name="check" width={15} height={15} />} {requestState === "saving" ? "Сохраняем…" : "Сохранить"}</button> : <button className="button button--secondary" type="button" onClick={() => setExpanded(true)} disabled={requestState === "loading"}><Icon name="sliders" width={15} height={15} /> Параметры</button>}
+          <button className={`button ${killSwitch ? "button--secondary" : "button--danger"}`} type="button" onClick={() => void toggleKillSwitch()} disabled={requestState !== "idle" || !hasRemoteConfig}>{requestState === "kill" ? <span className={killSwitch ? "button-spinner button-spinner--dark" : "button-spinner"} /> : <Icon name={killSwitch ? "play" : "pause"} width={15} height={15} />} {killSwitch ? "Снять kill switch" : "Kill switch"}</button>
+        </>}
       </div>
-      <div className="mm-guard"><Icon name="shield" width={15} height={15} /><span>Лимиты риска применяются независимо от стратегии</span><Badge tone={killSwitch ? "warning" : "positive"}>{killSwitch ? "Stopped" : "Guarded"}</Badge></div>
+      <div className="mm-guard"><Icon name="shield" width={15} height={15} /><span>{runtimeLocked ? "Включение потребует отдельного пилота, риск-капитала и двух подтверждений" : "Лимиты риска применяются независимо от стратегии"}</span><Badge tone={runtimeLocked || killSwitch ? "warning" : "positive"}>{runtimeLocked ? "Launch off" : killSwitch ? "Stopped" : "Guarded"}</Badge></div>
     </section>
   );
 }

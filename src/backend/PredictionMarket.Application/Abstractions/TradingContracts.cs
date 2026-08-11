@@ -34,6 +34,16 @@ public interface IOrderCommandService
 public sealed record OutcomeBookDto(Guid OutcomeId, string Slug, string Title, int SortOrder, int InitialProbabilityBps,
     int? BestBidAtoms, int? BestAskAtoms, int? LastPriceAtoms);
 public sealed record RecentTradeDto(Guid Id, Guid OutcomeId, int PriceAtoms, long Quantity, DateTimeOffset CreatedAt);
+public sealed record ResolutionPayoutDto(Guid OutcomeId, int PayoutAtoms);
+public sealed record MarketResolutionDto(
+    ResolutionMethod Method,
+    ResolutionStatus Status,
+    Guid? WinningOutcomeId,
+    IReadOnlyList<ResolutionPayoutDto> Payouts,
+    string EvidenceJson,
+    string? SourceUrl,
+    DateTimeOffset ProposedAt,
+    DateTimeOffset? ConfirmedAt);
 public sealed record MarketSummaryDto(
     Guid Id,
     Guid EventId,
@@ -53,7 +63,8 @@ public sealed record MarketSummaryDto(
     long VolumeAtoms,
     int TraderCount,
     long LiquidityAtoms,
-    IReadOnlyList<RecentTradeDto> RecentTrades);
+    IReadOnlyList<RecentTradeDto> RecentTrades,
+    MarketResolutionDto? Resolution);
 
 public interface IMarketQueryService
 {

@@ -1,5 +1,4 @@
 using System.Data;
-using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -27,6 +26,13 @@ internal sealed class EfMarketSettlementService(
             ?? throw new DomainException("Market was not found.");
         if (initial.Status is MarketStatus.Settled or MarketStatus.Cancelled)
             return new SettlementExecutionResult(marketId, initial.Status, true, 0, 0);
+        if (initial.Status is not (MarketStatus.Resolving or MarketStatus.Settling))
+            throw new DomainException("Market is not ready for settlement.");
+
+        var initialResolution = await db.MarketResolutions.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.MarketId == marketId, cancellationToken)
+            ?? throw new DomainException("Market resolution was not found.");
+        initialResolution.EnsureSettlementEligibleAt(clock.GetUtcNow());
 
         var openOrders = await db.Orders.AsNoTracking()
             .Where(x => x.MarketId == marketId && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
@@ -49,7 +55,7 @@ internal sealed class EfMarketSettlementService(
         var resolution = await db.MarketResolutions.Include(x => x.Payouts)
             .SingleOrDefaultAsync(x => x.MarketId == marketId, cancellationToken)
             ?? throw new DomainException("Market resolution was not found.");
-        if (resolution.Status != ResolutionStatus.Confirmed) throw new DomainException("Resolution is not confirmed.");
+        resolution.EnsureSettlementEligibleAt(clock.GetUtcNow());
         var payoutVector = resolution.Payouts.ToDictionary(x => x.OutcomeId, x => x.PayoutAtoms);
 
         var collateral = await db.MarketCollaterals.FromSqlInterpolated(
@@ -94,12 +100,12 @@ internal sealed class EfMarketSettlementService(
         if (collateral.ReleaseForSettlement() != plan.TotalPayoutAtoms) throw new DomainException("Released collateral differs from holder payouts.");
 
         if (resolution.Method == ResolutionMethod.Void) market.MarkCancelledAfterVoid(now); else market.MarkSettled(now);
-        db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.settled", market.Id, JsonSerializer.Serialize(new
+        db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.settled", market.Id, RealtimePayloadJson.Serialize(new
         { MarketId = market.Id, Status = market.Status.ToString(), ResolutionId = resolution.Id, PaidAtoms = plan.TotalPayoutAtoms, PositionsBurned = plan.PositionsToBurn }), now));
         foreach (var payout in plan.AccountPayouts)
             if (wallets[payout.Key].OwnerUserId is Guid userId)
                 db.OutboxMessages.Add(OutboxMessage.CreateUser("user.market-settled", userId,
-                    JsonSerializer.Serialize(new { MarketId = market.Id, Status = market.Status.ToString(), PayoutAtoms = payout.Value }), now));
+                    RealtimePayloadJson.Serialize(new { MarketId = market.Id, Status = market.Status.ToString(), PayoutAtoms = payout.Value }), now));
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new SettlementExecutionResult(market.Id, market.Status, false, plan.TotalPayoutAtoms, plan.PositionsToBurn);
@@ -108,8 +114,7 @@ internal sealed class EfMarketSettlementService(
     public async Task<SettlementBatchResult> ProcessPendingAsync(int maxMarkets, CancellationToken cancellationToken = default)
     {
         maxMarkets = Math.Clamp(maxMarkets, 1, 100);
-        var ids = await db.Markets.AsNoTracking().Where(x => x.Status == MarketStatus.Resolving || x.Status == MarketStatus.Settling)
-            .OrderBy(x => x.UpdatedAt).Select(x => x.Id).Take(maxMarkets).ToListAsync(cancellationToken);
+        var ids = await LoadEligibleMarketIdsAsync(db, clock.GetUtcNow(), maxMarkets, cancellationToken);
         var processed = 0; var alreadyTerminal = 0; var failed = 0;
         foreach (var id in ids)
         {
@@ -125,6 +130,25 @@ internal sealed class EfMarketSettlementService(
             finally { db.ChangeTracker.Clear(); }
         }
         return new SettlementBatchResult(processed, alreadyTerminal, failed);
+    }
+
+    internal static Task<List<Guid>> LoadEligibleMarketIdsAsync(PredictionMarketDbContext db, DateTimeOffset now, int maxMarkets,
+        CancellationToken cancellationToken)
+    {
+        maxMarkets = Math.Clamp(maxMarkets, 1, 100);
+        var challengeCutoff = now.Subtract(MarketResolution.SettlementChallengeWindow);
+        // This SQL-translatable predicate mirrors MarketResolution.GetSettlementEligibleAt. Requiring both timestamps
+        // to be old enough also protects legacy/corrupt rows whose confirmation predates their proposal.
+        return (from market in db.Markets.AsNoTracking()
+                join resolution in db.MarketResolutions.AsNoTracking() on market.Id equals resolution.MarketId
+                where (market.Status == MarketStatus.Resolving || market.Status == MarketStatus.Settling) &&
+                      resolution.Status == ResolutionStatus.Confirmed &&
+                      resolution.ProposedAt <= challengeCutoff &&
+                      (!resolution.ConfirmedAt.HasValue || resolution.ConfirmedAt.Value <= challengeCutoff)
+                orderby market.UpdatedAt
+                select market.Id)
+            .Take(maxMarkets)
+            .ToListAsync(cancellationToken);
     }
 
     public async Task<SettlementReconciliationResult> ReconcileAsync(Guid marketId, CancellationToken cancellationToken = default)

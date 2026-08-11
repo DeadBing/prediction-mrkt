@@ -24,3 +24,15 @@ public interface IHourlyMarketAutomationService
 {
     Task<HourlyAutomationCycleResult> RunCycleAsync(CancellationToken cancellationToken = default);
 }
+
+public sealed record MarketLifecycleCycleResult(
+    int Scanned,
+    int MarketsOpened,
+    int MarketsClosed,
+    int OrdersCancelled,
+    int Failed);
+
+public interface IMarketLifecycleAutomationService
+{
+    Task<MarketLifecycleCycleResult> RunCycleAsync(int maxMarkets, CancellationToken cancellationToken = default);
+}

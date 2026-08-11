@@ -15,6 +15,9 @@ namespace PredictionMarket.Infrastructure;
 
 public static class DependencyInjection
 {
+    private const string BinancePrimaryClientName = "BinancePrimary";
+    private const string BinanceVerificationClientName = "BinanceVerification";
+
     public static IServiceCollection AddPredictionMarketInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
         var connectionString = configuration.GetConnectionString("Postgres")
@@ -56,32 +59,31 @@ public static class DependencyInjection
         services.AddSingleton<IMediaStorage>(provider => new MinioMediaStorage(
             provider.GetRequiredService<IMinioClient>(),
             GetRequiredSetting(provider.GetRequiredService<IConfiguration>(), "Media:Bucket")));
-        services.AddHttpClient<CoinbaseReferencePriceProvider>((provider, client) =>
+        services.AddHttpClient(BinancePrimaryClientName, (provider, client) => ConfigureBinanceClient(
+            provider.GetRequiredService<IConfiguration>(), client, "PriceProvider:BinancePrimaryBaseUrl", "https://api.binance.com"));
+        services.AddHttpClient(BinanceVerificationClientName, (provider, client) => ConfigureBinanceClient(
+            provider.GetRequiredService<IConfiguration>(), client, "PriceProvider:BinanceVerificationBaseUrl", "https://data-api.binance.vision"));
+        services.AddTransient<BinanceReferencePriceProvider>(provider =>
         {
-            var settings = provider.GetRequiredService<IConfiguration>();
-            var baseUrl = settings["PriceProvider:CoinbaseBaseUrl"] ?? "https://api.exchange.coinbase.com";
-            if (!Uri.TryCreate(baseUrl.TrimEnd('/') + "/", UriKind.Absolute, out var baseUri) || baseUri.Scheme is not ("http" or "https"))
-                throw new InvalidOperationException("PriceProvider:CoinbaseBaseUrl must be an absolute HTTP(S) URL.");
-            var userAgent = settings["PriceProvider:UserAgent"] ?? "PredictionMarket/1.0";
-            if (userAgent.Length is < 3 or > 100 || userAgent.Any(character => !(char.IsAsciiLetterOrDigit(character) || character is '-' or '.' or '_' or '/')))
-                throw new InvalidOperationException("PriceProvider:UserAgent contains unsafe characters.");
-            client.BaseAddress = baseUri;
-            client.Timeout = TimeSpan.FromSeconds(Math.Clamp(settings.GetValue("PriceProvider:TimeoutSeconds", 10), 2, 30));
-            client.MaxResponseContentBufferSize = 1_000_000;
-            client.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
-            client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+            var factory = provider.GetRequiredService<IHttpClientFactory>();
+            var primary = factory.CreateClient(BinancePrimaryClientName);
+            var verification = factory.CreateClient(BinanceVerificationClientName);
+            if (primary.BaseAddress == verification.BaseAddress)
+                throw new InvalidOperationException("Binance primary and verification base URLs must be different.");
+            return new BinanceReferencePriceProvider(primary, verification);
         });
         services.AddSingleton<MockReferencePriceProvider>();
         services.AddTransient<IReferencePriceProvider>(provider =>
         {
-            var mode = provider.GetRequiredService<IConfiguration>()["PriceProvider:Mode"] ?? "Mock";
+            var mode = provider.GetRequiredService<IConfiguration>()["PriceProvider:Mode"] ?? "Binance";
             return mode.Equals("Mock", StringComparison.OrdinalIgnoreCase)
                 ? provider.GetRequiredService<MockReferencePriceProvider>()
-                : mode.Equals("Coinbase", StringComparison.OrdinalIgnoreCase)
-                    ? provider.GetRequiredService<CoinbaseReferencePriceProvider>()
-                    : throw new InvalidOperationException("PriceProvider:Mode must be Mock or Coinbase.");
+                : mode.Equals("Binance", StringComparison.OrdinalIgnoreCase)
+                    ? provider.GetRequiredService<BinanceReferencePriceProvider>()
+                    : throw new InvalidOperationException("PriceProvider:Mode must be Mock or Binance.");
         });
         services.AddScoped<IHourlyMarketAutomationService, EfHourlyMarketAutomationService>();
+        services.AddScoped<IMarketLifecycleAutomationService, EfMarketLifecycleAutomationService>();
         return services;
     }
 
@@ -91,5 +93,21 @@ public static class DependencyInjection
         return !string.IsNullOrEmpty(value)
             ? value
             : throw new InvalidOperationException($"Configuration value '{name}' is required.");
+    }
+
+    private static void ConfigureBinanceClient(IConfiguration settings, HttpClient client, string settingName, string defaultBaseUrl)
+    {
+        var baseUrl = settings[settingName] ?? defaultBaseUrl;
+        if (!Uri.TryCreate(baseUrl.TrimEnd('/') + "/", UriKind.Absolute, out var baseUri) || baseUri.Scheme is not ("http" or "https") ||
+            !string.IsNullOrEmpty(baseUri.UserInfo) || !string.IsNullOrEmpty(baseUri.Query) || !string.IsNullOrEmpty(baseUri.Fragment))
+            throw new InvalidOperationException($"{settingName} must be an absolute HTTP(S) base URL without credentials, query or fragment.");
+        var userAgent = settings["PriceProvider:UserAgent"] ?? "PredictionMarket/1.0";
+        if (userAgent.Length is < 3 or > 100 || userAgent.Any(character => !(char.IsAsciiLetterOrDigit(character) || character is '-' or '.' or '_' or '/')))
+            throw new InvalidOperationException("PriceProvider:UserAgent contains unsafe characters.");
+        client.BaseAddress = baseUri;
+        client.Timeout = TimeSpan.FromSeconds(Math.Clamp(settings.GetValue("PriceProvider:TimeoutSeconds", 10), 2, 30));
+        client.MaxResponseContentBufferSize = 1_000_000;
+        client.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
+        client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
     }
 }

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using PredictionMarket.Api;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
@@ -52,7 +53,8 @@ public sealed class AdminReadContractTests
         }
         await db.SaveChangesAsync();
 
-        var result = await AdminReadEndpoints.GetMarketMonitorAsync(market.Id, db, CancellationToken.None);
+        var result = await AdminReadEndpoints.GetMarketMonitorAsync(market.Id, db,
+            new ConfigurationBuilder().Build(), CancellationToken.None);
         var payload = Assert.IsAssignableFrom<IValueHttpResult>(result).Value;
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(payload));
         var books = json.RootElement.GetProperty("Books").EnumerateArray().ToArray();

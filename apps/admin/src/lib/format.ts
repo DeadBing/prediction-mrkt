@@ -1,24 +1,30 @@
 import type { EventStatus, MarketStatus, Tone } from "./admin-types";
 
-export const formatCredits = (atoms: number, compact = false) => {
-  const value = atoms / 100;
+export const formatVusdFromAtoms = (atoms: number, compact = false) => {
+  const value = atoms / 10_000;
   const formatted = new Intl.NumberFormat("ru-RU", {
     notation: compact ? "compact" : "standard",
     maximumFractionDigits: compact ? 1 : 2,
   }).format(value);
-  return `${formatted} кр.`;
+  return `${formatted} VUSD`;
 };
+
+export const formatContractPrice = (probabilityPercent: number) =>
+  `${new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(probabilityPercent / 100)} VUSD`;
 
 export const formatNumber = (value: number) =>
   new Intl.NumberFormat("ru-RU").format(value);
 
-export const formatDateTime = (value: string) =>
-  new Intl.DateTimeFormat("ru-RU", {
+export const formatDateTime = (value: string) => {
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "—";
+  return new Intl.DateTimeFormat("ru-RU", {
     day: "2-digit",
     month: "short",
     hour: "2-digit",
     minute: "2-digit",
-  }).format(new Date(value));
+  }).format(parsed);
+};
 
 export const marketStatus: Record<MarketStatus, { label: string; tone: Tone }> = {
   draft: { label: "Черновик", tone: "neutral" },

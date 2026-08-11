@@ -34,7 +34,7 @@ public sealed class WalletAccount
     public void Debit(long atoms, DateTimeOffset now)
     {
         RequirePositive(atoms);
-        if (AvailableAtoms < atoms) throw new DomainException("Insufficient available credits.");
+        if (AvailableAtoms < atoms) throw new DomainException("Insufficient available VUSD balance.");
         AvailableAtoms -= atoms; UpdatedAt = now;
     }
 

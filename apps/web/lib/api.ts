@@ -4,6 +4,10 @@ import { cookies } from "next/headers";
 import { activeSeason, homeSnapshot, leaderboardEntries, marketDetails, portfolio, profiles } from "./mock-data";
 import type {
   Category,
+  AccountOrder,
+  AccountOrderStatus,
+  AccountTrade,
+  BalanceMovement,
   HomeSnapshot,
   LeaderboardEntry,
   LeaderboardPeriod,
@@ -19,7 +23,7 @@ import type {
   Season,
 } from "./types";
 
-const ATOMS_PER_CREDIT = 100;
+const ATOMS_PER_VUSD = 10_000;
 const OUTCOME_COLORS = ["#c9ff65", "#6ee7ff", "#ffb86b", "#a78bfa", "#ff7474", "#67e8b4", "#f9a8d4", "#93c5fd", "#fde047", "#d8b4fe"];
 
 interface BackendCategory {
@@ -68,6 +72,16 @@ interface BackendMarket {
   liquidityAtoms: number;
   outcomes: BackendOutcome[];
   recentTrades: BackendRecentTrade[];
+  resolution: {
+    method: string;
+    status: string;
+    winningOutcomeId: string | null;
+    payouts: Array<{ outcomeId: string; payoutAtoms: number }>;
+    evidenceJson: string;
+    sourceUrl: string | null;
+    proposedAt: string;
+    confirmedAt: string | null;
+  } | null;
 }
 
 interface BackendRecentTrade {
@@ -220,6 +234,31 @@ interface BackendOrder {
   closedAt: string | null;
 }
 
+interface BackendFill {
+  id: string;
+  marketId: string;
+  marketSlug: string;
+  marketTitle: string;
+  outcomeId: string;
+  outcomeTitle: string;
+  side: string;
+  priceAtoms: number;
+  quantity: number;
+  grossAtoms: number;
+  createdAt: string;
+  isMaker: boolean;
+}
+
+interface BackendLedgerEntry {
+  id: string;
+  journalId: string;
+  type: string;
+  reference: string;
+  bucket: string;
+  amountAtoms: number;
+  createdAt: string;
+}
+
 interface MarketMappingContext {
   events: Map<string, BackendEvent>;
   categories: Map<string, BackendCategory>;
@@ -236,8 +275,8 @@ export class BackendApiError extends Error {
   }
 }
 
-function atomsToCredits(value: number): number {
-  return value / ATOMS_PER_CREDIT;
+function atomsToVusd(value: number): number {
+  return value / ATOMS_PER_VUSD;
 }
 
 function probabilityFromOutcome(outcome: BackendOutcome): number {
@@ -245,7 +284,7 @@ function probabilityFromOutcome(outcome: BackendOutcome): number {
     ?? (outcome.bestBidAtoms !== null && outcome.bestAskAtoms !== null
       ? (outcome.bestBidAtoms + outcome.bestAskAtoms) / 2
       : outcome.bestBidAtoms ?? outcome.bestAskAtoms ?? outcome.initialProbabilityBps);
-  return Math.max(0, Math.min(100, Math.round(atomsToCredits(marketPrice))));
+  return Math.max(0, Math.min(100, Math.round(marketPrice / 100)));
 }
 
 function mapMarketStatus(status: string): MarketStatus {
@@ -294,9 +333,9 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext):
     status: mapMarketStatus(market.status),
     closesAt: market.closesAt,
     outcomes,
-    volume: atomsToCredits(market.volumeAtoms),
+    volume: atomsToVusd(market.volumeAtoms),
     traders: market.traderCount,
-    liquidity: atomsToCredits(market.liquidityAtoms),
+    liquidity: atomsToVusd(market.liquidityAtoms),
     featured: context.featuredIds?.has(market.id) ?? false,
     sparkline: [],
   };
@@ -307,7 +346,7 @@ function mapBookLevels(levels: BackendBookLevel[]): OrderBookLevel[] {
   return levels.map((level) => {
     cumulative += level.quantity;
     return {
-      price: atomsToCredits(level.priceAtoms),
+      price: atomsToVusd(level.priceAtoms),
       quantity: level.quantity,
       total: cumulative,
     };
@@ -340,8 +379,8 @@ function mapLeaderboard(payload: BackendLeaderboard): { season: Season; entries:
       displayName: entry.displayName,
       initials: initialsFor(entry.displayName),
       avatarUrl: entry.avatarUrl,
-      score: atomsToCredits(entry.scoreAtoms),
-      volume: atomsToCredits(entry.realizedPnlAtoms),
+      score: atomsToVusd(entry.scoreAtoms),
+      volume: atomsToVusd(entry.realizedPnlAtoms),
       settledMarkets: entry.settledMarkets,
       accuracy: entry.accuracyBps / 100,
       streak: entry.streak,
@@ -403,7 +442,14 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
     const featured = markets
       .filter((market) => featuredOrder.has(market.id) && mapMarketStatus(market.status) === "open")
       .sort((left, right) => (featuredOrder.get(left.id) ?? 0) - (featuredOrder.get(right.id) ?? 0));
-    const visibleMarkets = featured.length > 0 ? featured : markets.filter((market) => mapMarketStatus(market.status) === "open");
+    const featuredIds = new Set(featured.map((market) => market.id));
+    const scheduled = markets
+      .filter((market) => mapMarketStatus(market.status) === "scheduled" && !featuredIds.has(market.id))
+      .sort((left, right) => Date.parse(left.opensAt) - Date.parse(right.opensAt));
+    const fallbackOpen = markets
+      .filter((market) => mapMarketStatus(market.status) === "open" && !featuredIds.has(market.id))
+      .sort((left, right) => Date.parse(left.closesAt) - Date.parse(right.closesAt));
+    const visibleMarkets = [...featured, ...fallbackOpen, ...scheduled].slice(0, 12);
     const mappedMarkets = visibleMarkets.map((market) => mapMarketSummary(market, context));
     const eventById = new Map(events.map((event) => [event.id, event]));
     const countByCategory = new Map<string, number>();
@@ -473,10 +519,23 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
     const category = predictionEvent ? categories.find((item) => item.id === predictionEvent.categoryId) : undefined;
     const bookByOutcome = new Map(book.outcomes.map((outcome) => [outcome.id, outcome]));
     const rules = rawMarket.rules.split(/\r?\n(?:\s*\r?\n)*/).map((rule) => rule.trim()).filter(Boolean);
-    const provider = rawMarket.sourceProvider?.toLocaleLowerCase("en") === "coinbase"
-      ? "Coinbase"
-      : rawMarket.sourceProvider;
+    const providerKey = rawMarket.sourceProvider?.toLocaleLowerCase("en");
+    const provider = providerKey === "binance"
+      ? "Binance Spot"
+      : providerKey === "mock"
+        ? "Детерминированный demo-источник"
+        : rawMarket.sourceProvider;
     const sourceParts = [provider, rawMarket.sourceSymbol, rawMarket.sourceInterval].filter(Boolean);
+
+    let resolutionEvidence: Record<string, unknown> = {};
+    if (rawMarket.resolution?.evidenceJson) {
+      try {
+        const parsed = JSON.parse(rawMarket.resolution.evidenceJson) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) resolutionEvidence = parsed as Record<string, unknown>;
+      } catch {
+        resolutionEvidence = { note: "Доказательство сохранено сервером, но не может быть показано как структурированные данные." };
+      }
+    }
 
     return {
       ...summary,
@@ -485,7 +544,20 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       rules,
       sourceLabel: sourceParts.length > 0 ? sourceParts.join(" · ") : "Источник определяется условиями рынка",
       sourceUrlLabel: sourceParts.length > 0 ? "Параметры источника зафиксированы" : "Источник описан в условиях",
-      resolvedAt: rawMarket.expectedResolutionAt ?? rawMarket.closesAt,
+      observationStartsAt: summary.kind === "price_direction" ? rawMarket.closesAt : null,
+      observationEndsAt: summary.kind === "price_direction" ? rawMarket.expectedResolutionAt ?? null : null,
+      challengeWindowMinutes: summary.kind === "price_direction" ? 5 : null,
+      resolvedAt: summary.kind === "price_direction" ? rawMarket.expectedResolutionAt ?? null : null,
+      resolution: rawMarket.resolution ? {
+        method: rawMarket.resolution.method,
+        status: rawMarket.resolution.status,
+        winningOutcomeId: rawMarket.resolution.winningOutcomeId,
+        payouts: rawMarket.resolution.payouts.map((payout) => ({ outcomeId: payout.outcomeId, payout: atomsToVusd(payout.payoutAtoms) })),
+        evidence: resolutionEvidence,
+        sourceUrl: rawMarket.resolution.sourceUrl,
+        proposedAt: rawMarket.resolution.proposedAt,
+        confirmedAt: rawMarket.resolution.confirmedAt,
+      } : null,
       priceHistory: Object.fromEntries(summary.outcomes.map((outcome) => [outcome.id, []])),
       orderBooks: Object.fromEntries(summary.outcomes.map((outcome) => {
         const liveBook = bookByOutcome.get(outcome.id);
@@ -500,7 +572,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         return {
           id: trade.id,
           outcomeId: trade.outcomeId,
-          price: atomsToCredits(trade.priceAtoms),
+          price: atomsToVusd(trade.priceAtoms),
           quantity,
           at: trade.createdAt,
         };
@@ -509,11 +581,13 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
   }
 
   async getPortfolio(): Promise<PortfolioSnapshot> {
-    const [user, wallet, positions, orders] = await Promise.all([
+    const [user, wallet, positions, orders, fills, ledger] = await Promise.all([
       this.request<BackendAuthenticatedUser>("/auth/me", true),
       this.request<BackendWallet>("/account/wallet", true),
       this.request<BackendPosition[]>("/account/portfolio", true),
       this.request<BackendOrder[]>("/account/orders?take=200", true),
+      this.request<BackendFill[]>("/account/fills?take=200", true),
+      this.request<BackendLedgerEntry[]>("/account/ledger?take=200", true),
     ]);
     const mappedPositions = positions.map((position) => {
       return {
@@ -522,17 +596,27 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         marketSlug: position.marketSlug,
         marketTitle: position.marketTitle,
         outcome: position.outcomeTitle,
-        probability: Math.round(atomsToCredits(position.markPriceAtoms)),
+        probability: Math.round(position.markPriceAtoms / 100),
         quantity: position.quantity,
-        averagePrice: atomsToCredits(position.averageEntryAtoms),
-        currentValue: atomsToCredits(position.markValueAtoms),
-        pnl: atomsToCredits(position.markValueAtoms - position.costBasisAtoms + position.realizedPnlAtoms),
+        averagePrice: atomsToVusd(position.averageEntryAtoms),
+        currentValue: atomsToVusd(position.markValueAtoms),
+        pnl: atomsToVusd(position.markValueAtoms - position.costBasisAtoms + position.realizedPnlAtoms),
         closesAt: position.closesAt,
         color: OUTCOME_COLORS[position.outcomeSortOrder % OUTCOME_COLORS.length],
       };
     });
-    const activeStatuses = new Set(["Open", "PartiallyFilled"]);
-    const mappedOrders: OpenOrder[] = orders.filter((order) => activeStatuses.has(order.status)).map((order) => {
+    const mapOrderStatus = (status: string): AccountOrderStatus => {
+      switch (status.toLocaleLowerCase("en")) {
+        case "open": return "open";
+        case "partiallyfilled": return "partially_filled";
+        case "filled": return "filled";
+        case "cancelled": return "cancelled";
+        case "rejected": return "rejected";
+        case "expired": return "expired";
+        default: return "cancelled";
+      }
+    };
+    const orderHistory: AccountOrder[] = orders.map((order) => {
       return {
         id: order.id,
         marketId: order.marketId,
@@ -540,14 +624,42 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         marketTitle: order.marketTitle,
         outcome: order.outcomeTitle,
         side: order.side === "Sell" ? "sell" : "buy",
-        price: atomsToCredits(order.limitPriceAtoms),
+        price: atomsToVusd(order.limitPriceAtoms),
         filled: order.filledQuantity,
         quantity: order.quantity,
         createdAt: order.createdAt,
+        status: mapOrderStatus(order.status),
+        timeInForce: order.timeInForce === "ImmediateOrCancel" ? "IOC" : "GTC",
+        remaining: order.remainingQuantity,
+        closedAt: order.closedAt,
       };
     });
+    const mappedOrders: OpenOrder[] = orderHistory.filter((order) => order.status === "open" || order.status === "partially_filled");
+    const mappedTrades: AccountTrade[] = fills.map((fill) => ({
+      id: fill.id,
+      marketId: fill.marketId,
+      marketSlug: fill.marketSlug,
+      marketTitle: fill.marketTitle,
+      outcome: fill.outcomeTitle,
+      side: fill.side === "Sell" ? "sell" : "buy",
+      price: atomsToVusd(fill.priceAtoms),
+      quantity: fill.quantity,
+      total: atomsToVusd(fill.grossAtoms),
+      isMaker: fill.isMaker,
+      createdAt: fill.createdAt,
+    }));
+    const balanceHistory: BalanceMovement[] = ledger.map((entry) => ({
+      id: entry.id,
+      type: entry.type,
+      bucket: entry.bucket.toLocaleLowerCase("en") as BalanceMovement["bucket"],
+      amount: atomsToVusd(entry.amountAtoms),
+      reference: entry.reference,
+      createdAt: entry.createdAt,
+    }));
     const positionsValue = mappedPositions.reduce((sum, position) => sum + position.currentValue, 0);
-    const totalValue = Number(wallet.availableCredits) + Number(wallet.reservedCredits) + positionsValue;
+    const availableBalance = atomsToVusd(wallet.availableAtoms);
+    const reservedBalance = atomsToVusd(wallet.reservedAtoms);
+    const totalValue = availableBalance + reservedBalance + positionsValue;
 
     return {
       handle: user.handle,
@@ -555,13 +667,16 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       avatarUrl: user.avatarUrl,
       bio: user.bio ?? "",
       isPublic: user.isPublic ?? true,
-      availableBalance: Number(wallet.availableCredits),
-      reservedBalance: Number(wallet.reservedCredits),
+      availableBalance,
+      reservedBalance,
       portfolioValue: totalValue,
       positionsPnl: mappedPositions.reduce((sum, position) => sum + position.pnl, 0),
       pnlChange30d: null,
       positions: mappedPositions,
       orders: mappedOrders,
+      orderHistory,
+      trades: mappedTrades,
+      balanceHistory,
       equityCurve: [],
     };
   }
@@ -579,7 +694,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       if (error instanceof BackendApiError && error.status === 404) return null;
       throw error;
     }
-    const score = atomsToCredits(payload.stats.scoreAtoms);
+    const score = atomsToVusd(payload.stats.scoreAtoms);
     return {
       handle: payload.handle,
       displayName: payload.displayName,
@@ -589,7 +704,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       joinedAt: payload.joinedAt,
       rank: payload.stats.rank,
       score,
-      settledPnl: atomsToCredits(payload.stats.realizedPnlAtoms),
+      settledPnl: atomsToVusd(payload.stats.realizedPnlAtoms),
       volume: score,
       accuracy: payload.stats.accuracyBps / 100,
       marketsTraded: payload.stats.settledMarkets,
@@ -605,7 +720,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
           title: market.marketTitle ?? market.title ?? "Завершённый рынок",
           outcome: market.outcomeTitle ?? market.outcome ?? "—",
           result: won ? "won" as const : "lost" as const,
-          pnl: atomsToCredits(pnlAtoms),
+          pnl: atomsToVusd(pnlAtoms),
           resolvedAt: market.resolvedAt ?? market.settledAt ?? payload.joinedAt,
           marketSlug: market.marketSlug,
         };

@@ -38,37 +38,69 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
         var outcomeIds = outcomes.Select(x => x.Id).ToArray();
         var orders = await db.Orders.AsNoTracking().Where(x => ids.Contains(x.MarketId) &&
                 (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
-            .Select(x => new { x.MarketId, x.OutcomeId, x.Side, x.LimitPriceAtoms, Remaining = x.Quantity - x.FilledQuantity })
+            .Select(x => new { x.MarketId, x.OutcomeId, x.Side, x.Source, x.LimitPriceAtoms, Remaining = x.Quantity - x.FilledQuantity })
             .ToListAsync(cancellationToken);
         // MVP history is intentionally bounded by the local play-money deployment. Loading the selected markets' fills once
         // keeps volume, unique-trader counts and per-market recent trades mutually consistent without N+1 queries.
         var fills = await db.Fills.AsNoTracking().Where(x => ids.Contains(x.MarketId))
-            .Select(x => new { x.Id, x.MarketId, x.OutcomeId, x.BuyerAccountId, x.SellerAccountId, x.PriceAtoms, x.Quantity, x.GrossAtoms, x.CreatedAt })
+            .Select(x => new { x.Id, x.MarketId, x.OutcomeId, x.BuyerAccountId, x.SellerAccountId, x.PriceAtoms, x.Quantity, x.GrossAtoms, x.CreatedAt, x.MatchSequence, x.ExecutionIndex })
             .ToListAsync(cancellationToken);
+        var resolutions = await db.MarketResolutions.AsNoTracking().Include(x => x.Payouts)
+            .Where(x => ids.Contains(x.MarketId)).ToListAsync(cancellationToken);
         var order = marketIds.Select((id, index) => (id, index)).ToDictionary(x => x.id, x => x.index);
 
         return markets.OrderBy(x => order[x.Id]).Select(market =>
         {
             var marketOutcomes = outcomes.Where(x => x.MarketId == market.Id).OrderBy(x => x.SortOrder).ToArray();
             var marketOrders = orders.Where(x => x.MarketId == market.Id).ToArray();
-            var marketFills = fills.Where(x => x.MarketId == market.Id).OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id).ToArray();
+            var marketFills = fills.Where(x => x.MarketId == market.Id).OrderByDescending(x => x.CreatedAt)
+                .ThenByDescending(x => x.MatchSequence).ThenByDescending(x => x.ExecutionIndex).ThenByDescending(x => x.Id).ToArray();
             var books = marketOutcomes.Select(outcome =>
             {
                 var outcomeOrders = marketOrders.Where(x => x.OutcomeId == outcome.Id).ToArray();
                 var last = marketFills.FirstOrDefault(x => x.OutcomeId == outcome.Id);
+                var directBestAsk = outcomeOrders.Where(x => x.Side == OrderSide.Sell).Select(x => (int?)x.LimitPriceAtoms).Min();
+                int? impliedBestAsk = null;
+                if (market.Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection && marketOutcomes.Length == 2)
+                {
+                    var oppositeBestParticipantBid = marketOrders
+                        .Where(x => x.OutcomeId != outcome.Id && x.Side == OrderSide.Buy && x.Source != OrderSource.MarketMaker)
+                        .Select(x => (int?)x.LimitPriceAtoms).Max();
+                    if (oppositeBestParticipantBid.HasValue)
+                        impliedBestAsk = MarketConstants.PayoutAtoms - oppositeBestParticipantBid.Value;
+                }
+                var executableBestAsk = directBestAsk.HasValue && impliedBestAsk.HasValue
+                    ? Math.Min(directBestAsk.Value, impliedBestAsk.Value)
+                    : directBestAsk ?? impliedBestAsk;
                 return new OutcomeBookDto(outcome.Id, outcome.Slug, outcome.Title, outcome.SortOrder, outcome.InitialProbabilityBps,
                     outcomeOrders.Where(x => x.Side == OrderSide.Buy).Select(x => (int?)x.LimitPriceAtoms).Max(),
-                    outcomeOrders.Where(x => x.Side == OrderSide.Sell).Select(x => (int?)x.LimitPriceAtoms).Min(),
+                    executableBestAsk,
                     last?.PriceAtoms);
             }).ToArray();
             var volume = marketFills.Aggregate(0L, (total, fill) => checked(total + fill.GrossAtoms));
-            var traders = marketFills.SelectMany(fill => new[] { fill.BuyerAccountId, fill.SellerAccountId }).Distinct().Count();
+            var traders = marketFills.SelectMany(fill => new Guid?[] { fill.BuyerAccountId, fill.SellerAccountId })
+                .Where(accountId => accountId.HasValue).Select(accountId => accountId!.Value).Distinct().Count();
             var liquidity = marketOrders.Aggregate(0L, (total, resting) =>
                 checked(total + checked(resting.Remaining * (long)resting.LimitPriceAtoms)));
             var recent = marketFills.Take(20).Select(fill => new RecentTradeDto(fill.Id, fill.OutcomeId, fill.PriceAtoms, fill.Quantity, fill.CreatedAt)).ToArray();
+            var resolution = resolutions.SingleOrDefault(x => x.MarketId == market.Id);
+            var outcomeSortOrders = marketOutcomes.ToDictionary(x => x.Id, x => x.SortOrder);
+            var publicResolution = resolution is null ? null : new MarketResolutionDto(
+                resolution.Method,
+                resolution.Status,
+                resolution.WinningOutcomeId,
+                resolution.Payouts
+                    .OrderBy(payout => outcomeSortOrders.GetValueOrDefault(payout.OutcomeId, int.MaxValue))
+                    .ThenBy(payout => payout.OutcomeId)
+                    .Select(payout => new ResolutionPayoutDto(payout.OutcomeId, payout.PayoutAtoms))
+                    .ToArray(),
+                resolution.EvidenceJson,
+                resolution.SourceUrl,
+                resolution.ProposedAt,
+                resolution.ConfirmedAt);
             return new MarketSummaryDto(market.Id, market.EventId, market.Slug, market.Title, market.Rules, market.Template,
                 market.Status, market.OpensAt, market.ClosesAt, market.ExpectedResolutionAt, market.SourceProvider,
-                market.SourceSymbol, market.SourceInterval, market.BookVersion, books, volume, traders, liquidity, recent);
+                market.SourceSymbol, market.SourceInterval, market.BookVersion, books, volume, traders, liquidity, recent, publicResolution);
         }).ToArray();
     }
 }

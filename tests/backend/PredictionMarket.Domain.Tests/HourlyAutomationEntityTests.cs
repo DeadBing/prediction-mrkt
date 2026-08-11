@@ -10,7 +10,7 @@ public sealed class HourlyAutomationEntityTests
     public void Job_tracks_retry_resolution_and_completion_idempotently()
     {
         var now = new DateTimeOffset(2026, 8, 10, 10, 0, 0, TimeSpan.Zero);
-        var job = HourlyMarketJob.Create("hourly:BTC-USD:20260810T110000Z", Guid.NewGuid(), Guid.NewGuid(), "BTC-USD",
+        var job = HourlyMarketJob.Create("hourly:BTC-USDT:20260810T110000Z", Guid.NewGuid(), Guid.NewGuid(), "BTC-USDT",
             now.AddHours(1), now.AddHours(2), now);
         job.MarkTrading(now);
         job.MarkAwaitingCandle(now.AddHours(2));
@@ -35,7 +35,7 @@ public sealed class HourlyAutomationEntityTests
     {
         var start = new DateTimeOffset(2026, 8, 10, 11, 0, 0, TimeSpan.Zero);
 
-        Assert.Throws<DomainException>(() => ReferenceCandle.Create(Guid.NewGuid(), Guid.NewGuid(), "coinbase", "BTC-USD",
+        Assert.Throws<DomainException>(() => ReferenceCandle.Create(Guid.NewGuid(), Guid.NewGuid(), "binance", "BTC-USDT",
             start, start.AddHours(1), low: 101, high: 105, open: 100, close: 104, volume: 10, "{}", null, start.AddHours(1)));
     }
 
@@ -46,8 +46,35 @@ public sealed class HourlyAutomationEntityTests
         var market = Market.Create(Guid.NewGuid(), "btc-usd-1100", "BTC hourly", "Rules", MarketTemplate.PriceDirection,
             now, now.AddHours(1), now);
 
-        market.ConfigureCoinbase("BTC-USD", "ONE_HOUR", now.AddHours(2));
+        market.ConfigureBinance("BTC-USDT", "1h", now.AddHours(2));
 
         Assert.Equal(now.AddHours(2), market.ExpectedResolutionAt);
+        Assert.Equal("binance", market.SourceProvider);
+        Assert.Equal("BTC-USDT", market.SourceSymbol);
+        Assert.Equal("1h", market.SourceInterval);
+    }
+
+    [Fact]
+    public void Mock_source_must_be_explicit_in_market_metadata()
+    {
+        var now = new DateTimeOffset(2026, 8, 10, 10, 0, 0, TimeSpan.Zero);
+        var market = Market.Create(Guid.NewGuid(), "btc-usdt-mock", "BTC mock hourly", "Test rules",
+            MarketTemplate.PriceDirection, now, now.AddHours(1), now);
+
+        market.ConfigureMock("BTC-USDT", "1h", now.AddHours(2));
+
+        Assert.Equal("mock", market.SourceProvider);
+    }
+
+    [Theory]
+    [InlineData("BTC-USD", "1h")]
+    [InlineData("BTC-USDT", "ONE_HOUR")]
+    public void Price_direction_market_rejects_unsupported_binance_source(string symbol, string interval)
+    {
+        var now = new DateTimeOffset(2026, 8, 10, 10, 0, 0, TimeSpan.Zero);
+        var market = Market.Create(Guid.NewGuid(), "btc-usdt-source", "BTC/USDT hourly", "Rules",
+            MarketTemplate.PriceDirection, now, now.AddHours(1), now);
+
+        Assert.Throws<DomainException>(() => market.ConfigureBinance(symbol, interval, now.AddHours(2)));
     }
 }

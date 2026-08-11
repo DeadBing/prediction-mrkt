@@ -13,7 +13,7 @@ public sealed class MarketMakerConfig
     public Guid Id { get; private set; }
     public Guid MarketId { get; private set; }
     public Guid SystemAccountId { get; private set; }
-    public bool Enabled { get; private set; } = true;
+    public bool Enabled { get; private set; }
     public bool KillSwitch { get; private set; }
     public int SpreadAtoms { get; private set; } = 200;
     public int Levels { get; private set; } = 3;

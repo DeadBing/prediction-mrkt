@@ -623,14 +623,28 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid>("ExecutionGroupId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ExecutionIndex")
+                        .HasColumnType("integer");
+
                     b.Property<long>("GrossAtoms")
                         .HasColumnType("bigint");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
 
                     b.Property<Guid>("MakerOrderId")
                         .HasColumnType("uuid");
 
                     b.Property<Guid>("MarketId")
                         .HasColumnType("uuid");
+
+                    b.Property<long>("MatchSequence")
+                        .HasColumnType("bigint");
 
                     b.Property<Guid>("OutcomeId")
                         .HasColumnType("uuid");
@@ -641,10 +655,10 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.Property<long>("Quantity")
                         .HasColumnType("bigint");
 
-                    b.Property<Guid>("SellOrderId")
+                    b.Property<Guid?>("SellOrderId")
                         .HasColumnType("uuid");
 
-                    b.Property<Guid>("SellerAccountId")
+                    b.Property<Guid?>("SellerAccountId")
                         .HasColumnType("uuid");
 
                     b.Property<Guid>("TakerOrderId")
@@ -654,17 +668,23 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("BuyOrderId");
 
+                    b.HasIndex("ExecutionGroupId");
+
                     b.HasIndex("SellOrderId");
 
                     b.HasIndex("TakerOrderId");
 
-                    b.HasIndex("MarketId", "CreatedAt");
+                    b.HasIndex("MarketId", "CreatedAt", "MatchSequence", "ExecutionIndex");
 
-                    b.HasIndex("OutcomeId", "CreatedAt");
+                    b.HasIndex("OutcomeId", "CreatedAt", "MatchSequence", "ExecutionIndex");
 
                     b.ToTable("fills", null, t =>
                         {
-                            t.HasCheckConstraint("ck_fills_price", "\"PriceAtoms\" BETWEEN 1 AND 9999");
+                            t.HasCheckConstraint("ck_fills_counterparty_kind", "(\"Kind\" = 'Trade' AND \"SellOrderId\" IS NOT NULL AND \"SellerAccountId\" IS NOT NULL) OR (\"Kind\" = 'CompleteSetMint' AND \"SellOrderId\" IS NULL AND \"SellerAccountId\" IS NULL)");
+
+                            t.HasCheckConstraint("ck_fills_execution_order", "\"MatchSequence\" > 0 AND \"ExecutionIndex\" >= 0");
+
+                            t.HasCheckConstraint("ck_fills_price", "\"PriceAtoms\" BETWEEN 100 AND 9900");
 
                             t.HasCheckConstraint("ck_fills_quantity", "\"Quantity\" > 0 AND \"GrossAtoms\" > 0");
                         });
@@ -843,6 +863,9 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .HasMaxLength(10)
                         .HasColumnType("character varying(10)");
 
+                    b.Property<bool>("SelfTradePrevented")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("Source")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -875,7 +898,7 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
 
                     b.ToTable("orders", null, t =>
                         {
-                            t.HasCheckConstraint("ck_orders_price", "\"LimitPriceAtoms\" BETWEEN 1 AND 9999");
+                            t.HasCheckConstraint("ck_orders_price", "\"LimitPriceAtoms\" BETWEEN 100 AND 9900");
 
                             t.HasCheckConstraint("ck_orders_quantity", "\"Quantity\" > 0 AND \"FilledQuantity\" >= 0 AND \"FilledQuantity\" <= \"Quantity\"");
 
@@ -1178,8 +1201,7 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.HasOne("PredictionMarket.Domain.Trading.Order", null)
                         .WithMany()
                         .HasForeignKey("SellOrderId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("PredictionMarket.Domain.Trading.MarketCollateral", b =>

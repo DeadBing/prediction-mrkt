@@ -2,9 +2,15 @@
 
 ## Hourly BTC/ETH automation
 
-The Worker maintains four upcoming UTC observation windows for `BTC-USD` and `ETH-USD`. Each market trades during the preceding hour, closes at the observation start, and resolves from the exact following one-hour candle. Provisioning is idempotent through `HourlyMarketJob.AutomationKey`; every market starts with 50 complete sets held by the system market maker and fully backed by its collateral wallet.
+The Worker maintains four upcoming UTC observation windows for `BTC-USDT` and `ETH-USDT`. Each market trades during the preceding hour, closes at the observation start, and resolves from the exact following one-hour Binance Spot kline. Provisioning is idempotent through `HourlyMarketJob.AutomationKey`; every market starts with 50 complete sets held by a dormant system collateral account and fully backed by its wallet. This inventory does not quote or trade at launch.
 
-`PriceProvider:Mode` defaults to `Mock` for deterministic local Docker runs. Set `PriceProvider__Mode=Coinbase` to use the public Coinbase Exchange candle endpoint configured by `PriceProvider__CoinbaseBaseUrl`. The provider accepts only a candle whose start timestamp exactly matches the requested UTC window. Missing, incomplete, malformed, timeout, and HTTP failure results remain retryable. After `HourlyAutomation:UnavailableVoidAfterMinutes` (60 by default), the market receives an equal-payout void resolution. A seeded, active admin user is required as the resolution actor; without one, the job remains retryable.
+`PriceProvider:Mode` defaults to `Binance`, including when the setting is absent. It queries `GET /api/v3/klines` through two separately configured official public market-data hosts. The defaults are `https://api.binance.com` for the primary confirmation and `https://data-api.binance.vision` for verification. A result is accepted only when both hosts return the same OHLCV values for exactly one UTC `1h` kline whose open and close timestamps match the requested window, and the configured provider plus returned candle identity both match `market.SourceProvider`. `Mock` is accepted only for an explicitly mock market/test fixture.
+
+Missing, incomplete, malformed, mismatched, timeout, HTTP failure, and provider-identity mismatch results remain retryable indefinitely; automation never converts provider unavailability into a void result. A seeded active admin is required as the automated resolution actor; without one, the job also remains retryable.
+
+For an exact kline, the request sends the canonical Binance symbol (`BTCUSDT` or `ETHUSDT`), `interval=1h`, the UTC window start in milliseconds, the inclusive final millisecond as `endTime`, `timeZone=0`, and `limit=1`. Market metadata keeps the user-facing symbols `BTC-USDT` and `ETH-USDT`. `close > open` resolves to `UP`; `close <= open`, including equality, resolves to `NOT_UP`.
+
+The defaults follow the official [Binance Spot REST API](https://developers.binance.com/en/docs/products/spot/rest-api) host guidance and [`GET /api/v3/klines`](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md#klinecandlestick-data) response contract.
 
 Useful environment overrides use standard .NET configuration names:
 
@@ -14,7 +20,84 @@ Useful environment overrides use standard .NET configuration names:
 - `HourlyAutomation__CompleteSets` (default `50`)
 - `HourlyAutomation__CandleGraceMinutes` (default `3`)
 - `HourlyAutomation__RetryMinutes` (default `2`)
-- `HourlyAutomation__UnavailableVoidAfterMinutes` (default `60`)
-- `PriceProvider__Mode`, `PriceProvider__CoinbaseBaseUrl`, `PriceProvider__TimeoutSeconds`
+- `PriceProvider__Mode`, `PriceProvider__BinancePrimaryBaseUrl`, `PriceProvider__BinanceVerificationBaseUrl`, `PriceProvider__TimeoutSeconds`
 
-Persisted `HourlyMarketJob` rows expose attempts, status, next retry, and the last error for the admin jobs view. Successful source observations are stored once as immutable `ReferenceCandle` rows together with resolution evidence.
+Persisted `HourlyMarketJob` rows expose attempts, status, next retry, and the last error for the admin jobs view. Successful source observations are stored as immutable `ReferenceCandle` rows together with resolution evidence. Versioned preliminary-result corrections are not implemented yet; a source correction before final settlement needs a future append-only revision workflow.
+
+## Participant matching and collateral
+
+The canonical economic unit is `10_000 atoms = 1 VUSD`. Contract prices use the inclusive range `100..9900 atoms`; domain validation and PostgreSQL constraints on orders and fills enforce the same boundary. Non-MarketMaker orders are rejected above `25 VUSD` (`250_000 atoms`) of limit-price notional before any reservation is made. Public order requests cannot select the internal `MarketMaker` source.
+
+Direct BUY/SELL execution transfers an existing outcome position at the resting order's price. BUY reserves wallet atoms; SELL reserves owned free quantity. Commands take a PostgreSQL advisory lock by market and row-lock the affected market, users, wallets and positions in stable order; participant mint also locks market collateral.
+
+Binary `ManualBinary` and `PriceDirection` BUY orders have a second execution path. A taker BUY can match a resting participant BUY on the opposite outcome when both limits sum to at least `10_000 atoms`:
+
+- the resting buyer pays its original bid;
+- the taker pays `10_000 − restingBid` atoms per token and receives any improvement from its higher limit;
+- the collateral wallet receives exactly `10_000 atoms` per complete set;
+- both outcome positions and `MarketCollateral.OutstandingSets` grow by the same quantity;
+- two `FillKind.CompleteSetMint` rows share one `ExecutionGroupId` and are ordered by `MatchSequence` plus `ExecutionIndex`;
+- balanced per-leg journals, mint movements, positions, collateral and order state commit together.
+
+Direct SELL candidates and implied opposite-BUY candidates compete by effective taker price, followed by book sequence. Self-trade prevention applies to both paths and is persisted on the order so idempotent replay returns the same result. N-outcome basket matching and public split/merge commands are not part of the launch implementation.
+
+## Market data and realtime
+
+`GET /api/markets/{id}/history` derives contract-price OHLC from immutable fills in PostgreSQL. It reads at most 50,000 source fills, emits at most 500 points per outcome, supports `1h`, `1d`, `1w`, `1mo` and `all`, and returns `Cache-Control: no-store`. Carry-forward buckets have zero trades/volume and do not fabricate an execution. ClickHouse is not required for this bounded MVP query.
+
+`GET /api/markets/{id}/book` is also `no-store`. It returns current `bookVersion`, native depth and the latest 50 fill legs in deterministic execution order. Market summaries expose an implied best ask for binary participant minting; the web client derives the full implied ladder from the opposite outcome's bids.
+
+SignalR outbox payloads use web/camelCase JSON. Delivery is at least once and sequence-aware. `Realtime:OutboxMaxAttempts` defaults to 5. A failed row blocks later messages only while it remains retryable; after the threshold it remains durable with `ProcessedAt = null`, `Attempts` and `LastError`, is treated as a dead letter, and later rows continue. Admin dashboard/jobs/audit expose the dead-letter count and status.
+
+Useful overrides:
+
+- `Realtime__OutboxPollMilliseconds` (default `250`)
+- `Realtime__OutboxMaxAttempts` (default `5`)
+
+## Lifecycle, resolution and settlement
+
+The Worker runs its first cycle immediately. Hourly markets use `IHourlyMarketAutomationService`; non-hourly markets use `IMarketLifecycleAutomationService`. The generic lifecycle service:
+
+- opens a due `Scheduled` market;
+- moves a due active/suspended market through closing;
+- cancels up to 1,000 remaining orders per market/cycle through the normal cancellation command, releasing wallet/position holds;
+- closes only after no open/partially-filled order remains;
+- processes a bounded market batch and isolates failures by market.
+
+Current automatic close uses order status `Cancelled`; the user-facing `Expired` distinction remains future work.
+
+Manual resolution is proposed with evidence and confirmed by a different admin account. The proposing account receives `second_admin_required` if it tries to confirm its own resolution. Settlement requires the confirmed resolution to be at least five minutes old and rechecks the gate inside the settlement transaction. There is no dispute entity/API yet, so the five-minute window is only a payout safety delay and cannot be treated as a complete challenge flow.
+
+Settlement row-locks the market, collateral, positions and wallets, validates fully backed supply/collateral and writes one balanced idempotent settlement journal. `ReconcileAsync` reports market-level drift, but no persisted global flag currently blocks all new orders and payouts after a failed reconciliation.
+
+Useful lifecycle overrides:
+
+- `MarketLifecycle__CycleSeconds` (default `30`)
+- `MarketLifecycle__MaxMarketsPerCycle` (default `100`)
+
+## Launch economics and seeding
+
+The single registration grant defaults to `10_000 VUSD` (`100_000_000 atoms`) via `Seed__WelcomeGrantVusd`; its ledger idempotency key is stable per user. VUSD is a virtual balance with no cash value.
+
+With `Seed__Enabled=true`, the seeder creates only launch infrastructure: treasury and system collateral accounts, admin/demo identities and wallets, and the `crypto` category. Hourly automation exclusively owns event and launch-market creation; no Mars, sports, generic manual, or 30-day demo market is seeded. A fresh treasury defaults to `Seed__TreasuryBootstrapVusd=1000000` and the system collateral account to `Seed__SystemCollateralBootstrapVusd=10000`. These creation-time values are configurable and are not repeatedly topped up on restart.
+
+`Seed__Enabled=false` makes the seeder a strict no-op. Provision equivalent treasury, system collateral, active admin and catalog infrastructure externally before enabling hourly automation, or keep `HourlyAutomation__Enabled=false`.
+
+## System Market Maker launch gate
+
+`MarketMaker__Enabled` defaults to `false`. The seeder creates no MarketMaker configuration/quotes, public requests cannot submit MM-source orders, direct new MM commands are rejected, and admin cannot enable a per-market MM configuration while the runtime gate is off. The admin monitor exposes `runtimeEnabled` and presents the controls as a future feature.
+
+The Worker still invokes the MM safety service when the runtime is disabled. It scans for stale open/partially-filled MM-source orders from the first cycle onward. For an affected market the service:
+
+1. suspends an open market;
+2. cancels all remaining open orders so reservations are released and no stale quote can execute;
+3. activates the MM kill switch and records state error when configuration/state exist;
+4. writes public lifecycle and system critical-incident outbox records.
+
+The participant order path independently checks the same invariant under the market lock. If stale MM liquidity exists, it suspends and commits the incident before rejecting the participant command; no new reservation or cross occurs. Dormant MM planning/admin code remains for a separately approved future phase and must not be enabled without dedicated risk capital and maker/checker approval.
+
+## Admin accountability boundary
+
+Manual market lifecycle changes and user block/unblock require a meaningful reason between 5 and 500 characters. Their system outbox audit payload records authenticated actor, entity, action, reason, before/after and timestamp. Resolution confirmation records both proposer and confirmer. Admin read models distinguish pending/retrying/success/dead-letter delivery.
+
+This is not a complete production audit system: not every admin mutation uses the same reason envelope, the lifecycle action and its audit record are not always one atomic transaction, role separation is coarse, and no WORM sink exists.

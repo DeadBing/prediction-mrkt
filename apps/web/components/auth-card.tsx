@@ -52,7 +52,7 @@ export function AuthCard({ mode }: { mode: "login" | "register" }) {
     try {
       if (isRegister) await registerUser({ email, handle, displayName, password });
       else await login({ email, password });
-      window.dispatchEvent(new Event("puls:session-changed"));
+      window.dispatchEvent(new Event("qanta:session-changed"));
       router.replace("/portfolio");
       router.refresh();
     } catch (error) {
@@ -74,8 +74,8 @@ export function AuthCard({ mode }: { mode: "login" | "register" }) {
     <div className="auth-card">
       <div className="auth-card-heading">
         <span className="section-kicker">{isRegister ? "Новый участник" : "С возвращением"}</span>
-        <h1>{isRegister ? "Начните с 100 000 демо-очков" : "Войдите в Пульс"}</h1>
-        <p>{isRegister ? "Проверьте идеи на открытом рынке — с безопасными демо-кредитами." : "Ваши позиции, заявки и место в сезоне уже ждут."}</p>
+        <h1>{isRegister ? "Начните с 10 000 VUSD" : "Войдите в Qanta"}</h1>
+        <p>{isRegister ? "Один стартовый виртуальный грант. VUSD не имеет денежной стоимости." : "Ваши позиции, заявки, сделки и история баланса уже ждут."}</p>
       </div>
 
       <form className="auth-form" onSubmit={submit}>
@@ -103,9 +103,9 @@ export function AuthCard({ mode }: { mode: "login" | "register" }) {
         </label>
 
         {isRegister ? (
-          <label className="checkbox-label"><input type="checkbox" required /><span><Check size={13} /></span><p>Я понимаю, что демо-кредиты не имеют денежной ценности, и принимаю <button type="button">правила демо-платформы</button>.</p></label>
+          <label className="checkbox-label"><input type="checkbox" required /><span><Check size={13} /></span><p>Я понимаю: VUSD — virtual balance без денежной стоимости; его нельзя купить, вывести, обменять или конвертировать.</p></label>
         ) : (
-          <div className="login-extras"><label className="checkbox-label compact"><input type="checkbox" /><span><Check size={13} /></span><p>Запомнить меня</p></label><button type="button">Забыли пароль?</button></div>
+          <div className="login-extras"><p>Сессия хранится в защищённой cookie этого устройства.</p></div>
         )}
 
         <button className="button button-primary auth-submit" type="submit" disabled={pending}>{pending ? "Подключаем…" : isRegister ? "Создать аккаунт" : "Войти"}<ArrowRight size={18} /></button>
@@ -113,7 +113,7 @@ export function AuthCard({ mode }: { mode: "login" | "register" }) {
       </form>
 
       <p className="auth-switch">
-        {isRegister ? "Уже есть аккаунт?" : "Впервые на Пульсе?"}
+        {isRegister ? "Уже есть аккаунт?" : "Впервые в Qanta?"}
         <Link href={isRegister ? "/login" : "/register"}>{isRegister ? "Войти" : "Создать аккаунт"}</Link>
       </p>
     </div>

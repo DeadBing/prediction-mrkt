@@ -22,8 +22,8 @@ public sealed class HourlyAutomationTests
     [Theory]
     [InlineData(100, 101, HourlyCandleDecision.Up)]
     [InlineData(101, 100, HourlyCandleDecision.Down)]
-    [InlineData(100, 100, HourlyCandleDecision.Void)]
-    public void Candle_direction_has_an_explicit_equal_price_void(decimal open, decimal close, HourlyCandleDecision expected)
+    [InlineData(100, 100, HourlyCandleDecision.Down)]
+    public void Candle_direction_maps_equal_prices_to_not_up(decimal open, decimal close, HourlyCandleDecision expected)
     {
         Assert.Equal(expected, HourlyCandleResolver.Decide(open, close));
     }
@@ -33,8 +33,8 @@ public sealed class HourlyAutomationTests
     {
         var start = new DateTimeOffset(2026, 8, 10, 9, 0, 0, TimeSpan.Zero);
 
-        Assert.Equal("hourly:BTC-USD:20260810T090000Z", HourlyWindowPlanner.AutomationKey(" btc-usd ", start));
-        Assert.Throws<DomainException>(() => HourlyWindowPlanner.NormalizeProductId("BTC-USD/../ETH"));
-        Assert.Throws<DomainException>(() => HourlyWindowPlanner.NormalizeProductId("BTC--USD"));
+        Assert.Equal("hourly:BTC-USDT:20260810T090000Z", HourlyWindowPlanner.AutomationKey(" btc-usdt ", start));
+        Assert.Throws<DomainException>(() => HourlyWindowPlanner.NormalizeProductId("BTC-USDT/../ETH"));
+        Assert.Throws<DomainException>(() => HourlyWindowPlanner.NormalizeProductId("BTC--USDT"));
     }
 }

@@ -2,6 +2,7 @@ using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Configuration;
 using Npgsql;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Application.Trading;
@@ -14,8 +15,13 @@ using PredictionMarket.Infrastructure.Persistence;
 
 namespace PredictionMarket.Infrastructure.Trading;
 
-internal sealed class EfOrderCommandService(PredictionMarketDbContext db, OrderMatchingEngine matcher, TimeProvider clock) : IOrderCommandService
+internal sealed class EfOrderCommandService(
+    PredictionMarketDbContext db,
+    OrderMatchingEngine matcher,
+    TimeProvider clock,
+    IConfiguration configuration) : IOrderCommandService
 {
+    private static readonly JsonSerializerOptions PublicEventJsonOptions = new(JsonSerializerDefaults.Web);
     internal const string MarketAdvisoryLockSql = "SELECT pg_advisory_xact_lock(hashtextextended(@market_id, 0))";
     internal const string CancelOrderLockSql =
         "SELECT * FROM orders WHERE \"Id\" = {0} AND \"AccountId\" = {1} FOR UPDATE";
@@ -24,40 +30,97 @@ internal sealed class EfOrderCommandService(PredictionMarketDbContext db, OrderM
 
     public async Task<PlaceOrderResult> PlaceAsync(PlaceOrderCommand command, CancellationToken cancellationToken = default)
     {
-        _ = MarketConstants.Notional(command.LimitPriceAtoms, command.Quantity);
-        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await using var tx = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
         await AcquireMarketAdvisoryLockAsync(command.MarketId, cancellationToken);
 
-        var market = await db.Markets.FromSqlInterpolated($"SELECT * FROM markets WHERE \"Id\" = {command.MarketId} FOR UPDATE")
-            .SingleOrDefaultAsync(cancellationToken) ?? throw new DomainException("Market was not found.");
-        var now = clock.GetUtcNow();
-        if (market.Status != MarketStatus.Open || now < market.OpensAt || now >= market.ClosesAt) throw new DomainException("Market is not open for trading.");
-        if (!await db.Outcomes.AnyAsync(x => x.Id == command.OutcomeId && x.MarketId == command.MarketId, cancellationToken)) throw new DomainException("Outcome does not belong to the market.");
-
+        var market = await LockMarketAsync(command.MarketId, cancellationToken) ?? throw new DomainException("Market was not found.");
         var existing = await db.Orders.SingleOrDefaultAsync(x => x.AccountId == command.AccountId && x.ClientOrderId == command.ClientOrderId, cancellationToken);
         if (existing is not null)
         {
-            var previousFills = await db.Fills.AsNoTracking().Where(x => x.TakerOrderId == existing.Id).OrderBy(x => x.CreatedAt).ToListAsync(cancellationToken);
-            await tx.CommitAsync(cancellationToken);
-            return ToResult(existing, previousFills, false);
+            ValidateIdempotentReplay(existing, command);
+            var previousFills = await db.Fills.AsNoTracking()
+                .Where(x => x.BuyOrderId == existing.Id || x.SellOrderId == existing.Id)
+                .OrderBy(x => x.CreatedAt).ThenBy(x => x.MatchSequence).ThenBy(x => x.ExecutionIndex)
+                .ToListAsync(cancellationToken);
+            if (tx is not null) await tx.CommitAsync(cancellationToken);
+            return ToResult(existing, previousFills, existing.SelfTradePrevented);
         }
+
+        var marketMakerEnabled = MarketMakerRuntimeOptions.Read(configuration).Enabled;
+        if (command.Source == OrderSource.MarketMaker && !marketMakerEnabled)
+            throw new DomainException("System market-maker orders are disabled for the launch runtime.");
+
+        _ = MarketConstants.ValidateOrderNotional(command.LimitPriceAtoms, command.Quantity, command.Source);
+        var now = clock.GetUtcNow();
+        if (market.Status != MarketStatus.Open || now < market.OpensAt || now >= market.ClosesAt) throw new DomainException("Market is not open for trading.");
+        if (!marketMakerEnabled)
+        {
+            var staleMarketMakerOrders = await db.Orders.CountAsync(x => x.MarketId == command.MarketId &&
+                x.Source == OrderSource.MarketMaker &&
+                (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled), cancellationToken);
+            if (staleMarketMakerOrders > 0)
+            {
+                market.Suspend(now);
+                var incidentPayload = JsonSerializer.Serialize(new
+                {
+                    marketId = market.Id,
+                    status = market.Status.ToString(),
+                    incident = "stale-market-maker-order-detected-on-command",
+                    marketMakerOrders = staleMarketMakerOrders,
+                    detectedAt = now
+                }, PublicEventJsonOptions);
+                db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.lifecycle-changed", market.Id, incidentPayload, now));
+                db.OutboxMessages.Add(OutboxMessage.CreateSystem("system.critical-incident", incidentPayload, now));
+                await db.SaveChangesAsync(cancellationToken);
+                if (tx is not null) await tx.CommitAsync(cancellationToken);
+                throw new DomainException("Trading was suspended because an active system market-maker order was detected while the runtime is disabled.");
+            }
+        }
+        var outcomeIds = await db.Outcomes.AsNoTracking().Where(x => x.MarketId == command.MarketId)
+            .OrderBy(x => x.SortOrder).Select(x => x.Id).ToArrayAsync(cancellationToken);
+        if (!outcomeIds.Contains(command.OutcomeId)) throw new DomainException("Outcome does not belong to the market.");
 
         var crossing = db.Orders.Where(x => x.MarketId == command.MarketId && x.OutcomeId == command.OutcomeId && x.Side != command.Side &&
             (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled));
         crossing = command.Side == OrderSide.Buy
             ? crossing.Where(x => x.LimitPriceAtoms <= command.LimitPriceAtoms).OrderBy(x => x.LimitPriceAtoms).ThenBy(x => x.BookSequence)
             : crossing.Where(x => x.LimitPriceAtoms >= command.LimitPriceAtoms).OrderByDescending(x => x.LimitPriceAtoms).ThenBy(x => x.BookSequence);
-        var makers = await crossing.ToListAsync(cancellationToken);
+        var directMakers = await crossing.ToListAsync(cancellationToken);
+        var supportsParticipantMint = command.Side == OrderSide.Buy && command.Source != OrderSource.MarketMaker &&
+            (market.Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection) && outcomeIds.Length == 2;
+        var complementaryMakers = supportsParticipantMint
+            ? await db.Orders.Where(x => x.MarketId == command.MarketId && x.OutcomeId != command.OutcomeId &&
+                    x.Side == OrderSide.Buy && x.Source != OrderSource.MarketMaker &&
+                    (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled) &&
+                    x.LimitPriceAtoms >= MarketConstants.PayoutAtoms - command.LimitPriceAtoms)
+                .OrderByDescending(x => x.LimitPriceAtoms).ThenBy(x => x.BookSequence).ThenBy(x => x.Id)
+                .ToListAsync(cancellationToken)
+            : [];
+        var makers = directMakers.Concat(complementaryMakers).DistinctBy(x => x.Id).ToArray();
 
-        var accountIds = makers.Select(x => x.AccountId).Append(command.AccountId).Distinct().Order().ToArray();
+        MarketCollateral? collateral = null;
+        if (supportsParticipantMint)
+            collateral = await LockCollateralAsync(command.MarketId, cancellationToken)
+                ?? throw new DomainException("Binary market collateral was not found.");
+        var accountIds = makers.Select(x => x.AccountId).Append(command.AccountId)
+            .Concat(collateral is null ? [] : [collateral.AccountId]).Distinct().Order().ToArray();
         var wallets = await LockWalletsAsync(accountIds, cancellationToken);
         if (!wallets.TryGetValue(command.AccountId, out var takerWallet)) throw new DomainException("Trading account was not found.");
         var userIds = wallets.Values.Where(x => x.OwnerUserId.HasValue).Select(x => x.OwnerUserId!.Value).Distinct().Order().ToArray();
         var users = await LockUsersAsync(userIds, cancellationToken);
         if (users.Count != userIds.Length) throw new DomainException("A trading user was not found.");
-        if (users.Values.Any(x => x.IsBlocked)) throw new DomainException("A blocked user cannot participate in a fill.");
+        if (takerWallet.OwnerUserId is Guid takerUserId && users[takerUserId].IsBlocked)
+            throw new DomainException("A blocked user cannot place an order.");
+        var eligibleDirectMakers = directMakers.Where(x =>
+            wallets[x.AccountId].OwnerUserId is not Guid ownerUserId || !users[ownerUserId].IsBlocked).ToArray();
+        var eligibleComplementaryMakers = takerWallet.Kind == WalletAccountKind.User
+            ? complementaryMakers.Where(x => wallets[x.AccountId].Kind == WalletAccountKind.User &&
+                wallets[x.AccountId].OwnerUserId is Guid ownerUserId && !users[ownerUserId].IsBlocked).ToArray()
+            : [];
 
-        var positions = await LockPositionsAsync(command.OutcomeId, accountIds, cancellationToken);
+        var positions = await LockPositionsAsync(outcomeIds, accountIds, cancellationToken);
         var order = Order.Create(command.AccountId, command.MarketId, command.OutcomeId, command.Side, command.TimeInForce,
             command.Source, command.LimitPriceAtoms, command.Quantity, command.ClientOrderId, checked(market.BookVersion + 1), now);
 
@@ -70,34 +133,33 @@ internal sealed class EfOrderCommandService(PredictionMarketDbContext db, OrderM
         }
         else
         {
-            if (!positions.TryGetValue(command.AccountId, out var sellerPosition)) throw new DomainException("No outcome position is available to sell.");
+            if (!positions.TryGetValue((command.AccountId, command.OutcomeId), out var sellerPosition)) throw new DomainException("No outcome position is available to sell.");
             sellerPosition.Reserve(command.Quantity);
         }
 
         db.Orders.Add(order);
-        var match = matcher.Match(order, makers, now);
+        var match = supportsParticipantMint
+            ? matcher.MatchBinaryBuy(order, eligibleDirectMakers, eligibleComplementaryMakers, now)
+            : matcher.Match(order, eligibleDirectMakers, now);
 
-        foreach (var fill in match.Fills)
+        foreach (var fill in match.TradeFills)
         {
             var buyerOrder = fill.BuyOrderId == order.Id ? order : makers.Single(x => x.Id == fill.BuyOrderId);
             var buyerWallet = wallets[fill.BuyerAccountId];
-            var sellerWallet = wallets[fill.SellerAccountId];
+            var sellerAccountId = fill.SellerAccountId ?? throw new DomainException("Trade fill is missing its seller.");
+            var sellerWallet = wallets[sellerAccountId];
             var reservedForFill = MarketConstants.Notional(buyerOrder.LimitPriceAtoms, fill.Quantity);
             buyerWallet.ConsumeReserved(reservedForFill, now);
             sellerWallet.Credit(fill.GrossAtoms, now);
             var improvement = reservedForFill - fill.GrossAtoms;
             if (improvement > 0) buyerWallet.Credit(improvement, now);
 
-            var sellerPosition = positions[fill.SellerAccountId];
+            var sellerPosition = positions[(sellerAccountId, fill.OutcomeId)];
             sellerPosition.SettleSale(fill.Quantity, fill.GrossAtoms);
-            if (!positions.TryGetValue(fill.BuyerAccountId, out var buyerPosition))
-            {
-                buyerPosition = Position.Create(fill.BuyerAccountId, command.OutcomeId);
-                positions.Add(fill.BuyerAccountId, buyerPosition); db.Positions.Add(buyerPosition);
-            }
+            var buyerPosition = GetOrCreatePosition(positions, fill.BuyerAccountId, fill.OutcomeId);
             buyerPosition.Acquire(fill.Quantity, fill.GrossAtoms);
             db.Fills.Add(fill);
-            db.PositionMovements.Add(PositionMovement.Create(command.OutcomeId, fill.SellerAccountId, fill.BuyerAccountId,
+            db.PositionMovements.Add(PositionMovement.Create(fill.OutcomeId, sellerAccountId, fill.BuyerAccountId,
                 PositionMovementType.Trade, fill.Quantity, $"fill:{fill.Id}", now));
 
             var entries = new List<(Guid, LedgerBucket, long)>
@@ -109,6 +171,9 @@ internal sealed class EfOrderCommandService(PredictionMarketDbContext db, OrderM
             AddJournal(LedgerJournalType.Fill, fill.Id, $"fill:{fill.Id}", now, entries.ToArray());
         }
 
+        foreach (var execution in match.CompleteSetExecutions)
+            ApplyCompleteSetExecution(execution, collateral!, wallets, positions, now);
+
         if (!order.IsOpen)
         {
             ReleaseRemainder(order, takerWallet, positions, now);
@@ -119,14 +184,20 @@ internal sealed class EfOrderCommandService(PredictionMarketDbContext db, OrderM
             db.OutboxMessages.Add(CreateTradesOutboxMessage(
                 order.MarketId, market.BookVersion, order.BookSequence, match.Fills, now));
         db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.book-changed", order.MarketId,
-            JsonSerializer.Serialize(new { order.MarketId, order.OutcomeId, market.BookVersion }), now));
+            JsonSerializer.Serialize(new
+            {
+                order.MarketId,
+                order.OutcomeId,
+                OutcomeIds = match.Fills.Select(x => x.OutcomeId).Append(order.OutcomeId).Distinct().ToArray(),
+                market.BookVersion
+            }, PublicEventJsonOptions), now));
         var affectedOrders = makers.Where(x => match.Fills.Any(fill => fill.MakerOrderId == x.Id)).Append(order);
         foreach (var affected in affectedOrders.DistinctBy(x => x.Id))
             if (wallets[affected.AccountId].OwnerUserId is Guid ownerUserId)
                 db.OutboxMessages.Add(OutboxMessage.CreateUser("user.order-changed", ownerUserId,
-                    JsonSerializer.Serialize(new { affected.Id, affected.MarketId, affected.OutcomeId, Status = affected.Status.ToString(), affected.FilledQuantity, affected.RemainingQuantity }), now));
+                    JsonSerializer.Serialize(new { affected.Id, affected.MarketId, affected.OutcomeId, Status = affected.Status.ToString(), affected.FilledQuantity, affected.RemainingQuantity }, PublicEventJsonOptions), now));
         await db.SaveChangesAsync(cancellationToken);
-        await tx.CommitAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return ToResult(order, match.Fills, match.SelfTradePrevented);
     }
 
@@ -135,24 +206,30 @@ internal sealed class EfOrderCommandService(PredictionMarketDbContext db, OrderM
         long bookVersion,
         long matchSequence,
         IReadOnlyList<Fill> fills,
-        DateTimeOffset now) =>
-        OutboxMessage.CreateMarket("market.trades", marketId,
+        DateTimeOffset now)
+    {
+        if (fills.Any(fill => fill.MatchSequence != matchSequence))
+            throw new DomainException("Trade event contains fills from different match sequences.");
+        return OutboxMessage.CreateMarket("market.trades", marketId,
             JsonSerializer.Serialize(new
             {
                 MarketId = marketId,
                 BookVersion = bookVersion,
-                Fills = fills.Select((fill, executionIndex) => new
+                Fills = fills.OrderBy(fill => fill.ExecutionIndex).Select(fill => new
                 {
                     fill.Id,
                     fill.OutcomeId,
+                    Kind = fill.Kind.ToString(),
+                    fill.ExecutionGroupId,
                     fill.PriceAtoms,
                     fill.Quantity,
                     fill.GrossAtoms,
                     fill.CreatedAt,
-                    MatchSequence = matchSequence,
-                    ExecutionIndex = executionIndex
+                    fill.MatchSequence,
+                    fill.ExecutionIndex
                 })
-            }), now);
+            }, PublicEventJsonOptions), now);
+    }
 
     public async Task<CancelOrderResult?> CancelAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default)
     {
@@ -160,34 +237,38 @@ internal sealed class EfOrderCommandService(PredictionMarketDbContext db, OrderM
             .Select(x => (Guid?)x.MarketId).SingleOrDefaultAsync(cancellationToken);
         if (!marketId.HasValue) return null;
 
-        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await using var tx = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
         await AcquireMarketAdvisoryLockAsync(marketId.Value, cancellationToken);
-        var market = await db.Markets.FromSqlInterpolated($"SELECT * FROM markets WHERE \"Id\" = {marketId.Value} FOR UPDATE")
-            .SingleAsync(cancellationToken);
+        var market = await LockMarketAsync(marketId.Value, cancellationToken)
+            ?? throw new DomainException("Market was not found.");
         // The order must be loaded only after the market serialization point. A pre-lock tracked snapshot can
         // retain stale FilledQuantity after a concurrent fill and release another order's aggregate hold.
-        var order = await db.Orders.FromSqlRaw(CancelOrderLockSql, orderId, accountId)
-            .SingleOrDefaultAsync(cancellationToken);
+        var order = db.Database.IsNpgsql()
+            ? await db.Orders.FromSqlRaw(CancelOrderLockSql, orderId, accountId).SingleOrDefaultAsync(cancellationToken)
+            : await db.Orders.SingleOrDefaultAsync(x => x.Id == orderId && x.AccountId == accountId, cancellationToken);
         if (order is null) return null;
         var now = clock.GetUtcNow();
         var remaining = CancelLockedOrder(order, now);
         if (!remaining.HasValue)
         {
-            await tx.CommitAsync(cancellationToken);
+            if (tx is not null) await tx.CommitAsync(cancellationToken);
             return new CancelOrderResult(order.Id, order.Status, 0, 0);
         }
 
         var wallets = await LockWalletsAsync([accountId], cancellationToken);
-        var positions = await LockPositionsAsync(order.OutcomeId, [accountId], cancellationToken);
+        var positions = await LockPositionsAsync([order.OutcomeId], [accountId], cancellationToken);
         var releasedAtoms = order.Side == OrderSide.Buy ? MarketConstants.Notional(order.LimitPriceAtoms, remaining.Value) : 0;
         ReleaseRemainder(order, wallets[accountId], positions, now);
         market.IncrementBookVersion(now);
         db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.book-changed", order.MarketId,
-            JsonSerializer.Serialize(new { order.MarketId, order.OutcomeId, market.BookVersion }), now));
+            JsonSerializer.Serialize(new { order.MarketId, order.OutcomeId, market.BookVersion }, PublicEventJsonOptions), now));
         if (wallets[accountId].OwnerUserId is Guid ownerUserId)
             db.OutboxMessages.Add(OutboxMessage.CreateUser("user.order-cancelled", ownerUserId,
-                JsonSerializer.Serialize(new { order.Id, order.MarketId, order.OutcomeId, Status = order.Status.ToString() }), now));
-        await db.SaveChangesAsync(cancellationToken); await tx.CommitAsync(cancellationToken);
+                JsonSerializer.Serialize(new { order.Id, order.MarketId, order.OutcomeId, Status = order.Status.ToString() }, PublicEventJsonOptions), now));
+        await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
         return new CancelOrderResult(order.Id, order.Status, releasedAtoms, order.Side == OrderSide.Sell ? remaining.Value : 0);
     }
 
@@ -211,7 +292,7 @@ internal sealed class EfOrderCommandService(PredictionMarketDbContext db, OrderM
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private void ReleaseRemainder(Order order, WalletAccount wallet, Dictionary<Guid, Position> positions, DateTimeOffset now)
+    private void ReleaseRemainder(Order order, WalletAccount wallet, Dictionary<(Guid AccountId, Guid OutcomeId), Position> positions, DateTimeOffset now)
     {
         if (order.RemainingQuantity <= 0) return;
         if (order.Side == OrderSide.Buy)
@@ -223,9 +304,95 @@ internal sealed class EfOrderCommandService(PredictionMarketDbContext db, OrderM
         }
         else
         {
-            positions[order.AccountId].Release(order.RemainingQuantity);
+            positions[(order.AccountId, order.OutcomeId)].Release(order.RemainingQuantity);
         }
     }
+
+    private void ApplyCompleteSetExecution(
+        CompleteSetExecution execution,
+        MarketCollateral collateral,
+        IReadOnlyDictionary<Guid, WalletAccount> wallets,
+        Dictionary<(Guid AccountId, Guid OutcomeId), Position> positions,
+        DateTimeOffset now)
+    {
+        var makerFill = execution.MakerFill;
+        var takerFill = execution.TakerFill;
+        if (makerFill.Kind != FillKind.CompleteSetMint || takerFill.Kind != FillKind.CompleteSetMint ||
+            makerFill.ExecutionGroupId != takerFill.ExecutionGroupId || makerFill.Quantity != takerFill.Quantity)
+            throw new DomainException("Complete-set execution legs are inconsistent.");
+
+        var quantity = execution.Quantity;
+        var collateralAtoms = checked(MarketConstants.PayoutAtoms * quantity);
+        if (checked(makerFill.GrossAtoms + takerFill.GrossAtoms) != collateralAtoms)
+            throw new DomainException("Complete-set execution must be collateralized at exactly one VUSD per set.");
+
+        var makerWallet = wallets[execution.MakerOrder.AccountId];
+        var takerWallet = wallets[execution.TakerOrder.AccountId];
+        var collateralWallet = wallets[collateral.AccountId];
+        var makerReserved = MarketConstants.Notional(execution.MakerOrder.LimitPriceAtoms, quantity);
+        var takerReserved = MarketConstants.Notional(execution.TakerOrder.LimitPriceAtoms, quantity);
+        var makerImprovement = makerReserved - makerFill.GrossAtoms;
+        var takerImprovement = takerReserved - takerFill.GrossAtoms;
+        if (makerImprovement != 0 || takerImprovement < 0)
+            throw new DomainException("Complete-set price improvement is invalid.");
+
+        makerWallet.ConsumeReserved(makerReserved, now);
+        takerWallet.ConsumeReserved(takerReserved, now);
+        if (takerImprovement > 0) takerWallet.Credit(takerImprovement, now);
+        collateralWallet.Credit(collateralAtoms, now);
+        collateral.Split(quantity);
+
+        GetOrCreatePosition(positions, makerFill.BuyerAccountId, makerFill.OutcomeId)
+            .Acquire(quantity, makerFill.GrossAtoms);
+        GetOrCreatePosition(positions, takerFill.BuyerAccountId, takerFill.OutcomeId)
+            .Acquire(quantity, takerFill.GrossAtoms);
+        var movementReference = $"complete-set:{makerFill.ExecutionGroupId:N}";
+        db.PositionMovements.Add(PositionMovement.Create(makerFill.OutcomeId, null, makerFill.BuyerAccountId,
+            PositionMovementType.Mint, quantity, movementReference, now));
+        db.PositionMovements.Add(PositionMovement.Create(takerFill.OutcomeId, null, takerFill.BuyerAccountId,
+            PositionMovementType.Mint, quantity, movementReference, now));
+        db.Fills.AddRange(makerFill, takerFill);
+
+        AddJournal(LedgerJournalType.Fill, makerFill.Id, $"fill:{makerFill.Id}", now,
+            (makerWallet.Id, LedgerBucket.Reserved, -makerReserved),
+            (collateralWallet.Id, LedgerBucket.Collateral, makerFill.GrossAtoms));
+        var takerEntries = new List<(Guid AccountId, LedgerBucket Bucket, long Amount)>
+        {
+            (takerWallet.Id, LedgerBucket.Reserved, -takerReserved),
+            (collateralWallet.Id, LedgerBucket.Collateral, takerFill.GrossAtoms)
+        };
+        if (takerImprovement > 0)
+            takerEntries.Add((takerWallet.Id, LedgerBucket.Available, takerImprovement));
+        AddJournal(LedgerJournalType.Fill, takerFill.Id, $"fill:{takerFill.Id}", now, takerEntries.ToArray());
+    }
+
+    private Position GetOrCreatePosition(
+        Dictionary<(Guid AccountId, Guid OutcomeId), Position> positions,
+        Guid accountId,
+        Guid outcomeId)
+    {
+        if (positions.TryGetValue((accountId, outcomeId), out var position)) return position;
+        position = Position.Create(accountId, outcomeId);
+        positions.Add((accountId, outcomeId), position);
+        db.Positions.Add(position);
+        return position;
+    }
+
+    private static void ValidateIdempotentReplay(Order existing, PlaceOrderCommand command)
+    {
+        if (existing.MarketId != command.MarketId || existing.OutcomeId != command.OutcomeId ||
+            existing.Side != command.Side || existing.TimeInForce != command.TimeInForce || existing.Source != command.Source ||
+            existing.LimitPriceAtoms != command.LimitPriceAtoms || existing.Quantity != command.Quantity)
+            throw new DomainException("Client order id is already used by a different order request.");
+    }
+
+    private Task<Market?> LockMarketAsync(Guid marketId, CancellationToken cancellationToken) => db.Database.IsNpgsql()
+        ? db.Markets.FromSqlInterpolated($"SELECT * FROM markets WHERE \"Id\" = {marketId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken)
+        : db.Markets.SingleOrDefaultAsync(x => x.Id == marketId, cancellationToken);
+
+    private Task<MarketCollateral?> LockCollateralAsync(Guid marketId, CancellationToken cancellationToken) => db.Database.IsNpgsql()
+        ? db.MarketCollaterals.FromSqlInterpolated($"SELECT * FROM market_collateral WHERE \"MarketId\" = {marketId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken)
+        : db.MarketCollaterals.SingleOrDefaultAsync(x => x.MarketId == marketId, cancellationToken);
 
     private void AddJournal(LedgerJournalType type, Guid referenceId, string idempotencyKey, DateTimeOffset now, params (Guid AccountId, LedgerBucket Bucket, long Amount)[] entries)
     {
@@ -236,17 +403,39 @@ internal sealed class EfOrderCommandService(PredictionMarketDbContext db, OrderM
 
     private async Task<Dictionary<Guid, WalletAccount>> LockWalletsAsync(Guid[] ids, CancellationToken cancellationToken)
     {
-        var parameter = new NpgsqlParameter<Guid[]>("ids", ids);
-        var rows = await db.WalletAccounts.FromSqlRaw("SELECT * FROM wallet_accounts WHERE \"Id\" = ANY (@ids) ORDER BY \"Id\" FOR UPDATE", parameter).ToListAsync(cancellationToken);
+        List<WalletAccount> rows;
+        if (db.Database.IsNpgsql())
+        {
+            var parameter = new NpgsqlParameter<Guid[]>("ids", ids);
+            rows = await db.WalletAccounts.FromSqlRaw("SELECT * FROM wallet_accounts WHERE \"Id\" = ANY (@ids) ORDER BY \"Id\" FOR UPDATE", parameter)
+                .ToListAsync(cancellationToken);
+        }
+        else
+        {
+            rows = await db.WalletAccounts.Where(x => ids.Contains(x.Id)).OrderBy(x => x.Id).ToListAsync(cancellationToken);
+        }
         return rows.ToDictionary(x => x.Id);
     }
 
-    private async Task<Dictionary<Guid, Position>> LockPositionsAsync(Guid outcomeId, Guid[] accountIds, CancellationToken cancellationToken)
+    private async Task<Dictionary<(Guid AccountId, Guid OutcomeId), Position>> LockPositionsAsync(
+        Guid[] outcomeIds,
+        Guid[] accountIds,
+        CancellationToken cancellationToken)
     {
-        var outcome = new NpgsqlParameter<Guid>("outcome_id", outcomeId);
-        var accounts = new NpgsqlParameter<Guid[]>("account_ids", accountIds);
-        var rows = await db.Positions.FromSqlRaw("SELECT * FROM positions WHERE \"OutcomeId\" = @outcome_id AND \"AccountId\" = ANY (@account_ids) ORDER BY \"AccountId\" FOR UPDATE", outcome, accounts).ToListAsync(cancellationToken);
-        return rows.ToDictionary(x => x.AccountId);
+        List<Position> rows;
+        if (db.Database.IsNpgsql())
+        {
+            var outcomes = new NpgsqlParameter<Guid[]>("outcome_ids", outcomeIds);
+            var accounts = new NpgsqlParameter<Guid[]>("account_ids", accountIds);
+            rows = await db.Positions.FromSqlRaw("SELECT * FROM positions WHERE \"OutcomeId\" = ANY (@outcome_ids) AND \"AccountId\" = ANY (@account_ids) ORDER BY \"OutcomeId\", \"AccountId\" FOR UPDATE", outcomes, accounts)
+                .ToListAsync(cancellationToken);
+        }
+        else
+        {
+            rows = await db.Positions.Where(x => outcomeIds.Contains(x.OutcomeId) && accountIds.Contains(x.AccountId))
+                .OrderBy(x => x.OutcomeId).ThenBy(x => x.AccountId).ToListAsync(cancellationToken);
+        }
+        return rows.ToDictionary(x => (x.AccountId, x.OutcomeId));
     }
 
     private async Task<Dictionary<Guid, PredictionMarket.Domain.Identity.User>> LockUsersAsync(
@@ -269,5 +458,9 @@ internal sealed class EfOrderCommandService(PredictionMarketDbContext db, OrderM
 
     private static PlaceOrderResult ToResult(Order order, IEnumerable<Fill> fills, bool selfTradePrevented) =>
         new(order.Id, order.Status, order.FilledQuantity, order.RemainingQuantity, selfTradePrevented,
-            fills.Select(x => new FillResult(x.Id, x.PriceAtoms, x.Quantity, x.GrossAtoms)).ToArray());
+            fills.Where(fill => fill.Kind == FillKind.CompleteSetMint
+                    ? fill.BuyOrderId == order.Id
+                    : fill.BuyOrderId == order.Id || fill.SellOrderId == order.Id)
+                .OrderBy(fill => fill.CreatedAt).ThenBy(fill => fill.MatchSequence).ThenBy(fill => fill.ExecutionIndex)
+                .Select(x => new FillResult(x.Id, x.PriceAtoms, x.Quantity, x.GrossAtoms)).ToArray());
 }

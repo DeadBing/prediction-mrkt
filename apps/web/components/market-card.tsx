@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ArrowUpRight, Clock3, UsersRound } from "lucide-react";
-import { formatCompactPoints, formatMarketDate, formatSignedPercent } from "@/lib/format";
+import { formatCompactPoints, formatContractPrice, formatMarketDate, formatSignedPercent } from "@/lib/format";
 import type { MarketSummary } from "@/lib/types";
 import { MiniLine } from "./mini-line";
 
@@ -39,7 +39,7 @@ export function MarketCard({ market, featured = false }: { market: MarketSummary
               <span className="outcome-dot" style={{ backgroundColor: outcome.color }} />
               {outcome.shortLabel}
             </span>
-            <span className="outcome-buy">{tradeable ? "Купить" : "Цена"} {outcome.probability} кр.</span>
+            <span className="outcome-buy">{tradeable ? "Текущая оценка" : market.status === "scheduled" ? "Стартовая оценка" : "Последняя цена"} {formatContractPrice(outcome.probability / 100)}</span>
           </Link>
         ))}
         {market.outcomes.length > maxOutcomes && (
@@ -52,7 +52,7 @@ export function MarketCard({ market, featured = false }: { market: MarketSummary
       <footer className="market-card-footer">
         <span title="Объём торгов">{formatCompactPoints(market.volume)} объём</span>
         <span><UsersRound size={14} aria-hidden="true" /> {market.traders}</span>
-        <span><Clock3 size={14} aria-hidden="true" /> {formatMarketDate(market.closesAt)}</span>
+        <span title="Время закрытия торговли"><Clock3 size={14} aria-hidden="true" /> {market.status === "scheduled" ? "Откроется до " : "Торги до "}{formatMarketDate(market.closesAt)}</span>
         <Link href={`/markets/id/${market.id}`} className="market-arrow" aria-label={`Открыть рынок: ${market.title}`}>
           <ArrowUpRight size={18} />
         </Link>

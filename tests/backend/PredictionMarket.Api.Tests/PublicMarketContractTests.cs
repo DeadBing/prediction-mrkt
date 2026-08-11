@@ -6,8 +6,10 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Domain.Common;
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 
 namespace PredictionMarket.Api.Tests;
 
@@ -69,7 +71,82 @@ public sealed class PublicMarketContractTests : IClassFixture<WebApplicationFact
         Assert.Equal(2, service.Calls);
     }
 
+    [Fact]
+    public async Task Market_detail_serializes_the_resolution_transparency_block()
+    {
+        var marketId = Guid.NewGuid();
+        var eventId = Guid.NewGuid();
+        var winnerId = Guid.NewGuid();
+        var loserId = Guid.NewGuid();
+        var proposedAt = new DateTimeOffset(2026, 8, 10, 12, 5, 0, TimeSpan.Zero);
+        var confirmedAt = proposedAt.AddMinutes(2);
+        var market = new MarketSummaryDto(
+            marketId,
+            eventId,
+            "transparent-result",
+            "Transparent result",
+            "Public rules",
+            MarketTemplate.ManualBinary,
+            MarketStatus.Resolving,
+            proposedAt.AddHours(-2),
+            proposedAt.AddHours(-1),
+            proposedAt,
+            "official",
+            "RESULT",
+            "final",
+            3,
+            [
+                new OutcomeBookDto(winnerId, "yes", "Yes", 0, 5_000, null, null, 10_000),
+                new OutcomeBookDto(loserId, "no", "No", 1, 5_000, null, null, 0)
+            ],
+            42_000,
+            7,
+            0,
+            [],
+            new MarketResolutionDto(
+                ResolutionMethod.Manual,
+                ResolutionStatus.Confirmed,
+                winnerId,
+                [new ResolutionPayoutDto(winnerId, 10_000), new ResolutionPayoutDto(loserId, 0)],
+                "{\"source\":\"official\"}",
+                "https://example.test/evidence",
+                proposedAt,
+                confirmedAt));
+        using var factory = _factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IMarketQueryService>();
+            services.AddSingleton<IMarketQueryService>(new StaticMarketQueryService(market));
+        }));
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync($"/api/markets/{marketId}");
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var resolution = json.RootElement.GetProperty("resolution");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("Manual", resolution.GetProperty("method").GetString());
+        Assert.Equal("Confirmed", resolution.GetProperty("status").GetString());
+        Assert.Equal(winnerId, resolution.GetProperty("winningOutcomeId").GetGuid());
+        Assert.Equal(2, resolution.GetProperty("payouts").GetArrayLength());
+        Assert.Equal("{\"source\":\"official\"}", resolution.GetProperty("evidenceJson").GetString());
+        Assert.Equal("https://example.test/evidence", resolution.GetProperty("sourceUrl").GetString());
+        Assert.Equal(proposedAt, resolution.GetProperty("proposedAt").GetDateTimeOffset());
+        Assert.Equal(confirmedAt, resolution.GetProperty("confirmedAt").GetDateTimeOffset());
+    }
+
     private sealed record InvalidRangeResponse(string Error, string[] Allowed);
+
+    private sealed class StaticMarketQueryService(MarketSummaryDto market) : IMarketQueryService
+    {
+        public Task<IReadOnlyList<MarketSummaryDto>> GetMarketsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<MarketSummaryDto>>([market]);
+
+        public Task<MarketSummaryDto?> GetMarketAsync(Guid marketId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<MarketSummaryDto?>(market.Id == marketId ? market : null);
+
+        public Task<MarketSummaryDto?> GetMarketBySlugAsync(string slug, CancellationToken cancellationToken = default) =>
+            Task.FromResult<MarketSummaryDto?>(market.Slug == slug ? market : null);
+    }
 
     private sealed class CountingHistoryQueryService : IMarketHistoryQueryService
     {

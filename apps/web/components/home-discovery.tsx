@@ -1,6 +1,6 @@
 "use client";
 
-import { Search, SlidersHorizontal } from "lucide-react";
+import { Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { Category, MarketSummary } from "@/lib/types";
 import { MarketCard } from "./market-card";
@@ -22,8 +22,8 @@ export function HomeDiscovery({ categories, markets }: { categories: Category[];
     <section className="discovery-section" aria-labelledby="discovery-title">
       <div className="section-heading discovery-heading">
         <div>
-          <span className="section-kicker">Открытые рынки</span>
-          <h2 id="discovery-title">Что прогнозирует сообщество</h2>
+          <span className="section-kicker">Часовые контракты</span>
+          <h2 id="discovery-title">Ближайшие рынки BTC и ETH</h2>
         </div>
         <label className="market-search">
           <Search size={18} aria-hidden="true" />
@@ -51,10 +51,6 @@ export function HomeDiscovery({ categories, markets }: { categories: Category[];
             </button>
           ))}
         </div>
-        <button className="filter-button" type="button" aria-label="Дополнительные фильтры">
-          <SlidersHorizontal size={17} />
-          Фильтры
-        </button>
       </div>
 
       {visibleMarkets.length > 0 ? (

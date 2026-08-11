@@ -1,3 +1,4 @@
+using System.Text.Json;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Integration;
 using PredictionMarket.Domain.Trading;
@@ -7,17 +8,21 @@ namespace PredictionMarket.Domain.Tests;
 public sealed class MarketMakerAndOutboxTests
 {
     [Fact]
-    public void Market_maker_defaults_are_conservative_and_kill_switch_is_explicit()
+    public void Market_maker_is_launch_disabled_until_explicitly_enabled()
     {
         var now = DateTimeOffset.UtcNow;
         var config = MarketMakerConfig.Create(Guid.NewGuid(), Guid.NewGuid(), now);
 
-        Assert.True(config.Enabled);
+        Assert.False(config.Enabled);
         Assert.False(config.KillSwitch);
         Assert.Equal(200, config.SpreadAtoms);
         Assert.Equal(3, config.Levels);
         Assert.Equal(100, config.LevelSpacingAtoms);
         Assert.Equal(10, config.QuoteSize);
+
+        config.Update(true, config.SpreadAtoms, config.Levels, config.LevelSpacingAtoms, config.QuoteSize,
+            config.MaxCashBudgetAtoms, config.MaxInventoryPerOutcome, now.AddMilliseconds(500));
+        Assert.True(config.Enabled);
 
         config.SetKillSwitch(true, now.AddSeconds(1));
         Assert.True(config.KillSwitch);
@@ -54,5 +59,30 @@ public sealed class MarketMakerAndOutboxTests
         Assert.Equal(OutboxAudience.PrivateUser, user.Audience);
         Assert.Equal(userId, user.UserId);
         Assert.Null(user.MarketId);
+    }
+
+    [Fact]
+    public void Realtime_payload_serializer_uses_the_web_camel_case_contract_recursively()
+    {
+        var marketId = Guid.NewGuid();
+        var occurredAt = new DateTimeOffset(2026, 8, 11, 10, 15, 0, TimeSpan.Zero);
+
+        using var document = JsonDocument.Parse(RealtimePayloadJson.Serialize(new
+        {
+            MarketId = marketId,
+            BookVersion = 42L,
+            OccurredAt = occurredAt,
+            Resolution = new { WinningOutcomeId = (Guid?)null, PaidAtoms = 12_500L }
+        }));
+        var root = document.RootElement;
+
+        Assert.Equal(["marketId", "bookVersion", "occurredAt", "resolution"],
+            root.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.Equal(marketId, root.GetProperty("marketId").GetGuid());
+        Assert.Equal(occurredAt, root.GetProperty("occurredAt").GetDateTimeOffset());
+        Assert.Equal(["winningOutcomeId", "paidAtoms"],
+            root.GetProperty("resolution").EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("resolution").GetProperty("winningOutcomeId").ValueKind);
+        Assert.False(root.TryGetProperty("MarketId", out _));
     }
 }

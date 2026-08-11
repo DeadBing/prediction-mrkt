@@ -6,8 +6,8 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: {
-    default: "Пульс · Управление рынком",
-    template: "%s · Пульс",
+    default: "Qanta · Управление рынком",
+    template: "%s · Qanta",
   },
   description: "Операционная панель prediction market",
 };

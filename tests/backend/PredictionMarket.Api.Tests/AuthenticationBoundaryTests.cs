@@ -34,10 +34,11 @@ public sealed class AuthenticationBoundaryTests : IClassFixture<WebApplicationFa
     }
 
     [Fact]
-    public async Task Private_wallet_and_portfolio_require_authentication()
+    public async Task Private_account_read_models_require_authentication()
     {
         Assert.Equal(HttpStatusCode.Unauthorized, (await _client.GetAsync("/api/account/wallet")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await _client.GetAsync("/api/account/portfolio")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _client.GetAsync("/api/account/fills")).StatusCode);
     }
 
     private sealed record CsrfResponse(string Token, string Header);

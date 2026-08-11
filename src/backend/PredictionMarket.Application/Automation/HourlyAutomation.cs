@@ -37,14 +37,14 @@ public static class HourlyWindowPlanner
     public static string DailyEventSlug(DateTimeOffset observationStart) => $"crypto-hourly-{observationStart.ToUniversalTime():yyyyMMdd}";
 }
 
-public enum HourlyCandleDecision { Up, Down, Void }
+public enum HourlyCandleDecision { Up, Down }
 
 public static class HourlyCandleResolver
 {
     public static HourlyCandleDecision Decide(decimal open, decimal close)
     {
         if (open <= 0 || close <= 0) throw new DomainException("Candle prices must be positive.");
-        return close > open ? HourlyCandleDecision.Up : close < open ? HourlyCandleDecision.Down : HourlyCandleDecision.Void;
+        return close > open ? HourlyCandleDecision.Up : HourlyCandleDecision.Down;
     }
 }
 
@@ -58,7 +58,8 @@ public sealed record ReferenceCandleData(
     decimal Open,
     decimal Close,
     decimal Volume,
-    string? SourceUrl);
+    string? SourceUrl,
+    string? VerificationSourceUrl = null);
 
 public sealed record ReferencePriceFetchResult(ReferenceCandleData? Candle, string? RetryableError)
 {

@@ -109,7 +109,7 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
               <i />
             </span>
             <span>
-              <strong>ПУЛЬС</strong>
+              <strong>QANTA</strong>
               <small>market operations</small>
             </span>
           </Link>

@@ -7,7 +7,7 @@ import {
   type HubConnection,
 } from "@microsoft/signalr";
 import { useEffect, useRef, useState } from "react";
-import type { MarketDetail, OrderBookLevel } from "./types";
+import type { MarketDetail, OrderBookLevel, RecentTrade } from "./types";
 
 export type RealtimeConnectionState = "disabled" | "connecting" | "connected" | "reconnecting" | "disconnected";
 
@@ -25,17 +25,34 @@ interface BackendBookLevel {
 
 interface BackendBookResponse {
   marketId: string;
+  bookVersion?: number;
   outcomes: Array<{
     id: string;
     title: string;
     bids: BackendBookLevel[];
     asks: BackendBookLevel[];
   }>;
+  recentTrades?: BackendRecentTrade[];
 }
 
 type MarketOrderBooks = MarketDetail["orderBooks"];
 
+interface BackendRecentTrade {
+  id: string;
+  outcomeId: string;
+  priceAtoms: number;
+  quantity: number;
+  createdAt: string;
+}
+
+type RealtimeRecentTrade = RecentTrade & {
+  executionIndex?: number;
+  matchSequence?: number;
+  realtimeSequence?: number;
+};
+
 const reconnectDelays = [0, 2_000, 5_000, 10_000, 30_000];
+const maxRecentTrades = 50;
 
 function createConnection(): HubConnection {
   return new HubConnectionBuilder()
@@ -50,7 +67,7 @@ function mapLevels(levels: BackendBookLevel[]): OrderBookLevel[] {
   return levels.map((level) => {
     total += level.quantity;
     return {
-      price: level.priceAtoms / 100,
+      price: level.priceAtoms / 10_000,
       quantity: level.quantity,
       total,
     };
@@ -64,21 +81,103 @@ function mapBook(payload: BackendBookResponse): MarketOrderBooks {
   }]));
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readWireValue(record: Record<string, unknown>, camelCase: string, pascalCase: string): unknown {
+  // Outbox delivery is durable: rows queued before the camelCase rollout still contain PascalCase payload keys.
+  return record[camelCase] ?? record[pascalCase];
+}
+
+function validWireInteger(value: unknown, minimum = 0): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= minimum;
+}
+
+function mapWireTrade(value: unknown, realtimeSequence?: number): RealtimeRecentTrade | null {
+  if (!isRecord(value)) return null;
+  const id = readWireValue(value, "id", "Id");
+  const outcomeId = readWireValue(value, "outcomeId", "OutcomeId");
+  const priceAtoms = readWireValue(value, "priceAtoms", "PriceAtoms");
+  const quantity = readWireValue(value, "quantity", "Quantity");
+  const createdAt = readWireValue(value, "createdAt", "CreatedAt");
+  const matchSequence = readWireValue(value, "matchSequence", "MatchSequence");
+  const executionIndex = readWireValue(value, "executionIndex", "ExecutionIndex");
+  if (
+    typeof id !== "string"
+    || typeof outcomeId !== "string"
+    || typeof createdAt !== "string"
+    || !Number.isFinite(Date.parse(createdAt))
+    || !validWireInteger(priceAtoms, 1)
+    || !validWireInteger(quantity, 1)
+  ) return null;
+
+  return {
+    id,
+    outcomeId,
+    price: priceAtoms / 10_000,
+    quantity,
+    at: createdAt,
+    ...(validWireInteger(matchSequence) ? { matchSequence } : {}),
+    ...(validWireInteger(executionIndex) ? { executionIndex } : {}),
+    ...(validWireInteger(realtimeSequence) ? { realtimeSequence } : {}),
+  };
+}
+
+function mapTradeEvent(payload: unknown, realtimeSequence: number, marketId: string): RealtimeRecentTrade[] {
+  if (!isRecord(payload)) return [];
+  const payloadMarketId = readWireValue(payload, "marketId", "MarketId");
+  if (typeof payloadMarketId === "string" && payloadMarketId.toLocaleLowerCase("en") !== marketId.toLocaleLowerCase("en")) return [];
+  const fills = readWireValue(payload, "fills", "Fills");
+  if (!Array.isArray(fills)) return [];
+  return fills
+    .map((fill) => mapWireTrade(fill, realtimeSequence))
+    .filter((trade): trade is RealtimeRecentTrade => trade !== null);
+}
+
+function compareRecentTrades(left: RealtimeRecentTrade, right: RealtimeRecentTrade): number {
+  const timeDifference = Date.parse(right.at) - Date.parse(left.at);
+  if (timeDifference !== 0) return timeDifference;
+  if (left.matchSequence !== undefined && right.matchSequence !== undefined && left.matchSequence !== right.matchSequence) {
+    return right.matchSequence - left.matchSequence;
+  }
+  if (left.executionIndex !== undefined && right.executionIndex !== undefined && left.executionIndex !== right.executionIndex) {
+    return right.executionIndex - left.executionIndex;
+  }
+  if (left.realtimeSequence !== undefined && right.realtimeSequence !== undefined && left.realtimeSequence !== right.realtimeSequence) {
+    return right.realtimeSequence - left.realtimeSequence;
+  }
+  return right.id.localeCompare(left.id, "en");
+}
+
+function mergeRecentTrades(current: RealtimeRecentTrade[], incoming: RealtimeRecentTrade[]): RealtimeRecentTrade[] {
+  const byId = new Map(current.map((trade) => [trade.id, trade]));
+  for (const trade of incoming) {
+    const existing = byId.get(trade.id);
+    byId.set(trade.id, existing ? { ...existing, ...trade } : trade);
+  }
+  return [...byId.values()].sort(compareRecentTrades).slice(0, maxRecentTrades);
+}
+
 export function useMarketRealtime({
   enabled,
   marketId,
   initialOrderBooks,
+  initialRecentTrades,
 }: {
   enabled: boolean;
   marketId: string;
   initialOrderBooks: MarketOrderBooks;
+  initialRecentTrades: RecentTrade[];
 }) {
   const [orderBooks, setOrderBooks] = useState(initialOrderBooks);
+  const [recentTrades, setRecentTrades] = useState<RealtimeRecentTrade[]>(() => mergeRecentTrades([], initialRecentTrades));
   const [connectionState, setConnectionState] = useState<RealtimeConnectionState>(enabled ? "connecting" : "disabled");
   const [lastSequence, setLastSequence] = useState(0);
   const [lastTradeSequence, setLastTradeSequence] = useState(0);
   const [historyRefreshRevision, setHistoryRefreshRevision] = useState(0);
   const lastSequenceRef = useRef(0);
+  const lastBookVersionRef = useRef(-1);
   const refreshRequestRef = useRef<((delay?: number) => void) | null>(null);
 
   useEffect(() => {
@@ -91,7 +190,7 @@ export function useMarketRealtime({
     let fetchController: AbortController | undefined;
     let retryIndex = 0;
 
-    const refreshBook = async () => {
+    const refreshSnapshot = async () => {
       fetchController?.abort();
       fetchController = new AbortController();
       try {
@@ -104,7 +203,17 @@ export function useMarketRealtime({
         if (!response.ok) return;
         const payload = await response.json() as BackendBookResponse;
         if (!disposed && payload.marketId.toLocaleLowerCase("en") === marketId.toLocaleLowerCase("en")) {
-          setOrderBooks((current) => ({ ...current, ...mapBook(payload) }));
+          const version = payload.bookVersion;
+          if (version === undefined || (Number.isSafeInteger(version) && version >= lastBookVersionRef.current)) {
+            if (version !== undefined) lastBookVersionRef.current = version;
+            setOrderBooks((current) => ({ ...current, ...mapBook(payload) }));
+          }
+          if (Array.isArray(payload.recentTrades)) {
+            const snapshotTrades = payload.recentTrades
+              .map((trade) => mapWireTrade(trade))
+              .filter((trade): trade is RealtimeRecentTrade => trade !== null);
+            setRecentTrades((current) => mergeRecentTrades(current, snapshotTrades));
+          }
         }
       } catch (error) {
         if (!(error instanceof DOMException && error.name === "AbortError")) {
@@ -115,7 +224,7 @@ export function useMarketRealtime({
 
     const scheduleRefresh = (delay = 140) => {
       if (refreshTimer) clearTimeout(refreshTimer);
-      refreshTimer = setTimeout(() => void refreshBook(), delay);
+      refreshTimer = setTimeout(() => void refreshSnapshot(), delay);
     };
     refreshRequestRef.current = scheduleRefresh;
 
@@ -123,7 +232,11 @@ export function useMarketRealtime({
       if (!Number.isSafeInteger(event.sequence) || event.sequence <= lastSequenceRef.current) return;
       lastSequenceRef.current = event.sequence;
       setLastSequence(event.sequence);
-      if (event.type === "market.trades") setLastTradeSequence(event.sequence);
+      if (event.type === "market.trades") {
+        setLastTradeSequence(event.sequence);
+        const nextTrades = mapTradeEvent(event.payload, event.sequence, marketId);
+        if (nextTrades.length > 0) setRecentTrades((current) => mergeRecentTrades(current, nextTrades));
+      }
       scheduleRefresh();
     };
 
@@ -209,6 +322,7 @@ export function useMarketRealtime({
 
   return {
     orderBooks,
+    recentTrades,
     connectionState,
     lastSequence,
     lastTradeSequence,

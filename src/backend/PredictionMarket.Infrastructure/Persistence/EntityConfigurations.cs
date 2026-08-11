@@ -164,7 +164,7 @@ internal sealed class OrderConfiguration : IEntityTypeConfiguration<Order>
     {
         b.ToTable("orders", t =>
         {
-            t.HasCheckConstraint("ck_orders_price", "\"LimitPriceAtoms\" BETWEEN 1 AND 9999");
+            t.HasCheckConstraint("ck_orders_price", "\"LimitPriceAtoms\" BETWEEN 100 AND 9900");
             t.HasCheckConstraint("ck_orders_quantity", "\"Quantity\" > 0 AND \"FilledQuantity\" >= 0 AND \"FilledQuantity\" <= \"Quantity\"");
             t.HasCheckConstraint("ck_orders_sequence", "\"BookSequence\" > 0");
         });
@@ -185,10 +185,15 @@ internal sealed class FillConfiguration : IEntityTypeConfiguration<Fill>
     {
         b.ToTable("fills", t =>
         {
-            t.HasCheckConstraint("ck_fills_price", "\"PriceAtoms\" BETWEEN 1 AND 9999");
+            t.HasCheckConstraint("ck_fills_price", "\"PriceAtoms\" BETWEEN 100 AND 9900");
             t.HasCheckConstraint("ck_fills_quantity", "\"Quantity\" > 0 AND \"GrossAtoms\" > 0");
+            t.HasCheckConstraint("ck_fills_execution_order", "\"MatchSequence\" > 0 AND \"ExecutionIndex\" >= 0");
+            t.HasCheckConstraint("ck_fills_counterparty_kind", "(\"Kind\" = 'Trade' AND \"SellOrderId\" IS NOT NULL AND \"SellerAccountId\" IS NOT NULL) OR (\"Kind\" = 'CompleteSetMint' AND \"SellOrderId\" IS NULL AND \"SellerAccountId\" IS NULL)");
         });
-        b.HasKey(x => x.Id); b.HasIndex(x => new { x.OutcomeId, x.CreatedAt }); b.HasIndex(x => new { x.MarketId, x.CreatedAt }); b.HasIndex(x => x.TakerOrderId);
+        b.HasKey(x => x.Id); b.Property(x => x.Kind).HasConversion<string>().HasMaxLength(30);
+        b.HasIndex(x => new { x.OutcomeId, x.CreatedAt, x.MatchSequence, x.ExecutionIndex });
+        b.HasIndex(x => new { x.MarketId, x.CreatedAt, x.MatchSequence, x.ExecutionIndex });
+        b.HasIndex(x => x.ExecutionGroupId); b.HasIndex(x => x.TakerOrderId);
         b.HasOne<Order>().WithMany().HasForeignKey(x => x.BuyOrderId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<Order>().WithMany().HasForeignKey(x => x.SellOrderId).OnDelete(DeleteBehavior.Restrict);
     }

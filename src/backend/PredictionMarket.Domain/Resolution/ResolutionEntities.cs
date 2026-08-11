@@ -4,6 +4,8 @@ namespace PredictionMarket.Domain.Resolution;
 
 public sealed class MarketResolution
 {
+    public static TimeSpan SettlementChallengeWindow => TimeSpan.FromMinutes(5);
+
     private readonly List<ResolutionPayout> _payouts = [];
     private MarketResolution() { }
     private MarketResolution(Guid marketId, ResolutionMethod method, Guid? winningOutcomeId, Guid proposedByUserId, string evidenceJson, string? sourceUrl, DateTimeOffset now)
@@ -33,6 +35,21 @@ public sealed class MarketResolution
     {
         if (Status != ResolutionStatus.Proposed || _payouts.Count < 2 || _payouts.Sum(x => x.PayoutAtoms) != MarketConstants.PayoutAtoms) throw new DomainException("Resolution payout vector must sum to 10,000 atoms.");
         Status = ResolutionStatus.Confirmed; ConfirmedAt = now;
+    }
+
+    public DateTimeOffset GetSettlementEligibleAt()
+    {
+        var challengeStartedAt = ConfirmedAt is { } confirmedAt && confirmedAt > ProposedAt ? confirmedAt : ProposedAt;
+        return challengeStartedAt.Add(SettlementChallengeWindow);
+    }
+
+    public bool IsSettlementEligibleAt(DateTimeOffset now) =>
+        Status == ResolutionStatus.Confirmed && now >= GetSettlementEligibleAt();
+
+    public void EnsureSettlementEligibleAt(DateTimeOffset now)
+    {
+        if (Status != ResolutionStatus.Confirmed) throw new DomainException("Resolution is not confirmed.");
+        if (!IsSettlementEligibleAt(now)) throw new DomainException("Resolution challenge window is still open.");
     }
 }
 

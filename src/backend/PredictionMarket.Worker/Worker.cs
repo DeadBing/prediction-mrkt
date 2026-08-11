@@ -1,4 +1,5 @@
 using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Worker;
 
@@ -6,14 +7,23 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var refreshSeconds = Math.Clamp(configuration.GetValue("MarketMaker:RefreshSeconds", 5), 1, 300);
+        var marketMakerOptions = MarketMakerRuntimeOptions.Read(configuration);
+        var refreshSeconds = marketMakerOptions.RefreshSeconds;
         var automationSeconds = Math.Clamp(configuration.GetValue("HourlyAutomation:CycleSeconds", 120), 30, 300);
-        var maxMarkets = Math.Clamp(configuration.GetValue("MarketMaker:MaxMarketsPerCycle", 100), 1, 100);
+        var lifecycleSeconds = Math.Clamp(configuration.GetValue("MarketLifecycle:CycleSeconds", 30), 5, 300);
+        var lifecycleMaxMarkets = Math.Clamp(configuration.GetValue("MarketLifecycle:MaxMarketsPerCycle", 100), 1, 500);
+        var maxMarkets = marketMakerOptions.MaxMarketsPerCycle;
         var nextAutomationAt = DateTimeOffset.MinValue;
+        var nextLifecycleAt = DateTimeOffset.MinValue;
         var nextMarketMakerAt = DateTimeOffset.MinValue;
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Math.Min(refreshSeconds, automationSeconds)));
-        while (await timer.WaitForNextTickAsync(stoppingToken))
+        // Keep settlement latency independent from the launch-disabled market maker.
+        var tickSeconds = Math.Min(refreshSeconds, Math.Min(automationSeconds, lifecycleSeconds));
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(tickSeconds));
+        var runImmediately = true;
+        while (!stoppingToken.IsCancellationRequested &&
+               (runImmediately || await timer.WaitForNextTickAsync(stoppingToken)))
         {
+            runImmediately = false;
             try
             {
                 var now = clock.GetUtcNow();
@@ -34,6 +44,23 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
                     catch (Exception exception) { logger.LogError(exception, "Hourly automation iteration failed"); }
                 }
 
+                if (now >= nextLifecycleAt)
+                {
+                    nextLifecycleAt = now.AddSeconds(lifecycleSeconds);
+                    try
+                    {
+                        await using var lifecycleScope = scopes.CreateAsyncScope();
+                        var lifecycle = await lifecycleScope.ServiceProvider.GetRequiredService<IMarketLifecycleAutomationService>()
+                            .RunCycleAsync(lifecycleMaxMarkets, stoppingToken);
+                        if (lifecycle.MarketsOpened > 0 || lifecycle.MarketsClosed > 0 ||
+                            lifecycle.OrdersCancelled > 0 || lifecycle.Failed > 0)
+                            logger.LogInformation("Scheduled market lifecycle: {Opened} opened, {Closed} closed, {Cancelled} orders cancelled, {Failed} failed",
+                                lifecycle.MarketsOpened, lifecycle.MarketsClosed, lifecycle.OrdersCancelled, lifecycle.Failed);
+                    }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
+                    catch (Exception exception) { logger.LogError(exception, "Scheduled market lifecycle iteration failed"); }
+                }
+
                 if (now >= nextMarketMakerAt)
                 {
                     nextMarketMakerAt = now.AddSeconds(refreshSeconds);
@@ -44,7 +71,9 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
                         logger.LogInformation("Market-maker batch: {Refreshed} refreshed, {Halted} halted, {Skipped} skipped, {Failed} failed",
                             marketMaker.Refreshed, marketMaker.Halted, marketMaker.Skipped, marketMaker.Failed);
                     if (marketMaker.Halted > 0 || marketMaker.Failed > 0)
-                        logger.LogCritical("One or more market makers were stopped by their kill switch after an invariant or refresh error");
+                        logger.LogCritical(marketMakerOptions.Enabled
+                            ? "One or more market makers were stopped by their kill switch after an invariant or refresh error"
+                            : "Market-maker orders were detected while the runtime was disabled; affected markets were safely suspended");
                 }
 
                 await using var settlementScope = scopes.CreateAsyncScope();

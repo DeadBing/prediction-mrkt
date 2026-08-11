@@ -40,7 +40,7 @@ public sealed class EconomicInvariantTests
     }
 
     [Fact]
-    public void Complete_sets_are_collateralized_at_exactly_one_hundred_credits()
+    public void Complete_sets_are_collateralized_at_exactly_one_vusd()
     {
         var collateral = MarketCollateral.Create(Guid.NewGuid(), Guid.NewGuid());
         collateral.Split(7);
@@ -54,11 +54,11 @@ public sealed class EconomicInvariantTests
     public void Binary_market_opens_only_with_normalized_probability_vector()
     {
         var now = DateTimeOffset.UtcNow;
-        var market = Market.Create(Guid.NewGuid(), "btc-hourly", "BTC up this hour?", "Coinbase BTC-USD close is above open.",
+        var market = Market.Create(Guid.NewGuid(), "btc-hourly", "BTC/USDT hourly direction", "Binance Spot BTC/USDT close is above open.",
             MarketTemplate.PriceDirection, now.AddMinutes(-1), now.AddHours(1), now);
         market.AddOutcome("yes", "Yes", 5_000, 0);
         market.AddOutcome("no", "No", 5_000, 1);
-        market.ConfigureCoinbase("BTC-USD", "ONE_HOUR");
+        market.ConfigureBinance("BTC-USDT", "1h");
 
         market.Open(now);
 
@@ -131,8 +131,49 @@ public sealed class EconomicInvariantTests
     }
 
     [Fact]
-    public void Default_welcome_grant_is_one_hundred_thousand_credits()
+    public void One_vusd_and_default_welcome_grant_have_exact_atom_values()
     {
-        Assert.Equal(10_000_000, MarketConstants.CreditsToAtoms(100_000));
+        Assert.Equal(10_000, MarketConstants.AtomsPerVusd);
+        Assert.Equal(1m, MarketConstants.AtomsToVusd(MarketConstants.PayoutAtoms));
+        Assert.Equal(100_000_000, MarketConstants.VusdToAtoms(10_000));
+    }
+
+    [Theory]
+    [InlineData(100)]
+    [InlineData(9_900)]
+    public void Contract_price_accepts_exact_launch_boundaries(int priceAtoms)
+    {
+        Assert.Equal(priceAtoms, MarketConstants.Notional(priceAtoms, 1));
+    }
+
+    [Theory]
+    [InlineData(99)]
+    [InlineData(9_901)]
+    public void Contract_price_rejects_values_outside_point_zero_one_to_point_nine_nine_vusd(int priceAtoms)
+    {
+        var error = Assert.Throws<DomainException>(() => MarketConstants.Notional(priceAtoms, 1));
+
+        Assert.Contains("0.01-0.99 VUSD", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(OrderSource.Limit)]
+    [InlineData(OrderSource.Quick)]
+    public void User_order_notional_is_capped_at_twenty_five_vusd(OrderSource source)
+    {
+        var exactLimit = MarketConstants.ValidateOrderNotional(5_000, 50, source);
+
+        Assert.Equal(250_000, exactLimit);
+        var error = Assert.Throws<DomainException>(() =>
+            MarketConstants.ValidateOrderNotional(5_001, 50, source));
+        Assert.Contains("25 VUSD", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dormant_market_maker_orders_are_exempt_from_user_notional_cap()
+    {
+        var notional = MarketConstants.ValidateOrderNotional(5_001, 50, OrderSource.MarketMaker);
+
+        Assert.Equal(250_050, notional);
     }
 }

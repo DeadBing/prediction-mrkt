@@ -27,6 +27,7 @@ public sealed class Order
     public Guid ClientOrderId { get; private set; }
     public long BookSequence { get; private set; }
     public OrderStatus Status { get; private set; }
+    public bool SelfTradePrevented { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
     public DateTimeOffset? ClosedAt { get; private set; }
@@ -57,38 +58,76 @@ public sealed class Order
         if (!IsOpen) return;
         Status = OrderStatus.Cancelled; UpdatedAt = now; ClosedAt = now;
     }
+
+    public void PreventSelfTrade(DateTimeOffset now)
+    {
+        if (!IsOpen) throw new DomainException("Only an open order can be stopped for self-trade prevention.");
+        SelfTradePrevented = true;
+        Cancel(now);
+    }
 }
 
 public sealed class Fill
 {
     private Fill() { }
-    private Fill(Guid marketId, Guid outcomeId, Guid buyOrderId, Guid sellOrderId, Guid makerOrderId, Guid takerOrderId,
-        Guid buyerAccountId, Guid sellerAccountId, int priceAtoms, long quantity, DateTimeOffset now)
+    private Fill(Guid marketId, Guid outcomeId, Guid buyOrderId, Guid? sellOrderId, Guid makerOrderId, Guid takerOrderId,
+        Guid buyerAccountId, Guid? sellerAccountId, FillKind kind, Guid executionGroupId, int priceAtoms, long quantity,
+        long matchSequence, int executionIndex, DateTimeOffset now)
     {
+        if (executionGroupId == Guid.Empty || matchSequence <= 0 || executionIndex < 0) throw new DomainException("Invalid fill execution sequence.");
+        if ((kind == FillKind.Trade && (!sellOrderId.HasValue || !sellerAccountId.HasValue)) ||
+            (kind == FillKind.CompleteSetMint && (sellOrderId.HasValue || sellerAccountId.HasValue)))
+            throw new DomainException("Fill counterpart fields do not match the fill kind.");
         Id = Guid.NewGuid(); MarketId = marketId; OutcomeId = outcomeId; BuyOrderId = buyOrderId; SellOrderId = sellOrderId;
         MakerOrderId = makerOrderId; TakerOrderId = takerOrderId; BuyerAccountId = buyerAccountId; SellerAccountId = sellerAccountId;
-        PriceAtoms = priceAtoms; Quantity = quantity; GrossAtoms = MarketConstants.Notional(priceAtoms, quantity); CreatedAt = now;
+        Kind = kind; ExecutionGroupId = executionGroupId; PriceAtoms = priceAtoms; Quantity = quantity; GrossAtoms = MarketConstants.Notional(priceAtoms, quantity);
+        MatchSequence = matchSequence; ExecutionIndex = executionIndex; CreatedAt = now;
     }
 
     public Guid Id { get; private set; }
     public Guid MarketId { get; private set; }
     public Guid OutcomeId { get; private set; }
     public Guid BuyOrderId { get; private set; }
-    public Guid SellOrderId { get; private set; }
+    public Guid? SellOrderId { get; private set; }
     public Guid MakerOrderId { get; private set; }
     public Guid TakerOrderId { get; private set; }
     public Guid BuyerAccountId { get; private set; }
-    public Guid SellerAccountId { get; private set; }
+    public Guid? SellerAccountId { get; private set; }
+    public FillKind Kind { get; private set; }
+    public Guid ExecutionGroupId { get; private set; }
     public int PriceAtoms { get; private set; }
     public long Quantity { get; private set; }
     public long GrossAtoms { get; private set; }
+    public long MatchSequence { get; private set; }
+    public int ExecutionIndex { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
 
-    public static Fill Create(Order maker, Order taker, long quantity, DateTimeOffset now)
+    public static Fill Create(Order maker, Order taker, long quantity, DateTimeOffset now, int executionIndex = 0)
     {
         var buy = maker.Side == OrderSide.Buy ? maker : taker;
         var sell = maker.Side == OrderSide.Sell ? maker : taker;
-        return new(maker.MarketId, maker.OutcomeId, buy.Id, sell.Id, maker.Id, taker.Id, buy.AccountId, sell.AccountId, maker.LimitPriceAtoms, quantity, now);
+        return new(maker.MarketId, maker.OutcomeId, buy.Id, sell.Id, maker.Id, taker.Id, buy.AccountId, sell.AccountId,
+            FillKind.Trade, Guid.NewGuid(), maker.LimitPriceAtoms, quantity, taker.BookSequence, executionIndex, now);
+    }
+
+    public static Fill CreateCompleteSet(
+        Order maker,
+        Order taker,
+        Order filledBuyOrder,
+        int priceAtoms,
+        long quantity,
+        DateTimeOffset now,
+        int executionIndex,
+        Guid executionGroupId)
+    {
+        if (maker.Side != OrderSide.Buy || taker.Side != OrderSide.Buy ||
+            maker.MarketId != taker.MarketId || maker.OutcomeId == taker.OutcomeId ||
+            (filledBuyOrder.Id != maker.Id && filledBuyOrder.Id != taker.Id))
+            throw new DomainException("Invalid complete-set fill orders.");
+
+        return new(maker.MarketId, filledBuyOrder.OutcomeId, filledBuyOrder.Id, null, maker.Id, taker.Id,
+            filledBuyOrder.AccountId, null, FillKind.CompleteSetMint, executionGroupId, priceAtoms, quantity,
+            taker.BookSequence, executionIndex, now);
     }
 }
 

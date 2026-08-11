@@ -102,10 +102,27 @@ public sealed class Market
         return outcome;
     }
 
-    public void ConfigureCoinbase(string symbol, string interval, DateTimeOffset? expectedResolutionAt = null)
+    public void ConfigureBinance(string symbol, string interval, DateTimeOffset? expectedResolutionAt = null)
     {
-        if (Template != MarketTemplate.PriceDirection || Status != MarketStatus.Draft) throw new DomainException("Coinbase source can only be configured for a draft price-direction market.");
-        SourceProvider = "coinbase"; SourceSymbol = Category.Required(symbol, 32).ToUpperInvariant(); SourceInterval = Category.Required(interval, 32);
+        ConfigureHourlyPriceSource("binance", symbol, interval, expectedResolutionAt);
+    }
+
+    public void ConfigureMock(string symbol, string interval, DateTimeOffset? expectedResolutionAt = null)
+    {
+        ConfigureHourlyPriceSource("mock", symbol, interval, expectedResolutionAt);
+    }
+
+    private void ConfigureHourlyPriceSource(string provider, string symbol, string interval, DateTimeOffset? expectedResolutionAt)
+    {
+        if (Template != MarketTemplate.PriceDirection || Status != MarketStatus.Draft)
+            throw new DomainException("A price source can only be configured for a draft price-direction market.");
+        var normalizedSymbol = Category.Required(symbol, 32).ToUpperInvariant();
+        var normalizedInterval = Category.Required(interval, 32);
+        if (normalizedSymbol is not ("BTC-USDT" or "ETH-USDT"))
+            throw new DomainException("Hourly price-direction markets support only BTC-USDT and ETH-USDT.");
+        if (normalizedInterval != "1h") throw new DomainException("Hourly price-direction markets require the exact 1h interval.");
+        if (provider is not ("binance" or "mock")) throw new DomainException("Hourly price source is not supported.");
+        SourceProvider = provider; SourceSymbol = normalizedSymbol; SourceInterval = normalizedInterval;
         if (expectedResolutionAt.HasValue && expectedResolutionAt <= ClosesAt) throw new DomainException("Expected resolution must be after market close.");
         ExpectedResolutionAt = expectedResolutionAt;
     }

@@ -78,6 +78,17 @@ export interface RecentTrade {
   at: string;
 }
 
+export interface MarketResolution {
+  method: string;
+  status: string;
+  winningOutcomeId: string | null;
+  payouts: Array<{ outcomeId: string; payout: number }>;
+  evidence: Record<string, unknown>;
+  sourceUrl: string | null;
+  proposedAt: string;
+  confirmedAt: string | null;
+}
+
 export interface MarketSummary {
   id: string;
   slug: string;
@@ -101,7 +112,11 @@ export interface MarketDetail extends MarketSummary {
   rules: string[];
   sourceLabel: string;
   sourceUrlLabel: string;
-  resolvedAt: string;
+  observationStartsAt: string | null;
+  observationEndsAt: string | null;
+  challengeWindowMinutes: number | null;
+  resolvedAt: string | null;
+  resolution: MarketResolution | null;
   priceHistory: Record<string, PricePoint[]>;
   orderBooks: Record<
     string,
@@ -155,6 +170,38 @@ export interface OpenOrder {
   createdAt: string;
 }
 
+export type AccountOrderStatus = "open" | "partially_filled" | "filled" | "cancelled" | "rejected" | "expired";
+
+export interface AccountOrder extends OpenOrder {
+  status: AccountOrderStatus;
+  timeInForce: OrderTimeInForce;
+  remaining: number;
+  closedAt: string | null;
+}
+
+export interface AccountTrade {
+  id: string;
+  marketId: string;
+  marketSlug: string;
+  marketTitle: string;
+  outcome: string;
+  side: OrderSide;
+  price: number;
+  quantity: number;
+  total: number;
+  isMaker: boolean;
+  createdAt: string;
+}
+
+export interface BalanceMovement {
+  id: string;
+  type: string;
+  bucket: "available" | "reserved" | "collateral";
+  amount: number;
+  reference: string;
+  createdAt: string;
+}
+
 export interface PortfolioSnapshot {
   handle: string;
   displayName: string;
@@ -168,6 +215,9 @@ export interface PortfolioSnapshot {
   pnlChange30d: number | null;
   positions: Position[];
   orders: OpenOrder[];
+  orderHistory: AccountOrder[];
+  trades: AccountTrade[];
+  balanceHistory: BalanceMovement[];
   equityCurve: PricePoint[];
 }
 

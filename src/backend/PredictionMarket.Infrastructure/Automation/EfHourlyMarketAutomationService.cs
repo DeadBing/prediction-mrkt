@@ -110,20 +110,21 @@ internal sealed class EfHourlyMarketAutomationService(
                 {
                     var date = target.Window.ObservationStart.ToString("yyyy-MM-dd");
                     predictionEvent = PredictionEvent.Create(category.Id, eventSlug, $"Почасовые рынки криптовалют — {date} UTC",
-                        "Автоматические часовые рынки BTC и ETH по свечам Coinbase Exchange.", now);
+                        "Автоматические часовые рынки BTC/USDT и ETH/USDT по окончательным свечам Binance Spot.", now);
                     var dayStart = new DateTimeOffset(target.Window.ObservationStart.Year, target.Window.ObservationStart.Month,
                         target.Window.ObservationStart.Day, 0, 0, 0, TimeSpan.Zero);
                     predictionEvent.Update(predictionEvent.Title, predictionEvent.Description, null, dayStart, now);
                     db.Events.Add(predictionEvent); events.Add(eventSlug, predictionEvent);
                 }
 
+                var displaySymbol = target.Symbol.Replace('-', '/');
                 var market = Market.Create(predictionEvent.Id, HourlyWindowPlanner.MarketSlug(target.Symbol, target.Window.ObservationStart),
-                    $"{target.Symbol}: цена вырастет за час с {target.Window.ObservationStart:HH:mm} UTC?",
-                    "Источник — точная часовая свеча Coinbase Exchange. Up выигрывает, если close > open; Down — если close < open. Равенство или отсутствие свечи после тайм-аута приводит к void.",
+                    $"Будет ли цена закрытия {displaySymbol} выше цены открытия за период с {target.Window.ObservationStart:yyyy-MM-dd HH:mm} UTC до {target.Window.ObservationEnd:yyyy-MM-dd HH:mm} UTC?",
+                    $"Источник результата — окончательная часовая свеча Binance Spot {displaySymbol} за точный указанный период. UP выигрывает, если close > open; NOT_UP выигрывает, если close <= open. Результат публикуется только после двух совпавших подтверждений Binance; недоступные или расходящиеся данные остаются на повторной проверке без автоматического void.",
                     MarketTemplate.PriceDirection, target.Window.MarketOpensAt, target.Window.ObservationStart, now);
-                market.ConfigureCoinbase(target.Symbol, "ONE_HOUR", target.Window.ObservationEnd);
-                var up = market.AddOutcome("up", "Up", 5_000, 0);
-                var down = market.AddOutcome("down", "Down", 5_000, 1);
+                market.ConfigureBinance(target.Symbol, "1h", target.Window.ObservationEnd);
+                var up = market.AddOutcome("up", "UP", 5_000, 0);
+                var down = market.AddOutcome("down", "NOT_UP", 5_000, 1);
                 if (now >= target.Window.MarketOpensAt && now < target.Window.ObservationStart) market.Open(now); else market.Schedule(now);
                 db.Markets.Add(market);
 
@@ -148,7 +149,7 @@ internal sealed class EfHourlyMarketAutomationService(
                     target.Window.ObservationStart, target.Window.ObservationEnd, now);
                 if (market.Status == MarketStatus.Open) job.MarkTrading(now);
                 db.HourlyMarketJobs.Add(job);
-                db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.created", market.Id, JsonSerializer.Serialize(new
+                db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.created", market.Id, RealtimePayloadJson.Serialize(new
                 {
                     MarketId = market.Id, AutomationKey = target.Key, Symbol = target.Symbol,
                     ObservationStart = target.Window.ObservationStart, ObservationEnd = target.Window.ObservationEnd,
@@ -281,15 +282,13 @@ internal sealed class EfHourlyMarketAutomationService(
                     fetch = ReferencePriceFetchResult.Retryable($"{referencePrices.Name} provider failed: {exception.Message}");
                 }
 
-                var unavailableDeadline = job.ObservationEnd.Add(settings.UnavailableAfter);
-                if (!fetch.IsAvailable && now < unavailableDeadline)
+                if (!fetch.IsAvailable)
                 {
                     await ScheduleResolutionRetryAsync(job.Id, fetch.RetryableError ?? "Exact reference candle is unavailable.", settings, now, cancellationToken);
                     retried++; continue;
                 }
 
-                var outcome = await PersistResolutionAsync(job.Id, adminId.Value, fetch.Candle,
-                    fetch.RetryableError, now >= unavailableDeadline, settings, now, cancellationToken);
+                var outcome = await PersistResolutionAsync(job.Id, adminId.Value, fetch.Candle!, settings, now, cancellationToken);
                 if (outcome == PersistResolutionOutcome.Created) resolved++;
                 else if (outcome == PersistResolutionOutcome.Retry) retried++;
             }
@@ -302,8 +301,8 @@ internal sealed class EfHourlyMarketAutomationService(
         return new ResolutionPassResult(resolved, retried, failed);
     }
 
-    private async Task<PersistResolutionOutcome> PersistResolutionAsync(Guid jobId, Guid adminId, ReferenceCandleData? candle,
-        string? providerError, bool unavailableTimedOut, HourlyAutomationSettings settings, DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task<PersistResolutionOutcome> PersistResolutionAsync(Guid jobId, Guid adminId, ReferenceCandleData candle,
+        HourlyAutomationSettings settings, DateTimeOffset now, CancellationToken cancellationToken)
     {
         db.ChangeTracker.Clear();
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
@@ -344,56 +343,36 @@ internal sealed class EfHourlyMarketAutomationService(
             if (outcomes.Count != 2 || outcomes.All(x => x.Slug != "up") || outcomes.All(x => x.Slug != "down"))
                 throw new DomainException("Automated hourly market does not have the required Up/Down outcomes.");
 
-            HourlyCandleDecision decision;
-            string evidenceJson;
-            string? sourceUrl;
-            if (candle is not null)
+            if (candle.Symbol != job.Symbol || candle.WindowStart != job.ObservationStart || candle.WindowEnd != job.ObservationEnd)
+                throw new DomainException("Reference provider returned a candle outside the job's exact window.");
+            var method = ValidateResolutionProviderIdentity(market.SourceProvider, referencePrices.Name, candle.Provider);
+            if (string.IsNullOrWhiteSpace(candle.SourceUrl) || string.IsNullOrWhiteSpace(candle.VerificationSourceUrl))
+                throw new DomainException("Automated resolution requires two matching reference-price confirmations.");
+            var decision = HourlyCandleResolver.Decide(candle.Open, candle.Close);
+            var evidenceJson = JsonSerializer.Serialize(new
             {
-                if (candle.Symbol != job.Symbol || candle.WindowStart != job.ObservationStart || candle.WindowEnd != job.ObservationEnd)
-                    throw new DomainException("Reference provider returned a candle outside the job's exact window.");
-                decision = HourlyCandleResolver.Decide(candle.Open, candle.Close);
-                evidenceJson = JsonSerializer.Serialize(new
-                {
-                    Provider = candle.Provider, candle.Symbol, candle.WindowStart, candle.WindowEnd,
-                    candle.Low, candle.High, candle.Open, candle.Close, candle.Volume,
-                    Decision = decision.ToString(), RetrievedAt = now, AutomationKey = job.AutomationKey
-                });
-                sourceUrl = candle.SourceUrl;
-                if (!await db.ReferenceCandles.AnyAsync(x => x.JobId == job.Id, cancellationToken))
-                    db.ReferenceCandles.Add(ReferenceCandle.Create(job.Id, market.Id, candle.Provider, candle.Symbol, candle.WindowStart,
-                        candle.WindowEnd, candle.Low, candle.High, candle.Open, candle.Close, candle.Volume, evidenceJson, sourceUrl, now));
-            }
-            else
-            {
-                if (!unavailableTimedOut) throw new DomainException("Missing candle has not reached its void deadline.");
-                decision = HourlyCandleDecision.Void;
-                sourceUrl = null;
-                evidenceJson = JsonSerializer.Serialize(new
-                {
-                    Provider = referencePrices.Name, job.Symbol, job.ObservationStart, job.ObservationEnd,
-                    Decision = decision.ToString(), Reason = "exact_candle_unavailable_after_timeout",
-                    ProviderError = providerError, Deadline = job.ObservationEnd.Add(settings.UnavailableAfter), RecordedAt = now,
-                    AutomationKey = job.AutomationKey
-                });
-            }
+                Provider = candle.Provider, candle.Symbol, candle.WindowStart, candle.WindowEnd,
+                candle.Low, candle.High, candle.Open, candle.Close, candle.Volume,
+                PrimarySourceUrl = candle.SourceUrl, candle.VerificationSourceUrl, Confirmations = 2,
+                Decision = decision.ToString(), RetrievedAt = now, AutomationKey = job.AutomationKey
+            });
+            var sourceUrl = candle.SourceUrl;
+            if (!await db.ReferenceCandles.AnyAsync(x => x.JobId == job.Id, cancellationToken))
+                db.ReferenceCandles.Add(ReferenceCandle.Create(job.Id, market.Id, candle.Provider, candle.Symbol, candle.WindowStart,
+                    candle.WindowEnd, candle.Low, candle.High, candle.Open, candle.Close, candle.Volume, evidenceJson, sourceUrl, now));
 
-            var winner = decision switch
-            {
-                HourlyCandleDecision.Up => outcomes.Single(x => x.Slug == "up"),
-                HourlyCandleDecision.Down => outcomes.Single(x => x.Slug == "down"),
-                _ => null
-            };
-            var method = decision == HourlyCandleDecision.Void ? ResolutionMethod.Void : ResolutionMethod.CoinbaseCandle;
-            var resolution = MarketResolution.Propose(market.Id, method, winner?.Id, adminId, evidenceJson, sourceUrl, now);
+            var winner = decision == HourlyCandleDecision.Up
+                ? outcomes.Single(x => x.Slug == "up")
+                : outcomes.Single(x => x.Slug == "down");
+            var resolution = MarketResolution.Propose(market.Id, method, winner.Id, adminId, evidenceJson, sourceUrl, now);
             foreach (var outcome in outcomes)
             {
-                var payout = decision == HourlyCandleDecision.Void ? MarketConstants.PayoutAtoms / outcomes.Count
-                    : outcome.Id == winner!.Id ? MarketConstants.PayoutAtoms : 0;
+                var payout = outcome.Id == winner.Id ? MarketConstants.PayoutAtoms : 0;
                 resolution.AddPayout(outcome.Id, payout);
             }
             resolution.Confirm(now); market.BeginResolving(now); db.MarketResolutions.Add(resolution);
             job.MarkResolving(resolution.Id, now, true);
-            db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.resolution-confirmed", market.Id, JsonSerializer.Serialize(new
+            db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.resolution-confirmed", market.Id, RealtimePayloadJson.Serialize(new
             {
                 MarketId = market.Id, ResolutionId = resolution.Id, Automated = true, Decision = decision.ToString(),
                 Status = market.Status.ToString(), AutomationKey = job.AutomationKey
@@ -415,6 +394,25 @@ internal sealed class EfHourlyMarketAutomationService(
         job.ScheduleRetry(error, now.Add(settings.RetryDelay), now); await db.SaveChangesAsync(cancellationToken);
     }
 
+    internal static ResolutionMethod ValidateResolutionProviderIdentity(
+        string? marketSourceProvider,
+        string configuredProvider,
+        string candleProvider)
+    {
+        var marketIdentity = marketSourceProvider?.Trim().ToLowerInvariant();
+        var configuredIdentity = configuredProvider?.Trim().ToLowerInvariant();
+        var candleIdentity = candleProvider?.Trim().ToLowerInvariant();
+        if (marketIdentity is not ("binance" or "mock") ||
+            !string.Equals(configuredIdentity, marketIdentity, StringComparison.Ordinal) ||
+            !string.Equals(candleIdentity, marketIdentity, StringComparison.Ordinal))
+        {
+            throw new DomainException(
+                "Reference provider identity must exactly match the market source; mock data is valid only for an explicitly mock market.");
+        }
+
+        return marketIdentity == "binance" ? ResolutionMethod.BinanceSpotKline : ResolutionMethod.MockKline;
+    }
+
     private async Task RecordOperationalErrorAsync(Guid jobId, string error, DateTimeOffset nextAttemptAt,
         DateTimeOffset now, CancellationToken cancellationToken)
     {
@@ -424,7 +422,7 @@ internal sealed class EfHourlyMarketAutomationService(
     }
 
     private void AddLifecycleEvent(Market market, HourlyMarketJob job, string action, DateTimeOffset now) =>
-        db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.lifecycle-changed", market.Id, JsonSerializer.Serialize(new
+        db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.lifecycle-changed", market.Id, RealtimePayloadJson.Serialize(new
         { MarketId = market.Id, Status = market.Status.ToString(), Action = action, Automated = true, job.AutomationKey }), now));
 
     private async Task<bool> TryAcquireLockAsync(CancellationToken cancellationToken)
@@ -459,22 +457,20 @@ internal sealed record HourlyAutomationSettings(
     int ForwardWindows,
     long CompleteSets,
     TimeSpan CandleGrace,
-    TimeSpan RetryDelay,
-    TimeSpan UnavailableAfter)
+    TimeSpan RetryDelay)
 {
     public static HourlyAutomationSettings Read(IConfiguration configuration)
     {
-        var symbols = configuration.GetSection("HourlyAutomation:Symbols").Get<string[]>() ?? ["BTC-USD", "ETH-USD"];
+        var symbols = configuration.GetSection("HourlyAutomation:Symbols").Get<string[]>() ?? ["BTC-USDT", "ETH-USDT"];
         symbols = symbols.Select(HourlyWindowPlanner.NormalizeProductId).Distinct(StringComparer.Ordinal).ToArray();
-        if (symbols.Length == 0 || symbols.Any(x => x is not ("BTC-USD" or "ETH-USD")))
-            throw new DomainException("Hourly automation supports only BTC-USD and ETH-USD.");
+        if (symbols.Length == 0 || symbols.Any(x => x is not ("BTC-USDT" or "ETH-USDT")))
+            throw new DomainException("Hourly automation supports only BTC-USDT and ETH-USDT.");
         return new HourlyAutomationSettings(
             configuration.GetValue("HourlyAutomation:Enabled", true),
             symbols,
             Math.Clamp(configuration.GetValue("HourlyAutomation:ForwardWindows", 4), 1, 24),
             Math.Clamp(configuration.GetValue<long>("HourlyAutomation:CompleteSets", 50), 1, 10_000),
             TimeSpan.FromMinutes(Math.Clamp(configuration.GetValue("HourlyAutomation:CandleGraceMinutes", 3), 0, 30)),
-            TimeSpan.FromMinutes(Math.Clamp(configuration.GetValue("HourlyAutomation:RetryMinutes", 2), 1, 30)),
-            TimeSpan.FromMinutes(Math.Clamp(configuration.GetValue("HourlyAutomation:UnavailableVoidAfterMinutes", 60), 10, 240)));
+            TimeSpan.FromMinutes(Math.Clamp(configuration.GetValue("HourlyAutomation:RetryMinutes", 2), 1, 30)));
     }
 }

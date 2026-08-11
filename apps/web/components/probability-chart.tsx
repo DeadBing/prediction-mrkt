@@ -86,7 +86,7 @@ function formatDelta(value: number): string {
 }
 
 function formatVolume(value: number): string {
-  return `${volumeFormatter.format(value / 100)} кр.`;
+  return `${volumeFormatter.format(value / 10_000)} VUSD`;
 }
 
 function formatTooltipTime(value: number): string {
@@ -520,7 +520,7 @@ export function ProbabilityChart({
     <section className="chart-panel" aria-labelledby="probability-chart-title">
       <div className="chart-header">
         <div>
-          <span className="section-kicker">Вероятность · {outcome.shortLabel}</span>
+          <span className="section-kicker">Цена последней сделки · {outcome.shortLabel}</span>
           <div className="chart-value-row">
             <h2 id="probability-chart-title">{formatProbabilityValue(model?.currentPrice ?? outcome.probability)}</h2>
             {model && (!liveMode || model.hasTrades) && !model.baselineOnly
@@ -546,7 +546,7 @@ export function ProbabilityChart({
               viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
               role="img"
               tabIndex={0}
-              aria-label={`История вероятности исхода ${outcome.label}: сейчас ${formatProbabilityValue(model.currentPrice)}`}
+              aria-label={`История цены исполненных контрактов исхода ${outcome.label}: сейчас ${formatProbabilityValue(model.currentPrice)}`}
               preserveAspectRatio="none"
               onPointerMove={moveTooltip}
               onPointerLeave={() => setHoverIndex(null)}

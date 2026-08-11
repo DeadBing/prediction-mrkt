@@ -1,5 +1,4 @@
 using System.Data;
-using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
@@ -52,7 +51,7 @@ internal sealed class EfMarketProvisioningService(
             var now = clock.GetUtcNow();
             if (action == PublicationAction.Schedule) market.Schedule(now); else market.Open(now);
             db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.lifecycle-changed", market.Id,
-                JsonSerializer.Serialize(new
+                RealtimePayloadJson.Serialize(new
                 {
                     MarketId = market.Id,
                     Status = market.Status.ToString(),
@@ -109,7 +108,7 @@ internal sealed class EfMarketProvisioningService(
             throw new InvalidOperationException("MarketProvisioning:CompleteSets must be between 30 and 10,000.");
         var collateralAtoms = checked(completeSets * MarketConstants.PayoutAtoms);
         if (marketMakerAccount.AvailableAtoms < collateralAtoms)
-            throw new DomainException("System market maker has insufficient credits to collateralize the market.");
+            throw new DomainException("System collateral account has insufficient VUSD to collateralize the market.");
 
         var now = clock.GetUtcNow();
         var collateralWallet = WalletAccount.CreateSystem(WalletAccountKind.MarketCollateral, $"Collateral {market.Id}", now);

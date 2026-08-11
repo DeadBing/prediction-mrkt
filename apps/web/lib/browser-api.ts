@@ -32,8 +32,9 @@ export interface PlaceOrderInput {
   outcomeId: string;
   side: OrderSide;
   timeInForce: OrderTimeInForce;
-  priceCredits: number;
+  priceVusd: number;
   quantity: number;
+  clientOrderId?: string;
 }
 
 export interface PlaceOrderResponse {
@@ -170,13 +171,23 @@ export function cancelAccountOrder(orderId: string): Promise<{ orderId: string; 
 }
 
 export function placeOrder(input: PlaceOrderInput): Promise<PlaceOrderResponse> {
+  const limitPriceAtoms = Math.round(input.priceVusd * 10_000);
+  if (!Number.isSafeInteger(input.quantity) || input.quantity <= 0) {
+    throw new BrowserApiError("Количество контрактов должно быть положительным целым числом.", 400, "invalid_quantity");
+  }
+  if (!Number.isInteger(limitPriceAtoms) || limitPriceAtoms < 100 || limitPriceAtoms > 9_900) {
+    throw new BrowserApiError("Цена контракта должна быть от 0,01 до 0,99 VUSD.", 400, "invalid_price");
+  }
+  if (limitPriceAtoms * input.quantity > 25 * 10_000) {
+    throw new BrowserApiError("Максимальная стоимость одной заявки в пилоте — 25 VUSD.", 400, "order_limit_exceeded");
+  }
   return postWithCsrf<PlaceOrderResponse>("/orders", {
     marketId: input.marketId,
     outcomeId: input.outcomeId,
     side: input.side === "buy" ? "Buy" : "Sell",
     timeInForce: input.timeInForce === "GTC" ? "GoodTillCancelled" : "ImmediateOrCancel",
-    limitPriceAtoms: Math.round(input.priceCredits * 100),
+    limitPriceAtoms,
     quantity: input.quantity,
-    clientOrderId: crypto.randomUUID(),
+    clientOrderId: input.clientOrderId ?? crypto.randomUUID(),
   });
 }

@@ -33,7 +33,7 @@ export default async function PublicProfilePage({ params }: ProfilePageProps) {
       </header>
 
       <div className="profile-context-row">
-        <span><CalendarDays size={15} /> На Пульсе с {formatShortDate(profile.joinedAt)}</span>
+        <span><CalendarDays size={15} /> В Qanta с {formatShortDate(profile.joinedAt)}</span>
         <span><Layers3 size={15} /> Завершено рынков: {profile.marketsTraded}</span>
       </div>
 

@@ -1,5 +1,6 @@
-const pointsFormatter = new Intl.NumberFormat("ru-RU", {
-  maximumFractionDigits: 0,
+const vusdFormatter = new Intl.NumberFormat("ru-RU", {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
 });
 
 const compactFormatter = new Intl.NumberFormat("ru-RU", {
@@ -8,16 +9,31 @@ const compactFormatter = new Intl.NumberFormat("ru-RU", {
 });
 
 export function formatPoints(value: number): string {
-  return `${pointsFormatter.format(value)} кр.`;
+  return `${vusdFormatter.format(value)} VUSD`;
 }
 
 export function formatCompactPoints(value: number): string {
-  return `${compactFormatter.format(value)} кр.`;
+  return `${compactFormatter.format(value)} VUSD`;
 }
 
 export function formatSignedPoints(value: number): string {
   const sign = value > 0 ? "+" : "";
-  return `${sign}${pointsFormatter.format(value)} кр.`;
+  return `${sign}${vusdFormatter.format(value)} VUSD`;
+}
+
+export function formatContractPrice(value: number): string {
+  return `${new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)} VUSD`;
+}
+
+export function formatUtcInterval(start: string, end: string): string {
+  const formatter = new Intl.DateTimeFormat("ru-RU", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "UTC",
+  });
+  return `${formatter.format(new Date(start))} — ${formatter.format(new Date(end))} UTC`;
 }
 
 export function formatProbability(value: number): string {

@@ -28,22 +28,7 @@ public static class Endpoints
         }).RequireRateLimiting(AuthPolicies.HistoryRateLimit);
         markets.MapGet("/{marketId:guid}", async (Guid marketId, IMarketQueryService queries, CancellationToken ct) =>
             await queries.GetMarketAsync(marketId, ct) is { } market ? Results.Ok(market) : Results.NotFound());
-        markets.MapGet("/{marketId:guid}/book", async (Guid marketId, PredictionMarketDbContext db, CancellationToken ct) =>
-        {
-            if (!await db.Markets.AsNoTracking().AnyAsync(x => x.Id == marketId && x.Status != MarketStatus.Draft, ct)) return Results.NotFound();
-            var outcomes = await db.Outcomes.AsNoTracking().Where(x => x.MarketId == marketId).OrderBy(x => x.SortOrder).ToListAsync(ct);
-            var orders = await db.Orders.AsNoTracking().Where(x => x.MarketId == marketId && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
-                .Select(x => new { x.OutcomeId, x.Side, x.LimitPriceAtoms, Remaining = x.Quantity - x.FilledQuantity }).ToListAsync(ct);
-            var book = outcomes.Select(outcome => new
-            {
-                outcome.Id, outcome.Title,
-                Bids = orders.Where(x => x.OutcomeId == outcome.Id && x.Side == OrderSide.Buy).GroupBy(x => x.LimitPriceAtoms)
-                    .OrderByDescending(x => x.Key).Take(20).Select(x => new { PriceAtoms = x.Key, Quantity = x.Sum(y => y.Remaining) }),
-                Asks = orders.Where(x => x.OutcomeId == outcome.Id && x.Side == OrderSide.Sell).GroupBy(x => x.LimitPriceAtoms)
-                    .OrderBy(x => x.Key).Take(20).Select(x => new { PriceAtoms = x.Key, Quantity = x.Sum(y => y.Remaining) })
-            });
-            return Results.Ok(new { MarketId = marketId, Outcomes = book });
-        });
+        markets.MapGet("/{marketId:guid}/book", GetMarketBookAsync);
 
         var orders = endpoints.MapGroup("/api/orders").WithTags("Orders");
         orders.MapPost("/", async (PlaceOrderRequest request, ClaimsPrincipal principal, PredictionMarketDbContext db, IOrderCommandService commands, CancellationToken ct) =>
@@ -63,7 +48,82 @@ public static class Endpoints
         }).RequireAuthorization(AuthPolicies.User).RequireAntiforgery().RequireRateLimiting(AuthPolicies.OrderRateLimit);
         return endpoints;
     }
+
+    internal static async Task<IResult> GetMarketBookAsync(
+        Guid marketId,
+        HttpContext context,
+        PredictionMarketDbContext db,
+        CancellationToken ct)
+    {
+        // The response is the reconnect/event recovery snapshot. A cached pre-trade book would leave the browser
+        // permanently stale when the triggering event has already been delivered.
+        context.Response.Headers.CacheControl = "no-store";
+        var market = await db.Markets.AsNoTracking()
+            .Where(x => x.Id == marketId && x.Status != MarketStatus.Draft)
+            .Select(x => new { x.BookVersion })
+            .SingleOrDefaultAsync(ct);
+        if (market is null) return Results.NotFound();
+
+        var outcomes = await db.Outcomes.AsNoTracking()
+            .Where(x => x.MarketId == marketId)
+            .OrderBy(x => x.SortOrder)
+            .ToListAsync(ct);
+        var orders = await db.Orders.AsNoTracking()
+            .Where(x => x.MarketId == marketId && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
+            .Select(x => new { x.OutcomeId, x.Side, x.LimitPriceAtoms, Remaining = x.Quantity - x.FilledQuantity })
+            .ToListAsync(ct);
+        var recentTrades = await db.Fills.AsNoTracking()
+            .Where(x => x.MarketId == marketId)
+            .OrderByDescending(x => x.CreatedAt)
+            .ThenByDescending(x => x.MatchSequence)
+            .ThenByDescending(x => x.ExecutionIndex)
+            .ThenByDescending(x => x.Id)
+            .Take(50)
+            .Select(x => new MarketBookTradeResponse(x.Id, x.OutcomeId, x.Kind, x.ExecutionGroupId, x.PriceAtoms,
+                x.Quantity, x.CreatedAt, x.MatchSequence, x.ExecutionIndex))
+            .ToListAsync(ct);
+        var book = outcomes.Select(outcome => new MarketBookOutcomeResponse(
+            outcome.Id,
+            outcome.Title,
+            orders.Where(x => x.OutcomeId == outcome.Id && x.Side == OrderSide.Buy)
+                .GroupBy(x => x.LimitPriceAtoms)
+                .OrderByDescending(x => x.Key)
+                .Take(20)
+                .Select(x => new MarketBookLevelResponse(x.Key, x.Sum(y => y.Remaining)))
+                .ToArray(),
+            orders.Where(x => x.OutcomeId == outcome.Id && x.Side == OrderSide.Sell)
+                .GroupBy(x => x.LimitPriceAtoms)
+                .OrderBy(x => x.Key)
+                .Take(20)
+                .Select(x => new MarketBookLevelResponse(x.Key, x.Sum(y => y.Remaining)))
+                .ToArray()))
+            .ToArray();
+
+        return Results.Ok(new MarketBookResponse(marketId, market.BookVersion, book, recentTrades));
+    }
 }
+
+internal sealed record MarketBookLevelResponse(int PriceAtoms, long Quantity);
+internal sealed record MarketBookOutcomeResponse(
+    Guid Id,
+    string Title,
+    IReadOnlyList<MarketBookLevelResponse> Bids,
+    IReadOnlyList<MarketBookLevelResponse> Asks);
+internal sealed record MarketBookTradeResponse(
+    Guid Id,
+    Guid OutcomeId,
+    FillKind Kind,
+    Guid ExecutionGroupId,
+    int PriceAtoms,
+    long Quantity,
+    DateTimeOffset CreatedAt,
+    long MatchSequence,
+    int ExecutionIndex);
+internal sealed record MarketBookResponse(
+    Guid MarketId,
+    long BookVersion,
+    IReadOnlyList<MarketBookOutcomeResponse> Outcomes,
+    IReadOnlyList<MarketBookTradeResponse> RecentTrades);
 
 public sealed record PlaceOrderRequest(
     Guid MarketId,

@@ -2,17 +2,22 @@ namespace PredictionMarket.Domain.Common;
 
 public static class MarketConstants
 {
-    public const int AtomsPerCredit = 100;
-    public const int PayoutAtoms = 100 * AtomsPerCredit;
+    public const int AtomsPerVusd = 10_000;
+    public const int PayoutAtoms = AtomsPerVusd;
+    public const int MinContractPriceAtoms = 100;
+    public const int MaxContractPriceAtoms = 9_900;
+    public const long MaxUserOrderNotionalVusd = 25;
+    public const long MaxUserOrderNotionalAtoms = MaxUserOrderNotionalVusd * AtomsPerVusd;
     public const int ProbabilityBasisPoints = 10_000;
     public const int MinOutcomes = 2;
     public const int MaxOutcomes = 10;
 
     public static long Notional(int priceAtoms, long quantity)
     {
-        if (priceAtoms is <= 0 or >= PayoutAtoms)
+        if (priceAtoms is < MinContractPriceAtoms or > MaxContractPriceAtoms)
         {
-            throw new DomainException($"Price must be between 1 and {PayoutAtoms - 1} atoms.");
+            throw new DomainException(
+                $"Price must be between {MinContractPriceAtoms} and {MaxContractPriceAtoms} atoms (0.01-0.99 VUSD).");
         }
 
         if (quantity <= 0)
@@ -23,9 +28,23 @@ public static class MarketConstants
         return checked((long)priceAtoms * quantity);
     }
 
-    public static long CreditsToAtoms(long credits)
+    public static long ValidateOrderNotional(int priceAtoms, long quantity, OrderSource source)
     {
-        if (credits < 0) throw new DomainException("Credits cannot be negative.");
-        return checked(credits * AtomsPerCredit);
+        var notionalAtoms = Notional(priceAtoms, quantity);
+        if (source != OrderSource.MarketMaker && notionalAtoms > MaxUserOrderNotionalAtoms)
+        {
+            throw new DomainException(
+                $"User order notional cannot exceed {MaxUserOrderNotionalVusd} VUSD ({MaxUserOrderNotionalAtoms} atoms).");
+        }
+
+        return notionalAtoms;
     }
+
+    public static long VusdToAtoms(long vusd)
+    {
+        if (vusd < 0) throw new DomainException("VUSD cannot be negative.");
+        return checked(vusd * AtomsPerVusd);
+    }
+
+    public static decimal AtomsToVusd(long atoms) => atoms / (decimal)AtomsPerVusd;
 }

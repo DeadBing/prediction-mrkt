@@ -22,6 +22,9 @@ export default async function PortfolioPage() {
     portfolio.positionsPnl,
     ...portfolio.positions.map((position) => `${position.id}:${position.quantity}:${position.currentValue}:${position.pnl}`),
     ...portfolio.orders.map((order) => `${order.id}:${order.filled}:${order.quantity}`),
+    ...portfolio.orderHistory.map((order) => `${order.id}:${order.status}:${order.filled}:${order.remaining}`),
+    ...portfolio.trades.map((trade) => `${trade.id}:${trade.quantity}:${trade.total}`),
+    ...portfolio.balanceHistory.map((movement) => `${movement.id}:${movement.amount}`),
   ].join("|");
 
   return <div className="shell portfolio-page"><PortfolioView key={snapshotKey} portfolio={portfolio} liveMode={isLiveApiConfigured} /></div>;

@@ -44,14 +44,14 @@ export function AdminLogin() {
       <div className="login-visual" aria-hidden="true">
         <div className="login-visual__brand">
           <span className="brand__mark"><i /><i /><i /></span>
-          <span><strong>ПУЛЬС</strong><small>market operations</small></span>
+          <span><strong>QANTA</strong><small>market operations</small></span>
         </div>
         <div className="login-orbit login-orbit--outer"><i /><i /><i /></div>
         <div className="login-orbit login-orbit--inner"><i /><i /></div>
         <div className="login-visual__copy">
           <span><Icon name="shield" width={16} height={16} /> Защищённый контур</span>
           <h1>Рынок под контролем,<br />решения — с evidence.</h1>
-          <p>Операционная панель для demo prediction market.</p>
+          <p>Операционная панель часовых рынков Qanta.</p>
         </div>
         <div className="login-health">
           <span className="environment-chip__pulse" />
@@ -62,7 +62,7 @@ export function AdminLogin() {
       <section className="login-panel">
         <div className="login-card">
           <div className="login-card__mobile-brand">
-            <span className="brand__mark"><i /><i /><i /></span><strong>ПУЛЬС</strong>
+            <span className="brand__mark"><i /><i /><i /></span><strong>QANTA</strong>
           </div>
           <div className="login-card__heading">
             <span className="eyebrow">Операционная панель</span>

@@ -404,6 +404,8 @@ h1, h2, h3, p { margin-top: 0; }
 .book-row > *:not(.depth-fill) { position: relative; z-index: 1; }
 .book-row strong { font-size: 11px; }
 .book-row span { color: var(--muted); }
+.implied-liquidity-badge { margin-left: 6px; border: 1px solid rgba(110, 231, 255, 0.35); border-radius: 999px; padding: 1px 4px; color: var(--cyan); font-size: 7px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+.implied-liquidity-note { margin: 8px 9px 0; color: var(--muted); font-size: 9px; line-height: 1.45; }
 .depth-fill { position: absolute; z-index: 0; top: 1px; right: 0; bottom: 1px; opacity: .12; }
 .asks .depth-fill { background: var(--red); }
 .bids .depth-fill { background: var(--lime); }
@@ -701,6 +703,63 @@ h1, h2, h3, p { margin-top: 0; }
 .not-found-page p { color: var(--muted); }
 .not-found-page .button { margin-top: 12px; }
 
+/* Qanta product guidance */
+.market-contract-summary { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 1px; margin: 0 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--line-soft); overflow: hidden; }
+.market-contract-summary > div { display: grid; min-width: 0; grid-template-columns: auto 1fr; align-items: start; gap: 10px; padding: 14px 16px; background: var(--panel); }
+.market-contract-summary > div > svg { margin-top: 1px; color: var(--muted-bright); }
+.market-contract-summary > div > span { display: grid; min-width: 0; gap: 5px; color: var(--muted); font-size: 9px; font-weight: 750; letter-spacing: .07em; text-transform: uppercase; }
+.market-contract-summary strong { display: block; color: var(--text); font-size: 11px; font-weight: 700; letter-spacing: normal; line-height: 1.45; text-transform: none; }
+.market-contract-summary small { display: block; color: var(--muted); font-size: 9px; font-weight: 500; letter-spacing: normal; line-height: 1.45; text-transform: none; }
+.outcome-selector button strong small { display: block; margin-top: 2px; color: var(--muted-bright); font-size: 9px; font-weight: 650; text-align: right; }
+
+.onboarding-strip { display: grid; grid-template-columns: .72fr 2fr auto; align-items: center; gap: clamp(22px, 4vw, 54px); padding-block: 34px; border-bottom: 1px solid var(--line); }
+.onboarding-strip h2 { margin: 6px 0 0; font-size: clamp(22px, 2.4vw, 34px); font-weight: 620; letter-spacing: -.035em; }
+.onboarding-strip ol { display: grid; grid-template-columns: repeat(3, 1fr); gap: 22px; margin: 0; padding: 0; list-style: none; counter-reset: none; }
+.onboarding-strip li { display: grid; grid-template-columns: auto 1fr; align-items: start; gap: 10px; }
+.onboarding-strip li > span { display: grid; width: 28px; height: 28px; place-items: center; border: 1px solid #3d4d30; border-radius: 8px; color: var(--lime); background: rgb(201 255 101 / 4%); font-size: 8px; font-weight: 800; }
+.onboarding-strip li strong { font-size: 11px; }
+.onboarding-strip li p { margin: 4px 0 0; color: var(--muted); font-size: 9px; line-height: 1.5; }
+.onboarding-payout { display: flex; min-width: 190px; align-items: center; gap: 10px; padding: 13px; border: 1px solid #2e4a51; border-radius: 11px; color: var(--cyan); background: rgb(110 231 255 / 4%); }
+.onboarding-payout span { display: grid; gap: 3px; }
+.onboarding-payout strong { color: var(--text); font-size: 10px; }
+.onboarding-payout small { color: var(--muted); font-size: 8px; }
+
+.quote-explainer { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; margin: 0 20px 12px; border: 1px solid var(--line-soft); border-radius: 9px; background: var(--line-soft); overflow: hidden; }
+.quote-explainer > span { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 7px; padding: 9px 10px; color: var(--muted); background: #0c1012; font-size: 8px; }
+.quote-explainer i { width: 6px; height: 6px; border-radius: 50%; }
+.quote-explainer .ask-dot { background: var(--red); }
+.quote-explainer .bid-dot { background: var(--lime); }
+.quote-explainer strong { grid-column: 2; color: var(--text); font-size: 11px; }
+
+.ticket-mode-switch { display: grid; grid-template-columns: 1.35fr 1fr; gap: 4px; margin-bottom: 10px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: #0c1012; }
+.ticket-mode-switch button { display: inline-flex; min-height: 35px; align-items: center; justify-content: center; gap: 6px; padding: 0 8px; border: 0; border-radius: 7px; color: var(--muted); background: transparent; font-size: 9px; font-weight: 750; }
+.ticket-mode-switch button.active { color: var(--text); background: var(--panel-hover); box-shadow: inset 0 0 0 1px var(--line-soft); }
+.best-quote-card { display: grid; gap: 4px; margin-top: 14px; padding: 12px; border: 1px solid var(--line-soft); border-radius: 9px; background: rgb(255 255 255 / 1.5%); }
+.best-quote-card > span { color: var(--muted); font-size: 9px; }
+.best-quote-card strong { color: var(--text); font-size: 17px; }
+.best-quote-card strong em { color: var(--muted-bright); font-size: 10px; font-style: normal; font-weight: 650; }
+.best-quote-card small { color: var(--muted); font-size: 8px; line-height: 1.5; }
+.quick-amount-control { grid-template-columns: 38px 1fr auto 38px; }
+.ticket-order-warning { margin: 11px 0 0; padding-top: 10px; border-top: 1px solid var(--line-soft); color: var(--orange); font-size: 8px; line-height: 1.5; text-align: center; }
+.ticket-limit-warning { margin: 0 0 12px; padding: 9px; border: 1px solid #5b3437; border-radius: 8px; color: #ffc1c1; background: rgb(255 116 116 / 6%); font-size: 9px; line-height: 1.45; }
+.field-help { display: block; margin-top: 7px; color: var(--muted); font-size: 8px; line-height: 1.45; }
+.ticket-toast.neutral { color: var(--muted-bright); border-color: var(--line); background: var(--panel-hover); }
+
+.resolution-evidence { display: grid; gap: 8px; margin: 15px 0 0; padding: 12px; border: 1px solid var(--line-soft); border-radius: 9px; background: rgb(255 255 255 / 1.5%); }
+.resolution-evidence > div { display: flex; justify-content: space-between; gap: 16px; font-size: 9px; }
+.resolution-evidence dt { color: var(--muted); }
+.resolution-evidence dd { margin: 0; color: var(--text); text-align: right; }
+.resolution-payouts { display: grid; gap: 7px; margin-top: 12px; }
+.resolution-payouts > span { display: flex; justify-content: space-between; gap: 12px; padding-top: 7px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 9px; }
+.resolution-payouts strong { color: var(--text); }
+
+.order-status-badge { display: inline-flex; padding: 4px 7px; border-radius: 5px; color: var(--muted-bright); background: var(--panel-hover); font-size: 8px; font-weight: 750; }
+.order-status-badge.open, .order-status-badge.partially-filled { color: var(--cyan); background: rgb(110 231 255 / 7%); }
+.order-status-badge.filled { color: var(--lime); background: rgb(201 255 101 / 7%); }
+.order-status-badge.cancelled, .order-status-badge.rejected { color: var(--red); background: rgb(255 116 116 / 7%); }
+.table-secondary { display: block; margin-top: 4px; color: var(--muted); font-size: 8px; }
+.balance-card > em { margin: -9px 0 0; color: var(--muted); font-size: 8px; font-style: normal; line-height: 1.45; }
+
 @media (max-width: 1120px) {
   .hero { gap: 45px; }
   .home-layout { grid-template-columns: minmax(0, 1fr); }
@@ -710,6 +769,9 @@ h1, h2, h3, p { margin-top: 0; }
   .account-profile-panel { grid-template-columns: 1fr; }
   .auth-scene { padding: 40px; }
   .auth-card { padding-inline: 45px; }
+  .onboarding-strip { grid-template-columns: 1fr; }
+  .onboarding-strip ol { grid-template-columns: repeat(3, 1fr); }
+  .onboarding-payout { min-width: 0; width: max-content; }
 }
 
 @media (max-width: 900px) {
@@ -790,9 +852,15 @@ h1, h2, h3, p { margin-top: 0; }
   .panel-tabs { padding-inline: 14px; }
   .order-book, .trade-tape { padding-inline: 14px; }
   .market-info-grid { margin-top: 10px; }
+  .market-contract-summary { grid-template-columns: 1fr; }
+  .quote-explainer { margin-inline: 14px; }
+  .onboarding-strip ol { grid-template-columns: 1fr; }
+  .onboarding-payout { width: 100%; }
   .portfolio-page, .leaderboard-page, .public-profile-page { padding-block: 38px 70px; }
   .portfolio-hero, .leaderboard-header { align-items: start; flex-direction: column; }
   .portfolio-summary { grid-template-columns: 1fr; }
+  .portfolio-tabs { gap: 22px; overflow-x: auto; scrollbar-width: none; }
+  .portfolio-tabs button { flex: none; }
   .account-profile-intro { flex-direction: column; }
   .account-avatar-editor { width: 100%; grid-template-columns: auto 1fr; align-items: center; }
   .account-avatar-editor small, .account-avatar-feedback { grid-column: 1 / -1; }

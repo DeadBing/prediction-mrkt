@@ -26,6 +26,7 @@ public static class AuthEndpoints
 {
     internal const string TreasuryGrantLockSql =
         "SELECT * FROM wallet_accounts WHERE \"Kind\" = 'Treasury' ORDER BY \"Id\" FOR UPDATE";
+    internal static string WelcomeGrantIdempotencyKey(Guid userId) => $"registration:{userId}";
 
     public static IEndpointRouteBuilder MapAuthEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -82,7 +83,8 @@ public static class AuthEndpoints
         {
             treasury!.Debit(welcomeGrantAtoms, now);
             wallet.Credit(welcomeGrantAtoms, now);
-            var journal = LedgerJournal.Create(LedgerJournalType.Grant, $"registration:{user.Id}", $"registration:{user.Id}", now)
+            var grantKey = WelcomeGrantIdempotencyKey(user.Id);
+            var journal = LedgerJournal.Create(LedgerJournalType.Grant, grantKey, grantKey, now)
                 .Add(treasury.Id, LedgerBucket.Available, -welcomeGrantAtoms)
                 .Add(wallet.Id, LedgerBucket.Available, welcomeGrantAtoms);
             journal.EnsureBalanced(); db.LedgerJournals.Add(journal);
@@ -144,10 +146,12 @@ public static class AuthEndpoints
 
     private static AuthenticatedUserResponse ToResponse(User user, WalletAccount wallet) =>
         new(user.Id, user.Email, user.Profile.Handle, user.Profile.DisplayName, user.Profile.AvatarUrl, user.Profile.Bio,
-            user.Profile.IsPublic, user.Role, wallet.Id, wallet.AvailableAtoms, wallet.ReservedAtoms);
+            user.Profile.IsPublic, user.Role, wallet.Id, wallet.AvailableAtoms, wallet.ReservedAtoms,
+            MarketConstants.AtomsToVusd(wallet.AvailableAtoms), MarketConstants.AtomsToVusd(wallet.ReservedAtoms));
 }
 
 public sealed record RegisterRequest(string Email, string Handle, string DisplayName, string Password);
 public sealed record LoginRequest(string Email, string Password);
 public sealed record AuthenticatedUserResponse(Guid Id, string Email, string Handle, string DisplayName, string? AvatarUrl,
-    string? Bio, bool IsPublic, UserRole Role, Guid WalletId, long AvailableAtoms, long ReservedAtoms);
+    string? Bio, bool IsPublic, UserRole Role, Guid WalletId, long AvailableAtoms, long ReservedAtoms,
+    decimal AvailableVusd, decimal ReservedVusd);

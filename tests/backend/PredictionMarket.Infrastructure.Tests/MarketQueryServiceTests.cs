@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
+using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Infrastructure.Markets;
 using PredictionMarket.Infrastructure.Persistence;
@@ -77,6 +79,7 @@ public sealed class MarketQueryServiceTests
         Assert.Equal(0, outsideFirstPage.TraderCount);
         Assert.Equal(0, outsideFirstPage.LiquidityAtoms);
         Assert.Empty(outsideFirstPage.RecentTrades);
+        Assert.Null(outsideFirstPage.Resolution);
         Assert.Null(hiddenDraftById);
         Assert.Null(hiddenDraftBySlug);
     }
@@ -119,5 +122,45 @@ public sealed class MarketQueryServiceTests
         Assert.Equal(5_000, detail.Outcomes[0].BestBidAtoms);
         Assert.Equal(4_000, detail.Outcomes[0].BestAskAtoms);
         Assert.Equal(4_000, detail.Outcomes[0].LastPriceAtoms);
+    }
+
+    [Fact]
+    public async Task Detail_exposes_resolution_evidence_and_payouts_in_outcome_order()
+    {
+        var options = new DbContextOptionsBuilder<PredictionMarketDbContext>()
+            .UseInMemoryDatabase($"market-resolution-{Guid.NewGuid():N}").Options;
+        await using var db = new PredictionMarketDbContext(options);
+        var now = new DateTimeOffset(2026, 8, 10, 12, 0, 0, TimeSpan.Zero);
+        var market = Market.Create(Guid.NewGuid(), "resolved-market", "Resolved market", "Public resolution rules",
+            MarketTemplate.MutuallyExclusive, now.AddHours(-1), now.AddHours(1), now.AddHours(-2));
+        var first = market.AddOutcome("first", "First", 4_000, 0);
+        var second = market.AddOutcome("second", "Second", 3_500, 1);
+        var winner = market.AddOutcome("winner", "Winner", 2_500, 2);
+        market.Open(now);
+        market.BeginClosing(now);
+        market.CompleteClosing(now);
+        var resolution = MarketResolution.Propose(market.Id, ResolutionMethod.Manual, winner.Id, Guid.NewGuid(),
+            "{\"source\":\"official-result\",\"observation\":\"verified\"}", "https://example.test/results/42", now.AddMinutes(1));
+        // Persist out of outcome order to verify that the public payout vector remains deterministic.
+        resolution.AddPayout(winner.Id, MarketConstants.PayoutAtoms);
+        resolution.AddPayout(first.Id, 0);
+        resolution.AddPayout(second.Id, 0);
+        db.Markets.Add(market);
+        db.MarketResolutions.Add(resolution);
+        await db.SaveChangesAsync();
+
+        var detail = await new EfMarketQueryService(db).GetMarketAsync(market.Id);
+
+        Assert.NotNull(detail);
+        var publicResolution = Assert.IsType<MarketResolutionDto>(detail!.Resolution);
+        Assert.Equal(ResolutionMethod.Manual, publicResolution.Method);
+        Assert.Equal(ResolutionStatus.Proposed, publicResolution.Status);
+        Assert.Equal(winner.Id, publicResolution.WinningOutcomeId);
+        Assert.Equal("{\"source\":\"official-result\",\"observation\":\"verified\"}", publicResolution.EvidenceJson);
+        Assert.Equal("https://example.test/results/42", publicResolution.SourceUrl);
+        Assert.Equal(now.AddMinutes(1), publicResolution.ProposedAt);
+        Assert.Null(publicResolution.ConfirmedAt);
+        Assert.Equal([first.Id, second.Id, winner.Id], publicResolution.Payouts.Select(x => x.OutcomeId));
+        Assert.Equal([0, 0, MarketConstants.PayoutAtoms], publicResolution.Payouts.Select(x => x.PayoutAtoms));
     }
 }

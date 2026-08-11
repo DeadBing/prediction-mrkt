@@ -6,28 +6,28 @@ import "./globals.css";
 export const metadata: Metadata = {
   metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:8080"),
   title: {
-    default: "Пульс — рынок прогнозов",
-    template: "%s · Пульс",
+    default: "Qanta — часовой рынок прогнозов",
+    template: "%s · Qanta",
   },
-  description: "Пульс — открытый рынок прогнозов на демо-кредиты: технологии, экономика, крипто и спорт.",
+  description: "Qanta — часовые рынки BTC/USDT и ETH/USDT на виртуальный баланс VUSD без денежной стоимости.",
   openGraph: {
     type: "website",
     locale: "ru_RU",
-    siteName: "Пульс",
-    title: "Пульс — рынок прогнозов",
-    description: "Торгуйте тем, что будет дальше. Открытая книга прогнозов на демо-кредиты.",
+    siteName: "Qanta",
+    title: "Qanta — часовой рынок прогнозов",
+    description: "BTC/USDT и ETH/USDT на один час. Открытая книга заявок и подтверждение результата по Binance Spot.",
     images: [{
-      url: "/social-preview.png",
+      url: "/qanta-social-preview.png",
       width: 1200,
       height: 630,
-      alt: "Пульс — рынок прогнозов",
+      alt: "Qanta — часовой рынок прогнозов",
     }],
   },
   twitter: {
     card: "summary_large_image",
-    title: "Пульс — рынок прогнозов",
-    description: "Торгуйте тем, что будет дальше. Открытая книга прогнозов на демо-кредиты.",
-    images: ["/social-preview.png"],
+    title: "Qanta — часовой рынок прогнозов",
+    description: "BTC/USDT и ETH/USDT на один час. VUSD не имеет денежной стоимости.",
+    images: ["/qanta-social-preview.png"],
   },
 };
 

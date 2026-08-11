@@ -1,0 +1,75 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
+using PredictionMarket.Domain.Catalog;
+using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Trading;
+using PredictionMarket.Infrastructure.Persistence;
+
+namespace PredictionMarket.Api.Tests;
+
+public sealed class PublicMarketBookContractTests
+{
+    [Fact]
+    public async Task Recovery_snapshot_is_no_store_versioned_and_contains_only_the_latest_fifty_trades()
+    {
+        var options = new DbContextOptionsBuilder<PredictionMarketDbContext>()
+            .UseInMemoryDatabase($"public-book-{Guid.NewGuid():N}").Options;
+        await using var db = new PredictionMarketDbContext(options);
+        var now = new DateTimeOffset(2026, 8, 11, 9, 0, 0, TimeSpan.Zero);
+        var market = Market.Create(Guid.NewGuid(), "live-book", "Live book", "Immutable public rules",
+            MarketTemplate.ManualBinary, now.AddHours(-1), now.AddHours(1), now.AddHours(-2));
+        var yes = market.AddOutcome("yes", "Yes", 5_000, 0);
+        market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(now);
+        market.IncrementBookVersion(now);
+        market.IncrementBookVersion(now);
+
+        var sellerId = Guid.NewGuid();
+        var buyerId = Guid.NewGuid();
+        var maker = Order.Create(sellerId, market.Id, yes.Id, OrderSide.Sell,
+            OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_200, 100, Guid.NewGuid(), 1, now);
+        var taker = Order.Create(buyerId, market.Id, yes.Id, OrderSide.Buy,
+            OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_500, 100, Guid.NewGuid(), 2, now);
+        var secondBid = Order.Create(Guid.NewGuid(), market.Id, yes.Id, OrderSide.Buy,
+            OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_000, 7, Guid.NewGuid(), 3, now);
+        var fills = Enumerable.Range(0, 55)
+            .Select(index => Fill.Create(maker, taker, 1, now.AddSeconds(index)))
+            .ToArray();
+        db.Markets.Add(market);
+        db.Orders.AddRange(maker, taker, secondBid);
+        db.Fills.AddRange(fills);
+        await db.SaveChangesAsync();
+        var context = new DefaultHttpContext();
+
+        var result = await Endpoints.GetMarketBookAsync(market.Id, context, db, CancellationToken.None);
+
+        var payload = Assert.IsType<MarketBookResponse>(Assert.IsAssignableFrom<IValueHttpResult>(result).Value);
+        Assert.Equal("no-store", context.Response.Headers.CacheControl.ToString());
+        Assert.Equal(market.Id, payload.MarketId);
+        Assert.Equal(2, payload.BookVersion);
+        Assert.Equal(2, payload.Outcomes.Count);
+        Assert.Equal(4_500, Assert.Single(payload.Outcomes[0].Bids, level => level.PriceAtoms == 4_500).PriceAtoms);
+        Assert.Equal(50, payload.RecentTrades.Count);
+        Assert.Equal(fills[54].Id, payload.RecentTrades[0].Id);
+        Assert.Equal(fills[5].Id, payload.RecentTrades[^1].Id);
+
+        var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        jsonOptions.Converters.Add(new JsonStringEnumConverter());
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(payload, jsonOptions));
+        Assert.False(json.RootElement.TryGetProperty("BookVersion", out _));
+        Assert.Equal(2, json.RootElement.GetProperty("bookVersion").GetInt64());
+        var serializedTrades = json.RootElement.GetProperty("recentTrades");
+        Assert.Equal(50, serializedTrades.GetArrayLength());
+        var serializedTrade = serializedTrades[0];
+        Assert.False(serializedTrade.TryGetProperty("Id", out _));
+        Assert.Equal(fills[54].Id, serializedTrade.GetProperty("id").GetGuid());
+        Assert.Equal(yes.Id, serializedTrade.GetProperty("outcomeId").GetGuid());
+        Assert.Equal("Trade", serializedTrade.GetProperty("kind").GetString());
+        Assert.NotEqual(Guid.Empty, serializedTrade.GetProperty("executionGroupId").GetGuid());
+        Assert.Equal(4_200, serializedTrade.GetProperty("priceAtoms").GetInt32());
+        Assert.Equal(taker.BookSequence, serializedTrade.GetProperty("matchSequence").GetInt64());
+        Assert.Equal(0, serializedTrade.GetProperty("executionIndex").GetInt32());
+    }
+}

@@ -29,7 +29,7 @@ public sealed class MarketHistoryQueryServiceTests
         var baselineFill = Fill.Create(baselineMaker, baselineTaker, 1, now.AddHours(-1).AddSeconds(-1));
         // Same timestamp and random fill IDs: taker BUY price priority (4,000 then 4,500) defines open/close.
         var lowerFill = Fill.Create(lowerMaker, sharedTaker, 1, now.AddMinutes(-58));
-        var upperFill = Fill.Create(upperMaker, sharedTaker, 1, now.AddMinutes(-58));
+        var upperFill = Fill.Create(upperMaker, sharedTaker, 1, now.AddMinutes(-58), 1);
         db.Markets.Add(market);
         db.Orders.AddRange(baselineMaker, baselineTaker, lowerMaker, upperMaker, sharedTaker);
         db.Fills.AddRange(baselineFill, upperFill, lowerFill);
@@ -131,7 +131,8 @@ public sealed class MarketHistoryQueryServiceTests
         var sql = service.LatestBeforeStartRow(Guid.NewGuid(), DateTimeOffset.UtcNow).ToQueryString();
 
         Assert.Contains("fills", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("orders", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("MatchSequence", sql, StringComparison.Ordinal);
+        Assert.Contains("ExecutionIndex", sql, StringComparison.Ordinal);
         Assert.Contains("OutcomeId", sql, StringComparison.Ordinal);
         Assert.Contains("LIMIT", sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("SELECT", sql, StringComparison.OrdinalIgnoreCase);

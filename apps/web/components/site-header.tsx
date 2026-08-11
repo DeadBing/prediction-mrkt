@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { LogOut, Menu, Search, WalletCards, X } from "lucide-react";
+import { LogOut, Menu, WalletCards, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getCurrentUser, logout, type AuthenticatedUser } from "@/lib/browser-api";
 import { formatPoints } from "@/lib/format";
@@ -44,10 +44,10 @@ export function SiteHeader() {
     };
 
     refreshSession();
-    window.addEventListener("puls:session-changed", refreshSession);
+    window.addEventListener("qanta:session-changed", refreshSession);
     return () => {
       cancelled = true;
-      window.removeEventListener("puls:session-changed", refreshSession);
+      window.removeEventListener("qanta:session-changed", refreshSession);
     };
   }, [pathname]);
 
@@ -58,7 +58,7 @@ export function SiteHeader() {
       await logout();
       setSession({ status: "anonymous", user: null });
       setMenuOpen(false);
-      window.dispatchEvent(new Event("puls:session-changed"));
+      window.dispatchEvent(new Event("qanta:session-changed"));
       router.replace("/");
       router.refresh();
     } catch {
@@ -74,10 +74,10 @@ export function SiteHeader() {
   return (
     <header className="site-header">
       <div className="shell header-inner">
-        <Link href="/" className="brand" aria-label="Пульс — на главную">
+        <Link href="/" className="brand" aria-label="Qanta — на главную">
           <span className="brand-mark"><span /></span>
-          <span className="brand-word">ПУЛЬС</span>
-          <span className="beta-tag">beta</span>
+          <span className="brand-word">QANTA</span>
+          <span className="beta-tag">pilot</span>
         </Link>
 
         <nav className="desktop-nav" aria-label="Основная навигация">
@@ -88,15 +88,12 @@ export function SiteHeader() {
         </nav>
 
         <div className="header-actions">
-          <button className="icon-button header-search" type="button" aria-label="Открыть поиск">
-            <Search size={19} strokeWidth={1.8} />
-          </button>
           {session.status === "loading" ? <span className="header-session-loading" aria-label="Проверяем сессию" /> : null}
           {user ? (
             <>
-              <Link className="balance-pill" href="/portfolio" aria-label={`Доступный баланс: ${formatPoints(user.availableAtoms / 100)}`}>
+              <Link className="balance-pill" href="/portfolio" aria-label={`Доступный виртуальный баланс: ${formatPoints(user.availableAtoms / 10_000)}. Денежной стоимости нет.`}>
                 <WalletCards size={17} />
-                <span>{formatPoints(user.availableAtoms / 100)}</span>
+                <span>{formatPoints(user.availableAtoms / 10_000)}</span>
               </Link>
               <Link className="profile-link" href={profileHref} aria-label={`Профиль ${user.displayName}`}>
                 <UserAvatar initials={initialsFor(user.displayName)} imageUrl={user.avatarUrl} size="sm" />

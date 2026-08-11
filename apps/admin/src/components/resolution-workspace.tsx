@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { AdminClientApiError, confirmResolution, getMarketOutcomes, previewResolution } from "@/lib/admin-client-api";
 import type { ResolutionCandidate, ResolutionPreviewResult } from "@/lib/admin-types";
-import { formatCredits, formatDateTime } from "@/lib/format";
+import { formatVusdFromAtoms, formatDateTime } from "@/lib/format";
 import { Badge } from "./ui";
 import { Icon } from "./icon";
 
@@ -82,7 +82,7 @@ export function ResolutionWorkspace({ items, mockMode }: { items: ResolutionCand
   const confirmed = confirmedIds.includes(selected.id);
   const displayedOutcome = existingPreview ? choiceForCandidate(selected) : previewOutcome;
   // A complete outcome set always redistributes the full collateral, regardless of the winner.
-  const payout = selected.exposureCents;
+  const payout = selected.exposureAtoms;
 
   const selectItem = (item: ResolutionCandidate) => {
     setSelectedId(item.id);
@@ -132,7 +132,8 @@ export function ResolutionWorkspace({ items, mockMode }: { items: ResolutionCand
           sourceUrl: sourceUrl.trim() || null,
         });
       setServerPreviews((current) => ({ ...current, [selected.id]: result }));
-      setConfirming(true);
+      setConfirming(mockMode);
+      setAcknowledged(false);
     } catch (error) {
       setActionError(error instanceof AdminClientApiError ? error.message : "Не удалось создать preview расчёта");
     } finally {
@@ -170,7 +171,7 @@ export function ResolutionWorkspace({ items, mockMode }: { items: ResolutionCand
             return (
               <button type="button" className={item.id === selected.id ? "active" : ""} onClick={() => selectItem(item)} key={item.id}>
                 <span className={`outcome-badge outcome-badge--${choiceBadgeClass(item, proposedChoice)}`} title={choiceLabel(item, proposedChoice)}>{choiceBadgeLabel(item, proposedChoice)}</span>
-                <span><small>{item.eventTitle}</small><strong>{item.marketTitle}</strong><em>{formatCredits(item.exposureCents, true)} · {item.holdersCount.toLocaleString("ru-RU")} держателей</em></span>
+                <span><small>{item.eventTitle}</small><strong>{item.marketTitle}</strong><em>{formatVusdFromAtoms(item.exposureAtoms, true)} · {item.holdersCount.toLocaleString("ru-RU")} держателей</em></span>
                 {itemConfirmed ? <Icon name="lock" width={16} height={16} /> : warnings ? <b>{warnings}</b> : <Icon name="check" width={16} height={16} />}
               </button>
             );
@@ -201,13 +202,13 @@ export function ResolutionWorkspace({ items, mockMode }: { items: ResolutionCand
           </div>
 
           <aside className="settlement-preview panel">
-            <div className="settlement-preview__head"><span className="section-icon"><Icon name="eye" width={18} height={18} /></span><div><strong>Предпросмотр расчёта</strong><small>{confirmed ? "Решение зафиксировано" : "Кредиты ещё не начислены"}</small></div></div>
+            <div className="settlement-preview__head"><span className="section-icon"><Icon name="eye" width={18} height={18} /></span><div><strong>Предпросмотр расчёта</strong><small>{confirmed ? "Решение зафиксировано" : "VUSD ещё не начислены"}</small></div></div>
             <label>Проверить расчёт для исхода</label>
             <div className="outcome-switch">
               {[...availableOutcomes(selected).map((outcome) => outcome.id), VOID_CHOICE].map((outcome) => <button className={previewOutcome === outcome ? `active active--${choiceBadgeClass(selected, outcome)}` : ""} type="button" onClick={() => { setPreviewOutcome(outcome); setConfirming(false); setAcknowledged(false); setActionError(null); }} disabled={confirmed || actionState !== "idle" || Boolean(effectivePreview)} key={outcome}>{choiceLabel(selected, outcome)}</button>)}
             </div>
-            <div className="payout-hero"><span>Будет начислено</span><strong>{formatCredits(payout)}</strong><small>{serverPreview ? `Server payout vector · ${serverPreview.payouts.length} исхода` : `${selected.holdersCount.toLocaleString("ru-RU")} держателям · комиссия 0 кр.`}</small></div>
-            <dl className="settlement-facts"><div><dt>Escrow до</dt><dd>{formatCredits(selected.exposureCents)}</dd></div><div><dt>Ожидаемая выплата</dt><dd>{formatCredits(payout)}</dd></div><div><dt>Outcome vector</dt><dd>{serverPreview ? `${serverPreview.payouts.length} значений` : "после preview"}</dd></div><div><dt>Settlement</dt><dd>{confirmed ? "поставлен в очередь" : "не запущен"}</dd></div></dl>
+            <div className="payout-hero"><span>Будет начислено</span><strong>{formatVusdFromAtoms(payout)}</strong><small>{serverPreview ? `Server payout vector · ${serverPreview.payouts.length} исхода` : `${selected.holdersCount.toLocaleString("ru-RU")} держателям · комиссия 0 VUSD`}</small></div>
+            <dl className="settlement-facts"><div><dt>Escrow до</dt><dd>{formatVusdFromAtoms(selected.exposureAtoms)}</dd></div><div><dt>Ожидаемая выплата</dt><dd>{formatVusdFromAtoms(payout)}</dd></div><div><dt>Outcome vector</dt><dd>{serverPreview ? `${serverPreview.payouts.length} значений` : "после preview"}</dd></div><div><dt>Settlement</dt><dd>{confirmed ? "поставлен в очередь" : "не запущен"}</dd></div></dl>
             <div className="settlement-balance"><span><Icon name="shield" width={15} height={15} /> Инварианты проверит settlement worker</span><Badge tone="neutral">Pending</Badge></div>
 
             {confirmed ? (
@@ -220,7 +221,7 @@ export function ResolutionWorkspace({ items, mockMode }: { items: ResolutionCand
               </div>
             ) : (
               <div className="single-approval">
-                <div><Icon name="shield" width={16} height={16} /><span><strong>{effectivePreview ? "Server preview создан" : "Решение принимает текущий администратор"}</strong><small>{effectivePreview ? `Resolution ID · ${effectivePreview.id}` : "Исход, evidence и payout vector будут сохранены в записи resolution."}</small></span></div>
+                <div><Icon name="shield" width={16} height={16} /><span><strong>{effectivePreview ? "Нужно подтверждение второго администратора" : "Сначала создаётся неизменяемый preview"}</strong><small>{effectivePreview ? `Автор preview не сможет подтвердить его сам · Resolution ID ${effectivePreview.id}` : "Исход, evidence и payout vector будут сохранены; финальное подтверждение выполняет другой администратор."}</small></span></div>
                 <button className="button button--primary" type="button" disabled={blockers.length > 0 || actionState !== "idle"} onClick={() => void preparePreview()}>{actionState === "previewing" ? <span className="button-spinner" /> : <Icon name={effectivePreview ? "arrow-right" : "eye"} width={16} height={16} />} {actionState === "previewing" ? "Создаём preview…" : effectivePreview ? "Продолжить подтверждение" : `Создать preview «${choiceLabel(selected, previewOutcome)}»`}</button>
                 {blockers.length ? <p className="resolution-blocker"><Icon name="flag" width={14} height={14} /> Сначала устраните {blockers.length} блокирующую проверку.</p> : null}
               </div>

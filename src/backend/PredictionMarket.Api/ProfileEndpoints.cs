@@ -25,7 +25,7 @@ public static class ProfileEndpoints
             profile.ChangeDisplayName(request.DisplayName, now);
             profile.Update(request.Bio, profile.AvatarUrl, request.IsPublic, now);
             db.OutboxMessages.Add(OutboxMessage.CreateUser("user.profile-updated", userId,
-                System.Text.Json.JsonSerializer.Serialize(new { UserId = userId, profile.DisplayName, profile.Handle, profile.IsPublic }), now));
+                RealtimePayloadJson.Serialize(new { UserId = userId, profile.DisplayName, profile.Handle, profile.IsPublic }), now));
             await db.SaveChangesAsync(ct);
             return Results.NoContent();
         }).RequireAntiforgery();

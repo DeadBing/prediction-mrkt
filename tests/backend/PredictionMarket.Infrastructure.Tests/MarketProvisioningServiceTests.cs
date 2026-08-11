@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using PredictionMarket.Domain.Catalog;
@@ -59,14 +60,21 @@ public sealed class MarketProvisioningServiceTests
 
         var config = Assert.Single(await db.MarketMakerConfigs.ToListAsync());
         Assert.Equal(marketMaker.Id, config.SystemAccountId);
-        Assert.True(config.Enabled);
+        Assert.False(config.Enabled);
         Assert.False(config.KillSwitch);
         Assert.Single(await db.MarketMakerStates.ToListAsync());
         var journal = Assert.Single(await db.LedgerJournals.Include(x => x.Entries).ToListAsync());
         Assert.Equal(LedgerJournalType.Split, journal.Type);
         Assert.Equal(0, journal.Entries.Sum(x => x.AmountAtoms));
         Assert.Equal(2, journal.Entries.Count);
-        Assert.Single(await db.OutboxMessages.ToListAsync());
+        var lifecycleEvent = Assert.Single(await db.OutboxMessages.ToListAsync());
+        using var payload = JsonDocument.Parse(lifecycleEvent.PayloadJson);
+        Assert.Equal("market.lifecycle-changed", lifecycleEvent.Type);
+        Assert.Equal(["marketId", "status", "action", "systemAccountId", "completeSets", "collateralAtoms"],
+            payload.RootElement.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.Equal(market.Id, payload.RootElement.GetProperty("marketId").GetGuid());
+        Assert.Equal(open ? "Open" : "Scheduled", payload.RootElement.GetProperty("status").GetString());
+        Assert.False(payload.RootElement.TryGetProperty("MarketId", out _));
     }
 
     [Fact]

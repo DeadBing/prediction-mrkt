@@ -7,10 +7,14 @@ x-dotnet-environment: &dotnet-environment
   Auth__PublicUrl: ${APP_PUBLIC_URL:-http://localhost:8080}
   Cors__Enabled: "false"
   ReverseProxy__TrustAllForLocalGateway: "true"
+  Seed__Enabled: ${SEED_ENABLED:-true}
   Seed__AdminEmail: ${SEED_ADMIN_EMAIL:-admin@forecast.local}
   Seed__AdminPassword: ${SEED_ADMIN_PASSWORD:-ChangeMe123!}
   Seed__AdminUsername: ${SEED_ADMIN_USERNAME:-admin}
-  Seed__WelcomeGrantCredits: ${WELCOME_GRANT_CREDITS:-100000}
+  Seed__WelcomeGrantVusd: ${WELCOME_GRANT_VUSD:-10000}
+  Seed__TreasuryBootstrapVusd: ${TREASURY_BOOTSTRAP_VUSD:-1000000}
+  Seed__SystemCollateralBootstrapVusd: ${SYSTEM_COLLATERAL_BOOTSTRAP_VUSD:-10000}
+  MarketMaker__Enabled: ${MARKET_MAKER_ENABLED:-false}
   Media__Endpoint: ${MINIO_ENDPOINT:-http://minio:9000}
   Media__AccessKey: ${MINIO_ROOT_USER:-prediction_market}
   Media__SecretKey: ${MINIO_ROOT_PASSWORD:-prediction_market_local_secret}
@@ -18,8 +22,10 @@ x-dotnet-environment: &dotnet-environment
   Email__Host: ${SMTP_HOST:-mailpit}
   Email__Port: ${SMTP_PORT:-1025}
   Email__From: ${SMTP_FROM:-no-reply@forecast.local}
-  PriceProvider__Mode: ${PRICE_PROVIDER:-Mock}
-  PriceProvider__CoinbaseBaseUrl: ${COINBASE_API_BASE_URL:-https://api.exchange.coinbase.com}
+  PriceProvider__Mode: ${PRICE_PROVIDER:-Binance}
+  PriceProvider__BinancePrimaryBaseUrl: ${BINANCE_PRIMARY_API_BASE_URL:-https://api.binance.com}
+  PriceProvider__BinanceVerificationBaseUrl: ${BINANCE_VERIFICATION_API_BASE_URL:-https://data-api.binance.vision}
+  HourlyAutomation__Enabled: ${HOURLY_AUTOMATION_ENABLED:-true}
   DataProtection__KeysPath: /var/lib/prediction-market/keys
 
 services:
