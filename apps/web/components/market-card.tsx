@@ -19,7 +19,6 @@ export function MarketCard({ market, featured = false }: { market: MarketSummary
     <article className={`market-card ${featured ? "market-card-featured" : ""}`}>
       <div className="market-card-topline">
         <span className="eyebrow">{market.eyebrow}</span>
-        {market.kind === "price_direction" && <span className="auto-badge"><span /> {t("авто", "auto")}</span>}
       </div>
 
       <Link href={`/markets/id/${market.id}`} className="market-title-link">

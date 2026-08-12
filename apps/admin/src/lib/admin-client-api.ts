@@ -69,6 +69,7 @@ const adminErrorMessages: Record<string, string> = {
 const adminDetailMessages: Record<string, string> = {
   "Image exceeds the 5 MiB limit.": "Изображение превышает лимит 5 МиБ",
   "Only JPEG, PNG and WebP images are supported.": "Поддерживаются только JPEG, PNG и WebP.",
+  "Only JPEG, PNG, WebP and GIF images are supported.": "Поддерживаются только JPEG, PNG, WebP и GIF.",
   "Source symbol is required.": "Не указан символ источника",
   "Market is not in a correctable resolution state.": "Рынок находится в статусе, где коррекция недоступна",
   "A confirmed baseline resolution is required.": "Для коррекции требуется подтверждённое исходное решение",

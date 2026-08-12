@@ -9,10 +9,9 @@ export function UserAvatar({ initials, imageUrl, size = "md", accent = "lime" }:
   return (
     <span
       className={`avatar avatar-${size} avatar-${accent} ${imageUrl ? "avatar-image" : ""}`}
-      style={imageUrl ? { backgroundImage: `url(${JSON.stringify(imageUrl)})` } : undefined}
       aria-hidden="true"
     >
-      {initials}
+      {imageUrl ? <img src={imageUrl} alt="" /> : initials}
     </span>
   );
 }

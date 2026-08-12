@@ -175,12 +175,33 @@ function estimateExecution(levels: OrderBookLevel[], side: OrderSide, limitPrice
   return { filledQuantity, gross, averagePrice: filledQuantity > 0 ? gross / filledQuantity : null };
 }
 
-function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced }: {
+function OutcomeSwitch({ outcomes, selectedOutcomeId, onSelectOutcome }: {
+  outcomes: Outcome[];
+  selectedOutcomeId: string;
+  onSelectOutcome: (outcomeId: string) => void;
+}) {
+  const { localeTag, t } = useI18n();
+  return (
+    <div className="outcome-switch" role="group" aria-label={t("Выберите исход", "Choose an outcome")}>
+      {outcomes.map((item) => (
+        <button key={item.id} type="button" aria-pressed={item.id === selectedOutcomeId} className={item.id === selectedOutcomeId ? "active" : undefined} onClick={() => onSelectOutcome(item.id)}>
+          <span>{item.label}</span>
+          <strong>{item.probability.toLocaleString(localeTag)}%</strong>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced, outcomes, selectedOutcomeId, onSelectOutcome }: {
   outcome: Outcome;
   marketId: string;
   book: MarketDetail["orderBooks"][string];
   liveMode: boolean;
   onOrderPlaced: () => void;
+  outcomes: Outcome[];
+  selectedOutcomeId: string;
+  onSelectOutcome: (outcomeId: string) => void;
 }) {
   const { locale, t } = useI18n();
   const router = useRouter();
@@ -313,6 +334,7 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced }: {
         <button type="button" className={side === "buy" ? "active buy" : undefined} aria-pressed={side === "buy"} onClick={() => chooseSide("buy")}>{t("Купить", "Buy")}</button>
         <button type="button" className={side === "sell" ? "active sell" : undefined} aria-pressed={side === "sell"} onClick={() => chooseSide("sell")}>{t("Продать", "Sell")}</button>
       </div>
+      <OutcomeSwitch outcomes={outcomes} selectedOutcomeId={selectedOutcomeId} onSelectOutcome={onSelectOutcome} />
 
       {mode === "quick" ? (
         <>
@@ -420,7 +442,7 @@ function QuantityField({ quantity, setQuantity, maximum }: { quantity: number; s
 }
 
 export function MarketWorkspace({ market, liveMode = false }: { market: MarketDetail; liveMode?: boolean }) {
-  const { locale, localeTag, t } = useI18n();
+  const { t } = useI18n();
   const [outcomeId, setOutcomeId] = useState(market.outcomes[0].id);
   const referenceSymbol = market.kind === "price_direction"
     && market.reference?.provider.toLocaleLowerCase("en") === "binance"
@@ -459,40 +481,37 @@ export function MarketWorkspace({ market, liveMode = false }: { market: MarketDe
   const executableBook = executableBookForOutcome(visibleMarket, outcome.id);
 
   return (
-    <>
-      <div className="outcome-selector" role="group" aria-label={t("Выберите исход", "Choose an outcome")}>
-        {liveOutcomes.map((item) => (
-          <button key={item.id} type="button" aria-pressed={item.id === outcomeId} className={item.id === outcomeId ? "active" : undefined} onClick={() => setOutcomeId(item.id)}>
-            <span className="outcome-selector-label"><i style={{ background: item.color }} />{item.label}</span>
-            <strong>{item.probability.toLocaleString(localeTag)}% <small>· {formatContractPrice(item.probability / 100, locale)}</small></strong>
-            {item.change24h === null ? <em>{t("история", "history")} · —</em> : <em className={item.change24h >= 0 ? "positive" : "negative"}>{item.change24h > 0 ? "+" : ""}{new Intl.NumberFormat(localeTag, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(item.change24h)} {t("п.п.", "pp")}</em>}
-          </button>
-        ))}
-      </div>
-
-      <div className="market-trading-layout">
-        <div className="market-data-column">
-          <div className="market-chart-stack">
-            {referenceSymbol && <div className="chart-view-switch" role="group" aria-label={t("Вид ценового графика", "Price chart view")}>
-              <span>{t("График рынка", "Market chart")}</span>
-              <div>
-                <button type="button" className={chartView === "reference" ? "active" : undefined} aria-pressed={chartView === "reference"} onClick={() => setChartView("reference")}>{t("Базовый актив", "Underlying asset")} · {referenceSymbol.replace("-", "/")}</button>
-                <button type="button" className={chartView === "contract" ? "active" : undefined} aria-pressed={chartView === "contract"} onClick={() => setChartView("contract")}>{t("Контракт", "Contract")} · {outcome.shortLabel}</button>
-              </div>
-            </div>}
-            {chartView === "reference" && referenceSymbol
-              ? <ReferencePriceChart symbol={referenceSymbol} observationEndsAt={market.observationEndsAt} />
-              : <ProbabilityChart marketId={market.id} outcome={outcome} mockHistory={market.priceHistory[outcome.id] ?? []} liveMode={liveMode} lastTradeSequence={realtime.lastTradeSequence} historyRefreshRevision={realtime.historyRefreshRevision} />}
-          </div>
-          <OrderBook market={visibleMarket} outcomeId={outcome.id} connectionState={realtime.connectionState} lastSequence={realtime.lastSequence} />
+    <div className="market-trading-layout">
+      <div className="market-data-column">
+        <div className="market-chart-stack">
+          {referenceSymbol && <div className="chart-view-switch" role="group" aria-label={t("Вид ценового графика", "Price chart view")}>
+            <span>{t("График рынка", "Market chart")}</span>
+            <div>
+              <button type="button" className={chartView === "reference" ? "active" : undefined} aria-pressed={chartView === "reference"} onClick={() => setChartView("reference")}>{t("Базовый актив", "Underlying asset")} · {referenceSymbol.replace("-", "/")}</button>
+              <button type="button" className={chartView === "contract" ? "active" : undefined} aria-pressed={chartView === "contract"} onClick={() => setChartView("contract")}>{t("Контракт", "Contract")} · {outcome.shortLabel}</button>
+            </div>
+          </div>}
+          {chartView === "reference" && referenceSymbol
+            ? <ReferencePriceChart symbol={referenceSymbol} observationEndsAt={market.observationEndsAt} />
+            : <ProbabilityChart marketId={market.id} outcome={outcome} mockHistory={market.priceHistory[outcome.id] ?? []} liveMode={liveMode} lastTradeSequence={realtime.lastTradeSequence} historyRefreshRevision={realtime.historyRefreshRevision} />}
         </div>
-        {tradeable ? <OrderTicket key={outcome.id} outcome={outcome} marketId={market.id} book={executableBook} liveMode={liveMode} onOrderPlaced={realtime.refreshOrderBook} /> : <TradingUnavailable status={market.status} opensAt={market.opensAt} expired={market.status === "open"} />}
+        <OrderBook market={visibleMarket} outcomeId={outcome.id} connectionState={realtime.connectionState} lastSequence={realtime.lastSequence} />
       </div>
-    </>
+      {tradeable
+        ? <OrderTicket key={outcome.id} outcome={outcome} marketId={market.id} book={executableBook} liveMode={liveMode} onOrderPlaced={realtime.refreshOrderBook} outcomes={liveOutcomes} selectedOutcomeId={outcomeId} onSelectOutcome={setOutcomeId} />
+        : <TradingUnavailable status={market.status} opensAt={market.opensAt} expired={market.status === "open"} outcomes={liveOutcomes} selectedOutcomeId={outcomeId} onSelectOutcome={setOutcomeId} />}
+    </div>
   );
 }
 
-function TradingUnavailable({ status, opensAt, expired = false }: { status: MarketStatus; opensAt: string; expired?: boolean }) {
+function TradingUnavailable({ status, opensAt, expired = false, outcomes, selectedOutcomeId, onSelectOutcome }: {
+  status: MarketStatus;
+  opensAt: string;
+  expired?: boolean;
+  outcomes: Outcome[];
+  selectedOutcomeId: string;
+  onSelectOutcome: (outcomeId: string) => void;
+}) {
   const { t } = useI18n();
   const unavailableTradingCopy: Record<MarketStatus, string> = {
     draft: t("Рынок ещё находится в черновике.", "The market is still a draft."),
@@ -510,6 +529,7 @@ function TradingUnavailable({ status, opensAt, expired = false }: { status: Mark
     <aside className="ticket ticket-unavailable" aria-labelledby="ticket-unavailable-title">
       <span className="section-kicker">{t("Торговля недоступна", "Trading unavailable")}</span>
       <h2 id="ticket-unavailable-title">{expired ? t("Время торгов истекло", "Trading window ended") : t("Книга только для просмотра", "View-only order book")}</h2>
+      <OutcomeSwitch outcomes={outcomes} selectedOutcomeId={selectedOutcomeId} onSelectOutcome={onSelectOutcome} />
       <p>{status === "scheduled"
         ? <>{t("Торги и наблюдение автоматически начнутся", "Trading and observation will begin automatically")} <LocalDateTime value={opensAt} />.</>
         : unavailableTradingCopy[status]}</p>

@@ -58,8 +58,8 @@ const marketSummaries: MarketSummary[] = marketSeed.map((seed, index) => ({
   acceptsOrders: seed.status === "open" && generatedAtMs < Date.parse(seed.start) + tradingMs,
   featured: index === 0,
   outcomes: [
-    { id: `${seed.id}-up`, label: "Да / UP", shortLabel: "Да / UP", probability: seed.probability, change24h: index < 2 ? (index === 0 ? 4.1 : -1.8) : null, color: "#c9ff65" },
-    { id: `${seed.id}-not-up`, label: "Нет / NOT_UP", shortLabel: "Нет / NOT_UP", probability: 100 - seed.probability, change24h: index < 2 ? (index === 0 ? -4.1 : 1.8) : null, color: "#ff7b72" },
+    { id: `${seed.id}-up`, label: "Да", shortLabel: "Да", probability: seed.probability, change24h: index < 2 ? (index === 0 ? 4.1 : -1.8) : null, color: "#c9ff65" },
+    { id: `${seed.id}-not-up`, label: "Нет", shortLabel: "Нет", probability: 100 - seed.probability, change24h: index < 2 ? (index === 0 ? -4.1 : 1.8) : null, color: "#ff7b72" },
   ],
   volume: seed.volume,
   traders: seed.traders,
