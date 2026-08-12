@@ -84,6 +84,7 @@ public sealed class Market
     public string? SourceProvider { get; private set; }
     public string? SourceSymbol { get; private set; }
     public string? SourceInterval { get; private set; }
+    public decimal? StrikePrice { get; private set; }
     public long BookVersion { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
@@ -102,17 +103,17 @@ public sealed class Market
         return outcome;
     }
 
-    public void ConfigureBinance(string symbol, string interval, DateTimeOffset? expectedResolutionAt = null)
+    public void ConfigureBinance(string symbol, string interval, DateTimeOffset? expectedResolutionAt = null, decimal? strikePrice = null)
     {
-        ConfigureHourlyPriceSource("binance", symbol, interval, expectedResolutionAt);
+        ConfigureHourlyPriceSource("binance", symbol, interval, expectedResolutionAt, strikePrice);
     }
 
-    public void ConfigureMock(string symbol, string interval, DateTimeOffset? expectedResolutionAt = null)
+    public void ConfigureMock(string symbol, string interval, DateTimeOffset? expectedResolutionAt = null, decimal? strikePrice = null)
     {
-        ConfigureHourlyPriceSource("mock", symbol, interval, expectedResolutionAt);
+        ConfigureHourlyPriceSource("mock", symbol, interval, expectedResolutionAt, strikePrice);
     }
 
-    private void ConfigureHourlyPriceSource(string provider, string symbol, string interval, DateTimeOffset? expectedResolutionAt)
+    private void ConfigureHourlyPriceSource(string provider, string symbol, string interval, DateTimeOffset? expectedResolutionAt, decimal? strikePrice)
     {
         if (Template != MarketTemplate.PriceDirection || Status != MarketStatus.Draft)
             throw new DomainException("A price source can only be configured for a draft price-direction market.");
@@ -122,7 +123,9 @@ public sealed class Market
             throw new DomainException("Hourly price-direction markets support only BTC-USDT and ETH-USDT.");
         if (normalizedInterval != "1h") throw new DomainException("Hourly price-direction markets require the exact 1h interval.");
         if (provider is not ("binance" or "mock")) throw new DomainException("Hourly price source is not supported.");
+        if (strikePrice.HasValue && strikePrice.Value <= 0) throw new DomainException("Strike price must be positive.");
         SourceProvider = provider; SourceSymbol = normalizedSymbol; SourceInterval = normalizedInterval;
+        StrikePrice = strikePrice;
         if (expectedResolutionAt.HasValue && expectedResolutionAt <= ClosesAt) throw new DomainException("Expected resolution must be after market close.");
         ExpectedResolutionAt = expectedResolutionAt;
     }

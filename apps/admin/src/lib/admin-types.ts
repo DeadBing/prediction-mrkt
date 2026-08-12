@@ -45,6 +45,7 @@ export interface MarketSummary {
   sourceProvider?: string | null;
   sourceSymbol?: string | null;
   sourceInterval?: string | null;
+  strikePrice?: number | null;
   status: MarketStatus;
   yesPrice: number;
   noPrice: number;
@@ -69,6 +70,7 @@ export interface EventMarketSummary {
   sourceProvider: string | null;
   sourceSymbol: string | null;
   sourceInterval: string | null;
+  strikePrice?: number | null;
   status: MarketStatus;
   opensAt: string;
   closesAt: string;
@@ -105,6 +107,7 @@ export interface ResolutionCandidate {
   sourceProvider?: string | null;
   sourceSymbol?: string | null;
   sourceInterval?: string | null;
+  strikePrice?: number | null;
   /** Human-readable legacy hint. The authoritative selection is the outcome ID below. */
   proposedOutcome: string;
   proposedWinningOutcomeId?: string | null;

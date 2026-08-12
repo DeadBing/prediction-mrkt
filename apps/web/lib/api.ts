@@ -4,6 +4,7 @@ import { cookies } from "next/headers";
 import { activeSeason, homeSnapshot, leaderboardEntries, marketDetails, portfolio, profiles } from "./mock-data";
 import { localeTag, pick, type Locale } from "./locale";
 import { getServerLocale } from "./server-locale";
+import { localizedPriceDirectionTitle, priceDirectionRules } from "./price-direction-copy";
 import type {
   Category,
   AccountOrder,
@@ -68,6 +69,7 @@ interface BackendMarket {
   sourceProvider: string | null;
   sourceSymbol: string | null;
   sourceInterval: string | null;
+  strikePrice: number | null;
   bookVersion: number;
   volumeAtoms: number;
   traderCount: number;
@@ -345,37 +347,18 @@ function localizedCategoryTitle(category: BackendCategory | undefined, locale: L
   return category.title;
 }
 
-function localizedAutomaticTitle(market: Pick<BackendMarket, "template" | "sourceSymbol" | "slug" | "title">, locale: Locale): string {
-  if (market.template !== "PriceDirection") return market.title;
-  const symbol = displaySymbol(market);
-  if (!symbol) return market.title;
-  return pick(locale,
-    `Будет ли цена закрытия ${symbol} выше цены открытия за час наблюдения?`,
-    `Will the ${symbol} closing price be higher than its opening price over the observation hour?`);
+function localizedAutomaticTitle(market: Pick<BackendMarket, "template" | "sourceSymbol" | "slug" | "title" | "strikePrice" | "opensAt" | "expectedResolutionAt">, locale: Locale): string {
+  return localizedPriceDirectionTitle(market, locale);
 }
 
 function localizeKnownMarketTitle(title: string, locale: Locale): string {
-  const symbol = /(BTC|ETH)\/USDT/i.exec(title)?.[0]?.toUpperCase();
-  if (symbol && /Будет ли цена закрытия|будет ли цена закрытия часа|closing price be higher than (?:its|the) opening price/i.test(title)) {
-    return pick(locale,
-      `Будет ли цена закрытия ${symbol} выше цены открытия за час наблюдения?`,
-      `Will the ${symbol} closing price be higher than its opening price over the observation hour?`);
-  }
-  return title;
+  return localizedPriceDirectionTitle({ title, template: "PriceDirection" }, locale);
 }
 
 function automaticRules(market: BackendMarket, locale: Locale): string[] | null {
   if (market.template !== "PriceDirection") return null;
   const symbol = displaySymbol(market) ?? market.sourceSymbol ?? "the selected symbol";
-  return locale === "en" ? [
-    `The outcome source is the final Binance Spot one-hour candle for ${symbol} over the exact published interval.`,
-    "UP wins when close > open; NOT_UP wins when close <= open.",
-    "The result is published only after two matching Binance confirmations. Unavailable or conflicting data remains pending for retry and is not automatically voided.",
-  ] : [
-    `Источник результата — окончательная часовая свеча Binance Spot ${symbol} за точный указанный период.`,
-    "UP выигрывает, если close > open; NOT_UP выигрывает, если close <= open.",
-    "Результат публикуется только после двух совпавших подтверждений Binance; недоступные или расходящиеся данные остаются на повторной проверке без автоматического void.",
-  ];
+  return priceDirectionRules(symbol, market.strikePrice, locale);
 }
 
 function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, locale: Locale): MarketSummary {
@@ -607,7 +590,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         ? pick(locale, "Почасовые рынки криптовалют", "Hourly cryptocurrency markets")
         : predictionEvent?.title ?? localizedCategoryTitle(category, locale) ?? pick(locale, "Рынок прогнозов", "Prediction market"),
       description: summary.kind === "price_direction"
-        ? pick(locale, "Автоматические часовые рынки BTC/USDT и ETH/USDT по окончательным свечам Binance Spot.", "Automated hourly BTC/USDT and ETH/USDT markets settled using final Binance Spot candles.")
+        ? pick(locale, "Автоматические рынки BTC/USDT и ETH/USDT: цена фиксируется в момент создания, исход — по итоговой цене Binance Spot.", "Automated BTC/USDT and ETH/USDT markets: the strike is captured at creation and settled against the final Binance Spot price.")
         : predictionEvent?.description ?? pick(locale, "Описание события не указано.", "No event description was provided."),
       rules,
       sourceLabel: sourceParts.length > 0 ? sourceParts.join(" · ") : pick(locale, "Источник определяется условиями рынка", "The source is defined by the market rules"),
@@ -617,7 +600,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         symbol: rawMarket.sourceSymbol,
         interval: rawMarket.sourceInterval,
       } : null,
-      observationStartsAt: summary.kind === "price_direction" ? rawMarket.closesAt : null,
+      observationStartsAt: summary.kind === "price_direction" ? (rawMarket.strikePrice != null ? rawMarket.opensAt : rawMarket.closesAt) : null,
       observationEndsAt: summary.kind === "price_direction" ? rawMarket.expectedResolutionAt ?? null : null,
       challengeWindowMinutes: 5,
       resolvedAt: summary.kind === "price_direction" ? rawMarket.expectedResolutionAt ?? null : null,
@@ -820,7 +803,7 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
     return {
       ...market,
       eyebrow: `${symbol} · 1 hour · Binance Spot`,
-      title: `Will the ${symbol} closing price be higher than its opening price over the observation hour?`,
+      title: localizedPriceDirectionTitle({ title: market.title, template: "PriceDirection", slug: market.slug }, locale),
       outcomes: market.outcomes.map((outcome) => ({
         ...outcome,
         label: outcome.id.includes("not-up") ? "No / NOT_UP" : "Yes / UP",
@@ -859,12 +842,12 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
     return {
       ...localized,
       eventTitle: `${localized.reference?.symbol.replace("-", "/") ?? "Crypto"} · hourly market`,
-      description: "Trading ends before the observed hour begins. UP wins only when the final Binance Spot closing price is strictly higher than the opening price; a tie means NOT_UP wins.",
+      description: "The strike price is captured when the market is created and never changes. UP wins only when the final Binance Spot price is strictly above that strike; a tie or a lower final price means NOT_UP wins. Betting closes after 70% of the period.",
       rules: [
         "The observation period above is shown in your browser’s time zone.",
         `Source: the final Binance Spot one-hour candle for ${localized.reference?.symbol.replace("-", "") ?? "the selected symbol"}, verified by a repeated request.`,
-        "UP wins when close > open. NOT_UP wins when close <= open.",
-        "A five-minute review window follows the preliminary result.",
+        "The captured strike never changes. UP wins when the final price is strictly above it. NOT_UP wins when the final price is lower or equal.",
+        "Betting closes after 70% of the period. A five-minute review window follows the preliminary result.",
       ],
       sourceUrlLabel: "Two matching confirmations for the exact one-hour interval",
     };

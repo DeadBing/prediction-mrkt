@@ -10,23 +10,22 @@ import type {
 } from "./types";
 
 const categories: Category[] = [
-  { id: "all", slug: "all", label: "Все рынки", count: 4 },
-  { id: "crypto", slug: "crypto", label: "Крипто · 1 час", count: 4 },
+  { id: "all", slug: "all", label: "Все рынки", count: 2 },
+  { id: "crypto", slug: "crypto", label: "Крипто · 1 час", count: 2 },
 ];
 
 const generatedAtMs = Date.now();
-const nextUtcHour = new Date(generatedAtMs);
-nextUtcHour.setUTCMinutes(0, 0, 0);
-nextUtcHour.setUTCHours(nextUtcHour.getUTCHours() + 1);
-const firstWindowStartMs = nextUtcHour.getTime();
+const currentUtcHour = new Date(generatedAtMs);
+currentUtcHour.setUTCMinutes(0, 0, 0);
+const firstWindowStartMs = currentUtcHour.getTime();
 const hourMs = 60 * 60 * 1_000;
+const tradingMs = (hourMs * 7) / 10;
 const isoAt = (milliseconds: number) => new Date(milliseconds).toISOString();
+const currentStatus = generatedAtMs < firstWindowStartMs + tradingMs ? "open" as const : "closed" as const;
 
 const marketSeed = [
-  { id: "m-btc-current", symbol: "BTC", start: isoAt(firstWindowStartMs), end: isoAt(firstWindowStartMs + hourMs), probability: 57, status: "open" as const, volume: 6_849, traders: 512 },
-  { id: "m-eth-current", symbol: "ETH", start: isoAt(firstWindowStartMs), end: isoAt(firstWindowStartMs + hourMs), probability: 48, status: "open" as const, volume: 4_280, traders: 376 },
-  { id: "m-btc-next", symbol: "BTC", start: isoAt(firstWindowStartMs + hourMs), end: isoAt(firstWindowStartMs + 2 * hourMs), probability: 51, status: "scheduled" as const, volume: 0, traders: 0 },
-  { id: "m-eth-next", symbol: "ETH", start: isoAt(firstWindowStartMs + hourMs), end: isoAt(firstWindowStartMs + 2 * hourMs), probability: 50, status: "scheduled" as const, volume: 0, traders: 0 },
+  { id: "m-btc-current", symbol: "BTC", strike: 118_500, start: isoAt(firstWindowStartMs), end: isoAt(firstWindowStartMs + hourMs), probability: 57, status: currentStatus, volume: 6_849, traders: 512 },
+  { id: "m-eth-current", symbol: "ETH", strike: 3_500, start: isoAt(firstWindowStartMs), end: isoAt(firstWindowStartMs + hourMs), probability: 48, status: currentStatus, volume: 4_280, traders: 376 },
 ];
 
 function createBook(center: number) {
@@ -49,12 +48,12 @@ const marketSummaries: MarketSummary[] = marketSeed.map((seed, index) => ({
   id: seed.id,
   slug: `${seed.symbol.toLowerCase()}-usdt-${seed.start.slice(0, 13).replace(/[-T]/g, "")}`,
   eyebrow: `${seed.symbol}/USDT · 1 час · Binance Spot`,
-  title: `${seed.symbol}/USDT: будет ли цена закрытия часа выше цены открытия?`,
+  title: `Будет ли цена ${seed.symbol}/USDT выше ${seed.strike.toLocaleString("ru-RU")} USDT через 1 час?`,
   category: "crypto",
   kind: "price_direction",
   status: seed.status,
-  opensAt: isoAt(Date.parse(seed.start) - hourMs),
-  closesAt: seed.start,
+  opensAt: seed.start,
+  closesAt: isoAt(Date.parse(seed.start) + tradingMs),
   featured: index === 0,
   outcomes: [
     { id: `${seed.id}-up`, label: "Да / UP", shortLabel: "Да / UP", probability: seed.probability, change24h: index < 2 ? (index === 0 ? 4.1 : -1.8) : null, color: "#c9ff65" },
@@ -77,12 +76,12 @@ const marketDetails: Record<string, MarketDetail> = Object.fromEntries(marketSum
   const detail: MarketDetail = {
     ...market,
     eventTitle: `${seed.symbol}/USDT · часовой рынок`,
-    description: `Торговля заканчивается до начала наблюдаемого часа. Контракт «Да / UP» выигрывает, только если окончательная цена закрытия Binance Spot строго выше цены открытия; при равенстве выигрывает «Нет / NOT_UP».`,
+    description: `Цена ${seed.symbol}/USDT фиксируется в момент создания маркета и не изменяется. Контракт «Да / UP» выигрывает, только если итоговая цена Binance Spot строго выше ${seed.strike.toLocaleString("ru-RU")} USDT; при равенстве или более низкой цене выигрывает «Нет / NOT_UP». Приём ставок закрывается после 70% периода.`,
     rules: [
       "Период наблюдения показан выше в часовом поясе вашего браузера.",
       `Источник: окончательная часовая свеча Binance Spot ${seed.symbol}USDT, подтверждённая повторным запросом.`,
-      "Если close > open — выигрывает «Да / UP». Если close ≤ open — выигрывает «Нет / NOT_UP».",
-      "После предварительного результата действует окно оспаривания 5 минут.",
+      `Зафиксированная цена ${seed.strike.toLocaleString("ru-RU")} USDT не изменяется. Если итоговая цена строго выше — выигрывает «Да / UP». Если итоговая цена ниже или равна — выигрывает «Нет / NOT_UP».`,
+      "Приём ставок закрывается после 70% периода. После предварительного результата действует окно оспаривания 5 минут.",
     ],
     sourceLabel: `Binance Spot · ${seed.symbol}USDT · 1h`,
     sourceUrlLabel: "Два совпадающих подтверждения точного часового интервала",

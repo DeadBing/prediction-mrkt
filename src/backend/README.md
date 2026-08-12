@@ -4,13 +4,13 @@ Local development requires .NET SDK `10.0.204` or a newer .NET 10 feature band. 
 
 ## Hourly BTC/ETH automation
 
-The Worker maintains four upcoming UTC observation windows for `BTC-USDT` and `ETH-USDT`. Each market trades during the preceding hour, closes at the observation start, and resolves from the exact following one-hour Binance Spot kline. Provisioning is idempotent through `HourlyMarketJob.AutomationKey`. Markets start without dormant complete-set inventory by default; collateral funds are locked only when participants mint complete sets. Operators can explicitly opt in to pre-minted inventory through configuration.
+The Worker creates the current UTC observation window for `BTC-USDT` and `ETH-USDT` at period start, not in advance. It captures the live Binance Spot price, writes that strike into the market title, opens trading immediately, and closes new bets after 70% of the window (42 minutes for a one-hour market). Resolution compares the final exact one-hour Binance Spot kline close with the captured strike: `close > strike` is `UP`, and `close <= strike` (including equality) is `NOT_UP`. Provisioning is idempotent through `HourlyMarketJob.AutomationKey`. Markets start without dormant complete-set inventory by default; collateral funds are locked only when participants mint complete sets. Operators can explicitly opt in to pre-minted inventory through configuration.
 
-`PriceProvider:Mode` defaults to `Binance`, including when the setting is absent. It queries `GET /api/v3/klines` through two separately configured official public market-data hosts. The defaults are `https://api.binance.com` for the primary confirmation and `https://data-api.binance.vision` for verification. A result is accepted only when both hosts return the same OHLCV values for exactly one UTC `1h` kline whose open and close timestamps match the requested window, and the configured provider plus returned candle identity both match `market.SourceProvider`. `Mock` is accepted only for an explicitly mock market/test fixture.
+`PriceProvider:Mode` defaults to `Binance`, including when the setting is absent. Spot capture at market creation queries `GET /api/v3/ticker/price` through the same two official public hosts. A strike is accepted only when both hosts return the same price for the requested symbol. Resolution still queries `GET /api/v3/klines` through those hosts. A result is accepted only when both hosts return the same OHLCV values for exactly one UTC `1h` kline whose open and close timestamps match the requested window, and the configured provider plus returned candle identity both match `market.SourceProvider`. `Mock` is accepted only for an explicitly mock market/test fixture.
 
 Missing, incomplete, malformed, mismatched, timeout, HTTP failure, and provider-identity mismatch results remain retryable indefinitely; automation never converts provider unavailability into a void result. A seeded active admin is required as the automated resolution actor; without one, the job also remains retryable.
 
-For an exact kline, the request sends the canonical Binance symbol (`BTCUSDT` or `ETHUSDT`), `interval=1h`, the UTC window start in milliseconds, the inclusive final millisecond as `endTime`, `timeZone=0`, and `limit=1`. Market metadata keeps the user-facing symbols `BTC-USDT` and `ETH-USDT`. `close > open` resolves to `UP`; `close <= open`, including equality, resolves to `NOT_UP`.
+For an exact kline, the request sends the canonical Binance symbol (`BTCUSDT` or `ETHUSDT`), `interval=1h`, the UTC window start in milliseconds, the inclusive final millisecond as `endTime`, `timeZone=0`, and `limit=1`. Market metadata keeps the user-facing symbols `BTC-USDT` and `ETH-USDT`. The captured strike is stored on `market.StrikePrice` and never changes. `close > strike` resolves to `UP`; `close <= strike`, including equality, resolves to `NOT_UP`. Legacy markets without a stored strike still compare `close` with the candle `open`.
 
 The defaults follow the official [Binance Spot REST API](https://developers.binance.com/en/docs/products/spot/rest-api) host guidance and [`GET /api/v3/klines`](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md#klinecandlestick-data) response contract.
 
@@ -18,7 +18,7 @@ Useful environment overrides use standard .NET configuration names:
 
 - `HourlyAutomation__Enabled`
 - `HourlyAutomation__CycleSeconds` (default `30`)
-- `HourlyAutomation__ForwardWindows` (default `4`)
+- `HourlyAutomation__ForwardWindows` (kept for compatibility; automation no longer pre-creates future hours)
 - `HourlyAutomation__CompleteSets` (default `0`; optional pre-minted inventory)
 - `HourlyAutomation__CandleGraceMinutes` (default `3`)
 - `HourlyAutomation__RetryMinutes` (default `2`)

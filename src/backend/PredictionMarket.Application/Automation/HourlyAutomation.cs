@@ -1,21 +1,39 @@
+using System.Globalization;
 using PredictionMarket.Domain.Common;
 
 namespace PredictionMarket.Application.Automation;
 
-public sealed record HourlyObservationWindow(DateTimeOffset MarketOpensAt, DateTimeOffset ObservationStart, DateTimeOffset ObservationEnd);
+public sealed record HourlyObservationWindow(
+    DateTimeOffset ObservationStart,
+    DateTimeOffset ObservationEnd,
+    DateTimeOffset MarketOpensAt,
+    DateTimeOffset TradingClosesAt);
 
 public static class HourlyWindowPlanner
 {
-    public static IReadOnlyList<HourlyObservationWindow> NextUtcWindows(DateTimeOffset now, int count)
+    public const int TradingWindowNumerator = 7;
+    public const int TradingWindowDenominator = 10;
+
+    public static HourlyObservationWindow? CurrentUtcWindow(DateTimeOffset now)
     {
-        if (count is < 1 or > 24) throw new DomainException("Hourly automation window count must be between 1 and 24.");
         var utc = now.ToUniversalTime();
-        var firstStart = new DateTimeOffset(utc.Year, utc.Month, utc.Day, utc.Hour, 0, 0, TimeSpan.Zero).AddHours(1);
-        return Enumerable.Range(0, count).Select(index =>
-        {
-            var start = firstStart.AddHours(index);
-            return new HourlyObservationWindow(start.AddHours(-1), start, start.AddHours(1));
-        }).ToArray();
+        var start = new DateTimeOffset(utc.Year, utc.Month, utc.Day, utc.Hour, 0, 0, TimeSpan.Zero);
+        var end = start.AddHours(1);
+        var tradingClosesAt = TradingClosesAt(start, end);
+        if (utc >= tradingClosesAt) return null;
+        return new HourlyObservationWindow(start, end, start, tradingClosesAt);
+    }
+
+    public static DateTimeOffset TradingClosesAt(DateTimeOffset observationStart, DateTimeOffset observationEnd)
+    {
+        var start = observationStart.ToUniversalTime();
+        var end = observationEnd.ToUniversalTime();
+        var duration = end - start;
+        if (duration <= TimeSpan.Zero) throw new DomainException("Observation window duration must be positive.");
+        var tradingDuration = TimeSpan.FromTicks(checked(duration.Ticks * TradingWindowNumerator / TradingWindowDenominator));
+        if (tradingDuration <= TimeSpan.Zero || start + tradingDuration >= end)
+            throw new DomainException("Trading must close after 70% of the observation window and before the window ends.");
+        return start + tradingDuration;
     }
 
     public static string NormalizeProductId(string value)
@@ -35,16 +53,84 @@ public static class HourlyWindowPlanner
         $"{NormalizeProductId(productId).ToLowerInvariant()}-{observationStart.ToUniversalTime():yyyyMMdd-HHmm}";
 
     public static string DailyEventSlug(DateTimeOffset observationStart) => $"crypto-hourly-{observationStart.ToUniversalTime():yyyyMMdd}";
+
+    public static string DisplaySymbol(string productId) => NormalizeProductId(productId).Replace('-', '/');
+}
+
+public static class PriceDirectionMarketCopy
+{
+    public static string Title(string displaySymbol, decimal strikePrice, TimeSpan duration) =>
+        $"Будет ли цена {RequireSymbol(displaySymbol)} выше {FormatStrikePrice(strikePrice)} USDT через {FormatDurationRu(duration)}?";
+
+    public static string Rules(string displaySymbol, decimal strikePrice, TimeSpan duration)
+    {
+        var symbol = RequireSymbol(displaySymbol);
+        var price = FormatStrikePrice(strikePrice);
+        var durationText = FormatDurationRu(duration);
+        return $"Источник результата — окончательная цена Binance Spot {symbol} в конце периода {durationText}. " +
+               $"В момент создания маркета фиксируется текущая цена {price} USDT и больше не изменяется. " +
+               "UP выигрывает, если итоговая цена строго выше зафиксированной; NOT_UP выигрывает, если итоговая цена ниже или равна ей. " +
+               "Приём ставок закрывается после 70% периода. " +
+               "Результат публикуется только после двух совпавших подтверждений Binance; недоступные или расходящиеся данные остаются на повторной проверке без автоматического void.";
+    }
+
+    public static string FormatStrikePrice(decimal strikePrice)
+    {
+        if (strikePrice <= 0) throw new DomainException("Strike price must be positive.");
+        var formatted = strikePrice.ToString("#,##0.########", CultureInfo.GetCultureInfo("ru-RU"));
+        return formatted.Replace('\u00A0', ' ').Replace('\u202F', ' ');
+    }
+
+    public static string FormatDurationRu(TimeSpan duration)
+    {
+        if (duration <= TimeSpan.Zero) throw new DomainException("Market duration must be positive.");
+        if (duration.Ticks % TimeSpan.TicksPerHour == 0)
+        {
+            var hours = checked((int)duration.TotalHours);
+            return $"{hours} {RuPlural(hours, "час", "часа", "часов")}";
+        }
+        if (duration.Ticks % TimeSpan.TicksPerMinute == 0)
+        {
+            var minutes = checked((int)duration.TotalMinutes);
+            return $"{minutes} {RuPlural(minutes, "минуту", "минуты", "минут")}";
+        }
+        var seconds = checked((int)Math.Round(duration.TotalSeconds, MidpointRounding.AwayFromZero));
+        return $"{seconds} {RuPlural(seconds, "секунду", "секунды", "секунд")}";
+    }
+
+    private static string RequireSymbol(string displaySymbol)
+    {
+        var symbol = displaySymbol?.Trim() ?? string.Empty;
+        if (symbol.Length is < 3 or > 32) throw new DomainException("Display symbol is invalid.");
+        return symbol;
+    }
+
+    private static string RuPlural(int value, string one, string few, string many)
+    {
+        var n100 = Math.Abs(value) % 100;
+        var n10 = Math.Abs(value) % 10;
+        if (n100 is >= 11 and <= 14) return many;
+        return n10 switch
+        {
+            1 => one,
+            2 or 3 or 4 => few,
+            _ => many
+        };
+    }
 }
 
 public enum HourlyCandleDecision { Up, Down }
 
 public static class HourlyCandleResolver
 {
-    public static HourlyCandleDecision Decide(decimal open, decimal close)
+    /// <summary>
+    /// Compares the final price with the price captured at market creation.
+    /// Strictly higher final price is Yes/UP. Equal or lower final price is No/NOT_UP.
+    /// </summary>
+    public static HourlyCandleDecision Decide(decimal startPrice, decimal finalPrice)
     {
-        if (open <= 0 || close <= 0) throw new DomainException("Candle prices must be positive.");
-        return close > open ? HourlyCandleDecision.Up : HourlyCandleDecision.Down;
+        if (startPrice <= 0 || finalPrice <= 0) throw new DomainException("Candle prices must be positive.");
+        return finalPrice > startPrice ? HourlyCandleDecision.Up : HourlyCandleDecision.Down;
     }
 }
 
@@ -66,4 +152,19 @@ public sealed record ReferencePriceFetchResult(ReferenceCandleData? Candle, stri
     public bool IsAvailable => Candle is not null;
     public static ReferencePriceFetchResult Available(ReferenceCandleData candle) => new(candle, null);
     public static ReferencePriceFetchResult Retryable(string error) => new(null, string.IsNullOrWhiteSpace(error) ? "Reference candle is unavailable." : error);
+}
+
+public sealed record ReferenceSpotPriceData(
+    string Provider,
+    string Symbol,
+    decimal Price,
+    string? SourceUrl,
+    string? VerificationSourceUrl = null);
+
+public sealed record ReferenceSpotPriceFetchResult(ReferenceSpotPriceData? Quote, string? RetryableError)
+{
+    public bool IsAvailable => Quote is not null;
+    public static ReferenceSpotPriceFetchResult Available(ReferenceSpotPriceData quote) => new(quote, null);
+    public static ReferenceSpotPriceFetchResult Retryable(string error) =>
+        new(null, string.IsNullOrWhiteSpace(error) ? "Reference spot price is unavailable." : error);
 }

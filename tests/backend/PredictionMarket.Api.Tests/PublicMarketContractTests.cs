@@ -94,6 +94,7 @@ public sealed class PublicMarketContractTests : IClassFixture<WebApplicationFact
             "official",
             "RESULT",
             "final",
+            null,
             3,
             [
                 new OutcomeBookDto(winnerId, "yes", "Yes", 0, 5_000, null, null, 10_000),

@@ -270,6 +270,10 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
 
+                    b.Property<decimal?>("StrikePrice")
+                        .HasPrecision(38, 18)
+                        .HasColumnType("numeric(38,18)");
+
                     b.Property<string>("Template")
                         .IsRequired()
                         .HasMaxLength(40)
@@ -298,6 +302,8 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_markets_book_version", "\"BookVersion\" >= 0");
 
                             t.HasCheckConstraint("ck_markets_payout", "\"PayoutAtoms\" = 10000");
+
+                            t.HasCheckConstraint("ck_markets_strike_price", "\"StrikePrice\" IS NULL OR \"StrikePrice\" > 0");
 
                             t.HasCheckConstraint("ck_markets_trading_ended", "\"TradingEndedAt\" IS NULL OR (\"TradingEndedAt\" >= \"OpensAt\" AND \"TradingEndedAt\" <= \"ClosesAt\")");
 

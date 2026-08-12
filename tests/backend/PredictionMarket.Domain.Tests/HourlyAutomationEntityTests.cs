@@ -46,12 +46,13 @@ public sealed class HourlyAutomationEntityTests
         var market = Market.Create(Guid.NewGuid(), "btc-usd-1100", "BTC hourly", "Rules", MarketTemplate.PriceDirection,
             now, now.AddHours(1), now);
 
-        market.ConfigureBinance("BTC-USDT", "1h", now.AddHours(2));
+        market.ConfigureBinance("BTC-USDT", "1h", now.AddHours(2), 118_500m);
 
         Assert.Equal(now.AddHours(2), market.ExpectedResolutionAt);
         Assert.Equal("binance", market.SourceProvider);
         Assert.Equal("BTC-USDT", market.SourceSymbol);
         Assert.Equal("1h", market.SourceInterval);
+        Assert.Equal(118_500m, market.StrikePrice);
     }
 
     [Fact]
@@ -76,5 +77,17 @@ public sealed class HourlyAutomationEntityTests
             MarketTemplate.PriceDirection, now, now.AddHours(1), now);
 
         Assert.Throws<DomainException>(() => market.ConfigureBinance(symbol, interval, now.AddHours(2)));
+    }
+
+    [Fact]
+    public void Strike_price_must_be_positive_and_is_stored_on_the_draft_market()
+    {
+        var now = new DateTimeOffset(2026, 8, 10, 10, 0, 0, TimeSpan.Zero);
+        var market = Market.Create(Guid.NewGuid(), "btc-usdt-strike", "BTC/USDT hourly", "Rules",
+            MarketTemplate.PriceDirection, now, now.AddMinutes(42), now);
+
+        Assert.Throws<DomainException>(() => market.ConfigureBinance("BTC-USDT", "1h", now.AddHours(1), 0m));
+        market.ConfigureBinance("BTC-USDT", "1h", now.AddHours(1), 118_500.12m);
+        Assert.Equal(118_500.12m, market.StrikePrice);
     }
 }

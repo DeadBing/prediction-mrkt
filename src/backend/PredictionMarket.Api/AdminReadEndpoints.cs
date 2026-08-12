@@ -546,6 +546,7 @@ public static class AdminReadEndpoints
                     market.SourceProvider,
                     market.SourceSymbol,
                     market.SourceInterval,
+                    market.StrikePrice,
                     Status = MarketStatusName(market.Status),
                     market.OpensAt,
                     market.ClosesAt,
@@ -603,6 +604,7 @@ public static class AdminReadEndpoints
                 row.market.SourceProvider,
                 row.market.SourceSymbol,
                 row.market.SourceInterval,
+                row.market.StrikePrice,
                 Status = MarketStatusName(row.market.Status),
                 Outcomes = outcomePrices,
                 // Compatibility aliases for binary dashboard cards.
@@ -651,6 +653,7 @@ public static class AdminReadEndpoints
                 row.market.SourceProvider,
                 row.market.SourceSymbol,
                 row.market.SourceInterval,
+                row.market.StrikePrice,
                 Rules = row.market.Rules,
                 Outcomes = marketOutcomes.Select(outcome => new { outcome.Id, outcome.Slug, outcome.Title, outcome.SortOrder }),
                 ProposedWinningOutcomeId = resolution?.WinningOutcomeId,

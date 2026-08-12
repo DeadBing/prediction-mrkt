@@ -66,6 +66,7 @@ public sealed record MarketSummaryDto(
     string? SourceProvider,
     string? SourceSymbol,
     string? SourceInterval,
+    decimal? StrikePrice,
     long BookVersion,
     IReadOnlyList<OutcomeBookDto> Outcomes,
     long VolumeAtoms,
