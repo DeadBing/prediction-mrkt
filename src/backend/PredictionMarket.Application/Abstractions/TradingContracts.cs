@@ -62,6 +62,7 @@ public sealed record MarketSummaryDto(
     MarketStatus Status,
     DateTimeOffset OpensAt,
     DateTimeOffset ClosesAt,
+    DateTimeOffset? TradingClosesAt,
     DateTimeOffset? ExpectedResolutionAt,
     string? SourceProvider,
     string? SourceSymbol,

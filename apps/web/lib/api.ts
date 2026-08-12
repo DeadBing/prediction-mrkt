@@ -65,6 +65,7 @@ interface BackendMarket {
   status: string;
   opensAt: string;
   closesAt: string;
+  tradingClosesAt: string | null;
   expectedResolutionAt: string | null;
   sourceProvider: string | null;
   sourceSymbol: string | null;
@@ -376,6 +377,7 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, 
     status: mapMarketStatus(market.status),
     opensAt: market.opensAt,
     closesAt: market.closesAt,
+    tradingClosesAt: market.tradingClosesAt,
     outcomes,
     volume: atomsToVusd(market.volumeAtoms),
     traders: market.traderCount,

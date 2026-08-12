@@ -105,6 +105,7 @@ export interface MarketSummary {
   status: MarketStatus;
   opensAt: string;
   closesAt: string;
+  tradingClosesAt?: string | null;
   outcomes: Outcome[];
   volume: number;
   traders: number;

@@ -66,7 +66,7 @@ export async function MarketPageContent({ market, liveMode }: { market: MarketDe
         <div><CircleDollarSign size={18} /><span>{pick(locale, "Объём сделок", "Trading volume")}<strong>{formatCompactPoints(market.volume, locale)}</strong></span></div>
         <div title={pick(locale, "Пользователи, подавшие заявку", "Users who submitted an order")}><UsersRound size={18} /><span>{pick(locale, "Участников", "Participants")}<strong>{market.traders.toLocaleString(localeTag(locale))}</strong></span></div>
         <div><ShieldCheck size={18} /><span>{pick(locale, "Ликвидность", "Liquidity")}<strong>{formatCompactPoints(market.liquidity, locale)}</strong></span></div>
-        <div><CalendarClock size={18} /><span>{market.status === "scheduled" ? pick(locale, "Торги откроются", "Trading opens") : pick(locale, "Торговля до", "Trading until")}<strong><LocalDateTime value={market.status === "scheduled" ? market.opensAt : market.closesAt} /></strong></span></div>
+        <div><CalendarClock size={18} /><span>{market.status === "scheduled" ? pick(locale, "Торги откроются", "Trading opens") : pick(locale, "Торговля до", "Trading until")}<strong><LocalDateTime value={market.status === "scheduled" ? market.opensAt : (market.tradingClosesAt ?? market.closesAt)} /></strong></span></div>
       </div>
 
       <section className="market-contract-summary" aria-label={pick(locale, "Что именно торгуется", "What is being traded")}>

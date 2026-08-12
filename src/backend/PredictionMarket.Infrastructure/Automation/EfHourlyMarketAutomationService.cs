@@ -76,7 +76,8 @@ internal sealed class EfHourlyMarketAutomationService(
     internal async Task<int> EnsureCurrentMarketsAsync(HourlyAutomationSettings settings, CancellationToken cancellationToken)
     {
         var now = clock.GetUtcNow().ToUniversalTime();
-        var window = HourlyWindowPlanner.CurrentUtcWindow(now);
+        await RetireUnopenedForwardMarketsAsync(now, cancellationToken);
+        var window = HourlyWindowPlanner.CurrentUtcWindow(now, settings.EffectiveCreationGrace);
         if (window is null) return 0;
         var targets = settings.Symbols.Select(symbol => new
         {
@@ -90,28 +91,29 @@ internal sealed class EfHourlyMarketAutomationService(
         var missing = targets.Where(x => !existingKeys.Contains(x.Key)).OrderBy(x => x.Symbol).ToArray();
         if (missing.Length == 0) return 0;
 
-        var quotes = new Dictionary<string, ReferenceSpotPriceData>(StringComparer.Ordinal);
+        var quotes = new Dictionary<string, ReferenceCandleData>(StringComparer.Ordinal);
         foreach (var target in missing)
         {
-            ReferenceSpotPriceFetchResult fetch;
-            try { fetch = await referencePrices.FetchSpotAsync(target.Symbol, cancellationToken); }
+            ReferencePriceFetchResult fetch;
+            try { fetch = await referencePrices.FetchPeriodStartAsync(target.Symbol, target.Window.ObservationStart, target.Window.ObservationEnd, cancellationToken); }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                fetch = ReferenceSpotPriceFetchResult.Retryable($"{referencePrices.Name} spot provider failed: {exception.Message}");
+                fetch = ReferencePriceFetchResult.Retryable($"{referencePrices.Name} period-start provider failed: {exception.Message}");
             }
-            if (!fetch.IsAvailable || fetch.Quote is null)
+            if (!fetch.IsAvailable || fetch.Candle is null)
             {
                 logger.LogWarning("Hourly automation skipped {Symbol} for {Window}: {Error}",
                     target.Symbol, target.Window.ObservationStart, fetch.RetryableError);
                 continue;
             }
-            if (!string.Equals(fetch.Quote.Provider, referencePrices.Name, StringComparison.OrdinalIgnoreCase) ||
-                fetch.Quote.Symbol != target.Symbol || fetch.Quote.Price <= 0)
+            if (!string.Equals(fetch.Candle.Provider, referencePrices.Name, StringComparison.OrdinalIgnoreCase) ||
+                fetch.Candle.Symbol != target.Symbol || fetch.Candle.Open <= 0 ||
+                fetch.Candle.WindowStart != target.Window.ObservationStart || fetch.Candle.WindowEnd != target.Window.ObservationEnd)
             {
-                logger.LogWarning("Hourly automation skipped {Symbol}: spot quote identity or price was invalid.", target.Symbol);
+                logger.LogWarning("Hourly automation skipped {Symbol}: period-start candle identity or open was invalid.", target.Symbol);
                 continue;
             }
-            quotes[target.Symbol] = fetch.Quote;
+            quotes[target.Symbol] = fetch.Candle;
         }
         if (quotes.Count == 0) return 0;
 
@@ -135,7 +137,7 @@ internal sealed class EfHourlyMarketAutomationService(
             var created = 0;
             foreach (var target in missing)
             {
-                if (!quotes.TryGetValue(target.Symbol, out var quote)) continue;
+                if (!quotes.TryGetValue(target.Symbol, out var candle)) continue;
                 if (await db.HourlyMarketJobs.AsNoTracking().AnyAsync(x => x.AutomationKey == target.Key, cancellationToken))
                     continue;
                 var eventSlug = HourlyWindowPlanner.DailyEventSlug(target.Window.ObservationStart);
@@ -151,17 +153,19 @@ internal sealed class EfHourlyMarketAutomationService(
 
                 var displaySymbol = HourlyWindowPlanner.DisplaySymbol(target.Symbol);
                 var duration = target.Window.ObservationEnd - target.Window.ObservationStart;
+                var strike = candle.Open;
                 var market = Market.Create(predictionEvent.Id, HourlyWindowPlanner.MarketSlug(target.Symbol, target.Window.ObservationStart),
-                    PriceDirectionMarketCopy.Title(displaySymbol, quote.Price, duration),
-                    PriceDirectionMarketCopy.Rules(displaySymbol, quote.Price, duration),
-                    MarketTemplate.PriceDirection, target.Window.MarketOpensAt, target.Window.TradingClosesAt, now);
+                    PriceDirectionMarketCopy.Title(displaySymbol, strike, duration),
+                    PriceDirectionMarketCopy.Rules(displaySymbol, strike, duration),
+                    MarketTemplate.PriceDirection, target.Window.MarketOpensAt, target.Window.ObservationEnd, now,
+                    target.Window.TradingClosesAt);
                 if (string.Equals(referencePrices.Name, "mock", StringComparison.OrdinalIgnoreCase))
-                    market.ConfigureMock(target.Symbol, "1h", target.Window.ObservationEnd, quote.Price);
+                    market.ConfigureMock(target.Symbol, "1h", target.Window.ObservationEnd, strike);
                 else
-                    market.ConfigureBinance(target.Symbol, "1h", target.Window.ObservationEnd, quote.Price);
+                    market.ConfigureBinance(target.Symbol, "1h", target.Window.ObservationEnd, strike);
                 var up = market.AddOutcome("up", "UP", 5_000, 0);
                 var down = market.AddOutcome("down", "NOT_UP", 5_000, 1);
-                if (now >= target.Window.MarketOpensAt && now < target.Window.TradingClosesAt) market.Open(now); else market.Schedule(now);
+                if (now >= target.Window.MarketOpensAt && now < target.Window.ObservationEnd) market.Open(now); else market.Schedule(now);
                 db.Markets.Add(market);
 
                 var collateralWallet = WalletAccount.CreateSystem(WalletAccountKind.MarketCollateral, $"Hourly collateral {market.Id}", now);
@@ -190,7 +194,7 @@ internal sealed class EfHourlyMarketAutomationService(
                 db.HourlyMarketJobs.Add(job);
                 db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.created", market.Id, RealtimePayloadJson.Serialize(new
                 {
-                    MarketId = market.Id, AutomationKey = target.Key, Symbol = target.Symbol, StrikePrice = quote.Price,
+                    MarketId = market.Id, AutomationKey = target.Key, Symbol = target.Symbol, StrikePrice = strike,
                     ObservationStart = target.Window.ObservationStart, ObservationEnd = target.Window.ObservationEnd,
                     TradingClosesAt = target.Window.TradingClosesAt, Status = market.Status.ToString()
                 }), now));
@@ -273,6 +277,11 @@ internal sealed class EfHourlyMarketAutomationService(
                     if (await CloseTradeableMarketAsync(job.Id, market.Id, now, cancellationToken)) closed++;
                     continue;
                 }
+                if (market.Status is MarketStatus.Open or MarketStatus.Suspended && now >= market.BettingClosesAt)
+                {
+                    await ExpireRestingOrdersAsync(market.Id, now, cancellationToken);
+                    continue;
+                }
                 if (market.Status == MarketStatus.Open && job.Status != HourlyMarketJobStatus.Trading)
                 {
                     job.MarkTrading(now); await db.SaveChangesAsync(cancellationToken);
@@ -285,6 +294,136 @@ internal sealed class EfHourlyMarketAutomationService(
             }
         }
         return new LifecyclePassResult(opened, closed, completed, retried, failed);
+    }
+
+    internal async Task<int> RetireUnopenedForwardMarketsAsync(DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var currentStart = HourlyWindowPlanner.UtcHourStart(now);
+        var jobIds = await (from job in db.HourlyMarketJobs.AsNoTracking()
+                            join market in db.Markets.AsNoTracking() on job.MarketId equals market.Id
+                            where job.ObservationStart > currentStart &&
+                                  (market.Status == MarketStatus.Draft || market.Status == MarketStatus.Scheduled)
+                            select job.Id).Take(100).ToListAsync(cancellationToken);
+        var retired = 0;
+        foreach (var jobId in jobIds)
+        {
+            try
+            {
+                if (await TryRetireUnopenedForwardJobAsync(jobId, now, cancellationToken)) retired++;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(exception, "Hourly automation could not retire leftover forward job {JobId}", jobId);
+                db.ChangeTracker.Clear();
+            }
+        }
+        return retired;
+    }
+
+    private async Task<bool> TryRetireUnopenedForwardJobAsync(Guid jobId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        db.ChangeTracker.Clear();
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        try
+        {
+            var job = await db.HourlyMarketJobs.SingleAsync(x => x.Id == jobId, cancellationToken);
+            var market = await db.Markets.Include(x => x.Outcomes).SingleAsync(x => x.Id == job.MarketId, cancellationToken);
+            if (market.Status is not (MarketStatus.Draft or MarketStatus.Scheduled) ||
+                job.ObservationStart <= HourlyWindowPlanner.UtcHourStart(now))
+            {
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return false;
+            }
+            if (await db.Orders.AsNoTracking().AnyAsync(x => x.MarketId == market.Id &&
+                    (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled), cancellationToken))
+            {
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return false;
+            }
+            if (!await TryUnwindUnopenedInventoryAsync(market, now, cancellationToken))
+            {
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return false;
+            }
+            market.AbandonUnopened(now);
+            db.HourlyMarketJobs.Remove(job);
+            db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.lifecycle-changed", market.Id, RealtimePayloadJson.Serialize(new
+            {
+                MarketId = market.Id, Status = market.Status.ToString(), Action = "abandon", Automated = true, job.AutomationKey
+            }), now));
+            await db.SaveChangesAsync(cancellationToken);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+            db.ChangeTracker.Clear();
+            return true;
+        }
+        catch
+        {
+            if (transaction is not null) await transaction.RollbackAsync(CancellationToken.None);
+            db.ChangeTracker.Clear();
+            throw;
+        }
+    }
+
+    private async Task<bool> TryUnwindUnopenedInventoryAsync(Market market, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var outcomeIds = market.Outcomes.Select(x => x.Id).ToArray();
+        var positions = await db.Positions.Where(x => outcomeIds.Contains(x.OutcomeId)).ToListAsync(cancellationToken);
+        if (positions.Any(position => position.ReservedQuantity != 0)) return false;
+        var collateral = await db.MarketCollaterals.SingleOrDefaultAsync(x => x.MarketId == market.Id, cancellationToken);
+        if (collateral is null || collateral.OutstandingSets == 0)
+            return positions.All(position => position.Quantity == 0);
+
+        var config = await db.MarketMakerConfigs.SingleOrDefaultAsync(x => x.MarketId == market.Id, cancellationToken);
+        if (config is null) return false;
+        var marketMaker = await db.WalletAccounts.SingleOrDefaultAsync(x => x.Id == config.SystemAccountId, cancellationToken);
+        var collateralWallet = await db.WalletAccounts.SingleOrDefaultAsync(x => x.Id == collateral.AccountId, cancellationToken);
+        if (marketMaker is null || collateralWallet is null) return false;
+        if (positions.Any(position => position.AccountId != marketMaker.Id && position.Quantity != 0)) return false;
+        foreach (var outcome in market.Outcomes)
+        {
+            var supply = positions.Where(position => position.OutcomeId == outcome.Id).Sum(position => position.Quantity);
+            if (supply != collateral.OutstandingSets) return false;
+        }
+
+        var quantity = collateral.OutstandingSets;
+        var atoms = collateral.LockedAtoms;
+        foreach (var position in positions.Where(position => position.AccountId == marketMaker.Id && position.Quantity > 0))
+        {
+            var burned = position.Quantity;
+            position.Burn(burned);
+            db.PositionMovements.Add(PositionMovement.Create(position.OutcomeId, position.AccountId, null,
+                PositionMovementType.Merge, burned, $"automation:merge:{market.Id}", now));
+        }
+        collateral.Merge(quantity);
+        collateralWallet.Debit(atoms, now);
+        marketMaker.Credit(atoms, now);
+        var journal = LedgerJournal.Create(LedgerJournalType.Merge, $"automation:merge:{market.Id}", $"automation:merge:{market.Id}", now)
+            .Add(collateralWallet.Id, LedgerBucket.Collateral, -atoms)
+            .Add(marketMaker.Id, LedgerBucket.Available, atoms);
+        journal.EnsureBalanced();
+        db.LedgerJournals.Add(journal);
+        return true;
+    }
+
+    private async Task ExpireRestingOrdersAsync(Guid marketId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        db.ChangeTracker.Clear();
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+        var market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken)
+            ?? throw new DomainException("Market was not found.");
+        if (market.Status is MarketStatus.Open or MarketStatus.Suspended && now >= market.BettingClosesAt && now < market.ClosesAt)
+            market.EndBetting(now);
+        var orders = await db.Orders.AsNoTracking().Where(x => x.MarketId == marketId &&
+            (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled)).Select(x => new { x.Id, x.AccountId }).ToListAsync(cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+
+        foreach (var order in orders) await orderCommands.ExpireAsync(order.AccountId, order.Id, cancellationToken);
     }
 
     private async Task<bool> CloseTradeableMarketAsync(Guid jobId, Guid marketId, DateTimeOffset now, CancellationToken cancellationToken)
@@ -555,8 +694,12 @@ internal sealed record HourlyAutomationSettings(
     int ForwardWindows,
     long CompleteSets,
     TimeSpan CandleGrace,
-    TimeSpan RetryDelay)
+    TimeSpan RetryDelay,
+    TimeSpan CreationGrace = default)
 {
+    public TimeSpan EffectiveCreationGrace =>
+        CreationGrace > TimeSpan.Zero ? CreationGrace : HourlyWindowPlanner.DefaultCreationGrace;
+
     public static HourlyAutomationSettings Read(IConfiguration configuration)
     {
         var symbols = configuration.GetSection("HourlyAutomation:Symbols").Get<string[]>() ?? ["BTC-USDT", "ETH-USDT"];
@@ -569,6 +712,7 @@ internal sealed record HourlyAutomationSettings(
             Math.Clamp(configuration.GetValue("HourlyAutomation:ForwardWindows", 4), 1, 24),
             Math.Clamp(configuration.GetValue<long>("HourlyAutomation:CompleteSets", 0), 0, 10_000),
             TimeSpan.FromMinutes(Math.Clamp(configuration.GetValue("HourlyAutomation:CandleGraceMinutes", 3), 0, 30)),
-            TimeSpan.FromMinutes(Math.Clamp(configuration.GetValue("HourlyAutomation:RetryMinutes", 2), 1, 30)));
+            TimeSpan.FromMinutes(Math.Clamp(configuration.GetValue("HourlyAutomation:RetryMinutes", 2), 1, 30)),
+            TimeSpan.FromSeconds(Math.Clamp(configuration.GetValue("HourlyAutomation:CreationGraceSeconds", 180), 30, 300)));
     }
 }

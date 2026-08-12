@@ -55,7 +55,7 @@ export function MarketCard({ market, featured = false }: { market: MarketSummary
       <footer className="market-card-footer">
         <span title={t("Объём торгов", "Trading volume")}>{formatCompactPoints(market.volume, locale)} {t("объём", "volume")}</span>
         <span title={t("Пользователи, подавшие заявку", "Users who submitted an order")}><UsersRound size={14} aria-hidden="true" /> {market.traders.toLocaleString(localeTag)}</span>
-        <span title={market.status === "scheduled" ? t("Время открытия торговли", "Trading opens at") : t("Время закрытия торговли", "Trading closes at")}><Clock3 size={14} aria-hidden="true" /> {market.status === "scheduled" ? t("Откроется ", "Opens ") : t("Торги до ", "Trades until ")}<LocalDateTime value={market.status === "scheduled" ? market.opensAt : market.closesAt} /></span>
+        <span title={market.status === "scheduled" ? t("Время открытия торговли", "Trading opens at") : t("Время закрытия торговли", "Trading closes at")}><Clock3 size={14} aria-hidden="true" /> {market.status === "scheduled" ? t("Откроется ", "Opens ") : t("Торги до ", "Trades until ")}<LocalDateTime value={market.status === "scheduled" ? market.opensAt : (market.tradingClosesAt ?? market.closesAt)} /></span>
         <Link href={`/markets/id/${market.id}`} className="market-arrow" aria-label={t(`Открыть рынок: ${market.title}`, `Open market: ${market.title}`)}>
           <ArrowUpRight size={18} />
         </Link>

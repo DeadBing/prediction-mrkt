@@ -61,12 +61,15 @@ public sealed class PredictionEvent
 public sealed class Market
 {
     private Market() { }
-    private Market(Guid eventId, string slug, string title, string rules, MarketTemplate template, DateTimeOffset opensAt, DateTimeOffset closesAt, DateTimeOffset now)
+    private Market(Guid eventId, string slug, string title, string rules, MarketTemplate template, DateTimeOffset opensAt,
+        DateTimeOffset closesAt, DateTimeOffset now, DateTimeOffset? tradingClosesAt)
     {
         if (opensAt >= closesAt) throw new DomainException("Market open time must be before close time.");
+        if (tradingClosesAt.HasValue && (tradingClosesAt.Value <= opensAt || tradingClosesAt.Value >= closesAt))
+            throw new DomainException("Trading must close after the market opens and before the market closes.");
         Id = Guid.NewGuid(); EventId = eventId; Slug = Category.Slugify(slug); Title = Category.Required(title, 200);
         Rules = Category.Required(rules, 10_000); Template = template; OpensAt = opensAt; ClosesAt = closesAt;
-        Status = MarketStatus.Draft; CreatedAt = now; UpdatedAt = now;
+        TradingClosesAt = tradingClosesAt; Status = MarketStatus.Draft; CreatedAt = now; UpdatedAt = now;
     }
 
     public Guid Id { get; private set; }
@@ -79,7 +82,9 @@ public sealed class Market
     public int PayoutAtoms { get; private set; } = MarketConstants.PayoutAtoms;
     public DateTimeOffset OpensAt { get; private set; }
     public DateTimeOffset ClosesAt { get; private set; }
+    public DateTimeOffset? TradingClosesAt { get; private set; }
     public DateTimeOffset? TradingEndedAt { get; private set; }
+    public DateTimeOffset BettingClosesAt => TradingClosesAt ?? ClosesAt;
     public DateTimeOffset? ExpectedResolutionAt { get; private set; }
     public string? SourceProvider { get; private set; }
     public string? SourceSymbol { get; private set; }
@@ -90,8 +95,12 @@ public sealed class Market
     public DateTimeOffset UpdatedAt { get; private set; }
     public List<Outcome> Outcomes { get; private set; } = [];
 
-    public static Market Create(Guid eventId, string slug, string title, string rules, MarketTemplate template, DateTimeOffset opensAt, DateTimeOffset closesAt, DateTimeOffset now) =>
-        new(eventId, slug, title, rules, template, opensAt, closesAt, now);
+    public static Market Create(Guid eventId, string slug, string title, string rules, MarketTemplate template, DateTimeOffset opensAt,
+        DateTimeOffset closesAt, DateTimeOffset now, DateTimeOffset? tradingClosesAt = null) =>
+        new(eventId, slug, title, rules, template, opensAt, closesAt, now, tradingClosesAt);
+
+    public bool AcceptsOrdersAt(DateTimeOffset now) =>
+        Status == MarketStatus.Open && now >= OpensAt && now < BettingClosesAt && TradingEndedAt is null;
 
     public Outcome AddOutcome(string slug, string title, int initialProbabilityBps, int sortOrder)
     {
@@ -126,7 +135,7 @@ public sealed class Market
         if (strikePrice.HasValue && strikePrice.Value <= 0) throw new DomainException("Strike price must be positive.");
         SourceProvider = provider; SourceSymbol = normalizedSymbol; SourceInterval = normalizedInterval;
         StrikePrice = strikePrice;
-        if (expectedResolutionAt.HasValue && expectedResolutionAt <= ClosesAt) throw new DomainException("Expected resolution must be after market close.");
+        if (expectedResolutionAt.HasValue && expectedResolutionAt < ClosesAt) throw new DomainException("Expected resolution must be at or after market close.");
         ExpectedResolutionAt = expectedResolutionAt;
     }
 
@@ -144,10 +153,27 @@ public sealed class Market
 
     public void BeginClosing(DateTimeOffset now) { if (Status is not (MarketStatus.Open or MarketStatus.Suspended)) throw new DomainException("Market is not tradeable."); EndTrading(now); Status = MarketStatus.Closing; UpdatedAt = now; }
     public void CompleteClosing(DateTimeOffset now) { if (Status != MarketStatus.Closing) throw new DomainException("Market is not closing."); EndTrading(now); Status = MarketStatus.Closed; UpdatedAt = now; }
+    public void EndBetting(DateTimeOffset now)
+    {
+        if (Status is not (MarketStatus.Open or MarketStatus.Suspended)) throw new DomainException("Market is not tradeable.");
+        if (!TradingEndedAt.HasValue)
+        {
+            var endedAt = now < BettingClosesAt ? now : BettingClosesAt;
+            if (endedAt < OpensAt) endedAt = OpensAt;
+            if (endedAt > ClosesAt) endedAt = ClosesAt;
+            TradingEndedAt = endedAt;
+        }
+        UpdatedAt = now;
+    }
     public void CloseUnopened(DateTimeOffset now)
     {
         if (Status is not (MarketStatus.Draft or MarketStatus.Scheduled) || now < ClosesAt) throw new DomainException("Only an expired unopened market can close.");
         ValidateDefinition(); EndTrading(now); Status = MarketStatus.Closed; UpdatedAt = now;
+    }
+    public void AbandonUnopened(DateTimeOffset now)
+    {
+        if (Status is not (MarketStatus.Draft or MarketStatus.Scheduled)) throw new DomainException("Only an unopened market can be abandoned.");
+        EndTrading(now); Status = MarketStatus.Cancelled; UpdatedAt = now;
     }
     public void Suspend(DateTimeOffset now) { if (Status != MarketStatus.Open) throw new DomainException("Only an open market can be suspended."); Status = MarketStatus.Suspended; UpdatedAt = now; }
     public void Resume(DateTimeOffset now) { if (Status != MarketStatus.Suspended || now >= ClosesAt) throw new DomainException("Suspended market cannot resume."); Status = MarketStatus.Open; UpdatedAt = now; }
@@ -160,8 +186,7 @@ public sealed class Market
     private void EndTrading(DateTimeOffset now)
     {
         if (TradingEndedAt.HasValue) return;
-        var endedAt = now < ClosesAt ? now : ClosesAt;
-        if (endedAt < OpensAt) throw new DomainException("Market trading cannot end before it opens.");
+        var endedAt = now < OpensAt ? OpensAt : now < ClosesAt ? now : ClosesAt;
         TradingEndedAt = endedAt;
     }
 

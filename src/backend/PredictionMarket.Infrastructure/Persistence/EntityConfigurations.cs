@@ -82,6 +82,7 @@ internal sealed class MarketConfiguration : IEntityTypeConfiguration<Market>
             t.HasCheckConstraint("ck_markets_book_version", "\"BookVersion\" >= 0");
             t.HasCheckConstraint("ck_markets_trading_ended", "\"TradingEndedAt\" IS NULL OR (\"TradingEndedAt\" >= \"OpensAt\" AND \"TradingEndedAt\" <= \"ClosesAt\")");
             t.HasCheckConstraint("ck_markets_strike_price", "\"StrikePrice\" IS NULL OR \"StrikePrice\" > 0");
+            t.HasCheckConstraint("ck_markets_trading_closes", "\"TradingClosesAt\" IS NULL OR (\"TradingClosesAt\" > \"OpensAt\" AND \"TradingClosesAt\" < \"ClosesAt\")");
         });
         b.HasKey(x => x.Id); b.Property(x => x.Slug).HasMaxLength(100).IsRequired(); b.Property(x => x.Title).HasMaxLength(200).IsRequired();
         b.Property(x => x.Rules).HasMaxLength(10_000).IsRequired(); b.Property(x => x.Template).HasConversion<string>().HasMaxLength(40);

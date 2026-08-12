@@ -8,7 +8,7 @@ public sealed class HourlyAutomationTests
     [Fact]
     public void Current_window_opens_at_period_start_and_closes_trading_at_70_percent()
     {
-        var now = new DateTimeOffset(2026, 8, 10, 12, 34, 56, TimeSpan.FromHours(4));
+        var now = new DateTimeOffset(2026, 8, 10, 12, 1, 0, TimeSpan.FromHours(4));
 
         var window = HourlyWindowPlanner.CurrentUtcWindow(now);
 
@@ -20,12 +20,14 @@ public sealed class HourlyAutomationTests
     }
 
     [Fact]
-    public void Current_window_is_not_created_after_the_betting_cutoff()
+    public void Current_window_is_not_created_after_the_creation_grace()
     {
-        var now = new DateTimeOffset(2026, 8, 10, 12, 42, 0, TimeSpan.Zero);
+        var start = new DateTimeOffset(2026, 8, 10, 12, 0, 0, TimeSpan.Zero);
 
-        Assert.Null(HourlyWindowPlanner.CurrentUtcWindow(now));
-        Assert.NotNull(HourlyWindowPlanner.CurrentUtcWindow(now.AddSeconds(-1)));
+        Assert.NotNull(HourlyWindowPlanner.CurrentUtcWindow(start.AddSeconds(179)));
+        Assert.Null(HourlyWindowPlanner.CurrentUtcWindow(start.AddSeconds(180)));
+        Assert.Null(HourlyWindowPlanner.CurrentUtcWindow(start.AddMinutes(10)));
+        Assert.Null(HourlyWindowPlanner.CurrentUtcWindow(start.AddMinutes(42)));
     }
 
     [Theory]
@@ -69,6 +71,7 @@ public sealed class HourlyAutomationTests
         Assert.Contains("118 500 USDT", rules, StringComparison.Ordinal);
         Assert.Contains("ниже или равна", rules, StringComparison.Ordinal);
         Assert.Contains("70%", rules, StringComparison.Ordinal);
+        Assert.Contains("открытия часовой свечи", rules, StringComparison.Ordinal);
     }
 
     [Fact]

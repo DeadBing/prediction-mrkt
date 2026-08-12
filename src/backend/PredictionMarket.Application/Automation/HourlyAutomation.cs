@@ -13,14 +13,25 @@ public static class HourlyWindowPlanner
 {
     public const int TradingWindowNumerator = 7;
     public const int TradingWindowDenominator = 10;
+    public static readonly TimeSpan DefaultCreationGrace = TimeSpan.FromSeconds(180);
 
-    public static HourlyObservationWindow? CurrentUtcWindow(DateTimeOffset now)
+    public static DateTimeOffset UtcHourStart(DateTimeOffset now)
     {
         var utc = now.ToUniversalTime();
-        var start = new DateTimeOffset(utc.Year, utc.Month, utc.Day, utc.Hour, 0, 0, TimeSpan.Zero);
+        return new DateTimeOffset(utc.Year, utc.Month, utc.Day, utc.Hour, 0, 0, TimeSpan.Zero);
+    }
+
+    public static HourlyObservationWindow? CurrentUtcWindow(DateTimeOffset now) =>
+        CurrentUtcWindow(now, DefaultCreationGrace);
+
+    public static HourlyObservationWindow? CurrentUtcWindow(DateTimeOffset now, TimeSpan creationGrace)
+    {
+        if (creationGrace <= TimeSpan.Zero) creationGrace = DefaultCreationGrace;
+        var utc = now.ToUniversalTime();
+        var start = UtcHourStart(utc);
         var end = start.AddHours(1);
         var tradingClosesAt = TradingClosesAt(start, end);
-        if (utc >= tradingClosesAt) return null;
+        if (utc >= start + creationGrace || utc >= tradingClosesAt) return null;
         return new HourlyObservationWindow(start, end, start, tradingClosesAt);
     }
 
@@ -68,9 +79,9 @@ public static class PriceDirectionMarketCopy
         var price = FormatStrikePrice(strikePrice);
         var durationText = FormatDurationRu(duration);
         return $"Источник результата — окончательная цена Binance Spot {symbol} в конце периода {durationText}. " +
-               $"В момент создания маркета фиксируется текущая цена {price} USDT и больше не изменяется. " +
+               $"В начале периода фиксируется цена открытия часовой свечи {price} USDT и больше не изменяется. " +
                "UP выигрывает, если итоговая цена строго выше зафиксированной; NOT_UP выигрывает, если итоговая цена ниже или равна ей. " +
-               "Приём ставок закрывается после 70% периода. " +
+               "Приём ставок закрывается после 70% периода; рынок остаётся открытым до конца наблюдения. " +
                "Результат публикуется только после двух совпавших подтверждений Binance; недоступные или расходящиеся данные остаются на повторной проверке без автоматического void.";
     }
 
@@ -152,19 +163,4 @@ public sealed record ReferencePriceFetchResult(ReferenceCandleData? Candle, stri
     public bool IsAvailable => Candle is not null;
     public static ReferencePriceFetchResult Available(ReferenceCandleData candle) => new(candle, null);
     public static ReferencePriceFetchResult Retryable(string error) => new(null, string.IsNullOrWhiteSpace(error) ? "Reference candle is unavailable." : error);
-}
-
-public sealed record ReferenceSpotPriceData(
-    string Provider,
-    string Symbol,
-    decimal Price,
-    string? SourceUrl,
-    string? VerificationSourceUrl = null);
-
-public sealed record ReferenceSpotPriceFetchResult(ReferenceSpotPriceData? Quote, string? RetryableError)
-{
-    public bool IsAvailable => Quote is not null;
-    public static ReferenceSpotPriceFetchResult Available(ReferenceSpotPriceData quote) => new(quote, null);
-    public static ReferenceSpotPriceFetchResult Retryable(string error) =>
-        new(null, string.IsNullOrWhiteSpace(error) ? "Reference spot price is unavailable." : error);
 }

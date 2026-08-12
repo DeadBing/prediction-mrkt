@@ -106,57 +106,44 @@ public sealed class BinanceKlineParserTests
     }
 
     [Fact]
-    public void Spot_parser_accepts_a_matching_ticker_price()
+    public async Task Period_start_accepts_matching_opens_even_when_live_close_differs()
     {
-        var result = BinanceSpotPriceParser.Parse("""{"symbol":"BTCUSDT","price":"118500.12"}""", "BTC-USDT",
-            "https://api.binance.test/api/v3/ticker/price");
+        var provider = CreateProvider(
+            new RecordingHandler(HttpStatusCode.OK, ExactKline(close: 104m, volume: 12.5m)),
+            new RecordingHandler(HttpStatusCode.OK, ExactKline(close: 103m, volume: 11m)));
+
+        var result = await provider.FetchPeriodStartAsync("BTC-USDT", Start, Start.AddHours(1));
 
         Assert.True(result.IsAvailable);
-        Assert.Equal("binance", result.Quote!.Provider);
-        Assert.Equal("BTC-USDT", result.Quote.Symbol);
-        Assert.Equal(118_500.12m, result.Quote.Price);
+        Assert.Equal(100m, result.Candle!.Open);
+        Assert.Equal("/api/v3/klines", new Uri(result.Candle.SourceUrl!).AbsolutePath);
     }
 
     [Fact]
-    public async Task Spot_provider_requires_matching_primary_and_verification_prices()
+    public async Task Period_start_returns_retryable_when_opens_differ()
     {
         var provider = CreateProvider(
-            new RecordingHandler(HttpStatusCode.OK, """{"symbol":"BTCUSDT","price":"118500.12"}"""),
-            new RecordingHandler(HttpStatusCode.OK, """{"symbol":"BTCUSDT","price":"118500.12"}"""));
+            new RecordingHandler(HttpStatusCode.OK, ExactKline(open: 100m)),
+            new RecordingHandler(HttpStatusCode.OK, ExactKline(open: 100.01m)));
 
-        var result = await provider.FetchSpotAsync("BTC-USDT");
-
-        Assert.True(result.IsAvailable);
-        Assert.Equal(118_500.12m, result.Quote!.Price);
-        Assert.Equal("/api/v3/ticker/price", new Uri(result.Quote.SourceUrl!).AbsolutePath);
-        Assert.Contains("symbol=BTCUSDT", new Uri(result.Quote.SourceUrl!).Query);
-    }
-
-    [Fact]
-    public async Task Spot_provider_returns_retryable_when_confirmations_differ()
-    {
-        var provider = CreateProvider(
-            new RecordingHandler(HttpStatusCode.OK, """{"symbol":"ETHUSDT","price":"3500.10"}"""),
-            new RecordingHandler(HttpStatusCode.OK, """{"symbol":"ETHUSDT","price":"3500.11"}"""));
-
-        var result = await provider.FetchSpotAsync("ETH-USDT");
+        var result = await provider.FetchPeriodStartAsync("ETH-USDT", Start, Start.AddHours(1));
 
         Assert.False(result.IsAvailable);
-        Assert.Contains("do not match", result.RetryableError!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("period-start opens do not match", result.RetryableError!, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public async Task Mock_spot_provider_is_deterministic_for_the_same_symbol()
+    public async Task Mock_period_start_is_deterministic_for_the_same_symbol_and_window()
     {
         var provider = new MockReferencePriceProvider();
 
-        var first = await provider.FetchSpotAsync("BTC-USDT");
-        var second = await provider.FetchSpotAsync("BTC-USDT");
+        var first = await provider.FetchPeriodStartAsync("BTC-USDT", Start, Start.AddHours(1));
+        var second = await provider.FetchPeriodStartAsync("BTC-USDT", Start, Start.AddHours(1));
 
         Assert.True(first.IsAvailable);
-        Assert.Equal(first.Quote, second.Quote);
-        Assert.Equal("mock", first.Quote!.Provider);
-        Assert.True(first.Quote.Price > 0);
+        Assert.Equal(first.Candle, second.Candle);
+        Assert.Equal("mock", first.Candle!.Provider);
+        Assert.True(first.Candle.Open > 0);
     }
 
     private static BinanceReferencePriceProvider CreateProvider(RecordingHandler primary, RecordingHandler verification) =>

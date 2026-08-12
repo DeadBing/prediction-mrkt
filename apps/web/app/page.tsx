@@ -78,7 +78,7 @@ export default async function HomePage() {
       <section className="shell onboarding-strip" aria-labelledby="onboarding-title">
         <div><span className="section-kicker">{pick(locale, "Как это работает", "How it works")}</span><h2 id="onboarding-title">{pick(locale, "Заявка — ещё не сделка", "An order is not a trade yet")}</h2></div>
         <ol>
-          <li><span>01</span><div><strong>{pick(locale, "Выберите исход", "Choose an outcome")}</strong><p>{pick(locale, "«Да / UP» выигрывает только при close > open; равенство означает «Нет / NOT_UP».", "UP wins only when close > open; a tie means NOT_UP.")}</p></div></li>
+          <li><span>01</span><div><strong>{pick(locale, "Выберите исход", "Choose an outcome")}</strong><p>{pick(locale, "«Да / UP» выигрывает, только если итоговая цена строго выше зафиксированного страйка; равенство означает «Нет / NOT_UP».", "UP wins only when the final price is strictly above the frozen strike; a tie means NOT_UP.")}</p></div></li>
           <li><span>02</span><div><strong>{pick(locale, "Подтвердите цену", "Confirm the price")}</strong><p>{pick(locale, "Покупка идёт от лучшей заявки. Защита цены ограничивает максимальное списание.", "A purchase uses the best available order. Price protection caps the maximum debit.")}</p></div></li>
           <li><span>03</span><div><strong>{pick(locale, "Дождитесь исполнения", "Wait for execution")}</strong><p>{pick(locale, "Заявка может исполниться полностью, частично или не исполниться. Позиция появляется только после сделки.", "An order may fill fully, partially, or not at all. A position appears only after a trade.")}</p></div></li>
         </ol>

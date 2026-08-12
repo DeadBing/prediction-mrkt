@@ -21,7 +21,7 @@ const firstWindowStartMs = currentUtcHour.getTime();
 const hourMs = 60 * 60 * 1_000;
 const tradingMs = (hourMs * 7) / 10;
 const isoAt = (milliseconds: number) => new Date(milliseconds).toISOString();
-const currentStatus = generatedAtMs < firstWindowStartMs + tradingMs ? "open" as const : "closed" as const;
+const currentStatus = generatedAtMs < firstWindowStartMs + hourMs ? "open" as const : "closed" as const;
 
 const marketSeed = [
   { id: "m-btc-current", symbol: "BTC", strike: 118_500, start: isoAt(firstWindowStartMs), end: isoAt(firstWindowStartMs + hourMs), probability: 57, status: currentStatus, volume: 6_849, traders: 512 },
@@ -53,7 +53,8 @@ const marketSummaries: MarketSummary[] = marketSeed.map((seed, index) => ({
   kind: "price_direction",
   status: seed.status,
   opensAt: seed.start,
-  closesAt: isoAt(Date.parse(seed.start) + tradingMs),
+  closesAt: seed.end,
+  tradingClosesAt: isoAt(Date.parse(seed.start) + tradingMs),
   featured: index === 0,
   outcomes: [
     { id: `${seed.id}-up`, label: "Да / UP", shortLabel: "Да / UP", probability: seed.probability, change24h: index < 2 ? (index === 0 ? 4.1 : -1.8) : null, color: "#c9ff65" },

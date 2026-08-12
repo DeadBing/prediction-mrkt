@@ -451,7 +451,7 @@ export function MarketWorkspace({ market, liveMode = false }: { market: MarketDe
     return quote === undefined ? item : { ...item, probability: Math.max(1, Math.min(99, Math.round(quote * 100))) };
   }), [market.outcomes, realtime.orderBooks, realtime.recentTrades]);
   const outcome = liveOutcomes.find((item) => item.id === outcomeId) ?? liveOutcomes[0];
-  const tradeable = market.status === "open" && (now === null || now < Date.parse(market.closesAt));
+  const tradeable = market.status === "open" && (now === null || now < Date.parse(market.tradingClosesAt ?? market.closesAt));
   const visibleMarket: MarketDetail = { ...market, outcomes: liveOutcomes, orderBooks: realtime.orderBooks, recentTrades: realtime.recentTrades };
   const executableBook = executableBookForOutcome(visibleMarket, outcome.id);
 

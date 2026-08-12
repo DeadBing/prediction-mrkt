@@ -77,8 +77,8 @@ export function localizedMarketRules(market: MarketLabelSource, locale: AdminLoc
   return [
     `The outcome source is the final ${provider} price for ${symbol} at the end of the published interval.`,
     price
-      ? `The strike price ${price} USDT is captured when the market is created and never changes. UP wins when the final price is strictly above that strike; NOT_UP wins when the final price is lower or equal.`
-      : "UP wins when close > open; NOT_UP wins when close <= open.",
+      ? `The strike price ${price} USDT is the opening price of the in-progress hourly candle. It is captured at period start and never changes. UP wins when the final price is strictly above that strike; NOT_UP wins when the final price is lower or equal.`
+      : "UP wins when the final price is strictly above the frozen strike; NOT_UP wins when the final price is lower or equal.",
     "Betting closes after 70% of the period. The result is published only after two matching confirmations. Unavailable or conflicting data remains pending for retry and is not automatically voided.",
   ].join(" ");
 }

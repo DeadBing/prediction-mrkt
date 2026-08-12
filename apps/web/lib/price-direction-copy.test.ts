@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-// @ts-expect-error Node's native type stripping requires the explicit TypeScript extension.
-import { formatDurationPhrase, formatStrikePrice, localizedPriceDirectionTitle, priceDirectionRules, priceDirectionTitle } from "./price-direction-copy.ts";
+import { formatDurationPhrase, formatStrikePrice, localizedPriceDirectionTitle, priceDirectionRules, priceDirectionTitle } from "./price-direction-copy";
 
 function compact(value: string): string {
   return value.replaceAll(/\s|\u00a0|\u202f/g, " ").trim();

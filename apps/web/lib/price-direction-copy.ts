@@ -80,16 +80,16 @@ export function priceDirectionRules(symbol: string, strikePrice: number | null |
     return [
       `The outcome source is the final Binance Spot price for ${symbol} at the end of the published interval.`,
       price
-        ? `The strike price ${price} USDT is captured when the market is created and never changes. UP wins when the final price is strictly above that strike; NOT_UP wins when the final price is lower or equal.`
-        : "UP wins when close > open; NOT_UP wins when close <= open.",
+        ? `The strike price ${price} USDT is the opening price of the in-progress hourly candle. It is captured at period start and never changes. UP wins when the final price is strictly above that strike; NOT_UP wins when the final price is lower or equal.`
+        : "UP wins when the final price is strictly above the frozen strike; NOT_UP wins when the final price is lower or equal.",
       "Betting closes after 70% of the period. The result is published only after two matching Binance confirmations. Unavailable or conflicting data remains pending for retry and is not automatically voided.",
     ];
   }
   return [
     `Источник результата — окончательная цена Binance Spot ${symbol} в конце указанного периода.`,
     price
-      ? `Зафиксированная при создании цена ${price} USDT не изменяется. UP выигрывает, если итоговая цена строго выше неё; NOT_UP выигрывает, если итоговая цена ниже или равна ей.`
-      : "UP выигрывает, если close > open; NOT_UP выигрывает, если close <= open.",
+      ? `Зафиксированная в начале периода цена открытия ${price} USDT не изменяется. UP выигрывает, если итоговая цена строго выше неё; NOT_UP выигрывает, если итоговая цена ниже или равна ей.`
+      : "UP выигрывает, если итоговая цена строго выше зафиксированного страйка; NOT_UP выигрывает, если итоговая цена ниже или равна ему.",
     "Приём ставок закрывается после 70% периода. Результат публикуется только после двух совпавших подтверждений Binance; недоступные или расходящиеся данные остаются на повторной проверке без автоматического void.",
   ];
 }

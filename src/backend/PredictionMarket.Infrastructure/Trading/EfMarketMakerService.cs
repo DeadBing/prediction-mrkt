@@ -43,7 +43,7 @@ internal sealed class EfMarketMakerService(
             var cancelled = await CancelOwnOrdersAsync(marketId, config.SystemAccountId, cancellationToken);
             db.ChangeTracker.Clear();
             var market = await db.Markets.AsNoTracking().SingleAsync(x => x.Id == marketId, cancellationToken);
-            if (!config.Enabled || config.KillSwitch || market.Status != MarketStatus.Open)
+            if (!config.Enabled || config.KillSwitch || !market.AcceptsOrdersAt(clock.GetUtcNow()))
             {
                 await RecordSuccessAsync(marketId, market.BookVersion, cancellationToken);
                 return new MarketMakerRefreshResult(marketId, false, config.KillSwitch, 0, cancelled, null);

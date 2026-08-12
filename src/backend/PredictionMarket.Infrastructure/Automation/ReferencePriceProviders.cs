@@ -15,8 +15,16 @@ public sealed class BinanceReferencePriceProvider(HttpClient primaryClient, Http
     private const int MaximumResponseCharacters = 1_000_000;
     public string Name => "binance";
 
-    public async Task<ReferencePriceFetchResult> FetchHourlyAsync(string productId, DateTimeOffset windowStart,
-        DateTimeOffset windowEnd, CancellationToken cancellationToken = default)
+    public Task<ReferencePriceFetchResult> FetchHourlyAsync(string productId, DateTimeOffset windowStart,
+        DateTimeOffset windowEnd, CancellationToken cancellationToken = default) =>
+        FetchKlinePairAsync(productId, windowStart, windowEnd, requireFullMatch: true, cancellationToken);
+
+    public Task<ReferencePriceFetchResult> FetchPeriodStartAsync(string productId, DateTimeOffset windowStart,
+        DateTimeOffset windowEnd, CancellationToken cancellationToken = default) =>
+        FetchKlinePairAsync(productId, windowStart, windowEnd, requireFullMatch: false, cancellationToken);
+
+    private async Task<ReferencePriceFetchResult> FetchKlinePairAsync(string productId, DateTimeOffset windowStart,
+        DateTimeOffset windowEnd, bool requireFullMatch, CancellationToken cancellationToken)
     {
         var symbol = HourlyWindowPlanner.NormalizeProductId(productId);
         var apiSymbol = BinanceSpotSymbol.ToApiSymbol(symbol);
@@ -36,72 +44,21 @@ public sealed class BinanceReferencePriceProvider(HttpClient primaryClient, Http
             return ReferencePriceFetchResult.Retryable($"Binance confirmations are unavailable: {string.Join(" ", errors)}");
         }
 
-        if (!CandlesMatch(primary.Candle!, verification.Candle!))
-            return ReferencePriceFetchResult.Retryable("Binance primary and verification klines do not match; resolution must be retried.");
+        if (requireFullMatch)
+        {
+            if (!CandlesMatch(primary.Candle!, verification.Candle!))
+                return ReferencePriceFetchResult.Retryable("Binance primary and verification klines do not match; resolution must be retried.");
+        }
+        else if (!PeriodStartCandlesMatch(primary.Candle!, verification.Candle!))
+        {
+            return ReferencePriceFetchResult.Retryable("Binance primary and verification period-start opens do not match; market creation must be retried.");
+        }
 
         return ReferencePriceFetchResult.Available(primary.Candle! with
         {
             VerificationSourceUrl = verification.Candle!.SourceUrl
         });
     }
-
-    public async Task<ReferenceSpotPriceFetchResult> FetchSpotAsync(string productId, CancellationToken cancellationToken = default)
-    {
-        var symbol = HourlyWindowPlanner.NormalizeProductId(productId);
-        var apiSymbol = BinanceSpotSymbol.ToApiSymbol(symbol);
-        var relativeUrl = $"api/v3/ticker/price?symbol={Uri.EscapeDataString(apiSymbol)}";
-        var primaryTask = FetchSpotSingleAsync(primaryClient, "primary", relativeUrl, symbol, cancellationToken);
-        var verificationTask = FetchSpotSingleAsync(verificationClient, "verification", relativeUrl, symbol, cancellationToken);
-        await Task.WhenAll(primaryTask, verificationTask);
-        var primary = await primaryTask;
-        var verification = await verificationTask;
-        if (!primary.IsAvailable || !verification.IsAvailable)
-        {
-            var errors = new[] { primary.RetryableError, verification.RetryableError }.Where(x => !string.IsNullOrWhiteSpace(x));
-            return ReferenceSpotPriceFetchResult.Retryable($"Binance spot confirmations are unavailable: {string.Join(" ", errors)}");
-        }
-
-        if (!SpotQuotesMatch(primary.Quote!, verification.Quote!))
-            return ReferenceSpotPriceFetchResult.Retryable("Binance primary and verification spot prices do not match; market creation must be retried.");
-
-        return ReferenceSpotPriceFetchResult.Available(primary.Quote! with
-        {
-            VerificationSourceUrl = verification.Quote!.SourceUrl
-        });
-    }
-
-    private static async Task<ReferenceSpotPriceFetchResult> FetchSpotSingleAsync(HttpClient client, string confirmationName,
-        string relativeUrl, string symbol, CancellationToken cancellationToken)
-    {
-        try
-        {
-            using var response = await client.GetAsync(relativeUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            if (response.StatusCode is HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
-                return ReferenceSpotPriceFetchResult.Retryable($"Binance {confirmationName} returned retryable HTTP {(int)response.StatusCode}.");
-            if (!response.IsSuccessStatusCode)
-                return ReferenceSpotPriceFetchResult.Retryable($"Binance {confirmationName} returned HTTP {(int)response.StatusCode} for the spot price.");
-            var json = await response.Content.ReadAsStringAsync(cancellationToken);
-            if (json.Length > MaximumResponseCharacters)
-                return ReferenceSpotPriceFetchResult.Retryable($"Binance {confirmationName} spot response exceeded the safety limit.");
-            var sourceUrl = client.BaseAddress is null ? relativeUrl : new Uri(client.BaseAddress, relativeUrl).ToString();
-            return BinanceSpotPriceParser.Parse(json, symbol, sourceUrl);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return ReferenceSpotPriceFetchResult.Retryable($"Binance {confirmationName} spot request timed out.");
-        }
-        catch (HttpRequestException exception)
-        {
-            return ReferenceSpotPriceFetchResult.Retryable($"Binance {confirmationName} spot request failed: {exception.Message}");
-        }
-        catch (JsonException exception)
-        {
-            return ReferenceSpotPriceFetchResult.Retryable($"Binance {confirmationName} returned invalid spot JSON: {exception.Message}");
-        }
-    }
-
-    private static bool SpotQuotesMatch(ReferenceSpotPriceData primary, ReferenceSpotPriceData verification) =>
-        primary.Provider == verification.Provider && primary.Symbol == verification.Symbol && primary.Price == verification.Price;
 
     private static async Task<ReferencePriceFetchResult> FetchSingleAsync(HttpClient client, string confirmationName,
         string relativeUrl, string symbol, DateTimeOffset windowStart, DateTimeOffset windowEnd, CancellationToken cancellationToken)
@@ -141,6 +98,11 @@ public sealed class BinanceReferencePriceProvider(HttpClient primaryClient, Http
         primary.WindowStart == verification.WindowStart && primary.WindowEnd == verification.WindowEnd &&
         primary.Low == verification.Low && primary.High == verification.High && primary.Open == verification.Open &&
         primary.Close == verification.Close && primary.Volume == verification.Volume;
+
+    private static bool PeriodStartCandlesMatch(ReferenceCandleData primary, ReferenceCandleData verification) =>
+        primary.Provider == verification.Provider && primary.Symbol == verification.Symbol &&
+        primary.WindowStart == verification.WindowStart && primary.WindowEnd == verification.WindowEnd &&
+        primary.Open == verification.Open;
 
     internal static void ValidateWindow(DateTimeOffset windowStart, DateTimeOffset windowEnd)
     {
@@ -220,38 +182,6 @@ public static class BinanceKlineParser
     }
 }
 
-public static class BinanceSpotPriceParser
-{
-    public static ReferenceSpotPriceFetchResult Parse(string json, string productId, string? sourceUrl = null)
-    {
-        var symbol = HourlyWindowPlanner.NormalizeProductId(productId);
-        var expectedApiSymbol = BinanceSpotSymbol.ToApiSymbol(symbol);
-        using var document = JsonDocument.Parse(json);
-        if (document.RootElement.ValueKind != JsonValueKind.Object)
-            return ReferenceSpotPriceFetchResult.Retryable("Binance spot response was not an object.");
-        if (!document.RootElement.TryGetProperty("symbol", out var symbolElement) ||
-            !document.RootElement.TryGetProperty("price", out var priceElement))
-            return ReferenceSpotPriceFetchResult.Retryable("Binance returned an incomplete spot price payload.");
-        var returnedSymbol = symbolElement.GetString()?.Trim().ToUpperInvariant();
-        if (returnedSymbol != expectedApiSymbol)
-            return ReferenceSpotPriceFetchResult.Retryable("Binance spot symbol did not match the requested product.");
-        if (!TryReadDecimal(priceElement, out var price) || price <= 0)
-            return ReferenceSpotPriceFetchResult.Retryable("Binance returned an invalid spot price.");
-        return ReferenceSpotPriceFetchResult.Available(new ReferenceSpotPriceData("binance", symbol, price, sourceUrl));
-    }
-
-    private static bool TryReadDecimal(JsonElement value, out decimal result)
-    {
-        result = default;
-        return value.ValueKind switch
-        {
-            JsonValueKind.Number => decimal.TryParse(value.GetRawText(), NumberStyles.Float, CultureInfo.InvariantCulture, out result),
-            JsonValueKind.String => decimal.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out result),
-            _ => false
-        };
-    }
-}
-
 public sealed class MockReferencePriceProvider : IReferencePriceProvider
 {
     public string Name => "mock";
@@ -279,17 +209,7 @@ public sealed class MockReferencePriceProvider : IReferencePriceProvider
             windowStart.ToUniversalTime(), windowEnd.ToUniversalTime(), low, high, open, close, volume, sourceUrl, verificationSourceUrl)));
     }
 
-    public Task<ReferenceSpotPriceFetchResult> FetchSpotAsync(string productId, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var symbol = HourlyWindowPlanner.NormalizeProductId(productId);
-        _ = BinanceSpotSymbol.ToApiSymbol(symbol);
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"spot:{symbol}"));
-        var seed = BinaryPrimitives.ReadUInt64LittleEndian(hash);
-        var baseline = symbol.StartsWith("BTC-", StringComparison.Ordinal) ? 118_500m : symbol.StartsWith("ETH-", StringComparison.Ordinal) ? 3_500m : 100m;
-        var price = baseline + seed % 10_000 / 100m;
-        var sourceUrl = $"mock://primary/spot/{symbol}";
-        var verificationSourceUrl = $"mock://verification/spot/{symbol}";
-        return Task.FromResult(ReferenceSpotPriceFetchResult.Available(new ReferenceSpotPriceData("mock", symbol, price, sourceUrl, verificationSourceUrl)));
-    }
+    public Task<ReferencePriceFetchResult> FetchPeriodStartAsync(string productId, DateTimeOffset windowStart,
+        DateTimeOffset windowEnd, CancellationToken cancellationToken = default) =>
+        FetchHourlyAsync(productId, windowStart, windowEnd, cancellationToken);
 }

@@ -63,7 +63,7 @@ public sealed class HourlyMarketAutomationLifecycleTests
     }
 
     [Fact]
-    public async Task Open_hourly_market_closes_after_70_percent_not_at_observation_end()
+    public async Task Open_hourly_market_stops_betting_after_70_percent_and_closes_at_observation_end()
     {
         await using var db = CreateDb();
         var stillOpen = CreateScheduledMarket("still-open", new DateTimeOffset(2026, 8, 11, 12, 0, 0, TimeSpan.Zero));
@@ -92,7 +92,17 @@ public sealed class HourlyMarketAutomationLifecycleTests
             db, new RejectingOrderCommands(), new RejectingReferencePriceProvider(),
             new ConfigurationBuilder().Build(), new FixedTimeProvider(now.AddMinutes(2)),
             NullLogger<EfHourlyMarketAutomationService>.Instance);
-        var closed = await afterCutoff.AdvanceLifecycleAsync(settings, CancellationToken.None);
+        var bettingClosed = await afterCutoff.AdvanceLifecycleAsync(settings, CancellationToken.None);
+        Assert.Equal(0, bettingClosed.Closed);
+        var observing = await db.Markets.AsNoTracking().SingleAsync(x => x.Id == stillOpen.Market.Id);
+        Assert.Equal(MarketStatus.Open, observing.Status);
+        Assert.Equal(observing.TradingClosesAt, observing.TradingEndedAt);
+
+        var atObservationEnd = new EfHourlyMarketAutomationService(
+            db, new RejectingOrderCommands(), new RejectingReferencePriceProvider(),
+            new ConfigurationBuilder().Build(), new FixedTimeProvider(new DateTimeOffset(2026, 8, 11, 13, 0, 0, TimeSpan.Zero)),
+            NullLogger<EfHourlyMarketAutomationService>.Instance);
+        var closed = await atObservationEnd.AdvanceLifecycleAsync(settings, CancellationToken.None);
         Assert.Equal(1, closed.Closed);
         Assert.Equal(MarketStatus.Closed, (await db.Markets.AsNoTracking().SingleAsync(x => x.Id == stillOpen.Market.Id)).Status);
     }
@@ -133,13 +143,51 @@ public sealed class HourlyMarketAutomationLifecycleTests
         Assert.Equal(0, releasedWallet.ReservedAtoms);
     }
 
+    [Fact]
+    public async Task Betting_cutoff_expires_open_order_without_closing_the_market()
+    {
+        await using var db = CreateDb();
+        var hourly = CreateScheduledMarket("order-expiry-live", new DateTimeOffset(2026, 8, 11, 12, 0, 0, TimeSpan.Zero));
+        var openedAt = new DateTimeOffset(2026, 8, 11, 12, 0, 0, TimeSpan.Zero);
+        hourly.Market.Open(openedAt);
+        hourly.Job.MarkTrading(openedAt);
+        var outcome = hourly.Market.Outcomes.OrderBy(x => x.SortOrder).First();
+        var wallet = WalletAccount.CreateUser(Guid.NewGuid(), Now.AddHours(-2));
+        const long startingAtoms = 20_000;
+        wallet.Credit(startingAtoms, Now.AddHours(-2));
+        wallet.Reserve(8_000, openedAt.AddMinutes(10));
+        var order = Order.Create(wallet.Id, hourly.Market.Id, outcome.Id, OrderSide.Buy,
+            OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_000, 2, Guid.NewGuid(), 1, openedAt.AddMinutes(10));
+        db.AddRange(hourly.Market, hourly.Job, wallet, order);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var cutoff = new DateTimeOffset(2026, 8, 11, 12, 42, 0, TimeSpan.Zero);
+        var commands = new EfOrderCommandService(db, new OrderMatchingEngine(), new FixedTimeProvider(cutoff),
+            new ConfigurationBuilder().Build());
+        var service = new EfHourlyMarketAutomationService(
+            db, commands, new RejectingReferencePriceProvider(), new ConfigurationBuilder().Build(),
+            new FixedTimeProvider(cutoff), NullLogger<EfHourlyMarketAutomationService>.Instance);
+
+        var result = await service.AdvanceLifecycleAsync(
+            new HourlyAutomationSettings(true, ["BTC-USDT"], 1, 0, TimeSpan.Zero, TimeSpan.FromMinutes(1)),
+            CancellationToken.None);
+
+        Assert.Equal(0, result.Closed);
+        Assert.Equal(MarketStatus.Open, (await db.Markets.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal(OrderStatus.Expired, (await db.Orders.AsNoTracking().SingleAsync()).Status);
+        var releasedWallet = await db.WalletAccounts.AsNoTracking().SingleAsync();
+        Assert.Equal(startingAtoms, releasedWallet.AvailableAtoms);
+        Assert.Equal(0, releasedWallet.ReservedAtoms);
+    }
+
     private static (Market Market, HourlyMarketJob Job) CreateScheduledMarket(string suffix, DateTimeOffset observationStart)
     {
         var eventId = Guid.NewGuid();
         var observationEnd = observationStart.AddHours(1);
         var tradingClosesAt = HourlyWindowPlanner.TradingClosesAt(observationStart, observationEnd);
         var market = Market.Create(eventId, $"btc-usdt-{suffix}", $"BTC/USDT {suffix}", "Immutable rules",
-            MarketTemplate.PriceDirection, observationStart, tradingClosesAt, Now.AddHours(-2));
+            MarketTemplate.PriceDirection, observationStart, observationEnd, Now.AddHours(-2), tradingClosesAt);
         market.ConfigureBinance("BTC-USDT", "1h", observationEnd, 118_500m);
         market.AddOutcome("up", "UP", 5_000, 0);
         market.AddOutcome("down", "NOT_UP", 5_000, 1);
@@ -172,8 +220,9 @@ public sealed class HourlyMarketAutomationLifecycleTests
             DateTimeOffset windowEnd, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Reference prices are not expected in a lifecycle test.");
 
-        public Task<ReferenceSpotPriceFetchResult> FetchSpotAsync(string productId, CancellationToken cancellationToken = default) =>
-            throw new InvalidOperationException("Spot prices are not expected in a lifecycle test.");
+        public Task<ReferencePriceFetchResult> FetchPeriodStartAsync(string productId, DateTimeOffset windowStart,
+            DateTimeOffset windowEnd, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Period-start prices are not expected in a lifecycle test.");
     }
 
     private sealed class RejectingOrderCommands : IOrderCommandService

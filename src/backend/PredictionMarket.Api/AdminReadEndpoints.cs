@@ -550,6 +550,7 @@ public static class AdminReadEndpoints
                     Status = MarketStatusName(market.Status),
                     market.OpensAt,
                     market.ClosesAt,
+                    market.TradingClosesAt,
                     OpenOrders = openOrders.GetValueOrDefault(market.Id),
                     UniqueParticipants = participantCounts.GetValueOrDefault(market.Id),
                     FillCount = fillStats.GetValueOrDefault(market.Id)?.Count ?? 0,
@@ -614,6 +615,7 @@ public static class AdminReadEndpoints
                 VolumeVusd = MarketConstants.AtomsToVusd(fills.Where(x => x.MarketId == row.market.Id).Sum(x => x.GrossAtoms)),
                 OpenOrders = openOrders.GetValueOrDefault(row.market.Id),
                 CloseAt = row.market.ClosesAt,
+                TradingClosesAt = row.market.TradingClosesAt,
                 Risk = row.market.Status is MarketStatus.Suspended or MarketStatus.Closing or MarketStatus.Closed ? "warning" : "positive"
             };
         }).ToList();

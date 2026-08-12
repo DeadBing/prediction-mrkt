@@ -18,6 +18,7 @@ public sealed class HourlyAutomationSettingsTests
         Assert.Equal(["BTC-USDT", "ETH-USDT"], settings.Symbols);
         Assert.Equal(0, settings.CompleteSets);
         Assert.Equal(TimeSpan.FromMinutes(2), settings.RetryDelay);
+        Assert.Equal(TimeSpan.FromSeconds(180), settings.EffectiveCreationGrace);
     }
 
     [Fact]

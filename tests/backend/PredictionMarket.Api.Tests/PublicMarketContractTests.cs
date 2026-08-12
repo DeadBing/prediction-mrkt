@@ -90,6 +90,7 @@ public sealed class PublicMarketContractTests : IClassFixture<WebApplicationFact
             MarketStatus.Resolving,
             proposedAt.AddHours(-2),
             proposedAt.AddHours(-1),
+            null,
             proposedAt,
             "official",
             "RESULT",

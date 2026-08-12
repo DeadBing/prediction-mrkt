@@ -73,19 +73,19 @@ public sealed class HourlyMarketAutomationResolutionTests
     private static (Market Market, HourlyMarketJob Job) CreateClosedMarket(decimal strike)
     {
         var eventId = Guid.NewGuid();
-        var closesAt = HourlyWindowPlanner.TradingClosesAt(Start, Start.AddHours(1));
+        var observationEnd = Start.AddHours(1);
         var market = Market.Create(eventId, "btc-usdt-resolve", "BTC/USDT resolve", "Rules",
-            MarketTemplate.PriceDirection, Start, closesAt, Start);
-        market.ConfigureBinance("BTC-USDT", "1h", Start.AddHours(1), strike);
+            MarketTemplate.PriceDirection, Start, observationEnd, Start, HourlyWindowPlanner.TradingClosesAt(Start, observationEnd));
+        market.ConfigureBinance("BTC-USDT", "1h", observationEnd, strike);
         market.AddOutcome("up", "UP", 5_000, 0);
         market.AddOutcome("down", "NOT_UP", 5_000, 1);
         market.Open(Start);
-        market.BeginClosing(closesAt);
-        market.CompleteClosing(closesAt);
+        market.BeginClosing(observationEnd);
+        market.CompleteClosing(observationEnd);
         var job = HourlyMarketJob.Create(HourlyWindowPlanner.AutomationKey("BTC-USDT", Start), eventId, market.Id,
-            "BTC-USDT", Start, Start.AddHours(1), Start);
+            "BTC-USDT", Start, observationEnd, Start);
         job.MarkTrading(Start);
-        job.MarkAwaitingCandle(closesAt);
+        job.MarkAwaitingCandle(observationEnd);
         return (market, job);
     }
 
@@ -110,8 +110,9 @@ public sealed class HourlyMarketAutomationResolutionTests
         public Task<ReferencePriceFetchResult> FetchHourlyAsync(string productId, DateTimeOffset windowStart,
             DateTimeOffset windowEnd, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Hourly fetch is not used by PersistResolutionAsync.");
-        public Task<ReferenceSpotPriceFetchResult> FetchSpotAsync(string productId, CancellationToken cancellationToken = default) =>
-            throw new InvalidOperationException("Spot fetch is not used by PersistResolutionAsync.");
+        public Task<ReferencePriceFetchResult> FetchPeriodStartAsync(string productId, DateTimeOffset windowStart,
+            DateTimeOffset windowEnd, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Period-start fetch is not used by PersistResolutionAsync.");
     }
 
     private sealed class RejectingOrderCommands : IOrderCommandService
