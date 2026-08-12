@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { RefreshCw } from "lucide-react";
 import { fetchMarketHistory, MarketHistoryError } from "@/lib/market-history";
+import type { Locale } from "@/lib/locale";
 import type {
   MarketHistoryPoint,
   MarketHistoryRange,
@@ -12,6 +13,7 @@ import type {
   PricePoint,
 } from "@/lib/types";
 import { useBrowserTimeReady } from "./local-date-time";
+import { useI18n } from "./i18n-provider";
 
 const CHART_WIDTH = 720;
 const CHART_HEIGHT = 240;
@@ -25,14 +27,13 @@ const rangeDurations: Partial<Record<MarketHistoryRange, number>> = {
   "1w": 7 * 24 * 60 * 60 * 1_000,
   "1mo": 30 * 24 * 60 * 60 * 1_000,
 };
-const rangeOptions: Array<{ value: MarketHistoryRange; label: string }> = [
-  { value: "1h", label: "1Ч" },
-  { value: "1d", label: "1Д" },
-  { value: "1w", label: "1Н" },
-  { value: "1mo", label: "1М" },
-  { value: "all", label: "ВСЁ" },
+const rangeOptions: Array<{ value: MarketHistoryRange; ru: string; en: string }> = [
+  { value: "1h", ru: "1Ч", en: "1H" },
+  { value: "1d", ru: "1Д", en: "1D" },
+  { value: "1w", ru: "1Н", en: "1W" },
+  { value: "1mo", ru: "1М", en: "1M" },
+  { value: "all", ru: "ВСЁ", en: "ALL" },
 ];
-const volumeFormatter = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 
 interface ChartDatum {
   at: string;
@@ -76,21 +77,21 @@ function atomsToProbability(value: number): number {
   return value / 100;
 }
 
-function formatProbabilityValue(value: number): string {
-  return `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(value)}%`;
+function formatProbabilityValue(value: number, localeTag: "ru-RU" | "en-US"): string {
+  return `${new Intl.NumberFormat(localeTag, { maximumFractionDigits: 2 }).format(value)}%`;
 }
 
-function formatDelta(value: number): string {
+function formatDelta(value: number, locale: Locale, localeTag: "ru-RU" | "en-US"): string {
   const sign = value > 0 ? "+" : "";
-  return `${sign}${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(value)} п.п.`;
+  return `${sign}${new Intl.NumberFormat(localeTag, { maximumFractionDigits: 2 }).format(value)} ${locale === "en" ? "pp" : "п.п."}`;
 }
 
-function formatVolume(value: number): string {
-  return `${volumeFormatter.format(value / 10_000)} VUSD`;
+function formatVolume(value: number, localeTag: "ru-RU" | "en-US"): string {
+  return `${new Intl.NumberFormat(localeTag, { maximumFractionDigits: 2 }).format(value / 10_000)} VUSD`;
 }
 
-function formatTooltipTime(value: number): string {
-  return new Intl.DateTimeFormat("ru-RU", {
+function formatTooltipTime(value: number, localeTag: "ru-RU" | "en-US"): string {
+  return new Intl.DateTimeFormat(localeTag, {
     day: "numeric",
     month: "short",
     hour: "2-digit",
@@ -100,14 +101,14 @@ function formatTooltipTime(value: number): string {
   }).format(new Date(value));
 }
 
-function formatAxisTime(value: number, range: MarketHistoryRange): string {
+function formatAxisTime(value: number, range: MarketHistoryRange, localeTag: "ru-RU" | "en-US"): string {
   if (range === "1h" || range === "1d") {
-    return new Intl.DateTimeFormat("ru-RU", {
+    return new Intl.DateTimeFormat(localeTag, {
       hour: "2-digit",
       minute: "2-digit",
     }).format(new Date(value));
   }
-  return new Intl.DateTimeFormat("ru-RU", {
+  return new Intl.DateTimeFormat(localeTag, {
     day: "numeric",
     month: "short",
     ...(range === "all" ? { year: "2-digit" as const } : {}),
@@ -328,6 +329,7 @@ export function ProbabilityChart({
   lastTradeSequence: number;
   historyRefreshRevision: number;
 }) {
+  const { locale, localeTag, t } = useI18n();
   const timeReady = useBrowserTimeReady();
   const [range, setRange] = useState<MarketHistoryRange>("1d");
   const [snapshot, setSnapshot] = useState<MarketHistorySnapshot | null>(null);
@@ -433,7 +435,9 @@ export function ProbabilityChart({
         } else {
           consecutiveRateLimits = 0;
           backoffUntil = 0;
-          setError(fetchError instanceof MarketHistoryError ? fetchError.message : "Не удалось загрузить историю цены.");
+          setError(fetchError instanceof MarketHistoryError && fetchError.status === 404
+            ? t("История этого рынка не найдена.", "This market's history was not found.")
+            : t("Не удалось загрузить историю цены.", "Could not load price history."));
           setRequestState("error");
         }
       } finally {
@@ -453,7 +457,7 @@ export function ProbabilityChart({
       fetchController?.abort();
       if (historyRefreshRef.current === signalRefresh) historyRefreshRef.current = null;
     };
-  }, [liveMode, marketId, range]);
+  }, [liveMode, marketId, range, t]);
 
   useEffect(() => {
     if (!liveMode) return;
@@ -504,33 +508,36 @@ export function ProbabilityChart({
   }
 
   const statusCopy = isLoading
-    ? "загружаем реальные сделки"
+    ? t("загружаем реальные сделки", "loading real trades")
     : !liveMode
-      ? "демо-ряд · локальные mock-данные"
+      ? t("демо-ряд · локальные mock-данные", "demo series · local mock data")
       : model && !model.hasTrades
-        ? model.isInitialBaseline ? "сделок пока нет · стартовая оценка" : "сделок за период нет · последняя известная цена"
+        ? model.isInitialBaseline ? t("сделок пока нет · стартовая оценка", "no trades yet · starting estimate") : t("сделок за период нет · последняя известная цена", "no trades in this range · last known price")
         : activeSnapshot?.truncated
-          ? "показана доступная часть истории"
+          ? t("показана доступная часть истории", "showing available history")
           : model
-            ? `bucket ${activeSnapshot!.bucketSeconds >= 60 ? `${Math.round(activeSnapshot!.bucketSeconds / 60)} мин` : `${activeSnapshot!.bucketSeconds} сек`} · на ${timeReady ? formatTooltipTime(model.asOfMs) : "—"}`
-            : "история недоступна";
+            ? t(
+              `bucket ${activeSnapshot!.bucketSeconds >= 60 ? `${Math.round(activeSnapshot!.bucketSeconds / 60)} мин` : `${activeSnapshot!.bucketSeconds} сек`} · на ${timeReady ? formatTooltipTime(model.asOfMs, localeTag) : "—"}`,
+              `interval ${activeSnapshot!.bucketSeconds >= 60 ? `${Math.round(activeSnapshot!.bucketSeconds / 60)} min` : `${activeSnapshot!.bucketSeconds} sec`} · as of ${timeReady ? formatTooltipTime(model.asOfMs, localeTag) : "—"}`,
+            )
+            : t("история недоступна", "history unavailable");
 
   return (
     <section className="chart-panel" aria-labelledby="probability-chart-title">
       <div className="chart-header">
         <div>
-          <span className="section-kicker">Цена последней сделки · {outcome.shortLabel}</span>
+          <span className="section-kicker">{t("Цена последней сделки", "Last trade price")} · {outcome.shortLabel}</span>
           <div className="chart-value-row">
-            <h2 id="probability-chart-title">{formatProbabilityValue(model?.currentPrice ?? outcome.probability)}</h2>
+            <h2 id="probability-chart-title">{formatProbabilityValue(model?.currentPrice ?? outcome.probability, localeTag)}</h2>
             {model && (!liveMode || model.hasTrades) && !model.baselineOnly
-              ? <span className={delta >= 0 ? "positive" : "negative"}>{formatDelta(delta)}</span>
-              : <span>{isLoading ? "загрузка истории" : "без изменения"}</span>}
+              ? <span className={delta >= 0 ? "positive" : "negative"}>{formatDelta(delta, locale, localeTag)}</span>
+              : <span>{isLoading ? t("загрузка истории", "loading history") : t("без изменения", "no change")}</span>}
           </div>
           <span className={`chart-data-status ${liveMode ? "live" : "mock"}`}>{statusCopy}</span>
         </div>
-        <div className="range-picker" role="group" aria-label="Период графика">
+        <div className="range-picker" role="group" aria-label={t("Период графика", "Chart range")}>
           {rangeOptions.map((item) => (
-            <button key={item.value} type="button" className={range === item.value ? "active" : undefined} aria-pressed={range === item.value} onClick={() => selectRange(item.value)}>{item.label}</button>
+            <button key={item.value} type="button" className={range === item.value ? "active" : undefined} aria-pressed={range === item.value} onClick={() => selectRange(item.value)}>{t(item.ru, item.en)}</button>
           ))}
         </div>
       </div>
@@ -538,14 +545,14 @@ export function ProbabilityChart({
       {model ? (
         <div className="main-chart">
           <div className="chart-axis" aria-hidden="true">
-            {model.ticks.map((tick) => <span key={tick}>{formatProbabilityValue(tick)}</span>)}
+            {model.ticks.map((tick) => <span key={tick}>{formatProbabilityValue(tick, localeTag)}</span>)}
           </div>
           <div className="chart-plot">
             <svg
               viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
               role="img"
               tabIndex={0}
-              aria-label={`История цены исполненных контрактов исхода ${outcome.label}: сейчас ${formatProbabilityValue(model.currentPrice)}`}
+              aria-label={t(`История цены исполненных контрактов исхода ${outcome.label}: сейчас ${formatProbabilityValue(model.currentPrice, localeTag)}`, `Filled-contract price history for ${outcome.label}: currently ${formatProbabilityValue(model.currentPrice, localeTag)}`)}
               preserveAspectRatio="none"
               onPointerMove={moveTooltip}
               onPointerLeave={() => setHoverIndex(null)}
@@ -575,26 +582,26 @@ export function ProbabilityChart({
                 style={{ left: `${(hovered.x / CHART_WIDTH) * 100}%`, top: `${Math.max(8, Math.min(78, (hovered.y / CHART_HEIGHT) * 100))}%` }}
                 role="status"
               >
-                <span>{hovered.datum.isCarry ? "Последняя известная цена" : hovered.datum.isBaseline ? model.isInitialBaseline ? "Стартовая оценка" : "Цена на начало периода" : hovered.datum.isMock ? "Демо-точка" : "Закрытие bucket"}</span>
-                <strong>{formatProbabilityValue(hovered.datum.close)}</strong>
-                <time dateTime={hovered.datum.at}>{timeReady ? formatTooltipTime(hovered.datum.atMs) : "—"}</time>
-                <em>Объём {formatVolume(hovered.datum.volumeAtoms)} · сделок {hovered.datum.tradeCount}</em>
+                <span>{hovered.datum.isCarry ? t("Последняя известная цена", "Last known price") : hovered.datum.isBaseline ? model.isInitialBaseline ? t("Стартовая оценка", "Starting estimate") : t("Цена на начало периода", "Price at range start") : hovered.datum.isMock ? t("Демо-точка", "Demo point") : t("Закрытие bucket", "Interval close")}</span>
+                <strong>{formatProbabilityValue(hovered.datum.close, localeTag)}</strong>
+                <time dateTime={hovered.datum.at}>{timeReady ? formatTooltipTime(hovered.datum.atMs, localeTag) : "—"}</time>
+                <em>{t("Объём", "Volume")} {formatVolume(hovered.datum.volumeAtoms, localeTag)} · {t("сделок", "trades")} {hovered.datum.tradeCount.toLocaleString(localeTag)}</em>
               </div>
             )}
-            {isRefreshing && <span className="chart-refreshing" role="status"><RefreshCw size={12} /> обновляем</span>}
+            {isRefreshing && <span className="chart-refreshing" role="status"><RefreshCw size={12} /> {t("обновляем", "refreshing")}</span>}
           </div>
           <div className="chart-dates" aria-hidden="true">
-            {model.xTicks.map((tick) => <span key={tick}>{timeReady ? formatAxisTime(tick, range) : "—"}</span>)}
+            {model.xTicks.map((tick) => <span key={tick}>{timeReady ? formatAxisTime(tick, range, localeTag) : "—"}</span>)}
           </div>
-          {error && requestState === "error" && <button type="button" className="chart-inline-error" onClick={retry}>{error} Повторить</button>}
+          {error && requestState === "error" && <button type="button" className="chart-inline-error" onClick={retry}>{error} {t("Повторить", "Retry")}</button>}
         </div>
       ) : isLoading ? (
-        <div className="chart-empty-state chart-loading-state" role="status"><RefreshCw className="spin" size={19} /><strong>Загружаем историю цены</strong><p>Получаем реальные сделки выбранного диапазона.</p></div>
+        <div className="chart-empty-state chart-loading-state" role="status"><RefreshCw className="spin" size={19} /><strong>{t("Загружаем историю цены", "Loading price history")}</strong><p>{t("Получаем реальные сделки выбранного диапазона.", "Fetching real trades for the selected range.")}</p></div>
       ) : (
         <div className="chart-empty-state chart-error-state" role="alert">
-          <strong>{missingOutcome ? "История выбранного исхода отсутствует" : error || "История цены пока недоступна"}</strong>
-          <p>{missingOutcome ? "Backend не вернул outcome в ответе истории." : "Текущая оценка остаётся доступной, но временной ряд загрузить не удалось."}</p>
-          {liveMode && <button type="button" className="button button-ghost" onClick={retry}>Повторить запрос</button>}
+          <strong>{missingOutcome ? t("История выбранного исхода отсутствует", "The selected outcome has no history") : error || t("История цены пока недоступна", "Price history is currently unavailable")}</strong>
+          <p>{missingOutcome ? t("Backend не вернул outcome в ответе истории.", "The backend did not return the outcome in the history response.") : t("Текущая оценка остаётся доступной, но временной ряд загрузить не удалось.", "The current estimate remains available, but the time series could not be loaded.")}</p>
+          {liveMode && <button type="button" className="button button-ghost" onClick={retry}>{t("Повторить запрос", "Retry request")}</button>}
         </div>
       )}
     </section>

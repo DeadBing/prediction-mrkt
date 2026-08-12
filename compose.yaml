@@ -10,7 +10,6 @@ x-dotnet-environment: &dotnet-environment
   ReverseProxy__TrustAllForLocalGateway: "true"
   Seed__Enabled: ${SEED_ENABLED:-true}
   Seed__AdminEmail: ${SEED_ADMIN_EMAIL:-admin@forecast.local}
-  Seed__AdminPassword: ${SEED_ADMIN_PASSWORD:-ChangeMe123!}
   Seed__AdminUsername: ${SEED_ADMIN_USERNAME:-admin}
   Seed__WelcomeGrantVusd: ${WELCOME_GRANT_VUSD:-10000}
   Seed__TreasuryBootstrapVusd: ${TREASURY_BOOTSTRAP_VUSD:-1000000}
@@ -99,7 +98,10 @@ services:
       dockerfile: src/backend/Dockerfile
       target: api-runtime
     command: ["--migrate-only"]
-    environment: *api-environment
+    environment:
+      <<: *api-environment
+      Seed__AdminPassword: ${SEED_ADMIN_PASSWORD:-}
+      Seed__DemoPassword: ${SEED_DEMO_PASSWORD:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -146,6 +148,7 @@ services:
       NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Пульс}
       NEXT_PUBLIC_API_BASE_URL: /api
       INTERNAL_API_BASE_URL: http://api:8080/api
+      WEB_MOCK_MODE: "false"
     depends_on:
       api:
         condition: service_healthy
@@ -165,6 +168,7 @@ services:
       NEXT_PUBLIC_API_BASE_URL: /api
       INTERNAL_API_BASE_URL: http://api:8080/api
       ADMIN_API_URL: http://api:8080/api
+      ADMIN_MOCK_MODE: "false"
     depends_on:
       api:
         condition: service_healthy

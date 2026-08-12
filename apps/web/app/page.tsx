@@ -4,10 +4,13 @@ import { HomeDiscovery } from "@/components/home-discovery";
 import { UserAvatar } from "@/components/user-avatar";
 import { formatCompactPoints, formatContractPrice, formatSignedPoints } from "@/lib/format";
 import { isLiveApiConfigured, predictionMarketApi } from "@/lib/api";
+import { localeTag, pick } from "@/lib/locale";
+import { getServerLocale } from "@/lib/server-locale";
 
 export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
+  const locale = await getServerLocale();
   const data = await predictionMarketApi.getHome();
   const featuredMarket = data.markets[0];
 
@@ -15,26 +18,26 @@ export default async function HomePage() {
     <>
       <section className="hero shell">
         <div className="hero-copy">
-          <span className="hero-label"><span className="live-ping" /> {isLiveApiConfigured ? "Live-стакан и сделки — внутри каждого рынка" : "Закрытый пилот · демонстрационные данные"}</span>
-          <h1>Выше или ниже<br />через <em>час?</em></h1>
-          <p>Qanta — часовые рынки BTC/USDT и ETH/USDT. Цена контракта показывает оценку участников, а результат подтверждается окончательной свечой Binance Spot.</p>
+          <span className="hero-label"><span className="live-ping" /> {isLiveApiConfigured ? pick(locale, "Live-стакан и сделки — внутри каждого рынка", "Live order book and trades inside every market") : pick(locale, "Закрытый пилот · демонстрационные данные", "Closed pilot · demo data")}</span>
+          <h1>{pick(locale, "Выше или ниже", "Higher or lower")}<br />{pick(locale, "через", "in")} <em>{pick(locale, "час?", "one hour?")}</em></h1>
+          <p>{pick(locale, "Qanta — часовые рынки BTC/USDT и ETH/USDT. Цена контракта показывает оценку участников, а результат подтверждается окончательной свечой Binance Spot.", "Qanta offers hourly BTC/USDT and ETH/USDT markets. Contract prices reflect participants’ estimates, and outcomes are verified using final Binance Spot candles.")}</p>
           <div className="hero-actions">
             <Link className="button button-primary" href={featuredMarket ? `/markets/id/${featuredMarket.id}` : "/register"}>
-              Открыть ближайший рынок <ArrowRight size={18} />
+              {pick(locale, "Открыть ближайший рынок", "Open the nearest market")} <ArrowRight size={18} />
             </Link>
-            <Link className="button button-ghost" href="/register">Получить 10 000 VUSD</Link>
+            <Link className="button button-ghost" href="/register">{pick(locale, "Получить 10 000 VUSD", "Get 10,000 VUSD")}</Link>
           </div>
           <div className="trust-row">
-            <span><ShieldCheck size={16} /> VUSD · No cash value</span>
-            <span><TrendingUp size={16} /> Сделки между участниками</span>
+            <span><ShieldCheck size={16} /> {pick(locale, "VUSD · без денежной стоимости", "VUSD · No cash value")}</span>
+            <span><TrendingUp size={16} /> {pick(locale, "Сделки между участниками", "Participant-to-participant trading")}</span>
           </div>
         </div>
 
-        {featuredMarket ? <div className="hero-market" aria-label="Главный рынок">
+        {featuredMarket ? <div className="hero-market" aria-label={pick(locale, "Главный рынок", "Featured market")}>
           <div className="hero-market-glow" />
           <div className="hero-card-header">
-            <span><Sparkles size={15} /> ближайшее окно</span>
-            <span className="open-label">{featuredMarket.status === "open" ? "торги открыты" : "торги по расписанию"}</span>
+            <span><Sparkles size={15} /> {pick(locale, "ближайшее окно", "nearest window")}</span>
+            <span className="open-label">{featuredMarket.status === "open" ? pick(locale, "торги открыты", "trading open") : pick(locale, "торги по расписанию", "scheduled")}</span>
           </div>
           <p className="hero-card-kicker">{featuredMarket.eyebrow}</p>
           <h2>{featuredMarket.title}</h2>
@@ -43,29 +46,29 @@ export default async function HomePage() {
               <Link href={`/markets/id/${featuredMarket.id}`} key={outcome.id} className="hero-outcome-row">
                 <span className="hero-outcome-label"><i style={{ background: outcome.color }} />{outcome.shortLabel}</span>
                 <span className="probability-track"><i style={{ width: `${outcome.probability}%`, background: outcome.color }} /></span>
-                <strong>{outcome.probability}% <small>{formatContractPrice(outcome.probability / 100)}</small></strong>
+                <strong>{outcome.probability.toLocaleString(localeTag(locale))}% <small>{formatContractPrice(outcome.probability / 100, locale)}</small></strong>
               </Link>
             ))}
           </div>
           <div className="hero-market-footer">
-            <div><span>Объём</span><strong>{formatCompactPoints(featuredMarket.volume)}</strong></div>
-            <div><span>Участников</span><strong>{featuredMarket.traders.toLocaleString("ru-RU")}</strong></div>
-            <Link href={`/markets/id/${featuredMarket.id}`} aria-label="Перейти к главному рынку"><ArrowRight /></Link>
+            <div><span>{pick(locale, "Объём", "Volume")}</span><strong>{formatCompactPoints(featuredMarket.volume, locale)}</strong></div>
+            <div title={pick(locale, "Пользователи, подавшие заявку", "Users who submitted an order")}><span>{pick(locale, "Участников", "Participants")}</span><strong>{featuredMarket.traders.toLocaleString(localeTag(locale))}</strong></div>
+            <Link href={`/markets/id/${featuredMarket.id}`} aria-label={pick(locale, "Перейти к главному рынку", "Open featured market")}><ArrowRight /></Link>
           </div>
-        </div> : <div className="hero-market hero-market-empty" aria-label="Рынки готовятся"><span className="section-kicker">Каталог обновляется</span><h2>Первый рынок появится здесь после публикации.</h2><p>Администратор ещё готовит книгу заявок.</p></div>}
+        </div> : <div className="hero-market hero-market-empty" aria-label={pick(locale, "Рынки готовятся", "Markets are being prepared")}><span className="section-kicker">{pick(locale, "Каталог обновляется", "Catalog updating")}</span><h2>{pick(locale, "Первый рынок появится здесь после публикации.", "The first market will appear here after publication.")}</h2><p>{pick(locale, "Администратор ещё готовит книгу заявок.", "The order book is still being prepared.")}</p></div>}
       </section>
 
-      <section className="market-pulse" aria-label="Текущие оценки Qanta">
+      <section className="market-pulse" aria-label={pick(locale, "Текущие оценки Qanta", "Current Qanta estimates")}>
         <div className="shell pulse-inner">
-          <span className="pulse-title"><Flame size={17} /> Сейчас в Qanta</span>
+          <span className="pulse-title"><Flame size={17} /> {pick(locale, "Сейчас в Qanta", "Now on Qanta")}</span>
           <div className="pulse-items">
             {data.pulse.map((item) => (
               <Link href={`/markets/id/${item.id}`} key={item.id}>
                 <span>{item.label}</span>
-                <strong>{item.value}%</strong>
+                <strong>{item.value.toLocaleString(localeTag(locale))}%</strong>
                 {item.change === null
-                  ? <em>24ч · —</em>
-                  : <em className={item.change >= 0 ? "positive" : "negative"}>{item.change > 0 ? "+" : ""}{item.change.toFixed(1)}</em>}
+                  ? <em>{pick(locale, "24ч", "24h")} · —</em>
+                  : <em className={item.change >= 0 ? "positive" : "negative"}>{item.change > 0 ? "+" : ""}{new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(item.change)}</em>}
               </Link>
             ))}
           </div>
@@ -73,49 +76,49 @@ export default async function HomePage() {
       </section>
 
       <section className="shell onboarding-strip" aria-labelledby="onboarding-title">
-        <div><span className="section-kicker">Как это работает</span><h2 id="onboarding-title">Заявка — ещё не сделка</h2></div>
+        <div><span className="section-kicker">{pick(locale, "Как это работает", "How it works")}</span><h2 id="onboarding-title">{pick(locale, "Заявка — ещё не сделка", "An order is not a trade yet")}</h2></div>
         <ol>
-          <li><span>01</span><div><strong>Выберите исход</strong><p>«Да / UP» выигрывает только при close &gt; open; равенство означает «Нет / NOT_UP».</p></div></li>
-          <li><span>02</span><div><strong>Подтвердите цену</strong><p>Покупка идёт от лучшей заявки. Защита цены ограничивает максимальное списание.</p></div></li>
-          <li><span>03</span><div><strong>Дождитесь исполнения</strong><p>Заявка может исполниться полностью, частично или не исполниться. Позиция появляется только после сделки.</p></div></li>
+          <li><span>01</span><div><strong>{pick(locale, "Выберите исход", "Choose an outcome")}</strong><p>{pick(locale, "«Да / UP» выигрывает только при close > open; равенство означает «Нет / NOT_UP».", "UP wins only when close > open; a tie means NOT_UP.")}</p></div></li>
+          <li><span>02</span><div><strong>{pick(locale, "Подтвердите цену", "Confirm the price")}</strong><p>{pick(locale, "Покупка идёт от лучшей заявки. Защита цены ограничивает максимальное списание.", "A purchase uses the best available order. Price protection caps the maximum debit.")}</p></div></li>
+          <li><span>03</span><div><strong>{pick(locale, "Дождитесь исполнения", "Wait for execution")}</strong><p>{pick(locale, "Заявка может исполниться полностью, частично или не исполниться. Позиция появляется только после сделки.", "An order may fill fully, partially, or not at all. A position appears only after a trade.")}</p></div></li>
         </ol>
-        <div className="onboarding-payout"><Clock3 size={18} /><span><strong>1 контракт → 1 VUSD при победе</strong><small>Комиссия пилота: 0 VUSD</small></span></div>
+        <div className="onboarding-payout"><Clock3 size={18} /><span><strong>{pick(locale, "1 контракт → 1 VUSD при победе", "1 winning contract → 1 VUSD")}</strong><small>{pick(locale, "Комиссия пилота: 0 VUSD", "Pilot fee: 0 VUSD")}</small></span></div>
       </section>
 
       <div className="shell home-layout">
         <HomeDiscovery categories={data.categories} markets={data.markets} />
 
-        <aside className="home-sidebar" aria-label="Сводка сообщества">
+        <aside className="home-sidebar" aria-label={pick(locale, "Сводка сообщества", "Community summary")}>
           <section className="sidebar-panel stats-panel">
-            <span className="section-kicker">Сегодня в Qanta</span>
-            <div className="platform-stat"><span>Объём за 24 часа</span><strong>{data.platformStats.volume24h === null ? "Нет данных" : formatCompactPoints(data.platformStats.volume24h)}</strong></div>
-            <div className="platform-stat"><span>Открытых рынков</span><strong>{data.platformStats.openMarkets}</strong></div>
-            <div className="platform-stat"><span>Сейчас онлайн</span><strong className={data.platformStats.tradersOnline === null ? undefined : "online-stat"}>{data.platformStats.tradersOnline === null ? "Нет данных" : <><i />{data.platformStats.tradersOnline.toLocaleString("ru-RU")}</>}</strong></div>
+            <span className="section-kicker">{pick(locale, "Сегодня в Qanta", "Today on Qanta")}</span>
+            <div className="platform-stat"><span>{pick(locale, "Объём за 24 часа", "24-hour volume")}</span><strong>{data.platformStats.volume24h === null ? pick(locale, "Нет данных", "No data") : formatCompactPoints(data.platformStats.volume24h, locale)}</strong></div>
+            <div className="platform-stat"><span>{pick(locale, "Открытых рынков", "Open markets")}</span><strong>{data.platformStats.openMarkets.toLocaleString(localeTag(locale))}</strong></div>
+            <div className="platform-stat"><span>{pick(locale, "Сейчас онлайн", "Online now")}</span><strong className={data.platformStats.tradersOnline === null ? undefined : "online-stat"}>{data.platformStats.tradersOnline === null ? pick(locale, "Нет данных", "No data") : <><i />{data.platformStats.tradersOnline.toLocaleString(localeTag(locale))}</>}</strong></div>
           </section>
 
           <section className="sidebar-panel compact-leaderboard">
             <div className="sidebar-panel-heading">
-              <div><span className="section-kicker">Демо-сезон</span><h2>{data.leaderboard.length ? "Лидеры недели" : "Рейтинг формируется"}</h2></div>
-              <Link href="/leaderboard">Все</Link>
+              <div><span className="section-kicker">{pick(locale, "Демо-сезон", "Demo season")}</span><h2>{data.leaderboard.length ? pick(locale, "Лидеры недели", "Weekly leaders") : pick(locale, "Рейтинг формируется", "Leaderboard forming")}</h2></div>
+              <Link href="/leaderboard">{pick(locale, "Все", "All")}</Link>
             </div>
             <ol>
               {data.leaderboard.map((entry) => (
                 <li key={entry.handle}>
-                  <span className="rank-number">{entry.rank}</span>
+                  <span className="rank-number">{entry.rank.toLocaleString(localeTag(locale))}</span>
                   <UserAvatar initials={entry.initials} imageUrl={entry.avatarUrl} size="sm" accent={entry.rank === 2 ? "blue" : entry.rank === 3 ? "orange" : "lime"} />
                   <Link href={`/u/${entry.handle}`}><strong>{entry.displayName}</strong><span>@{entry.handle}</span></Link>
-                  <em>{formatSignedPoints(entry.score)}</em>
+                  <em>{formatSignedPoints(entry.score, locale)}</em>
                 </li>
               ))}
             </ol>
-            {!data.leaderboard.length && <p className="compact-empty-copy">Первые участники появятся после расчёта рынков.</p>}
+            {!data.leaderboard.length && <p className="compact-empty-copy">{pick(locale, "Первые участники появятся после расчёта рынков.", "The first participants will appear after markets settle.")}</p>}
           </section>
 
           <section className="sidebar-panel principle-panel">
             <span className="principle-number">01</span>
-            <h2>Цена — это мнение, которое можно проверить.</h2>
-            <p>Контракт по 0,64 VUSD означает рыночную оценку около 64%. Это мнение участников, а не гарантия результата.</p>
-            <Link href="/register">Как начать <ArrowRight size={16} /></Link>
+            <h2>{pick(locale, "Цена — это мнение, которое можно проверить.", "A price is an opinion you can test.")}</h2>
+            <p>{pick(locale, "Контракт по 0,64 VUSD означает рыночную оценку около 64%. Это мнение участников, а не гарантия результата.", "A contract at 0.64 VUSD implies a market estimate of about 64%. It is participants’ opinion, not a guaranteed outcome.")}</p>
+            <Link href="/register">{pick(locale, "Как начать", "How to start")} <ArrowRight size={16} /></Link>
           </section>
         </aside>
       </div>

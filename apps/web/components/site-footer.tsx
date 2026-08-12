@@ -1,33 +1,36 @@
 import Link from "next/link";
+import { pick } from "@/lib/locale";
+import { getServerLocale } from "@/lib/server-locale";
 
-export function SiteFooter() {
+export async function SiteFooter() {
+  const locale = await getServerLocale();
   return (
     <footer className="site-footer">
       <div className="shell footer-grid">
         <div>
-          <Link href="/" className="brand footer-brand" aria-label="Qanta — на главную">
+          <Link href="/" className="brand footer-brand" aria-label={pick(locale, "Qanta — на главную", "Qanta — home")}>
             <span className="brand-mark"><span /></span>
             <span className="brand-word">QANTA</span>
           </Link>
-          <p>Часовой рынок прогнозов BTC/USDT и ETH/USDT на виртуальный баланс VUSD.</p>
+          <p>{pick(locale, "Часовой рынок прогнозов BTC/USDT и ETH/USDT на виртуальный баланс VUSD.", "Hourly BTC/USDT and ETH/USDT prediction markets using a virtual VUSD balance.")}</p>
         </div>
-        <nav aria-label="Ссылки в подвале">
-          <Link href="/">Рынки</Link>
-          <Link href="/leaderboard">Рейтинг</Link>
-          <Link href="/portfolio">Портфель</Link>
-          <Link href="/register">Создать аккаунт</Link>
+        <nav aria-label={pick(locale, "Ссылки в подвале", "Footer links")}>
+          <Link href="/">{pick(locale, "Рынки", "Markets")}</Link>
+          <Link href="/leaderboard">{pick(locale, "Рейтинг", "Leaderboard")}</Link>
+          <Link href="/portfolio">{pick(locale, "Портфель", "Portfolio")}</Link>
+          <Link href="/register">{pick(locale, "Создать аккаунт", "Create account")}</Link>
         </nav>
         <div className="demo-notice">
           <span className="status-dot" />
           <div>
-            <strong>Демонстрационная среда</strong>
-            <p>VUSD · Virtual balance · No cash value. VUSD нельзя купить, вывести, обменять или конвертировать в деньги.</p>
+            <strong>{pick(locale, "Демонстрационная среда", "Demo environment")}</strong>
+            <p>{pick(locale, "VUSD · виртуальный баланс · без денежной стоимости. VUSD нельзя купить, вывести, обменять или конвертировать в деньги.", "VUSD · Virtual balance · No cash value. VUSD cannot be bought, withdrawn, exchanged, or converted into money.")}</p>
           </div>
         </div>
       </div>
       <div className="shell footer-bottom">
         <span>© 2026 Qanta</span>
-        <span>Закрытый пилот · BTC/USDT и ETH/USDT · 1 час</span>
+        <span>{pick(locale, "Закрытый пилот · BTC/USDT и ETH/USDT · 1 час", "Closed pilot · BTC/USDT and ETH/USDT · 1 hour")}</span>
       </div>
     </footer>
   );

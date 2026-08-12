@@ -2,10 +2,12 @@ import Link from "next/link";
 import { ArrowUpRight, Clock3, UsersRound } from "lucide-react";
 import { formatCompactPoints, formatContractPrice, formatSignedPercent } from "@/lib/format";
 import type { MarketSummary } from "@/lib/types";
+import { useI18n } from "./i18n-provider";
 import { LocalDateTime } from "./local-date-time";
 import { MiniLine } from "./mini-line";
 
 export function MarketCard({ market, featured = false }: { market: MarketSummary; featured?: boolean }) {
+  const { locale, localeTag, t } = useI18n();
   const primary = market.outcomes[0];
   const maxOutcomes = featured ? 4 : 3;
   const tradeable = market.status === "open";
@@ -14,7 +16,7 @@ export function MarketCard({ market, featured = false }: { market: MarketSummary
     <article className={`market-card ${featured ? "market-card-featured" : ""}`}>
       <div className="market-card-topline">
         <span className="eyebrow">{market.eyebrow}</span>
-        {market.kind === "price_direction" && <span className="auto-badge"><span /> авто</span>}
+        {market.kind === "price_direction" && <span className="auto-badge"><span /> {t("авто", "auto")}</span>}
       </div>
 
       <Link href={`/markets/id/${market.id}`} className="market-title-link">
@@ -23,38 +25,38 @@ export function MarketCard({ market, featured = false }: { market: MarketSummary
 
       <div className="card-chart-row">
         <div>
-          <strong className="hero-probability">{primary.probability}%</strong>
+          <strong className="hero-probability">{primary.probability.toLocaleString(localeTag)}%</strong>
           {primary.change24h === null
-            ? <span className="change">24ч · нет данных</span>
-            : <span className={`change ${primary.change24h >= 0 ? "positive" : "negative"}`}>{formatSignedPercent(primary.change24h)}</span>}
+            ? <span className="change">{t("24ч · нет данных", "24h · no data")}</span>
+            : <span className={`change ${primary.change24h >= 0 ? "positive" : "negative"}`}>{formatSignedPercent(primary.change24h, locale)}</span>}
         </div>
         {market.sparkline.length > 1
-          ? <MiniLine points={market.sparkline} positive={(primary.change24h ?? 0) >= 0} label={`Динамика вероятности исхода ${primary.shortLabel}`} />
-          : <span className="market-history-unavailable">История цены<br />пока недоступна</span>}
+          ? <MiniLine points={market.sparkline} positive={(primary.change24h ?? 0) >= 0} label={t(`Динамика вероятности исхода ${primary.shortLabel}`, `Probability history for ${primary.shortLabel}`)} />
+          : <span className="market-history-unavailable">{t("История цены", "Price history")}<br />{t("пока недоступна", "is not available yet")}</span>}
       </div>
 
-      <div className="outcome-list" aria-label="Исходы рынка">
+      <div className="outcome-list" aria-label={t("Исходы рынка", "Market outcomes")}>
         {market.outcomes.slice(0, maxOutcomes).map((outcome) => (
           <Link key={outcome.id} href={`/markets/id/${market.id}`} className="outcome-row">
             <span className="outcome-name">
               <span className="outcome-dot" style={{ backgroundColor: outcome.color }} />
               {outcome.shortLabel}
             </span>
-            <span className="outcome-buy">{tradeable ? "Текущая оценка" : market.status === "scheduled" ? "Стартовая оценка" : "Последняя цена"} {formatContractPrice(outcome.probability / 100)}</span>
+            <span className="outcome-buy">{tradeable ? t("Текущая оценка", "Current estimate") : market.status === "scheduled" ? t("Стартовая оценка", "Starting estimate") : t("Последняя цена", "Last price")} {formatContractPrice(outcome.probability / 100, locale)}</span>
           </Link>
         ))}
         {market.outcomes.length > maxOutcomes && (
           <Link href={`/markets/id/${market.id}`} className="more-outcomes">
-            Ещё {market.outcomes.length - maxOutcomes} исхода
+            {t("Ещё", "More")} {(market.outcomes.length - maxOutcomes).toLocaleString(localeTag)} {t("исхода", "outcomes")}
           </Link>
         )}
       </div>
 
       <footer className="market-card-footer">
-        <span title="Объём торгов">{formatCompactPoints(market.volume)} объём</span>
-        <span><UsersRound size={14} aria-hidden="true" /> {market.traders}</span>
-        <span title={market.status === "scheduled" ? "Время открытия торговли" : "Время закрытия торговли"}><Clock3 size={14} aria-hidden="true" /> {market.status === "scheduled" ? "Откроется " : "Торги до "}<LocalDateTime value={market.status === "scheduled" ? market.opensAt : market.closesAt} /></span>
-        <Link href={`/markets/id/${market.id}`} className="market-arrow" aria-label={`Открыть рынок: ${market.title}`}>
+        <span title={t("Объём торгов", "Trading volume")}>{formatCompactPoints(market.volume, locale)} {t("объём", "volume")}</span>
+        <span title={t("Пользователи, подавшие заявку", "Users who submitted an order")}><UsersRound size={14} aria-hidden="true" /> {market.traders.toLocaleString(localeTag)}</span>
+        <span title={market.status === "scheduled" ? t("Время открытия торговли", "Trading opens at") : t("Время закрытия торговли", "Trading closes at")}><Clock3 size={14} aria-hidden="true" /> {market.status === "scheduled" ? t("Откроется ", "Opens ") : t("Торги до ", "Trades until ")}<LocalDateTime value={market.status === "scheduled" ? market.opensAt : market.closesAt} /></span>
+        <Link href={`/markets/id/${market.id}`} className="market-arrow" aria-label={t(`Открыть рынок: ${market.title}`, `Open market: ${market.title}`)}>
           <ArrowUpRight size={18} />
         </Link>
       </footer>

@@ -1,26 +1,33 @@
+import type { Metadata } from "next";
 import { PageHeader, Stat } from "@/components/ui";
 import { UsersTable } from "@/components/users-table";
-import { getAdminApi, isAdminApiConfigured } from "@/lib/admin-api";
-import { formatVusdFromAtoms } from "@/lib/format";
+import { getAdminApi, isAdminMockMode } from "@/lib/admin-api";
+import { formatNumber, formatVusdFromAtoms } from "@/lib/format";
+import { getAdminI18n } from "@/i18n/server";
 
-export const metadata = { title: "Пользователи" };
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getAdminI18n();
+  return { title: t("Пользователи") };
+}
 export const dynamic = "force-dynamic";
 
-export default async function UsersPage() {
-  const users = await getAdminApi().getUsers();
+export default async function UsersPage({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
+  const { locale, t } = await getAdminI18n();
+  const query = await searchParams;
+  const users = await getAdminApi().getUsers(query.q);
   const reserved = users.reduce((sum, user) => sum + user.reservedAtoms, 0);
 
   return (
     <div className="page-stack">
-      <PageHeader eyebrow="Участники" title="Пользователи" description="Баланс, активность и блокировка доступа без прямого вмешательства в ledger." />
+      <PageHeader eyebrow={t("Участники")} title={t("Пользователи")} description={t("Баланс, активность и блокировка доступа без прямого вмешательства в ledger.")} />
       <div className="summary-row">
-        <Stat label="Активные пользователи" value={String(users.filter((user) => user.status === "active").length)} hint={`из ${users.length} в текущей выборке`} tone="positive" />
-        <Stat label="Требуют проверки" value={String(users.filter((user) => user.status === "review").length)} hint="по серверным сигналам" tone="warning" />
-        <Stat label="Средства в holds" value={formatVusdFromAtoms(reserved, true)} hint="в текущей выборке" tone="info" />
-        <Stat label="Заблокированы" value={String(users.filter((user) => user.status === "blocked").length)} hint="доступ отозван" tone="danger" />
+        <Stat label={t("Активные пользователи")} value={formatNumber(users.filter((user) => user.status === "active").length, locale)} hint={t("В текущей выборке · {count}", { count: formatNumber(users.length, locale) })} tone="positive" />
+        <Stat label={t("Требуют проверки")} value={formatNumber(users.filter((user) => user.status === "review").length, locale)} hint={t("по серверным сигналам")} tone="warning" />
+        <Stat label={t("Средства в holds")} value={formatVusdFromAtoms(reserved, true, locale)} hint={t("в текущей выборке")} tone="info" />
+        <Stat label={t("Заблокированы")} value={formatNumber(users.filter((user) => user.status === "blocked").length, locale)} hint={t("доступ отозван")} tone="danger" />
       </div>
       <section className="panel panel--flush">
-        <UsersTable initialUsers={users} mockMode={!isAdminApiConfigured()} />
+        <UsersTable key={query.q ?? ""} initialUsers={users} initialQuery={query.q ?? ""} mockMode={isAdminMockMode()} />
       </section>
     </div>
   );

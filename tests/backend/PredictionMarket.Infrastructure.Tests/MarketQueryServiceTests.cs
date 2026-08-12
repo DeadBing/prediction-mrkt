@@ -4,6 +4,7 @@ using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Domain.Trading;
+using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Markets;
 using PredictionMarket.Infrastructure.Persistence;
 
@@ -96,16 +97,17 @@ public sealed class MarketQueryServiceTests
         var yes = market.AddOutcome("yes", "Yes", 5_000, 0);
         market.AddOutcome("no", "No", 5_000, 1);
         market.Open(now);
-        var sellerId = Guid.NewGuid();
-        var buyerId = Guid.NewGuid();
-        var sell = Order.Create(sellerId, market.Id, yes.Id, OrderSide.Sell, OrderTimeInForce.GoodTillCancelled,
+        var seller = WalletAccount.CreateUser(Guid.NewGuid(), now);
+        var buyer = WalletAccount.CreateUser(Guid.NewGuid(), now);
+        var sell = Order.Create(seller.Id, market.Id, yes.Id, OrderSide.Sell, OrderTimeInForce.GoodTillCancelled,
             OrderSource.Limit, 4_000, 3, Guid.NewGuid(), 1, now);
-        var buy = Order.Create(buyerId, market.Id, yes.Id, OrderSide.Buy, OrderTimeInForce.GoodTillCancelled,
+        var buy = Order.Create(buyer.Id, market.Id, yes.Id, OrderSide.Buy, OrderTimeInForce.GoodTillCancelled,
             OrderSource.Limit, 5_000, 3, Guid.NewGuid(), 2, now);
         var fill = Fill.Create(sell, buy, 2, now.AddSeconds(1));
         sell.ApplyFill(2, now.AddSeconds(1));
         buy.ApplyFill(2, now.AddSeconds(1));
         db.Markets.Add(market);
+        db.WalletAccounts.AddRange(seller, buyer);
         db.Orders.AddRange(sell, buy);
         db.Fills.Add(fill);
         await db.SaveChangesAsync();
@@ -122,6 +124,39 @@ public sealed class MarketQueryServiceTests
         Assert.Equal(5_000, detail.Outcomes[0].BestBidAtoms);
         Assert.Equal(4_000, detail.Outcomes[0].BestAskAtoms);
         Assert.Equal(4_000, detail.Outcomes[0].LastPriceAtoms);
+    }
+
+    [Fact]
+    public async Task Participant_count_includes_open_human_orders_once_and_excludes_system_accounts()
+    {
+        var options = new DbContextOptionsBuilder<PredictionMarketDbContext>()
+            .UseInMemoryDatabase($"market-participants-{Guid.NewGuid():N}").Options;
+        await using var db = new PredictionMarketDbContext(options);
+        var now = new DateTimeOffset(2026, 8, 10, 12, 0, 0, TimeSpan.Zero);
+        var market = Market.Create(Guid.NewGuid(), "participant-market", "Participant market", "Public rules",
+            MarketTemplate.ManualBinary, now.AddHours(-1), now.AddHours(1), now.AddHours(-2));
+        var yes = market.AddOutcome("yes", "Yes", 5_000, 0);
+        var no = market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(now);
+        var userWallet = WalletAccount.CreateUser(Guid.NewGuid(), now);
+        var systemWallet = WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "System MM", now);
+        var firstUserOrder = Order.Create(userWallet.Id, market.Id, yes.Id, OrderSide.Buy,
+            OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_800, 2, Guid.NewGuid(), 1, now);
+        var secondUserOrder = Order.Create(userWallet.Id, market.Id, no.Id, OrderSide.Buy,
+            OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 5_200, 2, Guid.NewGuid(), 2, now);
+        var systemOrder = Order.Create(systemWallet.Id, market.Id, yes.Id, OrderSide.Sell,
+            OrderTimeInForce.GoodTillCancelled, OrderSource.MarketMaker, 5_500, 10, Guid.NewGuid(), 3, now);
+        db.Markets.Add(market);
+        db.WalletAccounts.AddRange(userWallet, systemWallet);
+        db.Orders.AddRange(firstUserOrder, secondUserOrder, systemOrder);
+        await db.SaveChangesAsync();
+
+        var detail = await new EfMarketQueryService(db).GetMarketAsync(market.Id);
+
+        Assert.NotNull(detail);
+        Assert.Equal(1, detail!.TraderCount);
+        Assert.Equal(0, detail.VolumeAtoms);
+        Assert.Empty(detail.RecentTrades);
     }
 
     [Fact]

@@ -2,9 +2,14 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { PortfolioView } from "@/components/portfolio-view";
 import { BackendApiError, isLiveApiConfigured, predictionMarketApi } from "@/lib/api";
+import { pick } from "@/lib/locale";
+import { getServerLocale } from "@/lib/server-locale";
 import type { PortfolioSnapshot } from "@/lib/types";
 
-export const metadata: Metadata = { title: "Портфель" };
+export async function generateMetadata(): Promise<Metadata> {
+  const locale = await getServerLocale();
+  return { title: pick(locale, "Портфель", "Portfolio") };
+}
 export const dynamic = "force-dynamic";
 
 export default async function PortfolioPage() {

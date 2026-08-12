@@ -18,6 +18,26 @@ using PredictionMarket.Infrastructure;
 using PredictionMarket.Infrastructure.Persistence;
 
 var builder = WebApplication.CreateBuilder(args);
+var validateSeedConfigurationOnly = args.Contains("--validate-seed-config", StringComparer.OrdinalIgnoreCase);
+var migrateOnly = args.Contains("--migrate-only", StringComparer.OrdinalIgnoreCase);
+if (validateSeedConfigurationOnly || migrateOnly)
+{
+    try
+    {
+        DemoDataSeeder.ValidateConfiguration(builder.Configuration);
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine($"Seed configuration is invalid: {error.Message}");
+        Environment.ExitCode = 1;
+        return;
+    }
+    if (validateSeedConfigurationOnly)
+    {
+        Console.WriteLine("Seed configuration is valid.");
+        return;
+    }
+}
 var googleAuth = GoogleAuthSettings.FromConfiguration(builder.Configuration);
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<DomainExceptionHandler>();
@@ -160,7 +180,7 @@ builder.Services.AddHostedService<RealtimeOutboxPublisher>();
 
 var app = builder.Build();
 
-if (args.Contains("--migrate-only", StringComparer.OrdinalIgnoreCase))
+if (migrateOnly)
 {
     await using var scope = app.Services.CreateAsyncScope();
     var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();

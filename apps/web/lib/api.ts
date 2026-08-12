@@ -2,6 +2,8 @@ import "server-only";
 
 import { cookies } from "next/headers";
 import { activeSeason, homeSnapshot, leaderboardEntries, marketDetails, portfolio, profiles } from "./mock-data";
+import { localeTag, pick, type Locale } from "./locale";
+import { getServerLocale } from "./server-locale";
 import type {
   Category,
   AccountOrder,
@@ -307,27 +309,79 @@ function mapMarketKind(template: string | undefined): MarketKind {
   return template === "PriceDirection" ? "price_direction" : "manual";
 }
 
-function mapOutcome(outcome: BackendOutcome, index: number): Outcome {
+function localizeKnownOutcomeTitle(title: string, locale: Locale): string {
+  if (/NOT[_\s-]?UP/i.test(title)) return pick(locale, "Нет / NOT_UP", "No / NOT_UP");
+  if (/(?:^|[^A-Z_])UP(?:$|[^A-Z_])/i.test(title)) return pick(locale, "Да / UP", "Yes / UP");
+  return title;
+}
+
+function mapOutcome(outcome: BackendOutcome, index: number, locale: Locale, automatic: boolean): Outcome {
+  const title = automatic ? localizeKnownOutcomeTitle(outcome.title, locale) : outcome.title;
   return {
     id: outcome.outcomeId,
-    label: outcome.title,
-    shortLabel: outcome.title,
+    label: title,
+    shortLabel: title,
     probability: probabilityFromOutcome(outcome),
     change24h: null,
     color: OUTCOME_COLORS[index % OUTCOME_COLORS.length],
   };
 }
 
-function mapMarketSummary(market: BackendMarket, context: MarketMappingContext): MarketSummary {
+function displaySymbol(market: Pick<BackendMarket, "sourceSymbol" | "slug">): string | null {
+  if (market.sourceSymbol) return market.sourceSymbol.replace("-", "/");
+  const match = /^(btc|eth)-usdt/i.exec(market.slug);
+  return match ? `${match[1].toUpperCase()}/USDT` : null;
+}
+
+function localizedCategoryTitle(category: BackendCategory | undefined, locale: Locale): string | undefined {
+  if (!category) return undefined;
+  if (category.slug === "crypto") return pick(locale, "Криптовалюты", "Cryptocurrency");
+  return category.title;
+}
+
+function localizedAutomaticTitle(market: Pick<BackendMarket, "template" | "sourceSymbol" | "slug" | "title">, locale: Locale): string {
+  if (market.template !== "PriceDirection") return market.title;
+  const symbol = displaySymbol(market);
+  if (!symbol) return market.title;
+  return pick(locale,
+    `Будет ли цена закрытия ${symbol} выше цены открытия за час наблюдения?`,
+    `Will the ${symbol} closing price be higher than its opening price over the observation hour?`);
+}
+
+function localizeKnownMarketTitle(title: string, locale: Locale): string {
+  const symbol = /(BTC|ETH)\/USDT/i.exec(title)?.[0]?.toUpperCase();
+  if (symbol && /Будет ли цена закрытия|будет ли цена закрытия часа|closing price be higher than (?:its|the) opening price/i.test(title)) {
+    return pick(locale,
+      `Будет ли цена закрытия ${symbol} выше цены открытия за час наблюдения?`,
+      `Will the ${symbol} closing price be higher than its opening price over the observation hour?`);
+  }
+  return title;
+}
+
+function automaticRules(market: BackendMarket, locale: Locale): string[] | null {
+  if (market.template !== "PriceDirection") return null;
+  const symbol = displaySymbol(market) ?? market.sourceSymbol ?? "the selected symbol";
+  return locale === "en" ? [
+    `The outcome source is the final Binance Spot one-hour candle for ${symbol} over the exact published interval.`,
+    "UP wins when close > open; NOT_UP wins when close <= open.",
+    "The result is published only after two matching Binance confirmations. Unavailable or conflicting data remains pending for retry and is not automatically voided.",
+  ] : [
+    `Источник результата — окончательная часовая свеча Binance Spot ${symbol} за точный указанный период.`,
+    "UP выигрывает, если close > open; NOT_UP выигрывает, если close <= open.",
+    "Результат публикуется только после двух совпавших подтверждений Binance; недоступные или расходящиеся данные остаются на повторной проверке без автоматического void.",
+  ];
+}
+
+function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, locale: Locale): MarketSummary {
   const predictionEvent = context.events.get(market.eventId);
   const category = predictionEvent ? context.categories.get(predictionEvent.categoryId) : undefined;
   const template = market.template;
-  const outcomes = market.outcomes.map(mapOutcome);
+  const outcomes = market.outcomes.map((outcome, index) => mapOutcome(outcome, index, locale, template === "PriceDirection"));
   return {
     id: market.id,
     slug: market.slug,
-    eyebrow: [category?.title, template === "PriceDirection" ? "авто-маркет" : predictionEvent?.title].filter(Boolean).join(" · "),
-    title: market.title,
+    eyebrow: [localizedCategoryTitle(category, locale), template === "PriceDirection" ? pick(locale, "авто-маркет", "automated market") : predictionEvent?.title].filter(Boolean).join(" · "),
+    title: localizedAutomaticTitle(market, locale),
     category: category?.slug ?? "other",
     kind: mapMarketKind(template),
     status: mapMarketStatus(market.status),
@@ -354,16 +408,16 @@ function mapBookLevels(levels: BackendBookLevel[]): OrderBookLevel[] {
   });
 }
 
-function initialsFor(displayName: string): string {
+function initialsFor(displayName: string, locale: Locale): string {
   return displayName
     .trim()
     .split(/\s+/)
     .slice(0, 2)
-    .map((part) => part[0]?.toLocaleUpperCase("ru") ?? "")
+    .map((part) => part[0]?.toLocaleUpperCase(localeTag(locale)) ?? "")
     .join("") || "?";
 }
 
-function mapLeaderboard(payload: BackendLeaderboard): { season: Season; entries: LeaderboardEntry[] } {
+function mapLeaderboard(payload: BackendLeaderboard, locale: Locale): { season: Season; entries: LeaderboardEntry[] } {
   const now = Date.now();
   return {
     season: {
@@ -372,13 +426,13 @@ function mapLeaderboard(payload: BackendLeaderboard): { season: Season; entries:
       startsAt: payload.season.startsAt,
       endsAt: payload.season.endsAt,
       status: payload.season.endsAt && new Date(payload.season.endsAt).getTime() < now ? "finished" : "active",
-      prizeLabel: "Рейтинг по рассчитанным рынкам",
+      prizeLabel: pick(locale, "Рейтинг по рассчитанным рынкам", "Ranking based on settled markets"),
     },
     entries: payload.entries.map((entry) => ({
       rank: entry.rank,
       handle: entry.handle,
       displayName: entry.displayName,
-      initials: initialsFor(entry.displayName),
+      initials: initialsFor(entry.displayName, locale),
       avatarUrl: entry.avatarUrl,
       score: atomsToVusd(entry.scoreAtoms),
       volume: atomsToVusd(entry.realizedPnlAtoms),
@@ -435,6 +489,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
   }
 
   async getHome(): Promise<HomeSnapshot> {
+    const locale = await getServerLocale();
     const [{ home, categories, events, markets, context }, leaderboard] = await Promise.all([
       this.getCatalogContext(),
       this.getLeaderboard("week"),
@@ -451,7 +506,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       .filter((market) => mapMarketStatus(market.status) === "open" && !featuredIds.has(market.id))
       .sort((left, right) => Date.parse(left.closesAt) - Date.parse(right.closesAt));
     const visibleMarkets = [...featured, ...fallbackOpen, ...scheduled].slice(0, 12);
-    const mappedMarkets = visibleMarkets.map((market) => mapMarketSummary(market, context));
+    const mappedMarkets = visibleMarkets.map((market) => mapMarketSummary(market, context, locale));
     const eventById = new Map(events.map((event) => [event.id, event]));
     const countByCategory = new Map<string, number>();
     for (const market of visibleMarkets) {
@@ -462,10 +517,10 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
     const mappedCategories: Category[] = categories
       .slice()
       .sort((left, right) => (homeCategoryOrder.get(left.id) ?? 999) - (homeCategoryOrder.get(right.id) ?? 999))
-      .map((category) => ({ id: category.id, slug: category.slug, label: category.title, count: countByCategory.get(category.id) ?? 0 }));
+      .map((category) => ({ id: category.id, slug: category.slug, label: localizedCategoryTitle(category, locale) ?? category.title, count: countByCategory.get(category.id) ?? 0 }));
 
     return {
-      categories: [{ id: "all", slug: "all", label: "Все рынки", count: mappedMarkets.length }, ...mappedCategories],
+      categories: [{ id: "all", slug: "all", label: pick(locale, "Все рынки", "All markets"), count: mappedMarkets.length }, ...mappedCategories],
       markets: mappedMarkets,
       platformStats: {
         volume24h: null,
@@ -506,6 +561,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
   }
 
   private async getMarketDetail(rawMarket: BackendMarket): Promise<MarketDetail> {
+    const locale = await getServerLocale();
     const [categories, events] = await Promise.all([
       this.request<BackendCategory[]>("/catalog/categories"),
       this.request<BackendEvent[]>("/catalog/events"),
@@ -515,16 +571,17 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       categories: new Map(categories.map((category) => [category.id, category])),
     };
     const book = await this.request<BackendBook>(`/markets/${rawMarket.id}/book`);
-    const summary = mapMarketSummary(rawMarket, context);
+    const summary = mapMarketSummary(rawMarket, context, locale);
     const predictionEvent = events.find((event) => event.id === rawMarket.eventId);
     const category = predictionEvent ? categories.find((item) => item.id === predictionEvent.categoryId) : undefined;
     const bookByOutcome = new Map(book.outcomes.map((outcome) => [outcome.id, outcome]));
-    const rules = rawMarket.rules.split(/\r?\n(?:\s*\r?\n)*/).map((rule) => rule.trim()).filter(Boolean);
+    const rules = automaticRules(rawMarket, locale)
+      ?? rawMarket.rules.split(/\r?\n(?:\s*\r?\n)*/).map((rule) => rule.trim()).filter(Boolean);
     const providerKey = rawMarket.sourceProvider?.toLocaleLowerCase("en");
     const provider = providerKey === "binance"
       ? "Binance Spot"
       : providerKey === "mock"
-        ? "Детерминированный demo-источник"
+        ? pick(locale, "Детерминированный demo-источник", "Deterministic demo source")
         : rawMarket.sourceProvider;
     const sourceParts = [provider, rawMarket.sourceSymbol, rawMarket.sourceInterval].filter(Boolean);
 
@@ -534,17 +591,21 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         const parsed = JSON.parse(rawMarket.resolution.evidenceJson) as unknown;
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) resolutionEvidence = parsed as Record<string, unknown>;
       } catch {
-        resolutionEvidence = { note: "Доказательство сохранено сервером, но не может быть показано как структурированные данные." };
+        resolutionEvidence = { note: pick(locale, "Доказательство сохранено сервером, но не может быть показано как структурированные данные.", "The evidence was stored by the server but cannot be displayed as structured data.") };
       }
     }
 
     return {
       ...summary,
-      eventTitle: predictionEvent?.title ?? category?.title ?? "Рынок прогнозов",
-      description: predictionEvent?.description ?? "Описание события не указано.",
+      eventTitle: summary.kind === "price_direction"
+        ? pick(locale, "Почасовые рынки криптовалют", "Hourly cryptocurrency markets")
+        : predictionEvent?.title ?? localizedCategoryTitle(category, locale) ?? pick(locale, "Рынок прогнозов", "Prediction market"),
+      description: summary.kind === "price_direction"
+        ? pick(locale, "Автоматические часовые рынки BTC/USDT и ETH/USDT по окончательным свечам Binance Spot.", "Automated hourly BTC/USDT and ETH/USDT markets settled using final Binance Spot candles.")
+        : predictionEvent?.description ?? pick(locale, "Описание события не указано.", "No event description was provided."),
       rules,
-      sourceLabel: sourceParts.length > 0 ? sourceParts.join(" · ") : "Источник определяется условиями рынка",
-      sourceUrlLabel: sourceParts.length > 0 ? "Параметры источника зафиксированы" : "Источник описан в условиях",
+      sourceLabel: sourceParts.length > 0 ? sourceParts.join(" · ") : pick(locale, "Источник определяется условиями рынка", "The source is defined by the market rules"),
+      sourceUrlLabel: sourceParts.length > 0 ? pick(locale, "Параметры источника зафиксированы", "Source parameters are fixed") : pick(locale, "Источник описан в условиях", "The source is described in the rules"),
       reference: rawMarket.sourceProvider && rawMarket.sourceSymbol && rawMarket.sourceInterval ? {
         provider: rawMarket.sourceProvider,
         symbol: rawMarket.sourceSymbol,
@@ -587,6 +648,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
   }
 
   async getPortfolio(): Promise<PortfolioSnapshot> {
+    const locale = await getServerLocale();
     const [user, wallet, positions, orders, fills, ledger] = await Promise.all([
       this.request<BackendAuthenticatedUser>("/auth/me", true),
       this.request<BackendWallet>("/account/wallet", true),
@@ -600,8 +662,8 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         id: position.outcomeId,
         marketId: position.marketId,
         marketSlug: position.marketSlug,
-        marketTitle: position.marketTitle,
-        outcome: position.outcomeTitle,
+        marketTitle: localizeKnownMarketTitle(position.marketTitle, locale),
+        outcome: localizeKnownOutcomeTitle(position.outcomeTitle, locale),
         probability: Math.round(position.markPriceAtoms / 100),
         quantity: position.quantity,
         averagePrice: atomsToVusd(position.averageEntryAtoms),
@@ -627,8 +689,8 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         id: order.id,
         marketId: order.marketId,
         marketSlug: order.marketSlug,
-        marketTitle: order.marketTitle,
-        outcome: order.outcomeTitle,
+        marketTitle: localizeKnownMarketTitle(order.marketTitle, locale),
+        outcome: localizeKnownOutcomeTitle(order.outcomeTitle, locale),
         side: order.side === "Sell" ? "sell" : "buy",
         price: atomsToVusd(order.limitPriceAtoms),
         filled: order.filledQuantity,
@@ -645,8 +707,8 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       id: fill.id,
       marketId: fill.marketId,
       marketSlug: fill.marketSlug,
-      marketTitle: fill.marketTitle,
-      outcome: fill.outcomeTitle,
+      marketTitle: localizeKnownMarketTitle(fill.marketTitle, locale),
+      outcome: localizeKnownOutcomeTitle(fill.outcomeTitle, locale),
       side: fill.side === "Sell" ? "sell" : "buy",
       price: atomsToVusd(fill.priceAtoms),
       quantity: fill.quantity,
@@ -688,11 +750,13 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
   }
 
   async getLeaderboard(period: LeaderboardPeriod = "month"): Promise<{ season: Season; entries: LeaderboardEntry[] }> {
+    const locale = await getServerLocale();
     const payload = await this.request<BackendLeaderboard>(`/leaderboard?period=${period}`);
-    return mapLeaderboard(payload);
+    return mapLeaderboard(payload, locale);
   }
 
   async getPublicProfile(handle: string) {
+    const locale = await getServerLocale();
     let payload: BackendPublicProfile;
     try {
       payload = await this.request<BackendPublicProfile>(`/profiles/${encodeURIComponent(handle)}`);
@@ -704,7 +768,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
     return {
       handle: payload.handle,
       displayName: payload.displayName,
-      initials: initialsFor(payload.displayName),
+      initials: initialsFor(payload.displayName, locale),
       avatarUrl: payload.avatarUrl,
       bio: payload.bio,
       joinedAt: payload.joinedAt,
@@ -723,8 +787,8 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         const won = market.won ?? (normalizedResult.includes("won") || normalizedResult.includes("win") || pnlAtoms > 0);
         return {
           id: market.id ?? market.marketId ?? `${payload.handle}-${index}`,
-          title: market.marketTitle ?? market.title ?? "Завершённый рынок",
-          outcome: market.outcomeTitle ?? market.outcome ?? "—",
+          title: localizeKnownMarketTitle(market.marketTitle ?? market.title ?? pick(locale, "Завершённый рынок", "Settled market"), locale),
+          outcome: localizeKnownOutcomeTitle(market.outcomeTitle ?? market.outcome ?? "—", locale),
           result: won ? "won" as const : "lost" as const,
           pnl: atomsToVusd(pnlAtoms),
           resolvedAt: market.resolvedAt ?? market.settledAt ?? payload.joinedAt,
@@ -736,17 +800,119 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
 }
 
 class LocalPredictionMarketAdapter implements PredictionMarketApi {
-  async getHome() { return homeSnapshot; }
-  async getMarket(slug: string) { return marketDetails[slug] ?? null; }
-  async getMarketById(id: string) { return Object.values(marketDetails).find((market) => market.id === id) ?? null; }
-  async getPortfolio() { return portfolio; }
-  async getLeaderboard() { return { season: activeSeason, entries: leaderboardEntries }; }
-  async getPublicProfile(handle: string) { return profiles[handle.toLowerCase()] ?? null; }
+  private async locale() { return getServerLocale(); }
+
+  private localizeMarket<T extends MarketSummary>(market: T, locale: Locale): T {
+    if (locale === "ru" || market.kind !== "price_direction") return market;
+    const symbol = /btc/i.test(market.slug) ? "BTC/USDT" : /eth/i.test(market.slug) ? "ETH/USDT" : "Crypto";
+    return {
+      ...market,
+      eyebrow: `${symbol} · 1 hour · Binance Spot`,
+      title: `Will the ${symbol} closing price be higher than its opening price over the observation hour?`,
+      outcomes: market.outcomes.map((outcome) => ({
+        ...outcome,
+        label: outcome.id.includes("not-up") ? "No / NOT_UP" : "Yes / UP",
+        shortLabel: outcome.id.includes("not-up") ? "No / NOT_UP" : "Yes / UP",
+      })),
+    };
+  }
+
+  async getHome() {
+    const locale = await this.locale();
+    if (locale === "ru") return homeSnapshot;
+    const markets = homeSnapshot.markets.map((market) => this.localizeMarket(market, locale));
+    return {
+      ...homeSnapshot,
+      categories: homeSnapshot.categories.map((category) => ({
+        ...category,
+        label: category.slug === "all" ? "All markets" : category.slug === "crypto" ? "Crypto · 1 hour" : category.label,
+      })),
+      markets,
+      pulse: markets.slice(0, 2).map((market) => ({
+        id: market.id,
+        label: market.eyebrow.replace(" · Binance Spot", ""),
+        value: market.outcomes[0].probability,
+        change: market.outcomes[0].change24h,
+        slug: market.slug,
+      })),
+    };
+  }
+
+  async getMarket(slug: string) {
+    const market = marketDetails[slug];
+    if (!market) return null;
+    const locale = await this.locale();
+    const localized = this.localizeMarket(market, locale);
+    if (locale === "ru") return localized;
+    return {
+      ...localized,
+      eventTitle: `${localized.reference?.symbol.replace("-", "/") ?? "Crypto"} · hourly market`,
+      description: "Trading ends before the observed hour begins. UP wins only when the final Binance Spot closing price is strictly higher than the opening price; a tie means NOT_UP wins.",
+      rules: [
+        "The observation period above is shown in your browser’s time zone.",
+        `Source: the final Binance Spot one-hour candle for ${localized.reference?.symbol.replace("-", "") ?? "the selected symbol"}, verified by a repeated request.`,
+        "UP wins when close > open. NOT_UP wins when close <= open.",
+        "A five-minute review window follows the preliminary result.",
+      ],
+      sourceUrlLabel: "Two matching confirmations for the exact one-hour interval",
+    };
+  }
+
+  async getMarketById(id: string) {
+    const market = Object.values(marketDetails).find((item) => item.id === id);
+    return market ? this.getMarket(market.slug) : null;
+  }
+
+  async getPortfolio() {
+    const locale = await this.locale();
+    if (locale === "ru") return portfolio;
+    return {
+      ...portfolio,
+      positions: portfolio.positions.map((item) => ({ ...item, marketTitle: localizeKnownMarketTitle(item.marketTitle, locale), outcome: localizeKnownOutcomeTitle(item.outcome, locale) })),
+      orders: portfolio.orders.map((item) => ({ ...item, marketTitle: localizeKnownMarketTitle(item.marketTitle, locale), outcome: localizeKnownOutcomeTitle(item.outcome, locale) })),
+      orderHistory: portfolio.orderHistory.map((item) => ({ ...item, marketTitle: localizeKnownMarketTitle(item.marketTitle, locale), outcome: localizeKnownOutcomeTitle(item.outcome, locale) })),
+      trades: portfolio.trades.map((item) => ({ ...item, marketTitle: localizeKnownMarketTitle(item.marketTitle, locale), outcome: localizeKnownOutcomeTitle(item.outcome, locale) })),
+    };
+  }
+
+  async getLeaderboard() {
+    const locale = await this.locale();
+    return {
+      season: locale === "en" ? { ...activeSeason, label: "Closed pilot · August 2026", prizeLabel: "Pilot reputation" } : activeSeason,
+      entries: leaderboardEntries,
+    };
+  }
+  async getPublicProfile(handle: string) {
+    const profile = profiles[handle.toLowerCase()];
+    if (!profile) return null;
+    const locale = await this.locale();
+    if (locale === "ru") return profile;
+    return {
+      ...profile,
+      favoriteCategory: profile.favoriteCategory === "Крипто · 1 час" ? "Crypto · 1 hour" : profile.favoriteCategory,
+      recentCalls: profile.recentCalls.map((call) => ({
+        ...call,
+        title: localizeKnownMarketTitle(call.title, locale),
+        outcome: localizeKnownOutcomeTitle(call.outcome, locale),
+      })),
+    };
+  }
 }
 
 const internalApiBaseUrl = process.env.INTERNAL_API_BASE_URL?.trim();
+const webMockMode = !internalApiBaseUrl && (
+  process.env.WEB_MOCK_MODE?.trim().toLocaleLowerCase("en") === "true" ||
+  process.env.NODE_ENV !== "production"
+);
+const unavailablePredictionMarketApi = new Proxy({} as PredictionMarketApi, {
+  get: () => async () => {
+    throw new Error("INTERNAL_API_BASE_URL is required when web mock mode is disabled.");
+  },
+});
 
 export const isLiveApiConfigured = Boolean(internalApiBaseUrl);
 export const predictionMarketApi: PredictionMarketApi = internalApiBaseUrl
   ? new HttpPredictionMarketAdapter(internalApiBaseUrl)
-  : new LocalPredictionMarketAdapter();
+  : webMockMode
+    ? new LocalPredictionMarketAdapter()
+    : unavailablePredictionMarketApi;

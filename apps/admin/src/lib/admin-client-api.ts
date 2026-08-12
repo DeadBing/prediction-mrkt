@@ -25,10 +25,35 @@ export class AdminClientApiError extends Error {
   }
 }
 
+const adminErrorMessages: Record<string, string> = {
+  admin_reason_required: "Укажите содержательную причину",
+  admin_cannot_be_blocked: "Учётную запись администратора нельзя заблокировать",
+  category_not_found: "Категория не найдена",
+  event_not_found: "Событие не найдено",
+  unknown_lifecycle_action: "Неизвестное lifecycle-действие",
+  market_must_be_closed: "Перед решением рынок должен быть закрыт",
+  resolution_already_exists: "Для рынка уже создано решение",
+  invalid_winner: "Выбран недопустимый победивший исход",
+  second_admin_required: "Подтвердить решение должен другой администратор",
+  market_maker_runtime_disabled: "System MM отключён конфигурацией запуска",
+  system_market_maker_account_required: "Требуется системный аккаунт маркет-мейкера",
+  system_account_is_immutable: "Системный аккаунт этой конфигурации изменить нельзя",
+  empty_file: "Файл пуст",
+};
+
+const adminDetailMessages: Record<string, string> = {
+  "Image exceeds the 5 MiB limit.": "Изображение превышает лимит 5 МиБ",
+  "Only JPEG, PNG and WebP images are supported.": "Поддерживаются только JPEG, PNG и WebP.",
+  "Source symbol is required.": "Не указан символ источника",
+};
+
 const readError = async (response: Response, fallback: string) => {
   try {
     const body = (await response.json()) as { title?: string; detail?: string; error?: string };
-    return body.detail ?? body.title ?? body.error ?? fallback;
+    if (body.error && adminErrorMessages[body.error]) return adminErrorMessages[body.error];
+    if (body.detail && adminDetailMessages[body.detail]) return adminDetailMessages[body.detail];
+    if (body.title && adminDetailMessages[body.title]) return adminDetailMessages[body.title];
+    return fallback;
   } catch {
     return fallback;
   }
@@ -48,7 +73,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     if (typeof window !== "undefined" && (response.status === 401 || response.status === 403)) {
       window.dispatchEvent(new CustomEvent("puls:admin-auth-error", { detail: { status: response.status } }));
     }
-    throw new AdminClientApiError(response.status, await readError(response, `API вернул ${response.status}`));
+    throw new AdminClientApiError(response.status, await readError(response, "Не удалось выполнить запрос к API"));
   }
 
   if (response.status === 204) return undefined as T;

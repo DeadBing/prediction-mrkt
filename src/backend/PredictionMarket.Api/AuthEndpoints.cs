@@ -37,6 +37,7 @@ public static class AuthEndpoints
     internal const string GoogleFlowIdProperty = "google_flow_id";
     internal const string GoogleReturnUrlProperty = "google_return_url";
     internal const string GoogleSourceProperty = "google_source";
+    internal const string CredentialVersionClaim = "qanta:credential_version";
     internal const string GoogleRegisterSource = "register";
     internal const string GoogleLoginSource = "login";
     internal const string LegacyGoogleIntentProperty = "google_intent";
@@ -381,7 +382,8 @@ public static class AuthEndpoints
         var claims = new[]
         {
             new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()), new Claim(ClaimTypes.Email, user.Email),
-            new Claim(ClaimTypes.Name, user.Profile.DisplayName), new Claim(ClaimTypes.Role, user.Role.ToString())
+            new Claim(ClaimTypes.Name, user.Profile.DisplayName), new Claim(ClaimTypes.Role, user.Role.ToString()),
+            new Claim(CredentialVersionClaim, CredentialVersion(user))
         };
         var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
         return context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal, new AuthenticationProperties
@@ -393,10 +395,25 @@ public static class AuthEndpoints
         if (!Guid.TryParse(context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier), out var id)) { context.RejectPrincipal(); return; }
         var db = context.HttpContext.RequestServices.GetRequiredService<PredictionMarketDbContext>();
         var user = await db.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id);
-        if (user is null || user.IsBlocked || context.Principal?.FindFirstValue(ClaimTypes.Role) != user.Role.ToString())
+        var credentialVersion = context.Principal?.FindFirstValue(CredentialVersionClaim);
+        if (user is null || user.IsBlocked || context.Principal?.FindFirstValue(ClaimTypes.Role) != user.Role.ToString() ||
+            !CredentialVersionMatches(user, credentialVersion))
         {
             context.RejectPrincipal(); await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
         }
+    }
+
+    internal static string CredentialVersion(User user)
+    {
+        var credentialMaterial = user.PasswordHash ?? $"external:{user.Id:N}";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(credentialMaterial)));
+    }
+
+    internal static bool CredentialVersionMatches(User user, string? candidate)
+    {
+        var expected = CredentialVersion(user);
+        return candidate is { Length: 64 } && CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(expected), Encoding.ASCII.GetBytes(candidate));
     }
 
     private static void ValidatePassword(string password)

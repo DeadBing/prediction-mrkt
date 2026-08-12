@@ -28,8 +28,27 @@ public sealed class DemoDataSeeder(
     public static long GetSystemCollateralBootstrapAtoms(IConfiguration configuration) =>
         ReadPositiveVusdAsAtoms(configuration, "Seed:SystemCollateralBootstrapVusd", DefaultSystemCollateralBootstrapVusd);
 
+    public static void ValidateConfiguration(IConfiguration configuration)
+    {
+        if (!configuration.GetValue("Seed:Enabled", true)) return;
+
+        var adminEmail = (configuration["Seed:AdminEmail"] ?? "admin@prediction.local").Trim();
+        var demoEmail = (configuration["Seed:DemoEmail"] ?? "demo@prediction.local").Trim();
+        if (string.Equals(adminEmail, demoEmail, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Seed:AdminEmail and Seed:DemoEmail must identify different accounts.");
+
+        var adminPassword = ReadRequiredSeedPassword(configuration, "Seed:AdminPassword");
+        var demoPassword = ReadRequiredSeedPassword(configuration, "Seed:DemoPassword");
+        if (string.Equals(adminPassword, demoPassword, StringComparison.Ordinal))
+            throw new InvalidOperationException("Seed admin and demo accounts must use different passwords.");
+        _ = GetWelcomeGrantAtoms(configuration);
+        _ = GetTreasuryBootstrapAtoms(configuration);
+        _ = GetSystemCollateralBootstrapAtoms(configuration);
+    }
+
     public async Task SeedAsync(CancellationToken cancellationToken = default)
     {
+        ValidateConfiguration(configuration);
         if (!configuration.GetValue("Seed:Enabled", true))
         {
             logger.LogInformation("Seed is disabled; no bootstrap identities, wallets or catalog rows were created.");
@@ -56,9 +75,9 @@ public sealed class DemoDataSeeder(
 
         var adminEmail = configuration["Seed:AdminEmail"] ?? "admin@prediction.local";
         var demoEmail = configuration["Seed:DemoEmail"] ?? "demo@prediction.local";
-        await EnsureUserAsync(adminEmail, configuration["Seed:AdminPassword"] ?? "Admin123!ChangeMe",
+        await EnsureUserAsync(adminEmail, ReadRequiredSeedPassword(configuration, "Seed:AdminPassword"),
             configuration["Seed:AdminUsername"] ?? "admin", "Администратор", true, treasury, welcomeGrantAtoms, now, cancellationToken);
-        await EnsureUserAsync(demoEmail, configuration["Seed:DemoPassword"] ?? "Demo123!ChangeMe",
+        await EnsureUserAsync(demoEmail, ReadRequiredSeedPassword(configuration, "Seed:DemoPassword"),
             configuration["Seed:DemoUsername"] ?? "demo_trader", "Демо-трейдер", false, treasury, welcomeGrantAtoms, now, cancellationToken);
         await EnsureCategoryAsync("crypto", "Криптовалюты", 0, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
@@ -76,11 +95,21 @@ public sealed class DemoDataSeeder(
             x => x.NormalizedEmail == normalized && x.PasswordLoginEnabled, ct);
         if (admin && user is not null && user.Role != UserRole.Admin)
             throw new InvalidOperationException("The configured admin email is already used by a non-admin password account.");
+        if (!admin && user is not null && user.Role == UserRole.Admin)
+            throw new InvalidOperationException("The configured demo email is already used by an admin password account.");
         if (user is null)
         {
             user = User.Register(email, handle, displayName, now); user.SetPasswordHash(passwordHasher.HashPassword(user, password), now);
             if (admin) user.PromoteToAdmin(now); db.Users.Add(user);
             var wallet = WalletAccount.CreateUser(user.Id, now); db.WalletAccounts.Add(wallet); Grant(treasury, wallet, welcomeGrantAtoms, $"seed:user:{user.Id}", now);
+        }
+        else
+        {
+            var verification = string.IsNullOrWhiteSpace(user.PasswordHash)
+                ? PasswordVerificationResult.Failed
+                : passwordHasher.VerifyHashedPassword(user, user.PasswordHash, password);
+            if (verification is PasswordVerificationResult.Failed or PasswordVerificationResult.SuccessRehashNeeded)
+                user.SetPasswordHash(passwordHasher.HashPassword(user, password), now);
         }
     }
 
@@ -104,6 +133,20 @@ public sealed class DemoDataSeeder(
         var vusd = configuration.GetValue<long?>(key) ?? defaultVusd;
         if (vusd <= 0) throw new DomainException($"{key} must be a positive whole VUSD amount.");
         return MarketConstants.VusdToAtoms(vusd);
+    }
+
+    private static string ReadRequiredSeedPassword(IConfiguration configuration, string key)
+    {
+        var password = configuration[key];
+        if (string.IsNullOrWhiteSpace(password))
+            throw new InvalidOperationException($"{key} is required while Seed:Enabled=true.");
+        if (password.StartsWith("replace-with-", StringComparison.OrdinalIgnoreCase) ||
+            password is "ChangeMe123!" or "Admin123!ChangeMe" or "Demo123!ChangeMe")
+            throw new InvalidOperationException($"{key} still contains a public example password; configure a unique secret.");
+        if (password.Length < 16 || !password.Any(char.IsUpper) || !password.Any(char.IsLower) ||
+            !password.Any(char.IsDigit) || !password.Any(ch => !char.IsLetterOrDigit(ch)))
+            throw new InvalidOperationException($"{key} must contain at least 16 characters with upper/lower case, a number and a symbol.");
+        return password;
     }
 
 }

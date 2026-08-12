@@ -1,10 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
-import { AuthRequestError, getCurrentAdmin, type AdminSession } from "@/lib/auth-api";
+import { useAdminI18n } from "@/i18n/provider";
+import { AuthRequestError, getCurrentAdmin, logoutAdmin, type AdminSession } from "@/lib/auth-api";
 import { Icon, type IconName } from "./icon";
+import { LocaleSwitch } from "./locale-switch";
 
 const navigation: Array<{ label?: string; items: Array<{ href: string; label: string; icon: IconName }> }> = [
   {
@@ -48,7 +50,10 @@ const mockSession: AdminSession = {
 
 export function AdminShell({ children, mockMode }: { children: ReactNode; mockMode: boolean }) {
   const pathname = usePathname();
+  const router = useRouter();
+  const { t } = useAdminI18n();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [logoutPending, setLogoutPending] = useState(false);
   const [authAttempt, setAuthAttempt] = useState(0);
   const [auth, setAuth] = useState<
     | { state: "checking" }
@@ -57,6 +62,19 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
   >(mockMode ? { state: "authenticated", session: mockSession } : { state: "checking" });
   const isLoginPage = pathname === "/login" || pathname === "/admin/login" || pathname.endsWith("/login");
   const segment = pathname.split("/").filter(Boolean)[0];
+
+  const signOut = async () => {
+    if (logoutPending) return;
+    setLogoutPending(true);
+    try {
+      if (!mockMode) await logoutAdmin();
+      router.replace("/login");
+      router.refresh();
+    } catch {
+      setAuth({ state: "unavailable", message: "Не удалось выйти из панели" });
+      setLogoutPending(false);
+    }
+  };
 
   useEffect(() => {
     if (isLoginPage || mockMode) return;
@@ -96,11 +114,11 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
     .slice(0, 2)
     .map((part) => part.slice(0, 1))
     .join("")
-    .toUpperCase() || "АД";
+    .toUpperCase() || (t("АД"));
 
   return (
     <div className="admin-shell">
-      <aside className={`sidebar ${mobileOpen ? "sidebar--open" : ""}`}>
+      <aside id="admin-navigation" className={`sidebar ${mobileOpen ? "sidebar--open" : ""}`}>
         <div className="sidebar__brand">
           <Link href="/" className="brand" onClick={() => setMobileOpen(false)}>
             <span className="brand__mark" aria-hidden="true">
@@ -110,10 +128,10 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
             </span>
             <span>
               <strong>QANTA</strong>
-              <small>market operations</small>
+              <small>{t("Рыночные операции")}</small>
             </span>
           </Link>
-          <button className="sidebar__close" type="button" onClick={() => setMobileOpen(false)} aria-label="Закрыть меню">
+          <button className="sidebar__close" type="button" onClick={() => setMobileOpen(false)} aria-label={t("Закрыть меню")}>
             <Icon name="x" width={20} height={20} />
           </button>
         </div>
@@ -121,22 +139,21 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
         <div className="environment-chip">
           <span className="environment-chip__pulse" />
           <span>
-            <small>Окружение</small>
-            <strong>{mockMode ? "MVP · Mock data" : "MVP · API live"}</strong>
+            <small>{t("Окружение")}</small>
+            <strong>{t(mockMode ? "MVP · демонстрационные данные" : "MVP · API подключён")}</strong>
           </span>
-          <Icon name="chevron-down" width={15} height={15} />
         </div>
 
-        <nav className="sidebar__nav" aria-label="Основная навигация">
+        <nav className="sidebar__nav" aria-label={t("Основная навигация")}>
           {navigation.map((group, index) => (
             <div className="nav-group" key={group.label ?? index}>
-              {group.label ? <div className="nav-group__label">{group.label}</div> : null}
+              {group.label ? <div className="nav-group__label">{t(group.label)}</div> : null}
               {group.items.map((item) => {
                 const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
                 return (
                   <Link href={item.href} className={`nav-item ${active ? "nav-item--active" : ""}`} key={item.href} onClick={() => setMobileOpen(false)}>
                     <Icon name={item.icon} width={19} height={19} />
-                    <span>{item.label}</span>
+                    <span>{t(item.label)}</span>
                   </Link>
                 );
               })}
@@ -147,34 +164,41 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
         <div className="sidebar__integrity">
           <div className="integrity-orbit"><span /></div>
           <div>
-            <small>Контур доступа</small>
+            <small>{t("Контур доступа")}</small>
             <strong>Cookie + CSRF</strong>
-            <span>{session ? `Роль · ${session.role}` : "Проверка сессии"}</span>
+            <span>{session ? t("Роль · {role}", { role: session.role }) : t("Проверка сессии")}</span>
           </div>
         </div>
 
         <div className="sidebar__profile">
           <span className="avatar avatar--admin">{initials}</span>
           <span>
-            <strong>{session?.displayName ?? "Нет активной сессии"}</strong>
-            <small>{session?.email ?? "Требуется вход"}</small>
+            <strong>{session?.displayName ?? t("Нет активной сессии")}</strong>
+            <small>{session?.email ?? t("Требуется вход")}</small>
           </span>
         </div>
       </aside>
 
-      {mobileOpen ? <button className="sidebar-backdrop" type="button" aria-label="Закрыть меню" onClick={() => setMobileOpen(false)} /> : null}
+      {mobileOpen ? <button className="sidebar-backdrop" type="button" aria-label={t("Закрыть меню")} onClick={() => setMobileOpen(false)} /> : null}
 
       <div className="workspace">
         <header className="topbar">
           <div className="topbar__context">
-            <button className="mobile-menu" type="button" onClick={() => setMobileOpen(true)} aria-label="Открыть меню">
+            <button className="mobile-menu" type="button" onClick={() => setMobileOpen(true)} aria-label={t("Открыть меню")} aria-expanded={mobileOpen} aria-controls="admin-navigation">
               <Icon name="menu" width={21} height={21} />
             </button>
-            <span className="topbar__section">{segment ? titles[segment] ?? "Администрирование" : "Операционный обзор"}</span>
+            <span className="topbar__section">{t(segment ? titles[segment] ?? "Администрирование" : "Операционный обзор")}</span>
           </div>
 
           <div className="topbar__actions">
-            <div className="live-indicator"><span /> {auth.state === "authenticated" ? "Сессия API подтверждена" : "Проверка доступа"}</div>
+            <div className="live-indicator"><span /> {t(auth.state === "authenticated" ? "Сессия API подтверждена" : "Проверка доступа")}</div>
+            <LocaleSwitch />
+            {auth.state === "authenticated" ? (
+              <button className="admin-logout" type="button" disabled={logoutPending} onClick={() => void signOut()} title={t("Выйти")} aria-label={t("Выйти")}>
+                <Icon name="arrow-left" width={16} height={16} />
+                <span>{t(logoutPending ? "Выход…" : "Выйти")}</span>
+              </button>
+            ) : null}
           </div>
         </header>
 
@@ -185,13 +209,13 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
                 <Icon name={auth.state === "checking" ? "refresh" : auth.state === "unavailable" ? "activity" : "lock"} width={25} height={25} />
               </span>
               <div>
-                <span className="eyebrow">Контроль доступа</span>
-                <h1>{auth.state === "checking" ? "Проверяем сессию…" : auth.state === "unauthorized" ? "Войдите в панель" : auth.state === "forbidden" ? "Недостаточно прав" : "API авторизации недоступен"}</h1>
-                <p>{auth.state === "checking" ? "Запрашиваем текущего пользователя через защищённую cookie." : auth.message}</p>
+                <span className="eyebrow">{t("Контроль доступа")}</span>
+                <h1>{t(auth.state === "checking" ? "Проверяем сессию…" : auth.state === "unauthorized" ? "Войдите в панель" : auth.state === "forbidden" ? "Недостаточно прав" : "API авторизации недоступен")}</h1>
+                <p>{t(auth.state === "checking" ? "Запрашиваем текущего пользователя через защищённую cookie." : auth.message)}</p>
               </div>
-              {auth.state === "unauthorized" ? <Link href="/login" className="button button--primary"><Icon name="arrow-right" width={16} height={16} /> Перейти ко входу</Link> : null}
-              {auth.state === "forbidden" ? <Link href="/login" className="button button--secondary">Войти другим аккаунтом</Link> : null}
-              {auth.state === "unavailable" ? <button className="button button--secondary" type="button" onClick={() => { setAuth({ state: "checking" }); setAuthAttempt((current) => current + 1); }}><Icon name="refresh" width={16} height={16} /> Повторить</button> : null}
+              {auth.state === "unauthorized" ? <Link href="/login" className="button button--primary"><Icon name="arrow-right" width={16} height={16} /> {t("Перейти ко входу")}</Link> : null}
+              {auth.state === "forbidden" ? <Link href="/login" className="button button--secondary">{t("Войти другим аккаунтом")}</Link> : null}
+              {auth.state === "unavailable" ? <button className="button button--secondary" type="button" onClick={() => { setAuth({ state: "checking" }); setAuthAttempt((current) => current + 1); }}><Icon name="refresh" width={16} height={16} /> {t("Повторить")}</button> : null}
             </section>
           )}
         </main>

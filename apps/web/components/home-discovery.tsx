@@ -3,41 +3,43 @@
 import { Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { Category, MarketSummary } from "@/lib/types";
+import { useI18n } from "./i18n-provider";
 import { MarketCard } from "./market-card";
 
 export function HomeDiscovery({ categories, markets }: { categories: Category[]; markets: MarketSummary[] }) {
+  const { localeTag, t } = useI18n();
   const [category, setCategory] = useState("all");
   const [query, setQuery] = useState("");
 
   const visibleMarkets = useMemo(() => {
-    const normalizedQuery = query.trim().toLocaleLowerCase("ru");
+    const normalizedQuery = query.trim().toLocaleLowerCase(localeTag);
     return markets.filter((market) => {
       const categoryMatches = category === "all" || market.category === category;
-      const queryMatches = !normalizedQuery || `${market.title} ${market.eyebrow}`.toLocaleLowerCase("ru").includes(normalizedQuery);
+      const queryMatches = !normalizedQuery || `${market.title} ${market.eyebrow}`.toLocaleLowerCase(localeTag).includes(normalizedQuery);
       return categoryMatches && queryMatches;
     });
-  }, [category, markets, query]);
+  }, [category, localeTag, markets, query]);
 
   return (
     <section className="discovery-section" aria-labelledby="discovery-title">
       <div className="section-heading discovery-heading">
         <div>
-          <span className="section-kicker">Часовые контракты</span>
-          <h2 id="discovery-title">Ближайшие рынки BTC и ETH</h2>
+          <span className="section-kicker">{t("Часовые контракты", "Hourly contracts")}</span>
+          <h2 id="discovery-title">{t("Ближайшие рынки BTC и ETH", "Upcoming BTC and ETH markets")}</h2>
         </div>
         <label className="market-search">
           <Search size={18} aria-hidden="true" />
-          <span className="sr-only">Найти рынок</span>
+          <span className="sr-only">{t("Найти рынок", "Find a market")}</span>
           <input
             type="search"
-            placeholder="Найти рынок"
+            placeholder={t("Найти рынок", "Find a market")}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
         </label>
       </div>
 
-      <div className="category-bar" role="group" aria-label="Фильтр по категориям">
+      <div className="category-bar" role="group" aria-label={t("Фильтр по категориям", "Category filter")}>
         <div className="category-scroll">
           {categories.map((item) => (
             <button
@@ -61,9 +63,9 @@ export function HomeDiscovery({ categories, markets }: { categories: Category[];
         </div>
       ) : (
         <div className="empty-state">
-          <strong>Рынки не найдены</strong>
-          <p>Попробуйте изменить запрос или выбрать другую категорию.</p>
-          <button type="button" onClick={() => { setQuery(""); setCategory("all"); }}>Сбросить фильтры</button>
+          <strong>{t("Рынки не найдены", "No markets found")}</strong>
+          <p>{t("Попробуйте изменить запрос или выбрать другую категорию.", "Try a different search or category.")}</p>
+          <button type="button" onClick={() => { setQuery(""); setCategory("all"); }}>{t("Сбросить фильтры", "Reset filters")}</button>
         </div>
       )}
     </section>

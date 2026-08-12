@@ -45,6 +45,8 @@ jobs:
             set -eu
             cd /opt/prediction-market
             docker compose config --quiet
+            docker compose build migrator
+            docker compose run --rm --no-deps migrator --validate-seed-config
             COMPOSE_PARALLEL_LIMIT=1 docker compose up \
               -d --build --remove-orphans \
               --wait --wait-timeout 240

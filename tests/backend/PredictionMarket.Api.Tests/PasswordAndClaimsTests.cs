@@ -28,4 +28,21 @@ public sealed class PasswordAndClaimsTests
         var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId.ToString())], "test"));
         Assert.Equal(userId, principal.GetUserId());
     }
+
+    [Fact]
+    public void Credential_version_invalidates_existing_cookie_claim_after_password_rotation()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var user = User.Register("admin@example.com", "admin_test", "Admin Test", now);
+        user.SetPasswordHash("password-hash-before-rotation", now);
+        var cookieVersion = AuthEndpoints.CredentialVersion(user);
+
+        Assert.True(AuthEndpoints.CredentialVersionMatches(user, cookieVersion));
+        Assert.False(AuthEndpoints.CredentialVersionMatches(user, null));
+
+        user.SetPasswordHash("password-hash-after-rotation", now.AddSeconds(1));
+
+        Assert.False(AuthEndpoints.CredentialVersionMatches(user, cookieVersion));
+        Assert.True(AuthEndpoints.CredentialVersionMatches(user, AuthEndpoints.CredentialVersion(user)));
+    }
 }

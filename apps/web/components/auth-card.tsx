@@ -5,16 +5,7 @@ import { useRouter } from "next/navigation";
 import { ArrowRight, Check, Eye, EyeOff, LockKeyhole, Mail, UserRound } from "lucide-react";
 import { FormEvent, useRef, useState } from "react";
 import { BrowserApiError, googleOAuthStartPath, login, register as registerUser } from "@/lib/browser-api";
-
-const oauthErrorMessages: Record<string, string> = {
-  google_not_configured: "Вход через Google пока не настроен. Войдите по электронной почте.",
-  oauth_failed: "Google не завершил вход. Попробуйте ещё раз или войдите по электронной почте.",
-  google_account_not_found: "Эта вкладка использует прежний сценарий входа. Обновите страницу и повторите вход через Google.",
-  email_not_verified: "Google не подтвердил электронную почту этого аккаунта.",
-  account_blocked: "Этот аккаунт заблокирован.",
-  admin_link_forbidden: "Для аккаунта администратора публичный вход через Google отключён.",
-  registration_unavailable: "Регистрация временно недоступна. Попробуйте ещё раз позже.",
-};
+import { useI18n } from "./i18n-provider";
 
 function GoogleMark() {
   return (
@@ -27,7 +18,7 @@ function GoogleMark() {
   );
 }
 
-function validateRegistrationPassword(password: string): string | null {
+function validateRegistrationPassword(password: string, message: string): string | null {
   const characters = Array.from(password);
   const hasUpper = characters.some((character) => character.toUpperCase() === character && character.toLowerCase() !== character);
   const hasLower = characters.some((character) => character.toLowerCase() === character && character.toUpperCase() !== character);
@@ -35,10 +26,11 @@ function validateRegistrationPassword(password: string): string | null {
   const hasSymbol = characters.some((character) => !/[\p{L}\p{N}]/u.test(character));
   return password.length >= 10 && hasUpper && hasLower && hasDigit && hasSymbol
     ? null
-    : "Пароль должен содержать минимум 10 символов, заглавную и строчную буквы, цифру и специальный знак.";
+    : message;
 }
 
 export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oauthError?: string }) {
+  const { t } = useI18n();
   const isRegister = mode === "register";
   const router = useRouter();
   const consentRef = useRef<HTMLInputElement>(null);
@@ -47,8 +39,19 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
   const [consentError, setConsentError] = useState(false);
   const [message, setMessage] = useState("");
   const [pending, setPending] = useState(false);
-  const oauthErrorMessage = oauthError && Object.hasOwn(oauthErrorMessages, oauthError)
-    ? oauthErrorMessages[oauthError]
+  const oauthErrorMessages: Record<string, string> = {
+    google_not_configured: t("Вход через Google пока не настроен. Войдите по электронной почте.", "Google sign-in is not configured yet. Sign in with email."),
+    oauth_failed: t("Google не завершил вход. Попробуйте ещё раз или войдите по электронной почте.", "Google did not complete sign-in. Try again or sign in with email."),
+    google_account_not_found: t("Эта вкладка использует прежний сценарий входа. Обновите страницу и повторите вход через Google.", "This tab is using an outdated sign-in flow. Refresh the page and try Google again."),
+    email_not_verified: t("Google не подтвердил электронную почту этого аккаунта.", "Google has not verified this account’s email address."),
+    account_blocked: t("Этот аккаунт заблокирован.", "This account is blocked."),
+    admin_link_forbidden: t("Для аккаунта администратора публичный вход через Google отключён.", "Public Google sign-in is disabled for administrator accounts."),
+    registration_unavailable: t("Регистрация временно недоступна. Попробуйте ещё раз позже.", "Registration is temporarily unavailable. Try again later."),
+  };
+  const oauthErrorMessage = oauthError
+    ? (Object.hasOwn(oauthErrorMessages, oauthError)
+      ? oauthErrorMessages[oauthError]
+      : t("Не удалось завершить вход через Google. Попробуйте ещё раз или войдите по электронной почте.", "Could not complete Google sign-in. Try again or sign in with email."))
     : undefined;
 
   function requireVusdAcknowledgement(): boolean {
@@ -73,14 +76,17 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
     const handle = String(form.get("handle") ?? "").trim().toLocaleLowerCase("en");
     if (isRegister) {
       if (displayName.length < 2 || displayName.length > 40) {
-        setMessage("Публичное имя должно содержать от 2 до 40 символов.");
+        setMessage(t("Публичное имя должно содержать от 2 до 40 символов.", "Public name must contain 2 to 40 characters."));
         return;
       }
       if (!/^[a-z0-9][a-z0-9_]{2,23}$/.test(handle)) {
-        setMessage("Никнейм: 3–24 символа, латинские буквы, цифры или _. Первый символ — буква или цифра.");
+        setMessage(t("Никнейм: 3–24 символа, латинские буквы, цифры или _. Первый символ — буква или цифра.", "Handle: 3–24 characters using Latin letters, numbers, or _. Start with a letter or number."));
         return;
       }
-      const passwordError = validateRegistrationPassword(password);
+      const passwordError = validateRegistrationPassword(password, t(
+        "Пароль должен содержать минимум 10 символов, заглавную и строчную буквы, цифру и специальный знак.",
+        "Password must contain at least 10 characters, uppercase and lowercase letters, a number, and a symbol.",
+      ));
       if (passwordError) {
         setMessage(passwordError);
         return;
@@ -97,13 +103,13 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
       router.refresh();
     } catch (error) {
       if (error instanceof BrowserApiError && error.code === "email_already_registered") {
-        setMessage("Аккаунт с такой электронной почтой уже существует.");
+        setMessage(t("Аккаунт с такой электронной почтой уже существует.", "An account with this email already exists."));
       } else if (error instanceof BrowserApiError && error.code === "handle_already_registered") {
-        setMessage("Этот никнейм уже занят. Попробуйте другой.");
+        setMessage(t("Этот никнейм уже занят. Попробуйте другой.", "This handle is already taken. Try another one."));
       } else if (error instanceof BrowserApiError) {
-        setMessage(error.status === 401 ? "Неверная электронная почта или пароль." : error.message);
+        setMessage(error.status === 401 ? t("Неверная электронная почта или пароль.", "Incorrect email or password.") : error.message);
       } else {
-        setMessage("Не удалось связаться с сервером. Попробуйте ещё раз.");
+        setMessage(t("Не удалось связаться с сервером. Попробуйте ещё раз.", "Could not reach the server. Try again."));
       }
     } finally {
       setPending(false);
@@ -113,9 +119,9 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
   return (
     <div className="auth-card">
       <div className="auth-card-heading">
-        <span className="section-kicker">{isRegister ? "Новый участник" : "С возвращением"}</span>
-        <h1>{isRegister ? "Начните с 10 000 VUSD" : "Войдите в Qanta"}</h1>
-        <p>{isRegister ? "Один стартовый виртуальный грант. VUSD не имеет денежной стоимости." : "Ваши позиции, заявки, сделки и история баланса уже ждут."}</p>
+        <span className="section-kicker">{isRegister ? t("Новый участник", "New participant") : t("С возвращением", "Welcome back")}</span>
+        <h1>{isRegister ? t("Начните с 10 000 VUSD", "Start with 10,000 VUSD") : t("Войдите в Qanta", "Sign in to Qanta")}</h1>
+        <p>{isRegister ? t("Один стартовый виртуальный грант. VUSD не имеет денежной стоимости.", "One starting virtual grant. VUSD has no cash value.") : t("Ваши позиции, заявки, сделки и история баланса уже ждут.", "Your positions, orders, trades, and balance history are waiting.")}</p>
       </div>
 
       {oauthErrorMessage ? <div role="alert" className="auth-message auth-oauth-message visible error">{oauthErrorMessage}</div> : null}
@@ -134,57 +140,57 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
         />
         <span><Check size={13} /></span>
         <p>{isRegister
-          ? "Я понимаю: VUSD — virtual balance без денежной стоимости; его нельзя купить, вывести, обменять или конвертировать."
-          : "Если Google-аккаунт используется впервые, будет создан профиль с VUSD. Я понимаю: это virtual balance без денежной стоимости; его нельзя купить, вывести, обменять или конвертировать."}</p>
+          ? t("Я понимаю: VUSD — виртуальный баланс без денежной стоимости; его нельзя купить, вывести, обменять или конвертировать.", "I understand that VUSD is a virtual balance with no cash value; it cannot be bought, withdrawn, exchanged, or converted.")
+          : t("Если Google-аккаунт используется впервые, будет создан профиль с VUSD. Я понимаю: это виртуальный баланс без денежной стоимости; его нельзя купить, вывести, обменять или конвертировать.", "If this Google account is new, a profile with VUSD will be created. I understand this is a virtual balance with no cash value and cannot be bought, withdrawn, exchanged, or converted.")}</p>
       </label>
       {consentError ? <div id="vusd-consent-error" role="alert" className="auth-message auth-consent-message visible error">{isRegister
-        ? "Подтвердите условия виртуального баланса, чтобы продолжить регистрацию."
-        : "Подтвердите условия виртуального баланса, чтобы продолжить с Google."}</div> : null}
+        ? t("Подтвердите условия виртуального баланса, чтобы продолжить регистрацию.", "Accept the virtual balance terms to continue registration.")
+        : t("Подтвердите условия виртуального баланса, чтобы продолжить с Google.", "Accept the virtual balance terms to continue with Google.")}</div> : null}
       <button className="auth-google-button" type="button" onClick={startGoogleAuthentication} aria-describedby="google-auth-disclosure">
         <GoogleMark />
-        <span>Продолжить с Google</span>
+        <span>{t("Продолжить с Google", "Continue with Google")}</span>
       </button>
       <p id="google-auth-disclosure" className="auth-google-disclosure">
-        Продолжая с Google, вы подтверждаете: связанный аккаунт Qanta будет открыт, а если его ещё нет — создан новый. VUSD — виртуальный баланс, который нельзя купить, вывести, обменять или конвертировать.
+        {t("Продолжая с Google, вы подтверждаете: связанный аккаунт Qanta будет открыт, а если его ещё нет — создан новый. VUSD — виртуальный баланс, который нельзя купить, вывести, обменять или конвертировать.", "By continuing with Google, you confirm that the linked Qanta account will be opened or a new one will be created. VUSD is a virtual balance that cannot be bought, withdrawn, exchanged, or converted.")}
       </p>
 
-      <div className="auth-divider" aria-hidden="true"><span>или по электронной почте</span></div>
+      <div className="auth-divider" aria-hidden="true"><span>{t("или по электронной почте", "or use email")}</span></div>
 
       <form className="auth-form" onSubmit={submit}>
         {isRegister && (
           <label>
-            <span>Публичное имя</span>
-            <div className="auth-input"><UserRound size={18} aria-hidden="true" /><input name="displayName" autoComplete="name" minLength={2} maxLength={40} placeholder="Как вас называть" required /></div>
+            <span>{t("Публичное имя", "Public name")}</span>
+            <div className="auth-input"><UserRound size={18} aria-hidden="true" /><input name="displayName" autoComplete="name" minLength={2} maxLength={40} placeholder={t("Как вас называть", "How should we call you?")} required /></div>
           </label>
         )}
         {isRegister && (
           <label>
-            <span>Никнейм</span>
+            <span>{t("Никнейм", "Handle")}</span>
             <div className="auth-input"><span className="at-symbol">@</span><input name="handle" autoComplete="username" pattern="[A-Za-z0-9][A-Za-z0-9_]{2,23}" minLength={3} maxLength={24} placeholder="your_handle" aria-describedby="handle-hint" required /></div>
-            <small id="handle-hint">3–24 символа: латиница, цифры и _. Начните с буквы или цифры.</small>
+            <small id="handle-hint">{t("3–24 символа: латиница, цифры и _. Начните с буквы или цифры.", "3–24 characters: Latin letters, numbers, and _. Start with a letter or number.")}</small>
           </label>
         )}
         <label>
-          <span>Электронная почта</span>
-          <div className="auth-input"><Mail size={18} aria-hidden="true" /><input type="email" name="email" autoComplete="email" placeholder="name@example.ru" required /></div>
+          <span>{t("Электронная почта", "Email")}</span>
+          <div className="auth-input"><Mail size={18} aria-hidden="true" /><input type="email" name="email" autoComplete="email" placeholder={t("name@example.ru", "name@example.com")} required /></div>
         </label>
         <label>
-          <span>Пароль</span>
-          <div className="auth-input"><LockKeyhole size={18} aria-hidden="true" /><input type={passwordVisible ? "text" : "password"} name="password" autoComplete={isRegister ? "new-password" : "current-password"} minLength={isRegister ? 10 : 1} placeholder={isRegister ? "10+ символов, Aa, 1, !" : "Ваш пароль"} aria-describedby={isRegister ? "password-hint" : undefined} required /><button type="button" aria-label={passwordVisible ? "Скрыть пароль" : "Показать пароль"} onClick={() => setPasswordVisible((value) => !value)}>{passwordVisible ? <EyeOff size={18} /> : <Eye size={18} />}</button></div>
-          {isRegister && <small id="password-hint">Минимум 10 символов, верхний и нижний регистр, цифра и специальный знак.</small>}
+          <span>{t("Пароль", "Password")}</span>
+          <div className="auth-input"><LockKeyhole size={18} aria-hidden="true" /><input type={passwordVisible ? "text" : "password"} name="password" autoComplete={isRegister ? "new-password" : "current-password"} minLength={isRegister ? 10 : 1} placeholder={isRegister ? t("10+ символов, Aa, 1, !", "10+ characters, Aa, 1, !") : t("Ваш пароль", "Your password")} aria-describedby={isRegister ? "password-hint" : undefined} required /><button type="button" aria-label={passwordVisible ? t("Скрыть пароль", "Hide password") : t("Показать пароль", "Show password")} onClick={() => setPasswordVisible((value) => !value)}>{passwordVisible ? <EyeOff size={18} /> : <Eye size={18} />}</button></div>
+          {isRegister && <small id="password-hint">{t("Минимум 10 символов, верхний и нижний регистр, цифра и специальный знак.", "At least 10 characters with upper and lower case, a number, and a symbol.")}</small>}
         </label>
 
         {!isRegister ? (
-          <div className="login-extras"><p>Сессия хранится в защищённой cookie этого устройства.</p></div>
+          <div className="login-extras"><p>{t("Сессия хранится в защищённой cookie этого устройства.", "Your session is stored in a secure cookie on this device.")}</p></div>
         ) : null}
 
-        <button className="button button-primary auth-submit" type="submit" disabled={pending}>{pending ? "Подключаем…" : isRegister ? "Создать аккаунт" : "Войти"}<ArrowRight size={18} /></button>
+        <button className="button button-primary auth-submit" type="submit" disabled={pending}>{pending ? t("Подключаем…", "Connecting…") : isRegister ? t("Создать аккаунт", "Create account") : t("Войти", "Sign in")}<ArrowRight size={18} /></button>
         <div role="alert" aria-live="polite" className={message ? "auth-message visible error" : "auth-message"}>{message}</div>
       </form>
 
       <p className="auth-switch">
-        {isRegister ? "Уже есть аккаунт?" : "Впервые в Qanta?"}
-        <Link href={isRegister ? "/login" : "/register"}>{isRegister ? "Войти" : "Создать аккаунт"}</Link>
+        {isRegister ? t("Уже есть аккаунт?", "Already have an account?") : t("Впервые в Qanta?", "New to Qanta?")}
+        <Link href={isRegister ? "/login" : "/register"}>{isRegister ? t("Войти", "Sign in") : t("Создать аккаунт", "Create account")}</Link>
       </p>
     </div>
   );
