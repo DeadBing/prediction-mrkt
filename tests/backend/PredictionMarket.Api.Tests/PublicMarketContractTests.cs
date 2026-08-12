@@ -90,10 +90,12 @@ public sealed class PublicMarketContractTests : IClassFixture<WebApplicationFact
             MarketStatus.Resolving,
             proposedAt.AddHours(-2),
             proposedAt.AddHours(-1),
+            null,
             proposedAt,
             "official",
             "RESULT",
             "final",
+            null,
             3,
             [
                 new OutcomeBookDto(winnerId, "yes", "Yes", 0, 5_000, null, null, 10_000),

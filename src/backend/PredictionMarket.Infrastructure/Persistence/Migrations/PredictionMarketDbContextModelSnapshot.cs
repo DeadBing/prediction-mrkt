@@ -175,8 +175,7 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.HasIndex("MarketId")
                         .IsUnique();
 
-                    b.HasIndex("Provider", "Symbol", "WindowStart")
-                        .IsUnique();
+                    b.HasIndex("Provider", "Symbol", "WindowStart");
 
                     b.ToTable("reference_candles", null, t =>
                         {
@@ -270,6 +269,10 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
 
+                    b.Property<decimal?>("StrikePrice")
+                        .HasPrecision(38, 18)
+                        .HasColumnType("numeric(38,18)");
+
                     b.Property<string>("Template")
                         .IsRequired()
                         .HasMaxLength(40)
@@ -279,6 +282,9 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset?>("TradingClosesAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset?>("TradingEndedAt")
                         .HasColumnType("timestamp with time zone");
@@ -298,6 +304,10 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_markets_book_version", "\"BookVersion\" >= 0");
 
                             t.HasCheckConstraint("ck_markets_payout", "\"PayoutAtoms\" = 10000");
+
+                            t.HasCheckConstraint("ck_markets_strike_price", "\"StrikePrice\" IS NULL OR \"StrikePrice\" > 0");
+
+                            t.HasCheckConstraint("ck_markets_trading_closes", "\"TradingClosesAt\" IS NULL OR (\"TradingClosesAt\" > \"OpensAt\" AND \"TradingClosesAt\" < \"ClosesAt\")");
 
                             t.HasCheckConstraint("ck_markets_trading_ended", "\"TradingEndedAt\" IS NULL OR (\"TradingEndedAt\" >= \"OpensAt\" AND \"TradingEndedAt\" <= \"ClosesAt\")");
 

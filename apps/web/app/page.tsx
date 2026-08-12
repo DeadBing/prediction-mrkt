@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArrowRight, Clock3, Flame, ShieldCheck, Sparkles, TrendingUp } from "lucide-react";
 import { HomeDiscovery } from "@/components/home-discovery";
+import { MarketTradingStatus, OpenMarketsCount } from "@/components/market-trading-status";
 import { UserAvatar } from "@/components/user-avatar";
 import { formatCompactPoints, formatContractPrice, formatSignedPoints } from "@/lib/format";
 import { isLiveApiConfigured, predictionMarketApi } from "@/lib/api";
@@ -37,7 +38,7 @@ export default async function HomePage() {
           <div className="hero-market-glow" />
           <div className="hero-card-header">
             <span><Sparkles size={15} /> {pick(locale, "ближайшее окно", "nearest window")}</span>
-            <span className="open-label">{featuredMarket.status === "open" ? pick(locale, "торги открыты", "trading open") : pick(locale, "торги по расписанию", "scheduled")}</span>
+            <span className="open-label"><MarketTradingStatus market={featuredMarket} /></span>
           </div>
           <p className="hero-card-kicker">{featuredMarket.eyebrow}</p>
           <h2>{featuredMarket.title}</h2>
@@ -78,7 +79,7 @@ export default async function HomePage() {
       <section className="shell onboarding-strip" aria-labelledby="onboarding-title">
         <div><span className="section-kicker">{pick(locale, "Как это работает", "How it works")}</span><h2 id="onboarding-title">{pick(locale, "Заявка — ещё не сделка", "An order is not a trade yet")}</h2></div>
         <ol>
-          <li><span>01</span><div><strong>{pick(locale, "Выберите исход", "Choose an outcome")}</strong><p>{pick(locale, "«Да / UP» выигрывает только при close > open; равенство означает «Нет / NOT_UP».", "UP wins only when close > open; a tie means NOT_UP.")}</p></div></li>
+          <li><span>01</span><div><strong>{pick(locale, "Выберите исход", "Choose an outcome")}</strong><p>{pick(locale, "«Да / UP» выигрывает, только если итоговая цена строго выше зафиксированного страйка; равенство означает «Нет / NOT_UP».", "UP wins only when the final price is strictly above the frozen strike; a tie means NOT_UP.")}</p></div></li>
           <li><span>02</span><div><strong>{pick(locale, "Подтвердите цену", "Confirm the price")}</strong><p>{pick(locale, "Покупка идёт от лучшей заявки. Защита цены ограничивает максимальное списание.", "A purchase uses the best available order. Price protection caps the maximum debit.")}</p></div></li>
           <li><span>03</span><div><strong>{pick(locale, "Дождитесь исполнения", "Wait for execution")}</strong><p>{pick(locale, "Заявка может исполниться полностью, частично или не исполниться. Позиция появляется только после сделки.", "An order may fill fully, partially, or not at all. A position appears only after a trade.")}</p></div></li>
         </ol>
@@ -92,7 +93,7 @@ export default async function HomePage() {
           <section className="sidebar-panel stats-panel">
             <span className="section-kicker">{pick(locale, "Сегодня в Qanta", "Today on Qanta")}</span>
             <div className="platform-stat"><span>{pick(locale, "Объём за 24 часа", "24-hour volume")}</span><strong>{data.platformStats.volume24h === null ? pick(locale, "Нет данных", "No data") : formatCompactPoints(data.platformStats.volume24h, locale)}</strong></div>
-            <div className="platform-stat"><span>{pick(locale, "Открытых рынков", "Open markets")}</span><strong>{data.platformStats.openMarkets.toLocaleString(localeTag(locale))}</strong></div>
+            <div className="platform-stat"><span>{pick(locale, "Открытых рынков", "Open markets")}</span><strong><OpenMarketsCount markets={data.markets} /></strong></div>
             <div className="platform-stat"><span>{pick(locale, "Сейчас онлайн", "Online now")}</span><strong className={data.platformStats.tradersOnline === null ? undefined : "online-stat"}>{data.platformStats.tradersOnline === null ? pick(locale, "Нет данных", "No data") : <><i />{data.platformStats.tradersOnline.toLocaleString(localeTag(locale))}</>}</strong></div>
           </section>
 

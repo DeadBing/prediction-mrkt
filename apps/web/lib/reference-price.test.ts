@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-// @ts-expect-error Node's native type stripping requires the explicit TypeScript extension.
-import { fetchReferencePriceHistory, parseReferencePriceStreamEvent, referencePriceHistoryUrl, referencePriceStreamUrl } from "./reference-price.ts";
+import { fetchReferencePriceHistory, parseReferencePriceStreamEvent, referencePriceHistoryUrl, referencePriceStreamUrl } from "./reference-price";
 
 const openTime = Date.UTC(2026, 7, 11, 10, 15, 30);
 const event = {
@@ -44,19 +43,30 @@ const candle = (at: number, close: string) => [at, "120000.00", "120010.00", "11
 let historyPayload: unknown = [candle(openTime, "120001.00"), candle(openTime + 1_000, "120002.00")];
 const nativeFetch = globalThis.fetch;
 globalThis.fetch = (async () => new Response(JSON.stringify(historyPayload), { status: 200 })) as typeof fetch;
-try {
-  const snapshot = await fetchReferencePriceHistory("BTC-USDT", "15m", new AbortController().signal);
-  assert.equal(snapshot.asOf, new Date(openTime + 1_000).toISOString());
-  assert.deepEqual(snapshot.points, [
-    { at: new Date(openTime).toISOString(), price: 120001 },
-    { at: new Date(openTime + 1_000).toISOString(), price: 120002 },
-  ]);
 
-  historyPayload = [candle(openTime, "120001.00"), candle(openTime + 2_000, "120002.00")];
-  await assert.rejects(
-    fetchReferencePriceHistory("BTC-USDT", "15m", new AbortController().signal),
-    /не образуют непрерывный временной ряд/,
-  );
-} finally {
-  globalThis.fetch = nativeFetch;
+async function main() {
+  try {
+    const snapshot = await fetchReferencePriceHistory("BTC-USDT", "15m", new AbortController().signal);
+    assert.equal(snapshot.asOf, new Date(openTime + 1_000).toISOString());
+    assert.deepEqual(snapshot.points, [
+      { at: new Date(openTime).toISOString(), price: 120001 },
+      { at: new Date(openTime + 1_000).toISOString(), price: 120002 },
+    ]);
+
+    historyPayload = [candle(openTime, "120001.00"), candle(openTime + 2_000, "120002.00")];
+    await assert.rejects(
+      fetchReferencePriceHistory("BTC-USDT", "15m", new AbortController().signal),
+      /не образуют непрерывный временной ряд/,
+    );
+  } finally {
+    globalThis.fetch = nativeFetch;
+  }
 }
+
+void main().then(
+  () => console.log("reference-price tests passed"),
+  (error: unknown) => {
+    console.error(error);
+    process.exitCode = 1;
+  },
+);

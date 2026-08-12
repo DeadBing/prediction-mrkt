@@ -137,8 +137,8 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                 correction?.CompensationAtoms ?? 0,
                 correction?.CompensatedAt);
             return new MarketSummaryDto(market.Id, market.EventId, market.Slug, market.Title, market.Rules, market.Template,
-                market.Status, market.OpensAt, market.ClosesAt, market.ExpectedResolutionAt, market.SourceProvider,
-                market.SourceSymbol, market.SourceInterval, market.BookVersion, books, volume, traders, liquidity, recent, publicResolution);
+                market.Status, market.OpensAt, market.ClosesAt, market.TradingClosesAt, market.ExpectedResolutionAt, market.SourceProvider,
+                market.SourceSymbol, market.SourceInterval, market.StrikePrice, market.BookVersion, books, volume, traders, liquidity, recent, publicResolution);
         }).ToArray();
     }
 }

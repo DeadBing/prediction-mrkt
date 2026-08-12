@@ -7,6 +7,7 @@ import { BrowserApiError, placeOrder } from "@/lib/browser-api";
 import { formatContractPrice, formatPoints, formatProbability } from "@/lib/format";
 import { useMarketRealtime, type RealtimeConnectionState } from "@/lib/realtime";
 import type { MarketDetail, MarketStatus, OrderBookLevel, OrderSide, OrderTimeInForce, Outcome } from "@/lib/types";
+import { marketAcceptsOrders } from "@/lib/market-trading";
 import { LocalDateTime } from "./local-date-time";
 import { useI18n } from "./i18n-provider";
 import { ProbabilityChart } from "./probability-chart";
@@ -451,7 +452,9 @@ export function MarketWorkspace({ market, liveMode = false }: { market: MarketDe
     return quote === undefined ? item : { ...item, probability: Math.max(1, Math.min(99, Math.round(quote * 100))) };
   }), [market.outcomes, realtime.orderBooks, realtime.recentTrades]);
   const outcome = liveOutcomes.find((item) => item.id === outcomeId) ?? liveOutcomes[0];
-  const tradeable = market.status === "open" && (now === null || now < Date.parse(market.closesAt));
+  const tradeable = now === null
+    ? market.acceptsOrders
+    : marketAcceptsOrders(market.status, market.opensAt, market.closesAt, market.tradingClosesAt, now);
   const visibleMarket: MarketDetail = { ...market, outcomes: liveOutcomes, orderBooks: realtime.orderBooks, recentTrades: realtime.recentTrades };
   const executableBook = executableBookForOutcome(visibleMarket, outcome.id);
 
@@ -493,8 +496,8 @@ function TradingUnavailable({ status, opensAt, expired = false }: { status: Mark
   const { t } = useI18n();
   const unavailableTradingCopy: Record<MarketStatus, string> = {
     draft: t("Рынок ещё находится в черновике.", "The market is still a draft."),
-    scheduled: t("Торги откроются по расписанию до начала наблюдаемого часа.", "Trading will open on schedule before the observed hour begins."),
-    open: t("Время приёма заявок уже истекло. Обновляем состояние рынка.", "Order entry has ended. Refreshing market state."),
+    scheduled: t("Торги откроются в начале наблюдаемого периода.", "Trading will open when the observation period begins."),
+    open: t("Приём заявок завершён. Наблюдение продолжается до конца периода.", "Order entry has ended. Observation continues until the period ends."),
     suspended: t("Торги временно приостановлены. Причина должна быть зафиксирована оператором.", "Trading is temporarily suspended. The operator must record a reason."),
     closing: t("Приём новых заявок завершён; неисполненные остатки снимаются.", "New orders are closed; unfilled remainders are being cancelled."),
     closed: t("Торги завершены. Идёт наблюдение или ожидание окончательных данных Binance.", "Trading has ended. The system is observing the period or waiting for final Binance data."),
@@ -508,7 +511,7 @@ function TradingUnavailable({ status, opensAt, expired = false }: { status: Mark
       <span className="section-kicker">{t("Торговля недоступна", "Trading unavailable")}</span>
       <h2 id="ticket-unavailable-title">{expired ? t("Время торгов истекло", "Trading window ended") : t("Книга только для просмотра", "View-only order book")}</h2>
       <p>{status === "scheduled"
-        ? <>{t("Торги автоматически откроются", "Trading will open automatically")} <LocalDateTime value={opensAt} /> {t("и завершатся до начала наблюдаемого часа.", "and close before the observed hour begins.")}</>
+        ? <>{t("Торги и наблюдение автоматически начнутся", "Trading and observation will begin automatically")} <LocalDateTime value={opensAt} />.</>
         : unavailableTradingCopy[status]}</p>
       <div className="resolution-note"><Check size={18} /><span>{t("Заявка и сделка — разные события: в позиции попадут только подтверждённые исполнения.", "Orders and trades are different events: only confirmed executions become positions.")}</span></div>
     </aside>

@@ -105,6 +105,47 @@ public sealed class BinanceKlineParserTests
         Assert.NotNull(first.Candle.VerificationSourceUrl);
     }
 
+    [Fact]
+    public async Task Period_start_accepts_matching_opens_even_when_live_close_differs()
+    {
+        var provider = CreateProvider(
+            new RecordingHandler(HttpStatusCode.OK, ExactKline(close: 104m, volume: 12.5m)),
+            new RecordingHandler(HttpStatusCode.OK, ExactKline(close: 103m, volume: 11m)));
+
+        var result = await provider.FetchPeriodStartAsync("BTC-USDT", Start, Start.AddHours(1));
+
+        Assert.True(result.IsAvailable);
+        Assert.Equal(100m, result.Candle!.Open);
+        Assert.Equal("/api/v3/klines", new Uri(result.Candle.SourceUrl!).AbsolutePath);
+    }
+
+    [Fact]
+    public async Task Period_start_returns_retryable_when_opens_differ()
+    {
+        var provider = CreateProvider(
+            new RecordingHandler(HttpStatusCode.OK, ExactKline(open: 100m)),
+            new RecordingHandler(HttpStatusCode.OK, ExactKline(open: 100.01m)));
+
+        var result = await provider.FetchPeriodStartAsync("ETH-USDT", Start, Start.AddHours(1));
+
+        Assert.False(result.IsAvailable);
+        Assert.Contains("period-start opens do not match", result.RetryableError!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Mock_period_start_is_deterministic_for_the_same_symbol_and_window()
+    {
+        var provider = new MockReferencePriceProvider();
+
+        var first = await provider.FetchPeriodStartAsync("BTC-USDT", Start, Start.AddHours(1));
+        var second = await provider.FetchPeriodStartAsync("BTC-USDT", Start, Start.AddHours(1));
+
+        Assert.True(first.IsAvailable);
+        Assert.Equal(first.Candle, second.Candle);
+        Assert.Equal("mock", first.Candle!.Provider);
+        Assert.True(first.Candle.Open > 0);
+    }
+
     private static BinanceReferencePriceProvider CreateProvider(RecordingHandler primary, RecordingHandler verification) =>
         new(new HttpClient(primary) { BaseAddress = new Uri("https://primary.binance.test/") },
             new HttpClient(verification) { BaseAddress = new Uri("https://verification.binance.test/") });

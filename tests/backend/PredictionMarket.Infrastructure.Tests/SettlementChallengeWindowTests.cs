@@ -49,6 +49,47 @@ public sealed class SettlementChallengeWindowTests
     }
 
     [Fact]
+    public async Task Direct_settlement_refuses_to_run_before_market_expected_resolution_time()
+    {
+        await using var db = CreateDb();
+        var confirmedAt = new DateTimeOffset(2026, 8, 11, 11, 32, 0, TimeSpan.Zero);
+        var expectedResolutionAt = confirmedAt.AddMinutes(28);
+        var market = await AddResolvingPriceDirectionMarketAsync(
+            db, confirmedAt, expectedResolutionAt, includeOpenOrder: true);
+        var commands = new RecordingOrderCommandService();
+        var service = new EfMarketSettlementService(
+            db,
+            commands,
+            new FixedTimeProvider(expectedResolutionAt.AddTicks(-1)),
+            NullLogger<EfMarketSettlementService>.Instance);
+
+        var error = await Assert.ThrowsAsync<DomainException>(() => service.SettleAsync(market.Id));
+
+        Assert.Contains("expected resolution time", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, commands.CancelCalls);
+        Assert.Equal(OrderStatus.Open, (await db.Orders.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal(MarketStatus.Resolving, (await db.Markets.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task Pending_selection_includes_expected_resolution_at_the_exact_boundary()
+    {
+        await using var db = CreateDb();
+        var confirmedAt = new DateTimeOffset(2026, 8, 11, 12, 32, 0, TimeSpan.Zero);
+        var expectedResolutionAt = confirmedAt.AddMinutes(28);
+        var market = await AddResolvingPriceDirectionMarketAsync(
+            db, confirmedAt, expectedResolutionAt, includeOpenOrder: false);
+
+        var before = await EfMarketSettlementService.LoadEligibleMarketIdsAsync(
+            db, expectedResolutionAt.AddTicks(-1), 10, CancellationToken.None);
+        var atBoundary = await EfMarketSettlementService.LoadEligibleMarketIdsAsync(
+            db, expectedResolutionAt, 10, CancellationToken.None);
+
+        Assert.Empty(before);
+        Assert.Equal([market.Id], atBoundary);
+    }
+
+    [Fact]
     public async Task Pending_selection_includes_resolution_at_the_exact_challenge_boundary()
     {
         await using var db = CreateDb();
@@ -192,6 +233,41 @@ public sealed class SettlementChallengeWindowTests
         {
             db.Orders.Add(Order.Create(Guid.NewGuid(), market.Id, winner.Id, OrderSide.Buy,
                 OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_000, 1, Guid.NewGuid(), 1, proposedAt.AddMinutes(-30)));
+        }
+        await db.SaveChangesAsync();
+        return market;
+    }
+
+    private static async Task<Market> AddResolvingPriceDirectionMarketAsync(
+        PredictionMarketDbContext db,
+        DateTimeOffset confirmedAt,
+        DateTimeOffset expectedResolutionAt,
+        bool includeOpenOrder)
+    {
+        var proposedAt = confirmedAt.AddMinutes(-2);
+        var opensAt = expectedResolutionAt.AddHours(-1);
+        var market = Market.Create(Guid.NewGuid(), $"expected-resolution-{Guid.NewGuid():N}",
+            "Expected-resolution market", "Public settlement rules", MarketTemplate.PriceDirection,
+            opensAt, expectedResolutionAt, opensAt.AddHours(-1), opensAt.AddMinutes(42));
+        market.ConfigureBinance("BTC-USDT", "1h", expectedResolutionAt, 118_500m);
+        var winner = market.AddOutcome("up", "UP", 5_000, 0);
+        var loser = market.AddOutcome("down", "NOT_UP", 5_000, 1);
+        market.Open(opensAt);
+        market.BeginClosing(proposedAt.AddMinutes(-1));
+        market.CompleteClosing(proposedAt.AddMinutes(-1));
+        var resolution = MarketResolution.Propose(market.Id, ResolutionMethod.Manual, winner.Id, Guid.NewGuid(),
+            "{\"source\":\"official\"}", "https://example.test/evidence", proposedAt);
+        resolution.AddPayout(winner.Id, MarketConstants.PayoutAtoms);
+        resolution.AddPayout(loser.Id, 0);
+        resolution.Confirm(confirmedAt);
+        market.BeginResolving(confirmedAt);
+        db.Markets.Add(market);
+        db.MarketResolutions.Add(resolution);
+        if (includeOpenOrder)
+        {
+            db.Orders.Add(Order.Create(Guid.NewGuid(), market.Id, winner.Id, OrderSide.Buy,
+                OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_000, 1, Guid.NewGuid(), 1,
+                opensAt.AddMinutes(1)));
         }
         await db.SaveChangesAsync();
         return market;

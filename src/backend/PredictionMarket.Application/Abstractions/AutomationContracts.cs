@@ -7,6 +7,8 @@ public interface IReferencePriceProvider
     string Name { get; }
     Task<ReferencePriceFetchResult> FetchHourlyAsync(string productId, DateTimeOffset windowStart,
         DateTimeOffset windowEnd, CancellationToken cancellationToken = default);
+    Task<ReferencePriceFetchResult> FetchPeriodStartAsync(string productId, DateTimeOffset windowStart,
+        DateTimeOffset windowEnd, CancellationToken cancellationToken = default);
 }
 
 public sealed record HourlyAutomationCycleResult(
@@ -22,7 +24,8 @@ public sealed record HourlyAutomationCycleResult(
 
 public interface IHourlyMarketAutomationService
 {
-    Task<HourlyAutomationCycleResult> RunCycleAsync(CancellationToken cancellationToken = default);
+    Task<HourlyAutomationCycleResult> RunProvisioningCycleAsync(CancellationToken cancellationToken = default);
+    Task<HourlyAutomationCycleResult> RunMaintenanceCycleAsync(CancellationToken cancellationToken = default);
 }
 
 public sealed record MarketLifecycleCycleResult(

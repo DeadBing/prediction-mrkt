@@ -56,7 +56,7 @@ internal sealed class EfOrderCommandService(
 
         _ = MarketConstants.ValidateOrderNotional(command.LimitPriceAtoms, command.Quantity, command.Source);
         var now = clock.GetUtcNow();
-        if (market.Status != MarketStatus.Open || now < market.OpensAt || now >= market.ClosesAt) throw new DomainException("Market is not open for trading.");
+        if (market.Status != MarketStatus.Open || !market.AcceptsOrdersAt(now)) throw new DomainException("Market is not open for trading.");
         if (!marketMakerEnabled)
         {
             var staleMarketMakerOrders = await db.Orders.CountAsync(x => x.MarketId == command.MarketId &&

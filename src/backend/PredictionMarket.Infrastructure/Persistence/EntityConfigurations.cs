@@ -81,11 +81,14 @@ internal sealed class MarketConfiguration : IEntityTypeConfiguration<Market>
             t.HasCheckConstraint("ck_markets_window", "\"OpensAt\" < \"ClosesAt\"");
             t.HasCheckConstraint("ck_markets_book_version", "\"BookVersion\" >= 0");
             t.HasCheckConstraint("ck_markets_trading_ended", "\"TradingEndedAt\" IS NULL OR (\"TradingEndedAt\" >= \"OpensAt\" AND \"TradingEndedAt\" <= \"ClosesAt\")");
+            t.HasCheckConstraint("ck_markets_strike_price", "\"StrikePrice\" IS NULL OR \"StrikePrice\" > 0");
+            t.HasCheckConstraint("ck_markets_trading_closes", "\"TradingClosesAt\" IS NULL OR (\"TradingClosesAt\" > \"OpensAt\" AND \"TradingClosesAt\" < \"ClosesAt\")");
         });
         b.HasKey(x => x.Id); b.Property(x => x.Slug).HasMaxLength(100).IsRequired(); b.Property(x => x.Title).HasMaxLength(200).IsRequired();
         b.Property(x => x.Rules).HasMaxLength(10_000).IsRequired(); b.Property(x => x.Template).HasConversion<string>().HasMaxLength(40);
         b.Property(x => x.Status).HasConversion<string>().HasMaxLength(30); b.Property(x => x.SourceProvider).HasMaxLength(40);
         b.Property(x => x.SourceSymbol).HasMaxLength(32); b.Property(x => x.SourceInterval).HasMaxLength(32);
+        b.Property(x => x.StrikePrice).HasPrecision(38, 18);
         b.HasIndex(x => new { x.EventId, x.Slug }).IsUnique(); b.HasIndex(x => new { x.Status, x.ClosesAt });
         b.HasMany(x => x.Outcomes).WithOne().HasForeignKey(x => x.MarketId).OnDelete(DeleteBehavior.Cascade);
     }
@@ -135,7 +138,7 @@ internal sealed class ReferenceCandleConfiguration : IEntityTypeConfiguration<Re
         b.Property(x => x.Low).HasPrecision(38, 18); b.Property(x => x.High).HasPrecision(38, 18); b.Property(x => x.Open).HasPrecision(38, 18);
         b.Property(x => x.Close).HasPrecision(38, 18); b.Property(x => x.Volume).HasPrecision(38, 18);
         b.Property(x => x.EvidenceJson).HasColumnType("jsonb"); b.Property(x => x.SourceUrl).HasMaxLength(2_048);
-        b.HasIndex(x => x.JobId).IsUnique(); b.HasIndex(x => x.MarketId).IsUnique(); b.HasIndex(x => new { x.Provider, x.Symbol, x.WindowStart }).IsUnique();
+        b.HasIndex(x => x.JobId).IsUnique(); b.HasIndex(x => x.MarketId).IsUnique(); b.HasIndex(x => new { x.Provider, x.Symbol, x.WindowStart });
         b.HasOne<HourlyMarketJob>().WithOne().HasForeignKey<ReferenceCandle>(x => x.JobId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<Market>().WithOne().HasForeignKey<ReferenceCandle>(x => x.MarketId).OnDelete(DeleteBehavior.Restrict);
     }

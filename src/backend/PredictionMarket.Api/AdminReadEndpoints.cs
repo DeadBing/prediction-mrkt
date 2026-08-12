@@ -92,7 +92,7 @@ public static class AdminReadEndpoints
         CancellationToken ct)
     {
         var markets = await LoadMarketSummariesAsync(db, 8, ct);
-        var resolutions = await LoadResolutionCandidatesAsync(db, 5, ct);
+        var resolutions = await LoadResolutionCandidatesAsync(db, clock.GetUtcNow(), 5, ct);
         var jobs = await LoadJobsAsync(db, clock.GetUtcNow(), configuration, ct);
         var userCount = await db.Users.CountAsync(x => x.Role == UserRole.User, ct);
         var openMarketCount = await db.Markets.CountAsync(x => x.Status == MarketStatus.Open, ct);
@@ -383,8 +383,11 @@ public static class AdminReadEndpoints
         return response;
     }
 
-    private static async Task<IResult> GetPendingResolutionsAsync(PredictionMarketDbContext db, CancellationToken ct) =>
-        Results.Ok(await LoadResolutionCandidatesAsync(db, 100, ct));
+    private static async Task<IResult> GetPendingResolutionsAsync(
+        PredictionMarketDbContext db,
+        TimeProvider clock,
+        CancellationToken ct) =>
+        Results.Ok(await LoadResolutionCandidatesAsync(db, clock.GetUtcNow(), 100, ct));
 
     private static async Task<IResult> GetUsersAsync(string? q, PredictionMarketDbContext db, CancellationToken ct)
     {
@@ -546,9 +549,11 @@ public static class AdminReadEndpoints
                     market.SourceProvider,
                     market.SourceSymbol,
                     market.SourceInterval,
+                    market.StrikePrice,
                     Status = MarketStatusName(market.Status),
                     market.OpensAt,
                     market.ClosesAt,
+                    market.TradingClosesAt,
                     OpenOrders = openOrders.GetValueOrDefault(market.Id),
                     UniqueParticipants = participantCounts.GetValueOrDefault(market.Id),
                     FillCount = fillStats.GetValueOrDefault(market.Id)?.Count ?? 0,
@@ -603,6 +608,7 @@ public static class AdminReadEndpoints
                 row.market.SourceProvider,
                 row.market.SourceSymbol,
                 row.market.SourceInterval,
+                row.market.StrikePrice,
                 Status = MarketStatusName(row.market.Status),
                 Outcomes = outcomePrices,
                 // Compatibility aliases for binary dashboard cards.
@@ -612,16 +618,22 @@ public static class AdminReadEndpoints
                 VolumeVusd = MarketConstants.AtomsToVusd(fills.Where(x => x.MarketId == row.market.Id).Sum(x => x.GrossAtoms)),
                 OpenOrders = openOrders.GetValueOrDefault(row.market.Id),
                 CloseAt = row.market.ClosesAt,
+                TradingClosesAt = row.market.TradingClosesAt,
                 Risk = row.market.Status is MarketStatus.Suspended or MarketStatus.Closing or MarketStatus.Closed ? "warning" : "positive"
             };
         }).ToList();
     }
 
-    internal static async Task<List<object>> LoadResolutionCandidatesAsync(PredictionMarketDbContext db, int take, CancellationToken ct)
+    internal static async Task<List<object>> LoadResolutionCandidatesAsync(
+        PredictionMarketDbContext db,
+        DateTimeOffset now,
+        int take,
+        CancellationToken ct)
     {
         var markets = await (from market in db.Markets.AsNoTracking()
                              join predictionEvent in db.Events.AsNoTracking() on market.EventId equals predictionEvent.Id
-                             where market.Status == MarketStatus.Closed
+                             where market.Status == MarketStatus.Closed &&
+                                   (!market.ExpectedResolutionAt.HasValue || market.ExpectedResolutionAt.Value <= now)
                              orderby market.ClosesAt
                              select new { market, predictionEvent }).Take(take).ToListAsync(ct);
         var ids = markets.Select(x => x.market.Id).ToArray();
@@ -651,6 +663,7 @@ public static class AdminReadEndpoints
                 row.market.SourceProvider,
                 row.market.SourceSymbol,
                 row.market.SourceInterval,
+                row.market.StrikePrice,
                 Rules = row.market.Rules,
                 Outcomes = marketOutcomes.Select(outcome => new { outcome.Id, outcome.Slug, outcome.Title, outcome.SortOrder }),
                 ProposedWinningOutcomeId = resolution?.WinningOutcomeId,

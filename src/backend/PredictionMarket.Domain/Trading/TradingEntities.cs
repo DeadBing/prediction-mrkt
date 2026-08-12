@@ -160,6 +160,13 @@ public sealed class Position
 
     public void Mint(long quantity) => Acquire(quantity, 0);
 
+    public void Burn(long quantity)
+    {
+        if (quantity <= 0 || ReservedQuantity != 0 || Quantity < quantity) throw new DomainException("Position cannot be burned.");
+        Quantity -= quantity;
+        if (Quantity == 0) CostBasisAtoms = 0;
+    }
+
     public void Reserve(long quantity)
     {
         if (quantity <= 0 || FreeQuantity < quantity) throw new DomainException("Insufficient free outcome tokens.");

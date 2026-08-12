@@ -15,8 +15,16 @@ public sealed class BinanceReferencePriceProvider(HttpClient primaryClient, Http
     private const int MaximumResponseCharacters = 1_000_000;
     public string Name => "binance";
 
-    public async Task<ReferencePriceFetchResult> FetchHourlyAsync(string productId, DateTimeOffset windowStart,
-        DateTimeOffset windowEnd, CancellationToken cancellationToken = default)
+    public Task<ReferencePriceFetchResult> FetchHourlyAsync(string productId, DateTimeOffset windowStart,
+        DateTimeOffset windowEnd, CancellationToken cancellationToken = default) =>
+        FetchKlinePairAsync(productId, windowStart, windowEnd, requireFullMatch: true, cancellationToken);
+
+    public Task<ReferencePriceFetchResult> FetchPeriodStartAsync(string productId, DateTimeOffset windowStart,
+        DateTimeOffset windowEnd, CancellationToken cancellationToken = default) =>
+        FetchKlinePairAsync(productId, windowStart, windowEnd, requireFullMatch: false, cancellationToken);
+
+    private async Task<ReferencePriceFetchResult> FetchKlinePairAsync(string productId, DateTimeOffset windowStart,
+        DateTimeOffset windowEnd, bool requireFullMatch, CancellationToken cancellationToken)
     {
         var symbol = HourlyWindowPlanner.NormalizeProductId(productId);
         var apiSymbol = BinanceSpotSymbol.ToApiSymbol(symbol);
@@ -36,8 +44,15 @@ public sealed class BinanceReferencePriceProvider(HttpClient primaryClient, Http
             return ReferencePriceFetchResult.Retryable($"Binance confirmations are unavailable: {string.Join(" ", errors)}");
         }
 
-        if (!CandlesMatch(primary.Candle!, verification.Candle!))
-            return ReferencePriceFetchResult.Retryable("Binance primary and verification klines do not match; resolution must be retried.");
+        if (requireFullMatch)
+        {
+            if (!CandlesMatch(primary.Candle!, verification.Candle!))
+                return ReferencePriceFetchResult.Retryable("Binance primary and verification klines do not match; resolution must be retried.");
+        }
+        else if (!PeriodStartCandlesMatch(primary.Candle!, verification.Candle!))
+        {
+            return ReferencePriceFetchResult.Retryable("Binance primary and verification period-start opens do not match; market creation must be retried.");
+        }
 
         return ReferencePriceFetchResult.Available(primary.Candle! with
         {
@@ -83,6 +98,11 @@ public sealed class BinanceReferencePriceProvider(HttpClient primaryClient, Http
         primary.WindowStart == verification.WindowStart && primary.WindowEnd == verification.WindowEnd &&
         primary.Low == verification.Low && primary.High == verification.High && primary.Open == verification.Open &&
         primary.Close == verification.Close && primary.Volume == verification.Volume;
+
+    private static bool PeriodStartCandlesMatch(ReferenceCandleData primary, ReferenceCandleData verification) =>
+        primary.Provider == verification.Provider && primary.Symbol == verification.Symbol &&
+        primary.WindowStart == verification.WindowStart && primary.WindowEnd == verification.WindowEnd &&
+        primary.Open == verification.Open;
 
     internal static void ValidateWindow(DateTimeOffset windowStart, DateTimeOffset windowEnd)
     {
@@ -188,4 +208,8 @@ public sealed class MockReferencePriceProvider : IReferencePriceProvider
         return Task.FromResult(ReferencePriceFetchResult.Available(new ReferenceCandleData("mock", symbol,
             windowStart.ToUniversalTime(), windowEnd.ToUniversalTime(), low, high, open, close, volume, sourceUrl, verificationSourceUrl)));
     }
+
+    public Task<ReferencePriceFetchResult> FetchPeriodStartAsync(string productId, DateTimeOffset windowStart,
+        DateTimeOffset windowEnd, CancellationToken cancellationToken = default) =>
+        FetchHourlyAsync(productId, windowStart, windowEnd, cancellationToken);
 }

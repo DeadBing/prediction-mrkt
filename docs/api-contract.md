@@ -18,7 +18,7 @@ VUSD is a virtual balance with no cash value: it cannot be purchased, withdrawn,
 - `GET /api/profiles/{handle}`
 - `GET /api/media/{objectName}`
 
-Public market details contain authored rules, template and lifecycle status, open/close/resolution timestamps, source metadata, outcomes, best bid/ask/last price, volume/trader/liquidity aggregates, recent fills, and public resolution evidence. Draft markets are never public. The web application uses the GUID route as its canonical trading URL.
+Public market details contain authored rules, template and lifecycle status, open/close/trading-close/resolution timestamps, source metadata, the frozen `strikePrice` for automated price-direction markets, outcomes, best bid/ask/last price, volume/trader/liquidity aggregates, recent fills, and public resolution evidence. Draft markets are never public. The web application uses the GUID route as its canonical trading URL.
 
 For a binary `ManualBinary` or `PriceDirection` market, outcome `bestAsk` includes executable implied liquidity from the best opposite participant bid: `10_000 − oppositeBid` atoms. This does not make Qanta the seller; the matching engine can mint one fully backed complete set from the two participant BUY orders.
 
@@ -101,9 +101,9 @@ For binary `ManualBinary` and `PriceDirection` markets, a participant BUY can ma
 
 ## Automation, resolution and settlement
 
-The hourly worker owns the exact BTC/USDT and ETH/USDT UTC-window lifecycle. A separate generic lifecycle cycle handles non-hourly scheduled markets: it opens due markets, transitions due markets through closing, expires open order remainders, releases holds, and closes only after no active orders remain. It is bounded and isolates a failed market from the rest of the cycle.
+The hourly worker owns the exact BTC/USDT and ETH/USDT UTC-window lifecycle. A market is created during a short grace after the current hour starts. The strike is the opening price of the in-progress one-hour Binance Spot kline, stored as `strikePrice`. `closesAt` is the observation end; `tradingClosesAt` is the 70% betting cutoff. The market remains `Open` (and therefore on home discovery) until observation end. A separate generic lifecycle cycle handles non-hourly scheduled markets: it opens due markets, transitions due markets through closing, expires open order remainders, releases holds, and closes only after no active orders remain. It is bounded and isolates a failed market from the rest of the cycle.
 
-Hourly resolution accepts only two matching final Binance Spot candles for the exact configured window and provider identity. Provider failure or mismatch remains retryable and never causes an automatic void.
+Hourly resolution accepts only two matching final Binance Spot candles for the exact configured window and provider identity. Period-start capture accepts two klines whose window identity and `open` match, even if the still-forming `close` differs. The winner is `UP` when the candle close is strictly above the captured strike, and `NOT_UP` when the close is lower or equal. Provider failure or mismatch remains retryable and never causes an automatic void.
 
 Manual resolution is a two-person flow:
 
