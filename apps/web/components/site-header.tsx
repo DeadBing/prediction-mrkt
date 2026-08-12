@@ -6,7 +6,9 @@ import { LogOut, Menu, WalletCards, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getCurrentUser, logout, type AuthenticatedUser } from "@/lib/browser-api";
 import { formatPoints } from "@/lib/format";
+import type { Theme } from "@/lib/theme";
 import { LanguageSwitch } from "./language-switch";
+import { ThemeSwitch } from "./theme-switch";
 import { useI18n } from "./i18n-provider";
 import { UserAvatar } from "./user-avatar";
 
@@ -19,7 +21,7 @@ function initialsFor(displayName: string, localeTag: string): string {
   return displayName.trim().split(/\s+/).slice(0, 2).map((part) => part[0] ?? "").join("").toLocaleUpperCase(localeTag) || "?";
 }
 
-export function SiteHeader() {
+export function SiteHeader({ theme }: { theme: Theme }) {
   const { locale, localeTag, t } = useI18n();
   const pathname = usePathname();
   const router = useRouter();
@@ -91,6 +93,7 @@ export function SiteHeader() {
 
         <div className="header-actions">
           <LanguageSwitch />
+          <ThemeSwitch theme={theme} />
           {session.status === "loading" ? <span className="header-session-loading" aria-label={t("Проверяем сессию", "Checking session")} /> : null}
           {user ? (
             <>
@@ -128,7 +131,10 @@ export function SiteHeader() {
 
       {menuOpen && (
         <nav className="mobile-nav shell" aria-label={t("Мобильная навигация", "Mobile navigation")}>
-          <LanguageSwitch mobile />
+          <div className="mobile-nav-tools">
+            <LanguageSwitch mobile />
+            <ThemeSwitch theme={theme} mobile />
+          </div>
           {navigation.map((item) => <Link key={item.href} href={item.href} onClick={() => setMenuOpen(false)}>{item.label}</Link>)}
           {user ? (
             <>

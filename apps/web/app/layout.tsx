@@ -4,6 +4,8 @@ import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 import { pick } from "@/lib/locale";
 import { getServerLocale } from "@/lib/server-locale";
+import { getServerTheme } from "@/lib/server-theme";
+import { themeInitScript } from "@/lib/theme";
 import "./globals.css";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -40,13 +42,17 @@ export async function generateMetadata(): Promise<Metadata> {
 
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const locale = await getServerLocale();
+  const theme = await getServerTheme();
   return (
-    <html lang={locale}>
+    <html lang={locale} data-theme={theme} style={{ colorScheme: theme }} suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
+      </head>
       <body>
         <I18nProvider locale={locale}>
           <a className="skip-link" href="#main-content">{pick(locale, "Перейти к содержанию", "Skip to content")}</a>
           <div className="app-frame">
-            <SiteHeader />
+            <SiteHeader theme={theme} />
             <main id="main-content">{children}</main>
             <SiteFooter />
           </div>

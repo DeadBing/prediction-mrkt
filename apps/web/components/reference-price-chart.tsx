@@ -328,8 +328,8 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
             >
               <defs>
                 <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#6ee7ff" stopOpacity="0.24" />
-                  <stop offset="100%" stopColor="#6ee7ff" stopOpacity="0" />
+                  <stop offset="0%" stopColor="var(--cyan)" stopOpacity="0.24" />
+                  <stop offset="100%" stopColor="var(--cyan)" stopOpacity="0" />
                 </linearGradient>
               </defs>
               {model.ticks.map((tick, index) => <line key={tick} x1="0" x2={CHART_WIDTH} y1={(CHART_HEIGHT * index) / 3} y2={(CHART_HEIGHT * index) / 3} className="chart-grid-line" />)}
