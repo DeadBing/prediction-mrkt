@@ -1,5 +1,10 @@
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Trading;
+using PredictionMarket.Infrastructure.Persistence;
 
 namespace PredictionMarket.Api.Tests;
 
@@ -71,5 +76,62 @@ public sealed class AdminAccountabilityContractTests
         Assert.Equal("active", root.GetProperty("before").GetString());
         Assert.Equal("blocked", root.GetProperty("after").GetString());
         Assert.Equal("Подтверждённый запрос службы поддержки", root.GetProperty("reason").GetString());
+    }
+    [Fact]
+    public async Task Admin_close_expires_remainders_before_completing_market()
+    {
+        var now = new DateTimeOffset(2026, 8, 12, 12, 0, 0, TimeSpan.Zero);
+        await using var db = new PredictionMarketDbContext(
+            new DbContextOptionsBuilder<PredictionMarketDbContext>()
+                .UseInMemoryDatabase($"admin-close-{Guid.NewGuid():N}").Options);
+        var market = Market.Create(Guid.NewGuid(), "admin-close", "Admin close", "Immutable rules",
+            MarketTemplate.ManualBinary, now.AddHours(-2), now.AddHours(1), now.AddHours(-3));
+        var outcome = market.AddOutcome("yes", "Yes", 5_000, 0);
+        market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(now.AddHours(-1));
+        var order = Order.Create(Guid.NewGuid(), market.Id, outcome.Id, OrderSide.Buy,
+            OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_000, 2, Guid.NewGuid(), 1, now.AddMinutes(-10));
+        db.AddRange(market, order);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var result = await AdminEndpoints.CloseMarketAsync(market.Id, Guid.NewGuid(),
+            "Manual close requested by operations", db, new ExpiringOrderCommands(db, now),
+            new FixedTimeProvider(now), CancellationToken.None);
+
+        Assert.True(result.Changed);
+        Assert.Equal(1, result.OrdersExpired);
+        Assert.Equal(MarketStatus.Closed, (await db.Markets.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal(OrderStatus.Expired, (await db.Orders.AsNoTracking().SingleAsync()).Status);
+        var outbox = await db.OutboxMessages.AsNoTracking().ToListAsync();
+        Assert.Contains(outbox, x => x.Type == "market.lifecycle-changed");
+        Assert.Contains(outbox, x => x.Type == "admin.market-lifecycle-action");
+    }
+
+    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private sealed class ExpiringOrderCommands(PredictionMarketDbContext db, DateTimeOffset now) : IOrderCommandService
+    {
+        public Task<PlaceOrderResult> PlaceAsync(PlaceOrderCommand command, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<CancelOrderResult?> CancelAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Admin close must not use user cancellation.");
+
+        public async Task<CancelOrderResult?> ExpireAsync(
+            Guid accountId,
+            Guid orderId,
+            CancellationToken cancellationToken = default)
+        {
+            var order = await db.Orders.SingleOrDefaultAsync(
+                x => x.Id == orderId && x.AccountId == accountId, cancellationToken);
+            if (order is null) return null;
+            order.Expire(now);
+            await db.SaveChangesAsync(cancellationToken);
+            return new CancelOrderResult(order.Id, order.Status, 0, 0);
+        }
     }
 }

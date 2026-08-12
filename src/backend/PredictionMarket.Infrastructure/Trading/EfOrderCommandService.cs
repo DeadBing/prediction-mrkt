@@ -12,6 +12,7 @@ using PredictionMarket.Domain.Integration;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Safety;
 
 namespace PredictionMarket.Infrastructure.Trading;
 
@@ -22,8 +23,7 @@ internal sealed class EfOrderCommandService(
     IConfiguration configuration) : IOrderCommandService
 {
     private static readonly JsonSerializerOptions PublicEventJsonOptions = new(JsonSerializerDefaults.Web);
-    internal const string MarketAdvisoryLockSql = "SELECT pg_advisory_xact_lock(hashtextextended(@market_id, 0))";
-    internal const string CancelOrderLockSql =
+    internal const string CloseOrderLockSql =
         "SELECT * FROM orders WHERE \"Id\" = {0} AND \"AccountId\" = {1} FOR UPDATE";
     internal const string TradingUsersLockSql =
         "SELECT * FROM users WHERE \"Id\" = ANY (@user_ids) ORDER BY \"Id\" FOR UPDATE";
@@ -33,9 +33,11 @@ internal sealed class EfOrderCommandService(
         await using var tx = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
             : null;
-        await AcquireMarketAdvisoryLockAsync(command.MarketId, cancellationToken);
+        await PlatformSafetyGate.AcquireSharedAndEnsureOperationalAsync(db, cancellationToken);
+        await MarketTransactionLock.AcquireAsync(db, command.MarketId, cancellationToken);
 
-        var market = await LockMarketAsync(command.MarketId, cancellationToken) ?? throw new DomainException("Market was not found.");
+        var market = await MarketTransactionLock.LoadMarketAsync(db, command.MarketId, cancellationToken)
+            ?? throw new DomainException("Market was not found.");
         var existing = await db.Orders.SingleOrDefaultAsync(x => x.AccountId == command.AccountId && x.ClientOrderId == command.ClientOrderId, cancellationToken);
         if (existing is not null)
         {
@@ -231,7 +233,36 @@ internal sealed class EfOrderCommandService(
             }, PublicEventJsonOptions), now);
     }
 
-    public async Task<CancelOrderResult?> CancelAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default)
+    public Task<CancelOrderResult?> CancelAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default) =>
+        CloseAsync(accountId, orderId, OrderStatus.Cancelled, cancellationToken);
+
+    public Task<CancelOrderResult?> ExpireAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default) =>
+        CloseAsync(accountId, orderId, OrderStatus.Expired, cancellationToken);
+
+    private async Task<CancelOrderResult?> CloseAsync(
+        Guid accountId,
+        Guid orderId,
+        OrderStatus terminalStatus,
+        CancellationToken cancellationToken)
+    {
+        // Close commands are independently committed and are reused in lifecycle loops. Never let EF
+        // identity resolution carry wallet/market snapshots across those transaction boundaries.
+        db.ChangeTracker.Clear();
+        try
+        {
+            return await CloseTrackedAsync(accountId, orderId, terminalStatus, cancellationToken);
+        }
+        finally
+        {
+            db.ChangeTracker.Clear();
+        }
+    }
+
+    private async Task<CancelOrderResult?> CloseTrackedAsync(
+        Guid accountId,
+        Guid orderId,
+        OrderStatus terminalStatus,
+        CancellationToken cancellationToken)
     {
         var marketId = await db.Orders.AsNoTracking().Where(x => x.Id == orderId && x.AccountId == accountId)
             .Select(x => (Guid?)x.MarketId).SingleOrDefaultAsync(cancellationToken);
@@ -240,17 +271,17 @@ internal sealed class EfOrderCommandService(
         await using var tx = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
             : null;
-        await AcquireMarketAdvisoryLockAsync(marketId.Value, cancellationToken);
-        var market = await LockMarketAsync(marketId.Value, cancellationToken)
+        await MarketTransactionLock.AcquireAsync(db, marketId.Value, cancellationToken);
+        var market = await MarketTransactionLock.LoadMarketAsync(db, marketId.Value, cancellationToken)
             ?? throw new DomainException("Market was not found.");
         // The order must be loaded only after the market serialization point. A pre-lock tracked snapshot can
         // retain stale FilledQuantity after a concurrent fill and release another order's aggregate hold.
         var order = db.Database.IsNpgsql()
-            ? await db.Orders.FromSqlRaw(CancelOrderLockSql, orderId, accountId).SingleOrDefaultAsync(cancellationToken)
+            ? await db.Orders.FromSqlRaw(CloseOrderLockSql, orderId, accountId).SingleOrDefaultAsync(cancellationToken)
             : await db.Orders.SingleOrDefaultAsync(x => x.Id == orderId && x.AccountId == accountId, cancellationToken);
         if (order is null) return null;
         var now = clock.GetUtcNow();
-        var remaining = CancelLockedOrder(order, now);
+        var remaining = CloseLockedOrder(order, terminalStatus, now);
         if (!remaining.HasValue)
         {
             if (tx is not null) await tx.CommitAsync(cancellationToken);
@@ -265,7 +296,8 @@ internal sealed class EfOrderCommandService(
         db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.book-changed", order.MarketId,
             JsonSerializer.Serialize(new { order.MarketId, order.OutcomeId, market.BookVersion }, PublicEventJsonOptions), now));
         if (wallets[accountId].OwnerUserId is Guid ownerUserId)
-            db.OutboxMessages.Add(OutboxMessage.CreateUser("user.order-cancelled", ownerUserId,
+            db.OutboxMessages.Add(OutboxMessage.CreateUser(
+                terminalStatus == OrderStatus.Expired ? "user.order-expired" : "user.order-cancelled", ownerUserId,
                 JsonSerializer.Serialize(new { order.Id, order.MarketId, order.OutcomeId, Status = order.Status.ToString() }, PublicEventJsonOptions), now));
         await db.SaveChangesAsync(cancellationToken);
         if (tx is not null) await tx.CommitAsync(cancellationToken);
@@ -273,23 +305,17 @@ internal sealed class EfOrderCommandService(
     }
 
     internal static long? CancelLockedOrder(Order order, DateTimeOffset now)
+        => CloseLockedOrder(order, OrderStatus.Cancelled, now);
+
+    internal static long? ExpireLockedOrder(Order order, DateTimeOffset now)
+        => CloseLockedOrder(order, OrderStatus.Expired, now);
+
+    private static long? CloseLockedOrder(Order order, OrderStatus terminalStatus, DateTimeOffset now)
     {
         if (!order.IsOpen) return null;
         var remaining = order.RemainingQuantity;
-        order.Cancel(now);
+        if (terminalStatus == OrderStatus.Expired) order.Expire(now); else order.Cancel(now);
         return remaining;
-    }
-
-    private async Task AcquireMarketAdvisoryLockAsync(Guid marketId, CancellationToken cancellationToken)
-    {
-        if (!db.Database.IsNpgsql()) return;
-        var transaction = db.Database.CurrentTransaction?.GetDbTransaction() as NpgsqlTransaction
-            ?? throw new InvalidOperationException("A PostgreSQL transaction is required before taking a market lock.");
-        await using var command = ((NpgsqlConnection)db.Database.GetDbConnection()).CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = MarketAdvisoryLockSql;
-        command.Parameters.AddWithValue("market_id", marketId.ToString());
-        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private void ReleaseRemainder(Order order, WalletAccount wallet, Dictionary<(Guid AccountId, Guid OutcomeId), Position> positions, DateTimeOffset now)
@@ -386,10 +412,6 @@ internal sealed class EfOrderCommandService(
             throw new DomainException("Client order id is already used by a different order request.");
     }
 
-    private Task<Market?> LockMarketAsync(Guid marketId, CancellationToken cancellationToken) => db.Database.IsNpgsql()
-        ? db.Markets.FromSqlInterpolated($"SELECT * FROM markets WHERE \"Id\" = {marketId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken)
-        : db.Markets.SingleOrDefaultAsync(x => x.Id == marketId, cancellationToken);
-
     private Task<MarketCollateral?> LockCollateralAsync(Guid marketId, CancellationToken cancellationToken) => db.Database.IsNpgsql()
         ? db.MarketCollaterals.FromSqlInterpolated($"SELECT * FROM market_collateral WHERE \"MarketId\" = {marketId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken)
         : db.MarketCollaterals.SingleOrDefaultAsync(x => x.MarketId == marketId, cancellationToken);
@@ -463,4 +485,32 @@ internal sealed class EfOrderCommandService(
                     : fill.BuyOrderId == order.Id || fill.SellOrderId == order.Id)
                 .OrderBy(fill => fill.CreatedAt).ThenBy(fill => fill.MatchSequence).ThenBy(fill => fill.ExecutionIndex)
                 .Select(x => new FillResult(x.Id, x.PriceAtoms, x.Quantity, x.GrossAtoms)).ToArray());
+}
+
+public static class MarketTransactionLock
+{
+    public const string AdvisorySql = "SELECT pg_advisory_xact_lock(hashtextextended(@market_id, 0))";
+
+    public static async Task AcquireAsync(
+        PredictionMarketDbContext db,
+        Guid marketId,
+        CancellationToken cancellationToken)
+    {
+        if (!db.Database.IsNpgsql()) return;
+        var transaction = db.Database.CurrentTransaction?.GetDbTransaction() as NpgsqlTransaction
+            ?? throw new InvalidOperationException("A PostgreSQL transaction is required before taking a market lock.");
+        await using var command = ((NpgsqlConnection)db.Database.GetDbConnection()).CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = AdvisorySql;
+        command.Parameters.AddWithValue("market_id", marketId.ToString());
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public static Task<Market?> LoadMarketAsync(
+        PredictionMarketDbContext db,
+        Guid marketId,
+        CancellationToken cancellationToken) => db.Database.IsNpgsql()
+        ? db.Markets.FromSqlInterpolated($"SELECT * FROM markets WHERE \"Id\" = {marketId} FOR UPDATE")
+            .SingleOrDefaultAsync(cancellationToken)
+        : db.Markets.SingleOrDefaultAsync(x => x.Id == marketId, cancellationToken);
 }

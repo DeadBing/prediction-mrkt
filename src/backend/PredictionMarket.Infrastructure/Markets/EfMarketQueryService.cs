@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Infrastructure.Persistence;
 
 namespace PredictionMarket.Infrastructure.Markets;
@@ -63,6 +64,15 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
             .ToListAsync(cancellationToken);
         var resolutions = await db.MarketResolutions.AsNoTracking().Include(x => x.Payouts)
             .Where(x => ids.Contains(x.MarketId)).ToListAsync(cancellationToken);
+        var corrections = await db.Set<ResolutionCorrection>().AsNoTracking().Include(x => x.Payouts)
+            .Where(x => ids.Contains(x.MarketId) && x.Status == ResolutionCorrectionStatus.Confirmed)
+            .OrderByDescending(x => x.RevisionNumber)
+            .ToListAsync(cancellationToken);
+        var blockingDisputes = await db.Set<MarketDispute>().AsNoTracking()
+            .Where(x => ids.Contains(x.MarketId) &&
+                (x.Status == MarketDisputeStatus.PendingReview || x.Status == MarketDisputeStatus.Accepted))
+            .Select(x => new { x.MarketId, x.Status })
+            .ToListAsync(cancellationToken);
         var order = marketIds.Select((id, index) => (id, index)).ToDictionary(x => x.id, x => x.index);
 
         return markets.OrderBy(x => order[x.Id]).Select(market =>
@@ -99,20 +109,33 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                 checked(total + checked(resting.Remaining * (long)resting.LimitPriceAtoms)));
             var recent = marketFills.Take(20).Select(fill => new RecentTradeDto(fill.Id, fill.OutcomeId, fill.PriceAtoms, fill.Quantity, fill.CreatedAt)).ToArray();
             var resolution = resolutions.SingleOrDefault(x => x.MarketId == market.Id);
+            var correction = corrections.FirstOrDefault(x => x.MarketId == market.Id);
+            var disputeStatus = blockingDisputes.Any(x => x.MarketId == market.Id && x.Status == MarketDisputeStatus.Accepted)
+                ? MarketDisputeStatus.Accepted
+                : blockingDisputes.Any(x => x.MarketId == market.Id)
+                    ? MarketDisputeStatus.PendingReview
+                    : (MarketDisputeStatus?)null;
             var outcomeSortOrders = marketOutcomes.ToDictionary(x => x.Id, x => x.SortOrder);
             var publicResolution = resolution is null ? null : new MarketResolutionDto(
-                resolution.Method,
+                correction?.Id ?? resolution.Id,
+                correction?.RevisionNumber ?? 1,
+                correction?.Kind,
+                correction?.Method ?? resolution.Method,
                 resolution.Status,
-                resolution.WinningOutcomeId,
-                resolution.Payouts
+                correction is null ? resolution.WinningOutcomeId : correction.WinningOutcomeId,
+                (correction is null
+                    ? resolution.Payouts.Select(x => new ResolutionPayoutDto(x.OutcomeId, x.PayoutAtoms))
+                    : correction.Payouts.Select(x => new ResolutionPayoutDto(x.OutcomeId, x.PayoutAtoms)))
                     .OrderBy(payout => outcomeSortOrders.GetValueOrDefault(payout.OutcomeId, int.MaxValue))
                     .ThenBy(payout => payout.OutcomeId)
-                    .Select(payout => new ResolutionPayoutDto(payout.OutcomeId, payout.PayoutAtoms))
                     .ToArray(),
-                resolution.EvidenceJson,
-                resolution.SourceUrl,
-                resolution.ProposedAt,
-                resolution.ConfirmedAt);
+                correction?.EvidenceJson ?? resolution.EvidenceJson,
+                correction is null ? resolution.SourceUrl : correction.SourceUrl,
+                correction?.ProposedAt ?? resolution.ProposedAt,
+                correction?.ConfirmedAt ?? resolution.ConfirmedAt,
+                disputeStatus,
+                correction?.CompensationAtoms ?? 0,
+                correction?.CompensatedAt);
             return new MarketSummaryDto(market.Id, market.EventId, market.Slug, market.Title, market.Rules, market.Template,
                 market.Status, market.OpensAt, market.ClosesAt, market.ExpectedResolutionAt, market.SourceProvider,
                 market.SourceSymbol, market.SourceInterval, market.BookVersion, books, volume, traders, liquidity, recent, publicResolution);

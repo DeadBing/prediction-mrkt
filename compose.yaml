@@ -26,6 +26,7 @@ x-dotnet-environment: &dotnet-environment
   PriceProvider__BinancePrimaryBaseUrl: ${BINANCE_PRIMARY_API_BASE_URL:-https://api.binance.com}
   PriceProvider__BinanceVerificationBaseUrl: ${BINANCE_VERIFICATION_API_BASE_URL:-https://data-api.binance.vision}
   HourlyAutomation__Enabled: ${HOURLY_AUTOMATION_ENABLED:-true}
+  HourlyAutomation__CompleteSets: ${HOURLY_AUTOMATION_COMPLETE_SETS:-0}
   DataProtection__KeysPath: /var/lib/prediction-market/keys
 
 x-api-environment: &api-environment

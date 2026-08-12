@@ -97,11 +97,11 @@ The current list contract is intentionally bounded, not paginated: orders, fills
 
 For binary `ManualBinary` and `PriceDirection` markets, a participant BUY can match either a direct SELL on the same outcome or a participant BUY on the opposite outcome. A complementary match is eligible when both BUY limits sum to at least `10_000` atoms. The resting buyer pays its authored price, the later taker pays the complement, and any excess in the submitted limit is released to the taker. Both positions, collateral, supply, balanced journals and linked fill legs are committed together.
 
-`DELETE /api/orders/{orderId}` cancels an owned open/partially-filled order and releases only its remaining hold. Market-close automation uses the same cancellation primitive; the current terminal status is `Cancelled`, not `Expired`.
+`DELETE /api/orders/{orderId}` cancels an owned open/partially-filled order and releases only its remaining hold. Market-close automation and admin close use the same hold-release accounting path but record the terminal status as `Expired`; explicit user cancellation remains `Cancelled`.
 
 ## Automation, resolution and settlement
 
-The hourly worker owns the exact BTC/USDT and ETH/USDT UTC-window lifecycle. A separate generic lifecycle cycle handles non-hourly scheduled markets: it opens due markets, transitions due markets through closing, cancels open order remainders, releases holds, and closes only after no active orders remain. It is bounded and isolates a failed market from the rest of the cycle.
+The hourly worker owns the exact BTC/USDT and ETH/USDT UTC-window lifecycle. A separate generic lifecycle cycle handles non-hourly scheduled markets: it opens due markets, transitions due markets through closing, expires open order remainders, releases holds, and closes only after no active orders remain. It is bounded and isolates a failed market from the rest of the cycle.
 
 Hourly resolution accepts only two matching final Binance Spot candles for the exact configured window and provider identity. Provider failure or mismatch remains retryable and never causes an automatic void.
 
@@ -110,7 +110,29 @@ Manual resolution is a two-person flow:
 1. `POST /api/admin/markets/{marketId}/resolution-preview` creates a proposed winner or equal void payout with evidence/source and records the proposing admin.
 2. `POST /api/admin/resolutions/{resolutionId}/confirm` requires a different authenticated admin. The proposing admin receives `409 second_admin_required` if attempting self-confirmation.
 
-Settlement requires a confirmed resolution and cannot execute until at least five minutes after the applicable proposal/confirmation boundary. This is currently a safety delay only: no public dispute entity or endpoint exists yet, so clients must not present it as a functional challenge workflow.
+Settlement requires a confirmed resolution and cannot execute until at least five minutes after the applicable proposal/confirmation boundary. During that window an authenticated participant with a positive close-position may submit one bonded dispute per event. A pending or accepted dispute and its open resolution incident block payout. Rejected disputes forfeit the bond to Treasury; accepted disputes release it and require a new two-admin correction or reaffirmation before settlement can resume.
+
+User dispute routes:
+
+- `GET /api/markets/{marketId}/dispute-eligibility`
+- `POST /api/markets/{marketId}/disputes`
+- `GET /api/account/disputes`
+
+Admin dispute routes:
+
+- `GET /api/admin/disputes`
+- `POST /api/admin/disputes/{disputeId}/accept`
+- `POST /api/admin/disputes/{disputeId}/reject`
+
+Resolution correction routes:
+
+- `GET /api/admin/resolution-incidents`
+- `GET /api/admin/resolution-corrections`
+- `POST /api/admin/markets/{marketId}/resolution-corrections/preview`
+- `POST /api/admin/resolution-corrections/{correctionId}/confirm`
+- `POST /api/admin/resolution-corrections/{correctionId}/reject`
+
+Corrections are append-only and confirmation requires an administrator other than the proposer. Before settlement, a confirmed correction becomes the active payout vector and starts a new five-minute challenge window. After a terminal settlement, confirmation atomically pays only the additional positive entitlement from the Treasury; previously credited balances are never clawed back. Insufficient Treasury balance leaves the correction proposed and makes no partial payment.
 
 ## Admin API
 
@@ -121,6 +143,7 @@ All routes below require the `Admin` role. Mutations also require CSRF.
 - Lifecycle: `POST /api/admin/markets/{marketId}/lifecycle/{schedule|open|suspend|resume|close}`
 - Resolution: preview and second-admin confirmation described above
 - Reconciliation: `GET /api/admin/markets/{marketId}/reconciliation`
+- Platform safe-stop: `GET /api/admin/platform-safety`, `POST /api/admin/platform-safety/recover`
 - Future market maker controls: eligible accounts, per-market config, state and kill switch under `/api/admin/market-maker` and `/api/admin/markets/{marketId}/market-maker`
 - Read models: `/api/admin/dashboard`, `/events`, `/markets/{marketId}/monitor`, `/resolutions/pending`, `/users`, `/jobs`, `/audit`
 - User access: `POST /api/admin/users/{userId}/block|unblock`
@@ -158,4 +181,4 @@ The durable outbox retries in sequence. A retryable failure temporarily stops la
 
 `Seed:Enabled=false` is a strict no-op. An operator using it must provision treasury, system collateral account, an active admin and the required catalog externally, or also disable hourly automation.
 
-The Compose profile is a local single-node demo bound to loopback. TLS termination, durable backups, HA, WORM audit storage, global reconciliation safe-stop, disputes and real-money compliance are explicitly outside the current MVP implementation.
+The Compose profile is a local single-node demo bound to loopback. TLS termination, durable backups, HA, WORM audit storage and real-money compliance are explicitly outside the current MVP implementation. Bonded disputes and the persisted reconciliation safe-stop are implemented in the application and PostgreSQL schema.

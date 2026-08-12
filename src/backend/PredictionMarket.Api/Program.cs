@@ -211,8 +211,10 @@ app.MapProfileEndpoints();
 app.MapMediaEndpoints();
 app.MapPublicCatalogEndpoints();
 app.MapPredictionMarketEndpoints();
+app.MapDisputeEndpoints();
 app.MapAdminEndpoints();
 app.MapAdminReadEndpoints();
+app.MapResolutionCorrectionEndpoints();
 app.MapHub<MarketHub>("/hubs/market");
 app.MapGet("/health/live", () => Results.Ok(new { status = "healthy" })).ExcludeFromDescription();
 app.MapGet("/health/ready", async (PredictionMarketDbContext db, CancellationToken ct) =>

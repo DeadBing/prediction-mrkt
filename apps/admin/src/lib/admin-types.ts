@@ -130,6 +130,116 @@ export interface ResolutionCandidate {
   }>;
 }
 
+export type DisputeStatus = "PendingReview" | "Accepted" | "Rejected" | "Resolved";
+export type DisputeBondStatus = "Reserved" | "Released" | "Forfeited";
+export type DisputeDecisionKind = "Accept" | "Reject";
+
+export interface AdminDispute {
+  id: string;
+  eventId: string;
+  marketId: string;
+  resolutionId: string;
+  submittedByUserId: string;
+  accountId: string;
+  clientRequestId: string;
+  status: DisputeStatus;
+  reason: string;
+  bondAtoms: number;
+  bondStatus: DisputeBondStatus;
+  eligibleQuantityAtClose: number;
+  exposureAtomsAtClose: number;
+  eligibilitySnapshotJson: string;
+  submittedAt: string;
+  challengeEndsAt: string;
+  incidentId: string | null;
+  decision: {
+    kind: DisputeDecisionKind;
+    adminUserId?: string;
+    reason: string;
+    createdAt: string;
+  } | null;
+  resolvedByResolutionId: string | null;
+  resolvedAt: string | null;
+}
+
+export interface ResolutionIncidentSummary {
+  id: string;
+  marketId: string;
+  baselineResolutionId: string;
+  trigger: "AcceptedDispute" | "ProviderCorrection" | "Manual";
+  triggerDisputeId: string | null;
+  observedReferenceCandleId: string | null;
+  summary: string;
+  status: "Open" | "Resolved";
+  openedByUserId: string | null;
+  openedAt: string;
+  resolvedByResolutionId: string | null;
+  resolvedAt: string | null;
+}
+
+export interface ResolutionCorrectionSummary {
+  id: string;
+  marketId: string;
+  baselineResolutionId: string;
+  supersedesCorrectionId: string | null;
+  incidentId: string;
+  revisionNumber: number;
+  kind: "Correction" | "Reaffirmation";
+  method: "Manual" | "Void";
+  winningOutcomeId: string | null;
+  status: "Proposed" | "Confirmed" | "Rejected";
+  proposedByUserId: string;
+  confirmedByUserId: string | null;
+  rejectedByUserId: string | null;
+  reason: string;
+  evidenceJson: string;
+  sourceUrl: string | null;
+  proposedAt: string;
+  confirmedAt: string | null;
+  rejectedAt: string | null;
+  appliedAt: string | null;
+  compensationAtoms: number;
+  compensatedAt: string | null;
+  payouts: Array<{ outcomeId: string; payoutAtoms: number }>;
+}
+
+export interface ResolutionCorrectionResult {
+  id: string;
+  marketId: string;
+  revisionNumber: number;
+  kind: "Correction" | "Reaffirmation";
+  status: "Proposed" | "Confirmed" | "Rejected";
+  winningOutcomeId: string | null;
+  payouts: Array<{ outcomeId: string; payoutAtoms: number }>;
+  proposedAt: string;
+  confirmedAt: string | null;
+  compensationAtoms: number;
+  compensatedAt: string | null;
+}
+
+export interface ResolutionCorrectionPreviewInput {
+  incidentId: string;
+  winningOutcomeId: string | null;
+  void: boolean;
+  reason: string;
+  evidenceJson: string;
+  sourceUrl: string | null;
+}
+
+export interface DisputeDecisionResult {
+  id: string;
+  eventId: string;
+  marketId: string;
+  resolutionId: string;
+  status: DisputeStatus;
+  bondAtoms: number;
+  bondStatus: DisputeBondStatus;
+  submittedAt: string;
+  challengeEndsAt: string;
+  resolvedByResolutionId: string | null;
+  resolvedAt: string | null;
+}
+
 export interface OrderBookLevel {
   price: number;
   quantity: number;
@@ -405,6 +515,9 @@ export interface AdminApi {
   getEvent(id: string): Promise<EventSummary | null>;
   getMarket(id: string, options?: { openOrdersPage?: number; openOrdersPageSize?: number }): Promise<MarketMonitor>;
   getResolutions(): Promise<ResolutionCandidate[]>;
+  getDisputes(): Promise<AdminDispute[]>;
+  getResolutionIncidents(): Promise<ResolutionIncidentSummary[]>;
+  getResolutionCorrections(): Promise<ResolutionCorrectionSummary[]>;
   getUsers(query?: string): Promise<UserSummary[]>;
   getJobs(): Promise<JobSummary[]>;
   getAudit(): Promise<AuditEntry[]>;

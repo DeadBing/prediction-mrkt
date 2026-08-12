@@ -5,6 +5,7 @@ using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
+using PredictionMarket.Domain.Safety;
 using PredictionMarket.Infrastructure.Persistence;
 using PredictionMarket.Infrastructure.Trading;
 
@@ -97,6 +98,64 @@ public sealed class MarketProvisioningServiceTests
         Assert.Empty(await db.PositionMovements.ToListAsync());
         Assert.Empty(await db.MarketMakerConfigs.ToListAsync());
         Assert.Empty(await db.MarketMakerStates.ToListAsync());
+        Assert.Empty(await db.LedgerJournals.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Platform_safe_stop_blocks_new_market_provisioning_without_partial_exposure()
+    {
+        await using var db = CreateDb();
+        var marketMaker = WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "System MM", Now);
+        marketMaker.Credit(2_000_000, Now);
+        var market = CreateMarket();
+        var safety = PlatformSafetyState.CreateOperational(Now);
+        safety.StopForReconciliationDrift(Guid.NewGuid(), ["Collateral differs."], Now);
+        db.AddRange(marketMaker, market, safety);
+        await db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<DomainException>(() => CreateService(db).ScheduleAsync(market.Id));
+
+        Assert.Equal(MarketStatus.Draft, market.Status);
+        Assert.Equal(2_000_000, marketMaker.AvailableAtoms);
+        Assert.Empty(await db.MarketCollaterals.ToListAsync());
+        Assert.Empty(await db.Positions.ToListAsync());
+        Assert.Empty(await db.LedgerJournals.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Hourly_zero_inventory_is_a_valid_idempotent_provisioning_state(bool open)
+    {
+        await using var db = CreateDb();
+        var marketMaker = WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "System MM", Now);
+        marketMaker.Credit(2_000_000, Now);
+        var market = CreateMarket();
+        market.Schedule(Now);
+        var collateralWallet = WalletAccount.CreateSystem(
+            WalletAccountKind.MarketCollateral, $"Hourly collateral {market.Id}", Now);
+        var collateral = MarketCollateral.Create(market.Id, collateralWallet.Id);
+        db.AddRange(
+            marketMaker,
+            market,
+            collateralWallet,
+            collateral,
+            MarketMakerConfig.Create(market.Id, marketMaker.Id, Now),
+            MarketMakerState.Create(market.Id, Now));
+        await db.SaveChangesAsync();
+
+        var result = open
+            ? await CreateService(db).OpenAsync(market.Id)
+            : await CreateService(db).ScheduleAsync(market.Id);
+
+        Assert.Equal(open ? MarketStatus.Open : MarketStatus.Scheduled, result.Status);
+        Assert.Equal(!open, result.AlreadyApplied);
+        Assert.Equal(0, result.CompleteSets);
+        Assert.Equal(0, result.CollateralAtoms);
+        Assert.Equal(0, collateral.OutstandingSets);
+        Assert.Equal(0, collateral.LockedAtoms);
+        Assert.Equal(0, collateralWallet.AvailableAtoms);
+        Assert.Empty(await db.Positions.ToListAsync());
         Assert.Empty(await db.LedgerJournals.ToListAsync());
     }
 

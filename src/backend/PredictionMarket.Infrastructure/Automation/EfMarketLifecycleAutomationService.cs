@@ -1,14 +1,13 @@
 using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
-using Npgsql;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Integration;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Infrastructure.Automation;
 
@@ -19,7 +18,6 @@ internal sealed class EfMarketLifecycleAutomationService(
     ILogger<EfMarketLifecycleAutomationService> logger) : IMarketLifecycleAutomationService
 {
     private const int MaxOrdersPerMarketPerCycle = 1_000;
-    private const string MarketAdvisoryLockSql = "SELECT pg_advisory_xact_lock(hashtextextended(@market_id, 0))";
     private static readonly JsonSerializerOptions PublicEventJsonOptions = new(JsonSerializerDefaults.Web);
 
     public async Task<MarketLifecycleCycleResult> RunCycleAsync(
@@ -88,8 +86,8 @@ internal sealed class EfMarketLifecycleAutomationService(
         var cancelled = 0;
         foreach (var order in orders)
         {
-            var result = await orderCommands.CancelAsync(order.AccountId, order.Id, cancellationToken);
-            if (result?.Status == OrderStatus.Cancelled) cancelled++;
+            var result = await orderCommands.ExpireAsync(order.AccountId, order.Id, cancellationToken);
+            if (result?.Status == OrderStatus.Expired) cancelled++;
         }
 
         db.ChangeTracker.Clear();
@@ -109,8 +107,8 @@ internal sealed class EfMarketLifecycleAutomationService(
         await using var transaction = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
             : null;
-        await AcquireMarketLockAsync(marketId, cancellationToken);
-        var market = await LockMarketAsync(marketId, cancellationToken);
+        await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+        var market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken);
         if (market is null || await IsHourlyMarketAsync(marketId, cancellationToken))
         {
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
@@ -154,8 +152,8 @@ internal sealed class EfMarketLifecycleAutomationService(
         await using var transaction = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
             : null;
-        await AcquireMarketLockAsync(marketId, cancellationToken);
-        var market = await LockMarketAsync(marketId, cancellationToken);
+        await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+        var market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken);
         if (market is null || await IsHourlyMarketAsync(marketId, cancellationToken) || now < market.ClosesAt)
         {
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
@@ -193,27 +191,11 @@ internal sealed class EfMarketLifecycleAutomationService(
                 Action = action,
                 Automated = true,
                 Automation = "scheduled-lifecycle",
-                CancelledOrders = cancelledOrders
+                ExpiredOrders = cancelledOrders
             }, PublicEventJsonOptions), now));
 
     private Task<bool> IsHourlyMarketAsync(Guid marketId, CancellationToken cancellationToken) =>
         db.HourlyMarketJobs.AsNoTracking().AnyAsync(job => job.MarketId == marketId, cancellationToken);
-
-    private Task<Market?> LockMarketAsync(Guid marketId, CancellationToken cancellationToken) => db.Database.IsNpgsql()
-        ? db.Markets.FromSqlInterpolated($"SELECT * FROM markets WHERE \"Id\" = {marketId} FOR UPDATE").SingleOrDefaultAsync(cancellationToken)
-        : db.Markets.SingleOrDefaultAsync(market => market.Id == marketId, cancellationToken);
-
-    private async Task AcquireMarketLockAsync(Guid marketId, CancellationToken cancellationToken)
-    {
-        if (!db.Database.IsNpgsql()) return;
-        var transaction = db.Database.CurrentTransaction?.GetDbTransaction() as NpgsqlTransaction
-            ?? throw new InvalidOperationException("A PostgreSQL transaction is required before taking a market lifecycle lock.");
-        await using var command = ((NpgsqlConnection)db.Database.GetDbConnection()).CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = MarketAdvisoryLockSql;
-        command.Parameters.AddWithValue("market_id", marketId.ToString());
-        await command.ExecuteNonQueryAsync(cancellationToken);
-    }
 
     private sealed record MarketAdvanceResult(bool Opened, bool Closed, int OrdersCancelled)
     {

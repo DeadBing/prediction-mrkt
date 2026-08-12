@@ -16,7 +16,19 @@ public sealed class HourlyAutomationSettingsTests
         var settings = HourlyAutomationSettings.Read(new ConfigurationBuilder().Build());
 
         Assert.Equal(["BTC-USDT", "ETH-USDT"], settings.Symbols);
+        Assert.Equal(0, settings.CompleteSets);
         Assert.Equal(TimeSpan.FromMinutes(2), settings.RetryDelay);
+    }
+
+    [Fact]
+    public void Pre_minted_inventory_is_explicit_opt_in()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["HourlyAutomation:CompleteSets"] = "50"
+        }).Build();
+
+        Assert.Equal(50, HourlyAutomationSettings.Read(configuration).CompleteSets);
     }
 
     [Fact]

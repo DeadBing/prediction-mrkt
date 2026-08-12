@@ -48,7 +48,7 @@ public sealed class MarketLifecycleAutomationServiceTests
     }
 
     [Fact]
-    public async Task Closing_due_market_cancels_order_releases_reserve_and_only_then_closes()
+    public async Task Closing_due_market_expires_order_releases_reserve_and_only_then_closes()
     {
         await using var db = CreateDb();
         var market = CreateOpenExpiredMarket("release-on-close", Now.AddMinutes(-1));
@@ -73,17 +73,18 @@ public sealed class MarketLifecycleAutomationServiceTests
 
         Assert.Equal(new MarketLifecycleCycleResult(1, 0, 1, 1, 0), result);
         Assert.Equal(MarketStatus.Closed, (await db.Markets.AsNoTracking().SingleAsync()).Status);
-        Assert.Equal(OrderStatus.Cancelled, (await db.Orders.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal(OrderStatus.Expired, (await db.Orders.AsNoTracking().SingleAsync()).Status);
         var releasedWallet = await db.WalletAccounts.AsNoTracking().SingleAsync();
         Assert.Equal(startingAtoms, releasedWallet.AvailableAtoms);
         Assert.Equal(0, releasedWallet.ReservedAtoms);
         Assert.Contains(await db.LedgerJournals.AsNoTracking().ToListAsync(), journal => journal.Type == LedgerJournalType.OrderRelease);
+        Assert.Contains(await db.OutboxMessages.AsNoTracking().ToListAsync(), message => message.Type == "user.order-expired");
         var closeEvent = await db.OutboxMessages.AsNoTracking()
             .SingleAsync(message => message.Type == "market.lifecycle-changed");
         using var payload = JsonDocument.Parse(closeEvent.PayloadJson);
         Assert.Equal("Closed", payload.RootElement.GetProperty("status").GetString());
         Assert.Equal("close", payload.RootElement.GetProperty("action").GetString());
-        Assert.Equal(1, payload.RootElement.GetProperty("cancelledOrders").GetInt32());
+        Assert.Equal(1, payload.RootElement.GetProperty("expiredOrders").GetInt32());
     }
 
     [Fact]
@@ -108,7 +109,7 @@ public sealed class MarketLifecycleAutomationServiceTests
         Assert.Equal(MarketStatus.Closing, (await db.Markets.AsNoTracking().SingleAsync(x => x.Id == failing.Id)).Status);
         Assert.Equal(MarketStatus.Closed, (await db.Markets.AsNoTracking().SingleAsync(x => x.Id == healthy.Id)).Status);
         Assert.Equal(OrderStatus.Open, (await db.Orders.AsNoTracking().SingleAsync(x => x.Id == failingOrder.Id)).Status);
-        Assert.Equal(OrderStatus.Cancelled, (await db.Orders.AsNoTracking().SingleAsync(x => x.Id == healthyOrder.Id)).Status);
+        Assert.Equal(OrderStatus.Expired, (await db.Orders.AsNoTracking().SingleAsync(x => x.Id == healthyOrder.Id)).Status);
     }
 
     [Fact]
@@ -178,6 +179,9 @@ public sealed class MarketLifecycleAutomationServiceTests
 
         public Task<CancelOrderResult?> CancelAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Order cancellation is not expected in this lifecycle test.");
+
+        public Task<CancelOrderResult?> ExpireAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Order expiration is not expected in this lifecycle test.");
     }
 
     private sealed class SelectiveOrderCommands(
@@ -188,7 +192,13 @@ public sealed class MarketLifecycleAutomationServiceTests
         public Task<PlaceOrderResult> PlaceAsync(PlaceOrderCommand command, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
-        public async Task<CancelOrderResult?> CancelAsync(
+        public Task<CancelOrderResult?> CancelAsync(
+            Guid accountId,
+            Guid orderId,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("User cancellation is not expected in this lifecycle test.");
+
+        public async Task<CancelOrderResult?> ExpireAsync(
             Guid accountId,
             Guid orderId,
             CancellationToken cancellationToken = default)
@@ -197,7 +207,7 @@ public sealed class MarketLifecycleAutomationServiceTests
             var order = await db.Orders.SingleOrDefaultAsync(x => x.Id == orderId && x.AccountId == accountId, cancellationToken);
             if (order is null) return null;
             var remaining = order.RemainingQuantity;
-            order.Cancel(now);
+            order.Expire(now);
             await db.SaveChangesAsync(cancellationToken);
             return new CancelOrderResult(order.Id, order.Status, 0, order.Side == OrderSide.Sell ? remaining : 0);
         }

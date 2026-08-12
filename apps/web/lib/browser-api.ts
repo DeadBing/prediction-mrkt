@@ -56,6 +56,30 @@ export interface UploadAvatarResponse {
   avatarUrl: string;
 }
 
+export type DisputeStatus = "PendingReview" | "Accepted" | "Rejected" | "Resolved";
+
+export interface AccountDisputeSummary {
+  id: string;
+  marketId: string;
+  resolutionId: string;
+  status: DisputeStatus;
+  bondAtoms: number;
+  submittedAt: string;
+  decision?: { kind: "Accept" | "Reject"; reason: string; createdAt: string } | null;
+}
+
+export interface DisputeEligibilityResponse {
+  resolutionId: string | null;
+  isEligible: boolean;
+  ineligibilityReason?: string | null;
+  challengeEndsAt: string | null;
+  eligibleQuantityAtClose: number;
+  exposureAtomsAtClose: number;
+  bondAtoms: number;
+  availableAtoms: number;
+  existingDisputeId?: string | null;
+}
+
 export class BrowserApiError extends Error {
   constructor(
     message: string,
@@ -93,6 +117,14 @@ function localizedServerDetail(detail: string | undefined, locale: Locale): stri
 function localizedServerCode(code: string | undefined, locale: Locale): string | undefined {
   const translations: Record<string, [string, string]> = {
     empty_file: ["Файл пуст.", "The file is empty."],
+    resolution_changed: ["Результат уже изменился. Обновите страницу и проверьте новую revision.", "The result has changed. Refresh the page and review the new revision."],
+    challenge_window_closed: ["Окно подачи спора уже закрыто.", "The dispute window has closed."],
+    positive_position_required: ["Подать спор может только участник с положительной позицией на момент закрытия.", "Only a participant with a positive position at close may submit a dispute."],
+    dispute_already_submitted: ["Вы уже подали спор по этому событию.", "You have already submitted a dispute for this event."],
+    insufficient_bond_balance: ["Недостаточно доступного VUSD для залога спора.", "Insufficient available VUSD for the dispute bond."],
+    user_blocked: ["Заблокированная учётная запись не может подать спор.", "A blocked account cannot submit a dispute."],
+    market_not_resolving: ["Сейчас результат этого рынка нельзя оспорить.", "This market result cannot be disputed now."],
+    invalid_dispute_reason: ["Укажите содержательное основание спора.", "Provide a meaningful basis for the dispute."],
   };
   const translation = code ? translations[code] : undefined;
   return translation ? pick(locale, translation[0], translation[1]) : undefined;
@@ -231,4 +263,33 @@ export function placeOrder(input: PlaceOrderInput): Promise<PlaceOrderResponse> 
     quantity: input.quantity,
     clientOrderId: input.clientOrderId ?? crypto.randomUUID(),
   });
+}
+
+export async function getDisputeEligibility(marketId: string): Promise<DisputeEligibilityResponse> {
+  const response = await fetch(browserApiPath(`/markets/${encodeURIComponent(marketId)}/dispute-eligibility`), {
+    method: "GET",
+    credentials: "include",
+    cache: "no-store",
+    headers: { Accept: "application/json" },
+  });
+  if (!response.ok) throw await readError(response);
+  return response.json() as Promise<DisputeEligibilityResponse>;
+}
+
+export async function getAccountDisputes(): Promise<AccountDisputeSummary[]> {
+  const response = await fetch(browserApiPath("/account/disputes?take=100"), {
+    method: "GET",
+    credentials: "include",
+    cache: "no-store",
+    headers: { Accept: "application/json" },
+  });
+  if (!response.ok) throw await readError(response);
+  return response.json() as Promise<AccountDisputeSummary[]>;
+}
+
+export function submitMarketDispute(
+  marketId: string,
+  input: { resolutionId: string; clientRequestId: string; reason: string },
+): Promise<AccountDisputeSummary> {
+  return postWithCsrf<AccountDisputeSummary>(`/markets/${encodeURIComponent(marketId)}/disputes`, input);
 }

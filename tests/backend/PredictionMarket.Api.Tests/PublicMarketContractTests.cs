@@ -104,6 +104,9 @@ public sealed class PublicMarketContractTests : IClassFixture<WebApplicationFact
             0,
             [],
             new MarketResolutionDto(
+                Guid.NewGuid(),
+                1,
+                null,
                 ResolutionMethod.Manual,
                 ResolutionStatus.Confirmed,
                 winnerId,
@@ -111,7 +114,10 @@ public sealed class PublicMarketContractTests : IClassFixture<WebApplicationFact
                 "{\"source\":\"official\"}",
                 "https://example.test/evidence",
                 proposedAt,
-                confirmedAt));
+                confirmedAt,
+                null,
+                0,
+                null));
         using var factory = _factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<IMarketQueryService>();
@@ -125,6 +131,7 @@ public sealed class PublicMarketContractTests : IClassFixture<WebApplicationFact
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("Manual", resolution.GetProperty("method").GetString());
+        Assert.Equal(1, resolution.GetProperty("revisionNumber").GetInt32());
         Assert.Equal("Confirmed", resolution.GetProperty("status").GetString());
         Assert.Equal(winnerId, resolution.GetProperty("winningOutcomeId").GetGuid());
         Assert.Equal(2, resolution.GetProperty("payouts").GetArrayLength());

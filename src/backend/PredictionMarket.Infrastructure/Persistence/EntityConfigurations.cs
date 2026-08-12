@@ -6,6 +6,7 @@ using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Identity;
 using PredictionMarket.Domain.Integration;
 using PredictionMarket.Domain.Resolution;
+using PredictionMarket.Domain.Safety;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
 
@@ -310,5 +311,19 @@ internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outb
         b.HasKey(x => x.Id); b.Property(x => x.Type).HasMaxLength(200).IsRequired(); b.Property(x => x.PayloadJson).HasColumnType("jsonb"); b.Property(x => x.LastError).HasMaxLength(2000);
         b.Property(x => x.Sequence).UseIdentityByDefaultColumn(); b.Property(x => x.Audience).HasConversion<string>().HasMaxLength(20).HasDefaultValue(OutboxAudience.System);
         b.HasIndex(x => x.Sequence).IsUnique(); b.HasIndex(x => new { x.ProcessedAt, x.Sequence }); b.HasIndex(x => new { x.UserId, x.ProcessedAt });
+    }
+}
+
+internal sealed class PlatformSafetyStateConfiguration : IEntityTypeConfiguration<PlatformSafetyState>
+{
+    public void Configure(EntityTypeBuilder<PlatformSafetyState> b)
+    {
+        b.ToTable("platform_safety_state");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).ValueGeneratedNever();
+        b.Property(x => x.StopReason).HasMaxLength(2_000);
+        b.Property(x => x.RecoveryReason).HasMaxLength(500);
+        b.HasData(PlatformSafetyState.CreateOperational(
+            new DateTimeOffset(2026, 8, 12, 0, 0, 0, TimeSpan.Zero)));
     }
 }

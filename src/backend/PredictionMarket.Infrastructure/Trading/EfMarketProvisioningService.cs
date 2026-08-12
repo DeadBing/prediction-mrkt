@@ -10,6 +10,7 @@ using PredictionMarket.Domain.Integration;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Safety;
 
 namespace PredictionMarket.Infrastructure.Trading;
 
@@ -32,6 +33,7 @@ internal sealed class EfMarketProvisioningService(
         await using var transaction = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
             : null;
+        await PlatformSafetyGate.AcquireSharedAndEnsureOperationalAsync(db, cancellationToken);
         await AcquireMarketAdvisoryLockAsync(marketId, cancellationToken);
         var market = await LockMarketAsync(marketId, cancellationToken)
             ?? throw new DomainException("Market was not found.");
@@ -144,12 +146,15 @@ internal sealed class EfMarketProvisioningService(
         WalletAccount collateralWallet,
         IReadOnlyCollection<Position> positions)
     {
-        if (collateral.OutstandingSets <= 0 ||
+        if (collateral.OutstandingSets < 0 ||
             collateral.LockedAtoms != checked(collateral.OutstandingSets * MarketConstants.PayoutAtoms) ||
             collateralWallet.Kind != WalletAccountKind.MarketCollateral ||
             collateralWallet.AvailableAtoms != collateral.LockedAtoms ||
             collateralWallet.ReservedAtoms != 0)
             throw new DomainException("Market collateral projection is inconsistent.");
+        if (collateral.OutstandingSets == 0 &&
+            positions.Any(x => x.Quantity != 0 || x.ReservedQuantity != 0))
+            throw new DomainException("A zero-inventory market cannot retain outcome supply or reservations.");
         foreach (var outcome in market.Outcomes)
         {
             var supply = positions.Where(x => x.OutcomeId == outcome.Id).Sum(x => checked(x.Quantity));

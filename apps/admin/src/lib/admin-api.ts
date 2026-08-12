@@ -2,6 +2,7 @@ import "server-only";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import type {
+  AdminDispute,
   AdminApi,
   AuditEntry,
   DashboardData,
@@ -9,6 +10,8 @@ import type {
   JobSummary,
   MarketMonitor,
   ResolutionCandidate,
+  ResolutionCorrectionSummary,
+  ResolutionIncidentSummary,
   UserSummary,
 } from "./admin-types";
 import {
@@ -108,6 +111,18 @@ class MockAdminApi implements AdminApi {
     return resolutionRows;
   }
 
+  async getDisputes(): Promise<AdminDispute[]> {
+    return [];
+  }
+
+  async getResolutionIncidents(): Promise<ResolutionIncidentSummary[]> {
+    return [];
+  }
+
+  async getResolutionCorrections(): Promise<ResolutionCorrectionSummary[]> {
+    return [];
+  }
+
   async getUsers(query?: string): Promise<UserSummary[]> {
     const normalized = query?.trim().toLocaleLowerCase("en");
     if (!normalized) return userRows;
@@ -183,6 +198,18 @@ class HttpAdminApi implements AdminApi {
 
   getResolutions() {
     return this.request<ResolutionCandidate[]>("/admin/resolutions/pending");
+  }
+
+  getDisputes() {
+    return this.request<AdminDispute[]>("/admin/disputes?take=100");
+  }
+
+  getResolutionIncidents() {
+    return this.request<ResolutionIncidentSummary[]>("/admin/resolution-incidents?status=Open&take=100");
+  }
+
+  getResolutionCorrections() {
+    return this.request<ResolutionCorrectionSummary[]>("/admin/resolution-corrections?status=Proposed&take=100");
   }
 
   getUsers(query?: string) {

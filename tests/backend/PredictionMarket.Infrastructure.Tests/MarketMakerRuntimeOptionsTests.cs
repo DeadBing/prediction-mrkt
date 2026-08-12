@@ -139,6 +139,9 @@ public sealed class MarketMakerRuntimeOptionsTests
 
         public Task<CancelOrderResult?> CancelAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Disabled market maker must not mutate orders.");
+
+        public Task<CancelOrderResult?> ExpireAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Disabled market maker must not mutate orders.");
     }
 
     private sealed class CancellingOrderCommands(PredictionMarketDbContext db, DateTimeOffset now) : IOrderCommandService
@@ -155,6 +158,9 @@ public sealed class MarketMakerRuntimeOptionsTests
             await db.SaveChangesAsync(cancellationToken);
             return new CancelOrderResult(order.Id, order.Status, 0, order.Side == OrderSide.Sell ? remaining : 0);
         }
+
+        public Task<CancelOrderResult?> ExpireAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Market-maker cleanup must use explicit cancellation.");
     }
 
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider

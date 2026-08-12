@@ -1,13 +1,19 @@
 import type {
+  AdminDispute,
   AdminActionInput,
   CategoryOption,
   CreateEventInput,
   CreateMarketInput,
+  DisputeDecisionResult,
   MarketLifecycleAction,
   MarketMakerConfigInput,
   MarketMakerResponse,
   ResolutionPreviewInput,
   ResolutionPreviewResult,
+  ResolutionCorrectionPreviewInput,
+  ResolutionCorrectionResult,
+  ResolutionCorrectionSummary,
+  ResolutionIncidentSummary,
 } from "./admin-types";
 
 interface CsrfResponse {
@@ -39,12 +45,47 @@ const adminErrorMessages: Record<string, string> = {
   system_market_maker_account_required: "Требуется системный аккаунт маркет-мейкера",
   system_account_is_immutable: "Системный аккаунт этой конфигурации изменить нельзя",
   empty_file: "Файл пуст",
+  invalid_dispute_reason: "Укажите содержательную причину решения",
+  dispute_not_found: "Спор не найден",
+  dispute_already_decided: "Спор уже рассмотрен другим администратором",
+  admin_required: "Для решения спора нужна роль администратора",
+  admin_decision_conflict: "Администратор не может рассматривать собственный спор",
+  bond_reserve_inconsistent: "Резерв залога спора не согласован с кошельком",
+  treasury_configuration_invalid: "Казначейство не настроено для списания отклонённого залога",
+  resolution_correction_not_found: "Коррекция решения не найдена",
+  resolution_incident_not_found: "Инцидент решения не найден",
+  resolution_correction_already_proposed: "Для рынка уже ожидает подтверждения другая коррекция",
+  resolution_incident_not_open: "Инцидент уже закрыт или относится к другой revision",
+  resolution_correction_not_proposed: "Correction proposal уже обработан другим администратором",
+  resolution_correction_conflict: "Текущее состояние рынка или baseline не допускает эту коррекцию",
+  resolution_treasury_configuration_invalid: "Для компенсации должен быть настроен ровно один кошелёк казначейства",
+  resolution_treasury_insufficient: "В казначействе недостаточно средств для полной компенсации",
+  resolution_financial_state_unavailable: "Финансовое состояние correction workflow требует сверки",
+  platform_safe_stop_active: "Platform safe-stop активен; подтверждение выплаты временно заблокировано",
+  platform_safety_unavailable: "Состояние platform safety недоступно; финансовая операция заблокирована",
+  invalid_resolution_correction: "Проверьте параметры, evidence и источник correction proposal",
 };
 
 const adminDetailMessages: Record<string, string> = {
   "Image exceeds the 5 MiB limit.": "Изображение превышает лимит 5 МиБ",
   "Only JPEG, PNG and WebP images are supported.": "Поддерживаются только JPEG, PNG и WebP.",
   "Source symbol is required.": "Не указан символ источника",
+  "Market is not in a correctable resolution state.": "Рынок находится в статусе, где коррекция недоступна",
+  "A confirmed baseline resolution is required.": "Для коррекции требуется подтверждённое исходное решение",
+  "Resolution incident was not found.": "Инцидент решения не найден",
+  "Resolution incident is not open for this market baseline.": "Инцидент уже закрыт или относится к другому решению рынка",
+  "The market already has a proposed resolution correction.": "Для рынка уже ожидает подтверждения другая коррекция",
+  "Winning outcome does not belong to the market.": "Выбранный исход не относится к этому рынку",
+  "A void correction cannot name a winning outcome.": "Void-коррекция не может одновременно указывать победивший исход",
+  "Correction evidence must be a JSON object.": "Evidence коррекции должен быть JSON-объектом",
+  "Correction source URL must be an absolute HTTP(S) URL without credentials.": "Источник должен быть абсолютным HTTP(S) URL без логина и пароля",
+  "Resolution correction was not found.": "Коррекция решения не найдена",
+  "Only a proposed resolution correction can be confirmed.": "Подтвердить можно только предложенную коррекцию",
+  "Only a proposed correction can be confirmed.": "Подтвердить можно только предложенную коррекцию",
+  "Only a proposed correction can be rejected.": "Отклонить можно только предложенную коррекцию",
+  "A different administrator must confirm the correction.": "Коррекцию должен подтвердить другой администратор",
+  "Exactly one Treasury wallet is required for resolution compensation.": "Для компенсации должен быть настроен ровно один кошелёк казначейства",
+  "Treasury balance is insufficient for resolution compensation.": "В казначействе недостаточно средств для компенсации",
 };
 
 const readError = async (response: Response, fallback: string) => {
@@ -131,6 +172,39 @@ export const previewResolution = (marketId: string, input: ResolutionPreviewInpu
 
 export const confirmResolution = (resolutionId: string) =>
   csrfRequest<{ id: string; resolutionStatus: string; marketStatus: string }>(`/api/admin/resolutions/${encodeURIComponent(resolutionId)}/confirm`, {
+    method: "POST",
+    body: "{}",
+  });
+
+export const getAdminDisputes = () =>
+  request<AdminDispute[]>("/api/admin/disputes?take=100");
+
+export const decideDispute = (disputeId: string, decision: "accept" | "reject", reason: string) =>
+  csrfRequest<DisputeDecisionResult>(`/api/admin/disputes/${encodeURIComponent(disputeId)}/${decision}`, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+
+export const getAdminResolutionIncidents = () =>
+  request<ResolutionIncidentSummary[]>("/api/admin/resolution-incidents?status=Open&take=100");
+
+export const getAdminResolutionCorrections = () =>
+  request<ResolutionCorrectionSummary[]>("/api/admin/resolution-corrections?status=Proposed&take=100");
+
+export const proposeResolutionCorrection = (marketId: string, input: ResolutionCorrectionPreviewInput) =>
+  csrfRequest<ResolutionCorrectionResult>(`/api/admin/markets/${encodeURIComponent(marketId)}/resolution-corrections/preview`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+
+export const confirmResolutionCorrection = (correctionId: string) =>
+  csrfRequest<ResolutionCorrectionResult>(`/api/admin/resolution-corrections/${encodeURIComponent(correctionId)}/confirm`, {
+    method: "POST",
+    body: "{}",
+  });
+
+export const rejectResolutionCorrection = (correctionId: string) =>
+  csrfRequest<ResolutionCorrectionResult>(`/api/admin/resolution-corrections/${encodeURIComponent(correctionId)}/reject`, {
     method: "POST",
     body: "{}",
   });

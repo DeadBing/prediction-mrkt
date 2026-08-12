@@ -79,6 +79,9 @@ export interface RecentTrade {
 }
 
 export interface MarketResolution {
+  id: string;
+  revisionNumber: number;
+  correctionKind: string | null;
   method: string;
   status: string;
   winningOutcomeId: string | null;
@@ -87,6 +90,9 @@ export interface MarketResolution {
   sourceUrl: string | null;
   proposedAt: string;
   confirmedAt: string | null;
+  disputeStatus: string | null;
+  compensation: number;
+  compensatedAt: string | null;
 }
 
 export interface MarketSummary {

@@ -59,6 +59,12 @@ public sealed class Order
         Status = OrderStatus.Cancelled; UpdatedAt = now; ClosedAt = now;
     }
 
+    public void Expire(DateTimeOffset now)
+    {
+        if (!IsOpen) return;
+        Status = OrderStatus.Expired; UpdatedAt = now; ClosedAt = now;
+    }
+
     public void PreventSelfTrade(DateTimeOffset now)
     {
         if (!IsOpen) throw new DomainException("Only an open order can be stopped for self-trade prevention.");

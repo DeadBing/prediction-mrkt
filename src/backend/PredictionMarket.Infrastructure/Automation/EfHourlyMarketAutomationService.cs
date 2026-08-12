@@ -14,6 +14,8 @@ using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Safety;
+using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Infrastructure.Automation;
 
@@ -89,6 +91,7 @@ internal sealed class EfHourlyMarketAutomationService(
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         try
         {
+            await PlatformSafetyGate.AcquireSharedAndEnsureOperationalAsync(db, cancellationToken);
             var marketMakerRows = await db.WalletAccounts.FromSqlRaw(
                 "SELECT * FROM wallet_accounts WHERE \"Kind\" = 'SystemMarketMaker' ORDER BY \"CreatedAt\", \"Id\" LIMIT 1 FOR UPDATE")
                 .ToListAsync(cancellationToken);
@@ -129,17 +132,20 @@ internal sealed class EfHourlyMarketAutomationService(
 
                 var collateralWallet = WalletAccount.CreateSystem(WalletAccountKind.MarketCollateral, $"Hourly collateral {market.Id}", now);
                 var collateral = MarketCollateral.Create(market.Id, collateralWallet.Id);
-                var collateralAtoms = checked(settings.CompleteSets * MarketConstants.PayoutAtoms);
-                marketMaker.Debit(collateralAtoms, now); collateralWallet.Credit(collateralAtoms, now); collateral.Split(settings.CompleteSets);
                 db.WalletAccounts.Add(collateralWallet); db.MarketCollaterals.Add(collateral);
-                var journal = LedgerJournal.Create(LedgerJournalType.Split, target.Key, $"automation:split:{target.Key}", now)
-                    .Add(marketMaker.Id, LedgerBucket.Available, -collateralAtoms).Add(collateralWallet.Id, LedgerBucket.Collateral, collateralAtoms);
-                journal.EnsureBalanced(); db.LedgerJournals.Add(journal);
-                foreach (var outcome in new[] { up, down })
+                if (settings.CompleteSets > 0)
                 {
-                    var position = Position.Create(marketMaker.Id, outcome.Id); position.Mint(settings.CompleteSets); db.Positions.Add(position);
-                    db.PositionMovements.Add(PositionMovement.Create(outcome.Id, null, marketMaker.Id, PositionMovementType.Mint,
-                        settings.CompleteSets, $"automation:split:{target.Key}", now));
+                    var collateralAtoms = checked(settings.CompleteSets * MarketConstants.PayoutAtoms);
+                    marketMaker.Debit(collateralAtoms, now); collateralWallet.Credit(collateralAtoms, now); collateral.Split(settings.CompleteSets);
+                    var journal = LedgerJournal.Create(LedgerJournalType.Split, target.Key, $"automation:split:{target.Key}", now)
+                        .Add(marketMaker.Id, LedgerBucket.Available, -collateralAtoms).Add(collateralWallet.Id, LedgerBucket.Collateral, collateralAtoms);
+                    journal.EnsureBalanced(); db.LedgerJournals.Add(journal);
+                    foreach (var outcome in new[] { up, down })
+                    {
+                        var position = Position.Create(marketMaker.Id, outcome.Id); position.Mint(settings.CompleteSets); db.Positions.Add(position);
+                        db.PositionMovements.Add(PositionMovement.Create(outcome.Id, null, marketMaker.Id, PositionMovementType.Mint,
+                            settings.CompleteSets, $"automation:split:{target.Key}", now));
+                    }
                 }
 
                 db.MarketMakerConfigs.Add(MarketMakerConfig.Create(market.Id, marketMaker.Id, now));
@@ -238,20 +244,44 @@ internal sealed class EfHourlyMarketAutomationService(
     private async Task<bool> CloseTradeableMarketAsync(Guid jobId, Guid marketId, DateTimeOffset now, CancellationToken cancellationToken)
     {
         db.ChangeTracker.Clear();
-        var market = await db.Markets.SingleAsync(x => x.Id == marketId, cancellationToken);
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+        var market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken)
+            ?? throw new DomainException("Market was not found.");
         if (market.Status is MarketStatus.Open or MarketStatus.Suspended)
         {
             market.BeginClosing(now); await db.SaveChangesAsync(cancellationToken);
         }
         var orders = await db.Orders.AsNoTracking().Where(x => x.MarketId == marketId &&
             (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled)).Select(x => new { x.Id, x.AccountId }).ToListAsync(cancellationToken);
-        foreach (var order in orders) await orderCommands.CancelAsync(order.AccountId, order.Id, cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+
+        foreach (var order in orders) await orderCommands.ExpireAsync(order.AccountId, order.Id, cancellationToken);
         db.ChangeTracker.Clear();
-        market = await db.Markets.SingleAsync(x => x.Id == marketId, cancellationToken);
+        await using var closeTransaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+        market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken)
+            ?? throw new DomainException("Market was not found.");
         var job = await db.HourlyMarketJobs.SingleAsync(x => x.Id == jobId, cancellationToken);
-        if (market.Status != MarketStatus.Closing) return market.Status == MarketStatus.Closed;
+        if (market.Status != MarketStatus.Closing)
+        {
+            if (closeTransaction is not null) await closeTransaction.CommitAsync(cancellationToken);
+            return market.Status == MarketStatus.Closed;
+        }
+        if (await db.Orders.AsNoTracking().AnyAsync(x => x.MarketId == marketId &&
+                (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled), cancellationToken))
+        {
+            if (closeTransaction is not null) await closeTransaction.CommitAsync(cancellationToken);
+            return false;
+        }
         market.CompleteClosing(now); job.MarkAwaitingCandle(now); AddLifecycleEvent(market, job, "close", now);
-        await db.SaveChangesAsync(cancellationToken); return true;
+        await db.SaveChangesAsync(cancellationToken);
+        if (closeTransaction is not null) await closeTransaction.CommitAsync(cancellationToken);
+        return true;
     }
 
     private async Task<ResolutionPassResult> ResolveDueMarketsAsync(HourlyAutomationSettings settings, CancellationToken cancellationToken)
@@ -470,7 +500,7 @@ internal sealed record HourlyAutomationSettings(
             configuration.GetValue("HourlyAutomation:Enabled", true),
             symbols,
             Math.Clamp(configuration.GetValue("HourlyAutomation:ForwardWindows", 4), 1, 24),
-            Math.Clamp(configuration.GetValue<long>("HourlyAutomation:CompleteSets", 50), 1, 10_000),
+            Math.Clamp(configuration.GetValue<long>("HourlyAutomation:CompleteSets", 0), 0, 10_000),
             TimeSpan.FromMinutes(Math.Clamp(configuration.GetValue("HourlyAutomation:CandleGraceMinutes", 3), 0, 30)),
             TimeSpan.FromMinutes(Math.Clamp(configuration.GetValue("HourlyAutomation:RetryMinutes", 2), 1, 30)));
     }

@@ -71,15 +71,17 @@ public sealed class MarketMakerAndOutboxTests
         {
             MarketId = marketId,
             BookVersion = 42L,
+            Status = MarketStatus.Resolving,
             OccurredAt = occurredAt,
             Resolution = new { WinningOutcomeId = (Guid?)null, PaidAtoms = 12_500L }
         }));
         var root = document.RootElement;
 
-        Assert.Equal(["marketId", "bookVersion", "occurredAt", "resolution"],
+        Assert.Equal(["marketId", "bookVersion", "status", "occurredAt", "resolution"],
             root.EnumerateObject().Select(property => property.Name).ToArray());
         Assert.Equal(marketId, root.GetProperty("marketId").GetGuid());
         Assert.Equal(occurredAt, root.GetProperty("occurredAt").GetDateTimeOffset());
+        Assert.Equal("Resolving", root.GetProperty("status").GetString());
         Assert.Equal(["winningOutcomeId", "paidAtoms"],
             root.GetProperty("resolution").EnumerateObject().Select(property => property.Name).ToArray());
         Assert.Equal(JsonValueKind.Null, root.GetProperty("resolution").GetProperty("winningOutcomeId").ValueKind);

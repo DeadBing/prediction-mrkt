@@ -3,7 +3,11 @@ namespace PredictionMarket.Domain.Common;
 public enum UserRole { User, Admin }
 public enum WalletAccountKind { User, SystemMarketMaker, Treasury, MarketCollateral }
 public enum LedgerBucket { Available, Reserved, Collateral }
-public enum LedgerJournalType { Genesis, Grant, OrderReserve, OrderRelease, Fill, Split, Merge, Settlement, Adjustment }
+public enum LedgerJournalType
+{
+    Genesis, Grant, OrderReserve, OrderRelease, Fill, Split, Merge, Settlement, Adjustment,
+    DisputeBondReserve, DisputeBondRelease, DisputeBondForfeit, ResolutionCompensation
+}
 public enum MarketTemplate { ManualBinary, PriceDirection, MutuallyExclusive }
 public enum MarketStatus { Draft, Scheduled, Open, Suspended, Closing, Closed, Resolving, Settling, Settled, Cancelled }
 public enum OrderSide { Buy, Sell }

@@ -17,6 +17,7 @@ const navigation: Array<{ label?: string; items: Array<{ href: string; label: st
     items: [
       { href: "/events", label: "События и рынки", icon: "layers" },
       { href: "/resolution", label: "Решения", icon: "flag" },
+      { href: "/disputes", label: "Споры", icon: "shield" },
       { href: "/users", label: "Пользователи", icon: "users" },
     ],
   },
@@ -33,6 +34,7 @@ const titles: Record<string, string> = {
   events: "События и рынки",
   markets: "Мониторинг рынка",
   resolution: "Центр решений",
+  disputes: "Споры по решениям",
   users: "Пользователи",
   jobs: "Фоновые задачи",
   audit: "Системный журнал",

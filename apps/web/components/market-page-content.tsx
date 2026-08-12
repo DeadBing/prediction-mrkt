@@ -6,6 +6,7 @@ import { getServerLocale } from "@/lib/server-locale";
 import type { MarketDetail, MarketStatus } from "@/lib/types";
 import { LocalDateInterval, LocalDateTime } from "./local-date-time";
 import { MarketWorkspace } from "./market-workspace";
+import { DisputeWorkflow } from "./dispute-workflow";
 
 export async function MarketPageContent({ market, liveMode }: { market: MarketDetail; liveMode: boolean }) {
   const locale = await getServerLocale();
@@ -35,6 +36,9 @@ export async function MarketPageContent({ market, liveMode }: { market: MarketDe
   const evidenceDecision = evidenceValue("Decision", "decision");
   const observationKnown = market.observationStartsAt !== null && market.observationEndsAt !== null;
   const terminal = market.status === "settled" || market.status === "cancelled";
+  const revisionLabel = resolution?.correctionKind === "Reaffirmation"
+    ? pick(locale, "Повторно подтверждённый результат", "Reaffirmed result")
+    : pick(locale, "Исправленный результат", "Corrected result");
   const challengeEndsAt = resolution?.confirmedAt && market.challengeWindowMinutes !== null
     ? new Date(Date.parse(resolution.confirmedAt) + market.challengeWindowMinutes * 60_000).toISOString()
     : null;
@@ -84,6 +88,8 @@ export async function MarketPageContent({ market, liveMode }: { market: MarketDe
         <aside className={`resolution-panel ${resolution ? "has-result" : ""}`}>
           {resolution ? <>
             <span className="section-kicker">{terminal ? pick(locale, "Финальный результат", "Final result") : pick(locale, "Предварительный результат", "Preliminary result")}</span>
+            {resolution.revisionNumber > 1 && <span className="resolution-revision-badge">{revisionLabel} · v{resolution.revisionNumber}</span>}
+            {resolution.disputeStatus && <span className="resolution-dispute-badge">{pick(locale, "Спор рассматривается — выплата приостановлена", "Dispute under review — payout paused")}</span>}
             <h2>{winningOutcome ? pick(locale, `Победил исход «${winningOutcome.label}»`, `${winningOutcome.label} won`) : pick(locale, "Нейтральный расчёт рынка", "Neutral market settlement")}</h2>
             <p>{resolution.method === "Void" ? pick(locale, "Результат нельзя было надёжно определить: полный 1 VUSD делится между исходами по опубликованному правилу.", "The outcome could not be determined reliably: the full 1 VUSD is split between outcomes according to the published rule.") : pick(locale, `Решение получено из ${market.sourceLabel} и сохранено вместе с доказательствами.`, `The result was obtained from ${market.sourceLabel} and stored with its evidence.`)}</p>
             {(evidenceOpen || evidenceClose || evidenceDecision) && <dl className="resolution-evidence">
@@ -95,6 +101,7 @@ export async function MarketPageContent({ market, liveMode }: { market: MarketDe
               const outcome = market.outcomes.find((item) => item.id === payout.outcomeId);
               return <span key={payout.outcomeId}>{outcome?.shortLabel ?? pick(locale, "Исход", "Outcome")}<strong>{formatContractPrice(payout.payout, locale)}</strong></span>;
             })}</div>
+            {resolution.compensatedAt && resolution.compensation > 0 && <p className="resolution-compensation-note">{pick(locale, `Всего доплачено участникам рынка: ${resolution.compensation.toLocaleString(localeTag(locale))} VUSD.`, `Total additionally paid to market participants: ${resolution.compensation.toLocaleString(localeTag(locale))} VUSD.`)}</p>}
             {resolution.sourceUrl && <a className="source-contract-label" href={resolution.sourceUrl} target="_blank" rel="noreferrer">{pick(locale, "Открыть первичное доказательство", "Open primary evidence")}</a>}
             <div className="resolution-note"><ShieldCheck size={18} /><span>{terminal && resolution.confirmedAt
               ? <>{pick(locale, "Финальный результат подтверждён", "Final result confirmed")} <LocalDateTime value={resolution.confirmedAt} />.</>
@@ -103,6 +110,7 @@ export async function MarketPageContent({ market, liveMode }: { market: MarketDe
                 : market.challengeWindowMinutes !== null
                   ? <>{pick(locale, "Опубликовано", "Published")} <LocalDateTime value={resolution.proposedAt} />; {pick(locale, `после подтверждения действует окно оспаривания ${market.challengeWindowMinutes.toLocaleString(localeTag(locale))} минут.`, `after confirmation, a ${market.challengeWindowMinutes.toLocaleString(localeTag(locale))}-minute review window applies.`)}</>
                   : <>{pick(locale, "Опубликовано", "Published")} <LocalDateTime value={resolution.proposedAt} />. {pick(locale, "Порядок проверки указан в правилах рынка.", "The review process is described in the market rules.")}</>}</span></div>
+            <DisputeWorkflow marketId={market.id} enabled={liveMode && !terminal && Boolean(challengeEndsAt)} />
           </> : <>
             <span className="section-kicker">{pick(locale, "Источник истины", "Source of truth")}</span>
             <h2>{market.sourceLabel}</h2>

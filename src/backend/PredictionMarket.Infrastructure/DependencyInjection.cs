@@ -10,6 +10,8 @@ using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Persistence;
 using PredictionMarket.Infrastructure.Trading;
 using PredictionMarket.Infrastructure.Settlement;
+using PredictionMarket.Infrastructure.Safety;
+using PredictionMarket.Infrastructure.Resolution;
 
 namespace PredictionMarket.Infrastructure;
 
@@ -31,6 +33,9 @@ public static class DependencyInjection
         services.AddScoped<IMarketQueryService, EfMarketQueryService>();
         services.AddScoped<IMarketHistoryQueryService, EfMarketHistoryQueryService>();
         services.AddScoped<IMarketSettlementService, EfMarketSettlementService>();
+        services.AddScoped<IDisputeWorkflowService, EfDisputeWorkflowService>();
+        services.AddScoped<IResolutionCorrectionService, EfResolutionCorrectionService>();
+        services.AddScoped<IPlatformSafetyService, EfPlatformSafetyService>();
         services.AddScoped<IMarketMakerService, EfMarketMakerService>();
         services.AddScoped<IMarketProvisioningService, EfMarketProvisioningService>();
         services.AddSingleton<IMinioClient>(provider =>

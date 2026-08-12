@@ -1,4 +1,5 @@
 using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Resolution;
 
 namespace PredictionMarket.Application.Abstractions;
 
@@ -29,6 +30,7 @@ public interface IOrderCommandService
 {
     Task<PlaceOrderResult> PlaceAsync(PlaceOrderCommand command, CancellationToken cancellationToken = default);
     Task<CancelOrderResult?> CancelAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default);
+    Task<CancelOrderResult?> ExpireAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default);
 }
 
 public sealed record OutcomeBookDto(Guid OutcomeId, string Slug, string Title, int SortOrder, int InitialProbabilityBps,
@@ -36,6 +38,9 @@ public sealed record OutcomeBookDto(Guid OutcomeId, string Slug, string Title, i
 public sealed record RecentTradeDto(Guid Id, Guid OutcomeId, int PriceAtoms, long Quantity, DateTimeOffset CreatedAt);
 public sealed record ResolutionPayoutDto(Guid OutcomeId, int PayoutAtoms);
 public sealed record MarketResolutionDto(
+    Guid Id,
+    int RevisionNumber,
+    ResolutionCorrectionKind? CorrectionKind,
     ResolutionMethod Method,
     ResolutionStatus Status,
     Guid? WinningOutcomeId,
@@ -43,7 +48,10 @@ public sealed record MarketResolutionDto(
     string EvidenceJson,
     string? SourceUrl,
     DateTimeOffset ProposedAt,
-    DateTimeOffset? ConfirmedAt);
+    DateTimeOffset? ConfirmedAt,
+    MarketDisputeStatus? DisputeStatus,
+    long CompensationAtoms,
+    DateTimeOffset? CompensatedAt);
 public sealed record MarketSummaryDto(
     Guid Id,
     Guid EventId,

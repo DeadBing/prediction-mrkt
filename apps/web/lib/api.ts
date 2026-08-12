@@ -75,6 +75,9 @@ interface BackendMarket {
   outcomes: BackendOutcome[];
   recentTrades: BackendRecentTrade[];
   resolution: {
+    id: string;
+    revisionNumber: number;
+    correctionKind: string | null;
     method: string;
     status: string;
     winningOutcomeId: string | null;
@@ -83,6 +86,9 @@ interface BackendMarket {
     sourceUrl: string | null;
     proposedAt: string;
     confirmedAt: string | null;
+    disputeStatus: string | null;
+    compensationAtoms: number;
+    compensatedAt: string | null;
   } | null;
 }
 
@@ -613,9 +619,12 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       } : null,
       observationStartsAt: summary.kind === "price_direction" ? rawMarket.closesAt : null,
       observationEndsAt: summary.kind === "price_direction" ? rawMarket.expectedResolutionAt ?? null : null,
-      challengeWindowMinutes: summary.kind === "price_direction" ? 5 : null,
+      challengeWindowMinutes: 5,
       resolvedAt: summary.kind === "price_direction" ? rawMarket.expectedResolutionAt ?? null : null,
       resolution: rawMarket.resolution ? {
+        id: rawMarket.resolution.id,
+        revisionNumber: rawMarket.resolution.revisionNumber,
+        correctionKind: rawMarket.resolution.correctionKind,
         method: rawMarket.resolution.method,
         status: rawMarket.resolution.status,
         winningOutcomeId: rawMarket.resolution.winningOutcomeId,
@@ -624,6 +633,9 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         sourceUrl: rawMarket.resolution.sourceUrl,
         proposedAt: rawMarket.resolution.proposedAt,
         confirmedAt: rawMarket.resolution.confirmedAt,
+        disputeStatus: rawMarket.resolution.disputeStatus,
+        compensation: atomsToVusd(rawMarket.resolution.compensationAtoms),
+        compensatedAt: rawMarket.resolution.compensatedAt,
       } : null,
       priceHistory: Object.fromEntries(summary.outcomes.map((outcome) => [outcome.id, []])),
       orderBooks: Object.fromEntries(summary.outcomes.map((outcome) => {

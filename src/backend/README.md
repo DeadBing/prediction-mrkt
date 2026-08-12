@@ -1,8 +1,10 @@
 # Backend runtime notes
 
+Local development requires .NET SDK `10.0.204` or a newer .NET 10 feature band. `global.json` rolls forward to the newest compatible installed feature band; CI and the backend Docker build intentionally install `10.0.302` explicitly.
+
 ## Hourly BTC/ETH automation
 
-The Worker maintains four upcoming UTC observation windows for `BTC-USDT` and `ETH-USDT`. Each market trades during the preceding hour, closes at the observation start, and resolves from the exact following one-hour Binance Spot kline. Provisioning is idempotent through `HourlyMarketJob.AutomationKey`; every market starts with 50 complete sets held by a dormant system collateral account and fully backed by its wallet. This inventory does not quote or trade at launch.
+The Worker maintains four upcoming UTC observation windows for `BTC-USDT` and `ETH-USDT`. Each market trades during the preceding hour, closes at the observation start, and resolves from the exact following one-hour Binance Spot kline. Provisioning is idempotent through `HourlyMarketJob.AutomationKey`. Markets start without dormant complete-set inventory by default; collateral funds are locked only when participants mint complete sets. Operators can explicitly opt in to pre-minted inventory through configuration.
 
 `PriceProvider:Mode` defaults to `Binance`, including when the setting is absent. It queries `GET /api/v3/klines` through two separately configured official public market-data hosts. The defaults are `https://api.binance.com` for the primary confirmation and `https://data-api.binance.vision` for verification. A result is accepted only when both hosts return the same OHLCV values for exactly one UTC `1h` kline whose open and close timestamps match the requested window, and the configured provider plus returned candle identity both match `market.SourceProvider`. `Mock` is accepted only for an explicitly mock market/test fixture.
 
@@ -17,12 +19,12 @@ Useful environment overrides use standard .NET configuration names:
 - `HourlyAutomation__Enabled`
 - `HourlyAutomation__CycleSeconds` (default `30`)
 - `HourlyAutomation__ForwardWindows` (default `4`)
-- `HourlyAutomation__CompleteSets` (default `50`)
+- `HourlyAutomation__CompleteSets` (default `0`; optional pre-minted inventory)
 - `HourlyAutomation__CandleGraceMinutes` (default `3`)
 - `HourlyAutomation__RetryMinutes` (default `2`)
 - `PriceProvider__Mode`, `PriceProvider__BinancePrimaryBaseUrl`, `PriceProvider__BinanceVerificationBaseUrl`, `PriceProvider__TimeoutSeconds`
 
-Persisted `HourlyMarketJob` rows expose attempts, status, next retry, and the last error for the admin jobs view. Successful source observations are stored as immutable `ReferenceCandle` rows together with resolution evidence. Versioned preliminary-result corrections are not implemented yet; a source correction before final settlement needs a future append-only revision workflow.
+Persisted `HourlyMarketJob` rows expose attempts, status, next retry, and the last error for the admin jobs view. Successful source observations are stored as immutable `ReferenceCandle` rows together with resolution evidence. Administrators can open an incident and propose an append-only correction or reaffirmation; a different administrator must confirm it. A pre-settlement correction restarts the five-minute dispute window, while a terminal correction pays only positive Treasury-funded compensation and never claws back an earlier payout. Automatic monitoring for a provider's later candle revision remains a separate operational enhancement.
 
 ## Participant matching and collateral
 
@@ -60,15 +62,15 @@ The Worker runs its first cycle immediately. Hourly markets use `IHourlyMarketAu
 
 - opens a due `Scheduled` market;
 - moves a due active/suspended market through closing;
-- cancels up to 1,000 remaining orders per market/cycle through the normal cancellation command, releasing wallet/position holds;
+- expires up to 1,000 remaining orders per market/cycle through the same hold-release path as cancellation;
 - closes only after no open/partially-filled order remains;
 - processes a bounded market batch and isolates failures by market.
 
-Current automatic close uses order status `Cancelled`; the user-facing `Expired` distinction remains future work.
+Automatic and manual market close use order status `Expired`; an explicit user cancellation remains `Cancelled`.
 
-Manual resolution is proposed with evidence and confirmed by a different admin account. The proposing account receives `second_admin_required` if it tries to confirm its own resolution. Settlement requires the confirmed resolution to be at least five minutes old and rechecks the gate inside the settlement transaction. There is no dispute entity/API yet, so the five-minute window is only a payout safety delay and cannot be treated as a complete challenge flow.
+Manual resolution is proposed with evidence and confirmed by a different admin account. The proposing account receives `second_admin_required` if it tries to confirm its own resolution. Settlement requires the confirmed resolution to be at least five minutes old and rechecks the gate inside the settlement transaction. Eligible participants can submit one bonded dispute per event during that window; pending or accepted disputes block settlement until administrator review and, when accepted, a new confirmed resolution revision.
 
-Settlement row-locks the market, collateral, positions and wallets, validates fully backed supply/collateral and writes one balanced idempotent settlement journal. `ReconcileAsync` reports market-level drift, but no persisted global flag currently blocks all new orders and payouts after a failed reconciliation.
+Settlement row-locks the market, collateral, positions and wallets, validates fully backed supply/collateral and writes one balanced idempotent settlement journal. The Worker continuously reconciles stable markets; any drift activates a persisted platform safe-stop under an exclusive PostgreSQL advisory lock. New orders, provisioning and payouts take the corresponding shared lock and fail closed until an administrator records a reasoned recovery after a clean reconciliation. Cancellation and expiration remain available while stopped.
 
 Useful lifecycle overrides:
 

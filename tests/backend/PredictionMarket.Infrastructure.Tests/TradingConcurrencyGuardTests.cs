@@ -26,10 +26,25 @@ public sealed class TradingConcurrencyGuardTests
     }
 
     [Fact]
+    public void Locked_market_close_expires_while_user_cancel_stays_cancelled()
+    {
+        var now = new DateTimeOffset(2026, 8, 10, 12, 0, 0, TimeSpan.Zero);
+        var expired = Order.Create(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), OrderSide.Buy,
+            OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_000, 10, Guid.NewGuid(), 1, now);
+        var cancelled = Order.Create(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), OrderSide.Buy,
+            OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_000, 10, Guid.NewGuid(), 2, now);
+
+        Assert.Equal(10, EfOrderCommandService.ExpireLockedOrder(expired, now.AddSeconds(1)));
+        Assert.Equal(10, EfOrderCommandService.CancelLockedOrder(cancelled, now.AddSeconds(1)));
+        Assert.Equal(OrderStatus.Expired, expired.Status);
+        Assert.Equal(OrderStatus.Cancelled, cancelled.Status);
+    }
+
+    [Fact]
     public void PostgreSql_cancel_and_block_guards_are_row_locked()
     {
-        Assert.Contains("pg_advisory_xact_lock", EfOrderCommandService.MarketAdvisoryLockSql, StringComparison.Ordinal);
-        Assert.EndsWith("FOR UPDATE", EfOrderCommandService.CancelOrderLockSql, StringComparison.Ordinal);
+        Assert.Contains("pg_advisory_xact_lock", MarketTransactionLock.AdvisorySql, StringComparison.Ordinal);
+        Assert.EndsWith("FOR UPDATE", EfOrderCommandService.CloseOrderLockSql, StringComparison.Ordinal);
         Assert.Contains("ANY (@user_ids)", EfOrderCommandService.TradingUsersLockSql, StringComparison.Ordinal);
         Assert.EndsWith("FOR UPDATE", EfOrderCommandService.TradingUsersLockSql, StringComparison.Ordinal);
     }

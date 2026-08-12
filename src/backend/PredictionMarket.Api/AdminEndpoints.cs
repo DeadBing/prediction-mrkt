@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.EntityFrameworkCore;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Catalog;
@@ -92,6 +93,12 @@ public static class AdminEndpoints
                 });
             }
 
+            if (actionKey == "close")
+            {
+                var result = await CloseMarketAsync(id, actorId, reason!, db, commands, clock, ct);
+                return Results.Ok(new { Id = result.MarketId, result.Status });
+            }
+
             var market = await db.Markets.Include(x => x.Outcomes).SingleAsync(x => x.Id == id, ct);
             var now = clock.GetUtcNow();
             var changed = true;
@@ -102,24 +109,6 @@ public static class AdminEndpoints
                     break;
                 case "resume":
                     if (market.Status == MarketStatus.Open) changed = false; else market.Resume(now);
-                    break;
-                case "close":
-                    if (market.Status is MarketStatus.Closed or MarketStatus.Resolving or MarketStatus.Settling or MarketStatus.Settled or MarketStatus.Cancelled)
-                    {
-                        changed = false;
-                        break;
-                    }
-                    if (market.Status is MarketStatus.Open or MarketStatus.Suspended)
-                    {
-                        market.BeginClosing(now);
-                        await db.SaveChangesAsync(ct);
-                    }
-                    var openOrders = await db.Orders.AsNoTracking().Where(x => x.MarketId == id && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
-                        .Select(x => new { x.Id, x.AccountId }).ToListAsync(ct);
-                    foreach (var order in openOrders) await commands.CancelAsync(order.AccountId, order.Id, ct);
-                    db.ChangeTracker.Clear(); market = await db.Markets.Include(x => x.Outcomes).SingleAsync(x => x.Id == id, ct);
-                    if (market.Status != MarketStatus.Closing) market.BeginClosing(clock.GetUtcNow());
-                    market.CompleteClosing(clock.GetUtcNow());
                     break;
                 default: return Results.BadRequest(new { error = "unknown_lifecycle_action" });
             }
@@ -164,6 +153,19 @@ public static class AdminEndpoints
         }).RequireAntiforgery();
         admin.MapGet("/markets/{id:guid}/reconciliation", async (Guid id, IMarketSettlementService settlements, CancellationToken ct) =>
             Results.Ok(await settlements.ReconcileAsync(id, ct)));
+        admin.MapGet("/platform-safety", async (IPlatformSafetyService safety, CancellationToken ct) =>
+            Results.Ok(await safety.GetAsync(ct)));
+        admin.MapPost("/platform-safety/recover", async (AdminActionRequest request,
+            System.Security.Claims.ClaimsPrincipal principal, IPlatformSafetyService safety, CancellationToken ct) =>
+        {
+            if (!AdminActionAudit.TryNormalizeReason(request.Reason, out var reason))
+                return Results.BadRequest(new
+                {
+                    error = "admin_reason_required",
+                    detail = $"A meaningful reason between 5 and {AdminActionAudit.MaxReasonLength} characters is required."
+                });
+            return Results.Ok(await safety.RecoverAsync(principal.GetUserId(), reason, ct));
+        }).RequireAntiforgery();
         admin.MapGet("/market-maker/accounts", async (PredictionMarketDbContext db, CancellationToken ct) => Results.Ok(
             await db.WalletAccounts.AsNoTracking().Where(x => x.Kind == WalletAccountKind.SystemMarketMaker)
                 .OrderBy(x => x.CreatedAt).Select(x => new
@@ -208,7 +210,84 @@ public static class AdminEndpoints
         }).RequireAntiforgery();
         return endpoints;
     }
+
+    internal static async Task<AdminMarketCloseResult> CloseMarketAsync(
+        Guid marketId,
+        Guid actorId,
+        string reason,
+        PredictionMarketDbContext db,
+        IOrderCommandService commands,
+        TimeProvider clock,
+        CancellationToken cancellationToken)
+    {
+        db.ChangeTracker.Clear();
+        await using var transition = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+        var market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken)
+            ?? throw new DomainException("Market was not found.");
+        var beforeStatus = market.Status;
+        if (market.Status is MarketStatus.Closed or MarketStatus.Resolving or MarketStatus.Settling or MarketStatus.Settled or MarketStatus.Cancelled)
+        {
+            db.OutboxMessages.Add(AdminActionAudit.MarketLifecycle(
+                actorId, marketId, "close", beforeStatus, market.Status, reason, clock.GetUtcNow()));
+            await db.SaveChangesAsync(cancellationToken);
+            if (transition is not null) await transition.CommitAsync(cancellationToken);
+            return new AdminMarketCloseResult(marketId, market.Status, false, 0);
+        }
+        if (market.Status is MarketStatus.Open or MarketStatus.Suspended) market.BeginClosing(clock.GetUtcNow());
+        else if (market.Status != MarketStatus.Closing) throw new DomainException("Market is not tradeable.");
+
+        await db.SaveChangesAsync(cancellationToken);
+        var openOrders = await db.Orders.AsNoTracking()
+            .Where(x => x.MarketId == marketId && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
+            .OrderBy(x => x.BookSequence).ThenBy(x => x.Id)
+            .Select(x => new { x.Id, x.AccountId })
+            .ToListAsync(cancellationToken);
+        if (transition is not null) await transition.CommitAsync(cancellationToken);
+
+        foreach (var order in openOrders) await commands.ExpireAsync(order.AccountId, order.Id, cancellationToken);
+
+        db.ChangeTracker.Clear();
+        await using var completion = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+        market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken)
+            ?? throw new DomainException("Market was not found.");
+        if (await db.Orders.AsNoTracking().AnyAsync(x => x.MarketId == marketId &&
+                (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled), cancellationToken))
+            throw new DomainException("Open orders remain after market-close expiration.");
+
+        var changed = false;
+        if (market.Status == MarketStatus.Closing)
+        {
+            market.CompleteClosing(clock.GetUtcNow());
+            changed = true;
+            db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.lifecycle-changed", market.Id,
+                RealtimePayloadJson.Serialize(new
+                {
+                    MarketId = market.Id,
+                    Status = market.Status.ToString(),
+                    Action = "close",
+                    ExpiredOrders = openOrders.Count
+                }), clock.GetUtcNow()));
+        }
+        else if (market.Status is not (MarketStatus.Closed or MarketStatus.Resolving or MarketStatus.Settling or MarketStatus.Settled or MarketStatus.Cancelled))
+        {
+            throw new DomainException("Market is not closing.");
+        }
+
+        db.OutboxMessages.Add(AdminActionAudit.MarketLifecycle(
+            actorId, marketId, "close", beforeStatus, market.Status, reason, clock.GetUtcNow()));
+        await db.SaveChangesAsync(cancellationToken);
+        if (completion is not null) await completion.CommitAsync(cancellationToken);
+        return new AdminMarketCloseResult(marketId, market.Status, changed, openOrders.Count);
+    }
 }
+
+internal sealed record AdminMarketCloseResult(Guid MarketId, MarketStatus Status, bool Changed, int OrdersExpired);
 
 public sealed record CategoryRequest(string Slug, string Title, int SortOrder = 0, bool IsActive = true);
 public sealed record EventRequest(Guid CategoryId, string Slug, string Title, string? Description, string? ImageUrl, DateTimeOffset? StartsAt);

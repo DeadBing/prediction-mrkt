@@ -11,13 +11,15 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
         var refreshSeconds = marketMakerOptions.RefreshSeconds;
         var automationSeconds = Math.Clamp(configuration.GetValue("HourlyAutomation:CycleSeconds", 30), 30, 300);
         var lifecycleSeconds = Math.Clamp(configuration.GetValue("MarketLifecycle:CycleSeconds", 30), 5, 300);
+        var safetySeconds = Math.Clamp(configuration.GetValue("PlatformSafety:ReconcileSeconds", 30), 5, 300);
         var lifecycleMaxMarkets = Math.Clamp(configuration.GetValue("MarketLifecycle:MaxMarketsPerCycle", 100), 1, 500);
         var maxMarkets = marketMakerOptions.MaxMarketsPerCycle;
         var nextAutomationAt = DateTimeOffset.MinValue;
+        var nextSafetyAt = DateTimeOffset.MinValue;
         var nextLifecycleAt = DateTimeOffset.MinValue;
         var nextMarketMakerAt = DateTimeOffset.MinValue;
         // Keep settlement latency independent from the launch-disabled market maker.
-        var tickSeconds = Math.Min(refreshSeconds, Math.Min(automationSeconds, lifecycleSeconds));
+        var tickSeconds = Math.Min(safetySeconds, Math.Min(refreshSeconds, Math.Min(automationSeconds, lifecycleSeconds)));
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(tickSeconds));
         var runImmediately = true;
         while (!stoppingToken.IsCancellationRequested &&
@@ -27,6 +29,26 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
             try
             {
                 var now = clock.GetUtcNow();
+                PlatformSafetyStatus safetyStatus;
+                await using (var safetyScope = scopes.CreateAsyncScope())
+                {
+                    var safetyService = safetyScope.ServiceProvider.GetRequiredService<IPlatformSafetyService>();
+                    if (now >= nextSafetyAt)
+                    {
+                        nextSafetyAt = now.AddSeconds(safetySeconds);
+                        var safety = await safetyService.ReconcileAndStopAsync(stoppingToken);
+                        safetyStatus = safety.Status;
+                        if (safety.SafeStopActivated)
+                            logger.LogCritical(
+                                "Platform safe-stop activated after reconciliation drift in {Count} market(s): {MarketIds}",
+                                safety.InvalidMarketIds.Count,
+                                string.Join(",", safety.InvalidMarketIds));
+                    }
+                    else
+                    {
+                        safetyStatus = await safetyService.GetAsync(stoppingToken);
+                    }
+                }
                 if (now >= nextAutomationAt)
                 {
                     nextAutomationAt = now.AddSeconds(automationSeconds);
@@ -76,11 +98,14 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
                             : "Market-maker orders were detected while the runtime was disabled; affected markets were safely suspended");
                 }
 
-                await using var settlementScope = scopes.CreateAsyncScope();
-                var settlements = await settlementScope.ServiceProvider.GetRequiredService<IMarketSettlementService>().ProcessPendingAsync(10, stoppingToken);
-                if (settlements.Processed > 0 || settlements.Failed > 0)
-                    logger.LogInformation("Settlement batch: {Processed} processed, {AlreadyTerminal} already terminal, {Failed} failed",
-                        settlements.Processed, settlements.AlreadyTerminal, settlements.Failed);
+                if (!safetyStatus.IsStopped)
+                {
+                    await using var settlementScope = scopes.CreateAsyncScope();
+                    var settlements = await settlementScope.ServiceProvider.GetRequiredService<IMarketSettlementService>().ProcessPendingAsync(10, stoppingToken);
+                    if (settlements.Processed > 0 || settlements.Failed > 0)
+                        logger.LogInformation("Settlement batch: {Processed} processed, {AlreadyTerminal} already terminal, {Failed} failed",
+                            settlements.Processed, settlements.AlreadyTerminal, settlements.Failed);
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
             catch (Exception exception) { logger.LogError(exception, "Worker iteration failed"); }

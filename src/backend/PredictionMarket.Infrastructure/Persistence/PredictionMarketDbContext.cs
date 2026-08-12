@@ -4,6 +4,7 @@ using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Identity;
 using PredictionMarket.Domain.Integration;
 using PredictionMarket.Domain.Resolution;
+using PredictionMarket.Domain.Safety;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
 
@@ -32,6 +33,7 @@ public sealed class PredictionMarketDbContext(DbContextOptions<PredictionMarketD
     public DbSet<MarketMakerState> MarketMakerStates => Set<MarketMakerState>();
     public DbSet<MarketResolution> MarketResolutions => Set<MarketResolution>();
     public DbSet<ResolutionPayout> ResolutionPayouts => Set<ResolutionPayout>();
+    public DbSet<PlatformSafetyState> PlatformSafetyStates => Set<PlatformSafetyState>();
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.ApplyConfigurationsFromAssembly(typeof(PredictionMarketDbContext).Assembly);

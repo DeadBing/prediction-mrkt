@@ -198,4 +198,52 @@ public sealed class MarketQueryServiceTests
         Assert.Equal([first.Id, second.Id, winner.Id], publicResolution.Payouts.Select(x => x.OutcomeId));
         Assert.Equal([0, 0, MarketConstants.PayoutAtoms], publicResolution.Payouts.Select(x => x.PayoutAtoms));
     }
+
+    [Fact]
+    public async Task Detail_exposes_latest_confirmed_void_correction_without_the_baseline_winner()
+    {
+        var options = new DbContextOptionsBuilder<PredictionMarketDbContext>()
+            .UseInMemoryDatabase($"market-correction-{Guid.NewGuid():N}").Options;
+        await using var db = new PredictionMarketDbContext(options);
+        var now = new DateTimeOffset(2026, 8, 12, 16, 0, 0, TimeSpan.Zero);
+        var proposer = Guid.NewGuid();
+        var confirmer = Guid.NewGuid();
+        var market = Market.Create(Guid.NewGuid(), "corrected-market", "Corrected market", "Public correction rules",
+            MarketTemplate.ManualBinary, now.AddHours(-3), now.AddHours(-2), now.AddHours(-4));
+        var yes = market.AddOutcome("yes", "Yes", 5_000, 0);
+        var no = market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(now.AddHours(-3));
+        market.BeginClosing(now.AddHours(-2));
+        market.CompleteClosing(now.AddHours(-2));
+        var baseline = MarketResolution.Propose(market.Id, ResolutionMethod.Manual, yes.Id, proposer,
+            "{\"source\":\"baseline\"}", "https://example.test/baseline", now.AddMinutes(-20));
+        baseline.AddPayout(yes.Id, MarketConstants.PayoutAtoms);
+        baseline.AddPayout(no.Id, 0);
+        baseline.Confirm(now.AddMinutes(-19));
+        market.BeginResolving(now.AddMinutes(-19));
+        var incident = ResolutionIncident.OpenManually(
+            market.Id, baseline.Id, proposer, "Official source can no longer determine the result", now.AddMinutes(-10));
+        var correction = ResolutionCorrection.Propose(
+            market.Id, baseline.Id, null, incident.Id, 2, ResolutionCorrectionKind.Correction,
+            ResolutionMethod.Void, null, proposer, "Official source can no longer determine the result",
+            "{\"source\":\"correction\"}", null, now.AddMinutes(-9));
+        correction.AddPayout(yes.Id, 5_000);
+        correction.AddPayout(no.Id, 5_000);
+        correction.Confirm(confirmer, now.AddMinutes(-8));
+        incident.Resolve(correction.Id, now.AddMinutes(-8));
+        db.AddRange(market, baseline, incident, correction);
+        await db.SaveChangesAsync();
+
+        var detail = await new EfMarketQueryService(db).GetMarketAsync(market.Id);
+
+        var publicResolution = Assert.IsType<MarketResolutionDto>(detail!.Resolution);
+        Assert.Equal(correction.Id, publicResolution.Id);
+        Assert.Equal(2, publicResolution.RevisionNumber);
+        Assert.Equal(ResolutionCorrectionKind.Correction, publicResolution.CorrectionKind);
+        Assert.Equal(ResolutionMethod.Void, publicResolution.Method);
+        Assert.Null(publicResolution.WinningOutcomeId);
+        Assert.Null(publicResolution.SourceUrl);
+        Assert.Equal("{\"source\":\"correction\"}", publicResolution.EvidenceJson);
+        Assert.Equal([5_000, 5_000], publicResolution.Payouts.Select(x => x.PayoutAtoms));
+    }
 }

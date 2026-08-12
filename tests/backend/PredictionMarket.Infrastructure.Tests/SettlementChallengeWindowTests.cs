@@ -63,6 +63,106 @@ public sealed class SettlementChallengeWindowTests
         Assert.Equal([market.Id], atBoundary);
     }
 
+    [Fact]
+    public async Task Direct_settlement_refuses_a_pending_dispute_before_cancelling_orders()
+    {
+        await using var db = CreateDb();
+        var confirmedAt = new DateTimeOffset(2026, 8, 11, 13, 2, 0, TimeSpan.Zero);
+        var market = await AddResolvingMarketAsync(db, confirmedAt, includeOpenOrder: true);
+        var resolution = await db.MarketResolutions.AsNoTracking().SingleAsync();
+        db.Set<MarketDispute>().Add(MarketDispute.Submit(
+            market.EventId,
+            market.Id,
+            resolution.Id,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            "The published evidence does not match the source",
+            eligibleQuantityAtClose: 1,
+            exposureAtomsAtClose: MarketConstants.PayoutAtoms,
+            eligibilitySnapshotJson: "{\"quantity\":1}",
+            submittedAt: confirmedAt.AddMinutes(1),
+            challengeEndsAt: resolution.GetSettlementEligibleAt()));
+        await db.SaveChangesAsync();
+        var commands = new RecordingOrderCommandService();
+        var service = new EfMarketSettlementService(
+            db,
+            commands,
+            new FixedTimeProvider(resolution.GetSettlementEligibleAt()),
+            NullLogger<EfMarketSettlementService>.Instance);
+
+        var error = await Assert.ThrowsAsync<DomainException>(() => service.SettleAsync(market.Id));
+
+        Assert.Contains("unresolved dispute", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, commands.CancelCalls);
+    }
+
+    [Fact]
+    public async Task Pending_selection_skips_every_resolution_workflow_gate()
+    {
+        var confirmedAt = new DateTimeOffset(2026, 8, 11, 14, 2, 0, TimeSpan.Zero);
+        var now = confirmedAt.Add(MarketResolution.SettlementChallengeWindow);
+
+        await AssertGateBlocksAsync(confirmedAt, now, (db, market, resolution, _, _) =>
+        {
+            db.Set<MarketDispute>().Add(MarketDispute.Submit(
+                market.EventId, market.Id, resolution.Id, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+                "The published evidence does not match the source", 1, MarketConstants.PayoutAtoms,
+                "{\"quantity\":1}", confirmedAt.AddMinutes(1), resolution.GetSettlementEligibleAt()));
+        });
+        await AssertGateBlocksAsync(confirmedAt, now, (db, market, resolution, _, _) =>
+        {
+            db.Set<ResolutionIncident>().Add(ResolutionIncident.OpenManually(
+                market.Id, resolution.Id, Guid.NewGuid(), "Manual evidence review requested", confirmedAt));
+        });
+        await AssertGateBlocksAsync(confirmedAt, now, (db, market, resolution, winner, loser) =>
+        {
+            var incident = ResolutionIncident.OpenManually(
+                market.Id, resolution.Id, Guid.NewGuid(), "Manual evidence review requested", confirmedAt);
+            var correction = ResolutionCorrection.Propose(
+                market.Id, resolution.Id, null, incident.Id, 2, ResolutionCorrectionKind.Correction,
+                ResolutionMethod.Manual, loser.Id, Guid.NewGuid(), "Official evidence changed the winner",
+                "{\"source\":\"official\"}", "https://example.test/correction", confirmedAt);
+            correction.AddPayout(winner.Id, 0);
+            correction.AddPayout(loser.Id, MarketConstants.PayoutAtoms);
+            db.Set<ResolutionIncident>().Add(incident);
+            db.Set<ResolutionCorrection>().Add(correction);
+        });
+    }
+
+    [Fact]
+    public async Task Confirmed_correction_restarts_the_challenge_window_and_is_eligible_at_the_exact_boundary()
+    {
+        await using var db = CreateDb();
+        var confirmedAt = new DateTimeOffset(2026, 8, 11, 15, 2, 0, TimeSpan.Zero);
+        var market = await AddResolvingMarketAsync(db, confirmedAt, includeOpenOrder: false);
+        var resolution = await db.MarketResolutions.Include(x => x.Payouts).SingleAsync();
+        var outcomes = await db.Outcomes.OrderBy(x => x.SortOrder).ToArrayAsync();
+        var correctionConfirmedAt = resolution.GetSettlementEligibleAt().AddMinutes(1);
+        var incident = ResolutionIncident.OpenManually(
+            market.Id, resolution.Id, Guid.NewGuid(), "Manual evidence review requested", confirmedAt);
+        var correction = ResolutionCorrection.Propose(
+            market.Id, resolution.Id, null, incident.Id, 2, ResolutionCorrectionKind.Correction,
+            ResolutionMethod.Manual, outcomes[1].Id, Guid.NewGuid(), "Official evidence changed the winner",
+            "{\"source\":\"official\"}", "https://example.test/correction", confirmedAt);
+        correction.AddPayout(outcomes[0].Id, 0);
+        correction.AddPayout(outcomes[1].Id, MarketConstants.PayoutAtoms);
+        correction.Confirm(Guid.NewGuid(), correctionConfirmedAt);
+        incident.Resolve(correction.Id, correctionConfirmedAt);
+        db.Set<ResolutionIncident>().Add(incident);
+        db.Set<ResolutionCorrection>().Add(correction);
+        await db.SaveChangesAsync();
+        var eligibleAt = correction.GetSettlementEligibleAt();
+
+        var before = await EfMarketSettlementService.LoadEligibleMarketIdsAsync(
+            db, eligibleAt.AddTicks(-1), 10, CancellationToken.None);
+        var atBoundary = await EfMarketSettlementService.LoadEligibleMarketIdsAsync(
+            db, eligibleAt, 10, CancellationToken.None);
+
+        Assert.Empty(before);
+        Assert.Equal([market.Id], atBoundary);
+    }
+
     private static PredictionMarketDbContext CreateDb()
     {
         var options = new DbContextOptionsBuilder<PredictionMarketDbContext>()
@@ -97,6 +197,24 @@ public sealed class SettlementChallengeWindowTests
         return market;
     }
 
+    private static async Task AssertGateBlocksAsync(
+        DateTimeOffset confirmedAt,
+        DateTimeOffset now,
+        Action<PredictionMarketDbContext, Market, MarketResolution, Outcome, Outcome> addGate)
+    {
+        await using var db = CreateDb();
+        var market = await AddResolvingMarketAsync(db, confirmedAt, includeOpenOrder: false);
+        var resolution = await db.MarketResolutions.SingleAsync();
+        var outcomes = await db.Outcomes.OrderBy(x => x.SortOrder).ToArrayAsync();
+        addGate(db, market, resolution, outcomes[0], outcomes[1]);
+        await db.SaveChangesAsync();
+
+        var ids = await EfMarketSettlementService.LoadEligibleMarketIdsAsync(
+            db, now, 10, CancellationToken.None);
+
+        Assert.Empty(ids);
+    }
+
     private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => utcNow;
@@ -110,6 +228,12 @@ public sealed class SettlementChallengeWindowTests
             throw new NotSupportedException();
 
         public Task<CancelOrderResult?> CancelAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default)
+        {
+            CancelCalls++;
+            return Task.FromResult<CancelOrderResult?>(null);
+        }
+
+        public Task<CancelOrderResult?> ExpireAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default)
         {
             CancelCalls++;
             return Task.FromResult<CancelOrderResult?>(null);

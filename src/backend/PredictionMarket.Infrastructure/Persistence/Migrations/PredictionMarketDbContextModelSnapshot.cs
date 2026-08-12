@@ -563,6 +563,136 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.DisputeDecision", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AdminUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("DisputeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AdminUserId");
+
+                    b.HasIndex("DisputeId")
+                        .IsUnique();
+
+                    b.ToTable("dispute_decisions", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_dispute_decisions_kind", "\"Kind\" IN ('Accept', 'Reject')");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.MarketDispute", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("BondAtoms")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("BondStatus")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTimeOffset>("ChallengeEndsAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ClientRequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("EligibilitySnapshotJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<long>("EligibleQuantityAtClose")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("ExposureAtomsAtClose")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("MarketId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<Guid>("ResolutionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ResolvedByResolutionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTimeOffset>("SubmittedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("SubmittedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccountId");
+
+                    b.HasIndex("ResolvedByResolutionId");
+
+                    b.HasIndex("EventId", "SubmittedByUserId")
+                        .IsUnique();
+
+                    b.HasIndex("Status", "SubmittedAt");
+
+                    b.HasIndex("SubmittedByUserId", "ClientRequestId")
+                        .IsUnique();
+
+                    b.HasIndex("MarketId", "ResolutionId", "Status");
+
+                    b.ToTable("market_disputes", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_market_disputes_bond", "\"BondAtoms\" BETWEEN 50000 AND 1000000");
+
+                            t.HasCheckConstraint("ck_market_disputes_deadline", "\"SubmittedAt\" < \"ChallengeEndsAt\"");
+
+                            t.HasCheckConstraint("ck_market_disputes_eligibility", "\"EligibleQuantityAtClose\" > 0 AND \"ExposureAtomsAtClose\" > 0");
+
+                            t.HasCheckConstraint("ck_market_disputes_status", "(\"Status\" = 'PendingReview' AND \"BondStatus\" = 'Reserved' AND \"ResolvedByResolutionId\" IS NULL AND \"ResolvedAt\" IS NULL) OR (\"Status\" = 'Accepted' AND \"BondStatus\" = 'Released' AND \"ResolvedByResolutionId\" IS NULL AND \"ResolvedAt\" IS NULL) OR (\"Status\" = 'Rejected' AND \"BondStatus\" = 'Forfeited' AND \"ResolvedByResolutionId\" IS NULL AND \"ResolvedAt\" IS NULL) OR (\"Status\" = 'Resolved' AND \"BondStatus\" = 'Released' AND \"ResolvedByResolutionId\" IS NOT NULL AND \"ResolvedAt\" IS NOT NULL)");
+                        });
+                });
+
             modelBuilder.Entity("PredictionMarket.Domain.Resolution.MarketResolution", b =>
                 {
                     b.Property<Guid>("Id")
@@ -610,6 +740,263 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.ToTable("market_resolutions", (string)null);
                 });
 
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.ResolutionCompensationPayment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("AlreadyCreditedAtoms")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("CorrectionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("PaidAtoms")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("TargetEntitlementAtoms")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccountId");
+
+                    b.HasIndex("CorrectionId", "AccountId")
+                        .IsUnique();
+
+                    b.ToTable("resolution_compensation_payments", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_resolution_compensation_payment", "\"TargetEntitlementAtoms\" >= 0 AND \"AlreadyCreditedAtoms\" >= 0 AND \"PaidAtoms\" > 0 AND \"PaidAtoms\" = GREATEST(\"TargetEntitlementAtoms\" - \"AlreadyCreditedAtoms\", 0)");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.ResolutionCorrection", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("AppliedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("BaselineResolutionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("CompensatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("CompensationAtoms")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid?>("CompensationJournalId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ConfirmedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("EvidenceJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<Guid>("IncidentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<Guid>("MarketId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Method")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTimeOffset>("ProposedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ProposedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset?>("RejectedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("RejectedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("RevisionNumber")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SourceUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<Guid?>("SupersedesCorrectionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("WinningOutcomeId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BaselineResolutionId");
+
+                    b.HasIndex("CompensationJournalId");
+
+                    b.HasIndex("ConfirmedByUserId");
+
+                    b.HasIndex("MarketId")
+                        .IsUnique()
+                        .HasFilter("\"Status\" = 'Proposed'");
+
+                    b.HasIndex("ProposedByUserId");
+
+                    b.HasIndex("RejectedByUserId");
+
+                    b.HasIndex("SupersedesCorrectionId");
+
+                    b.HasIndex("WinningOutcomeId");
+
+                    b.HasIndex("IncidentId", "RevisionNumber");
+
+                    b.HasIndex("MarketId", "RevisionNumber")
+                        .IsUnique();
+
+                    b.ToTable("resolution_corrections", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_resolution_corrections_chain", "(\"RevisionNumber\" = 2 AND \"SupersedesCorrectionId\" IS NULL) OR (\"RevisionNumber\" > 2 AND \"SupersedesCorrectionId\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_resolution_corrections_compensation", "\"CompensationAtoms\" >= 0 AND ((\"CompensatedAt\" IS NULL AND \"CompensationJournalId\" IS NULL AND \"CompensationAtoms\" = 0) OR (\"CompensatedAt\" IS NOT NULL AND ((\"CompensationAtoms\" = 0 AND \"CompensationJournalId\" IS NULL) OR (\"CompensationAtoms\" > 0 AND \"CompensationJournalId\" IS NOT NULL))))");
+
+                            t.HasCheckConstraint("ck_resolution_corrections_review", "(\"Status\" = 'Proposed' AND \"ConfirmedByUserId\" IS NULL AND \"ConfirmedAt\" IS NULL AND \"RejectedByUserId\" IS NULL AND \"RejectedAt\" IS NULL) OR (\"Status\" = 'Confirmed' AND \"ConfirmedByUserId\" IS NOT NULL AND \"ConfirmedAt\" IS NOT NULL AND \"RejectedByUserId\" IS NULL AND \"RejectedAt\" IS NULL) OR (\"Status\" = 'Rejected' AND \"RejectedByUserId\" IS NOT NULL AND \"RejectedAt\" IS NOT NULL AND \"ConfirmedByUserId\" IS NULL AND \"ConfirmedAt\" IS NULL)");
+
+                            t.HasCheckConstraint("ck_resolution_corrections_revision", "\"RevisionNumber\" >= 2");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.ResolutionCorrectionPayout", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CorrectionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OutcomeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("PayoutAtoms")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OutcomeId");
+
+                    b.HasIndex("CorrectionId", "OutcomeId")
+                        .IsUnique();
+
+                    b.ToTable("resolution_correction_payouts", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_resolution_correction_payout", "\"PayoutAtoms\" BETWEEN 0 AND 10000");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.ResolutionIncident", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("BaselineResolutionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("MarketId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ObservedReferenceCandleId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("OpenedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("OpenedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ResolvedByResolutionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Summary")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("Trigger")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<Guid?>("TriggerDisputeId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BaselineResolutionId");
+
+                    b.HasIndex("ObservedReferenceCandleId")
+                        .IsUnique()
+                        .HasFilter("\"ObservedReferenceCandleId\" IS NOT NULL");
+
+                    b.HasIndex("OpenedByUserId");
+
+                    b.HasIndex("ResolvedByResolutionId");
+
+                    b.HasIndex("TriggerDisputeId")
+                        .IsUnique()
+                        .HasFilter("\"TriggerDisputeId\" IS NOT NULL");
+
+                    b.HasIndex("Status", "OpenedAt");
+
+                    b.HasIndex("MarketId", "BaselineResolutionId", "Status");
+
+                    b.ToTable("resolution_incidents", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_resolution_incidents_status", "(\"Status\" = 'Open' AND \"ResolvedByResolutionId\" IS NULL AND \"ResolvedAt\" IS NULL) OR (\"Status\" = 'Resolved' AND \"ResolvedByResolutionId\" IS NOT NULL AND \"ResolvedAt\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_resolution_incidents_trigger", "(\"Trigger\" = 'AcceptedDispute' AND \"TriggerDisputeId\" IS NOT NULL AND \"ObservedReferenceCandleId\" IS NULL AND \"OpenedByUserId\" IS NOT NULL) OR (\"Trigger\" = 'ProviderCorrection' AND \"TriggerDisputeId\" IS NULL AND \"ObservedReferenceCandleId\" IS NOT NULL AND \"OpenedByUserId\" IS NULL) OR (\"Trigger\" = 'Manual' AND \"TriggerDisputeId\" IS NULL AND \"ObservedReferenceCandleId\" IS NULL AND \"OpenedByUserId\" IS NOT NULL)");
+                        });
+                });
+
             modelBuilder.Entity("PredictionMarket.Domain.Resolution.ResolutionPayout", b =>
                 {
                     b.Property<Guid>("Id")
@@ -635,6 +1022,50 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.ToTable("resolution_payouts", null, t =>
                         {
                             t.HasCheckConstraint("ck_resolution_payout", "\"PayoutAtoms\" BETWEEN 0 AND 10000");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Safety.PlatformSafetyState", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IsStopped")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("RecoveredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("RecoveredByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("RecoveryReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("StopReason")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset?>("StoppedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("TriggerMarketId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("platform_safety_state", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Id = new Guid("3f33f3e2-7ac8-48cb-a31b-4642b43307d9"),
+                            IsStopped = false,
+                            UpdatedAt = new DateTimeOffset(new DateTime(2026, 8, 12, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0))
                         });
                 });
 
@@ -1205,6 +1636,53 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.DisputeDecision", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("AdminUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Resolution.MarketDispute", null)
+                        .WithOne("Decision")
+                        .HasForeignKey("PredictionMarket.Domain.Resolution.DisputeDecision", "DisputeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.MarketDispute", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Wallet.WalletAccount", null)
+                        .WithMany()
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Catalog.PredictionEvent", null)
+                        .WithMany()
+                        .HasForeignKey("EventId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Catalog.Market", null)
+                        .WithMany()
+                        .HasForeignKey("MarketId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Resolution.ResolutionCorrection", null)
+                        .WithMany()
+                        .HasForeignKey("ResolvedByResolutionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PredictionMarket.Domain.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("SubmittedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("PredictionMarket.Domain.Resolution.MarketResolution", b =>
                 {
                     b.HasOne("PredictionMarket.Domain.Catalog.Market", null)
@@ -1212,6 +1690,123 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .HasForeignKey("PredictionMarket.Domain.Resolution.MarketResolution", "MarketId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.ResolutionCompensationPayment", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Wallet.WalletAccount", null)
+                        .WithMany()
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Resolution.ResolutionCorrection", null)
+                        .WithMany()
+                        .HasForeignKey("CorrectionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.ResolutionCorrection", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Resolution.MarketResolution", null)
+                        .WithMany()
+                        .HasForeignKey("BaselineResolutionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Wallet.LedgerJournal", null)
+                        .WithMany()
+                        .HasForeignKey("CompensationJournalId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PredictionMarket.Domain.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("ConfirmedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PredictionMarket.Domain.Resolution.ResolutionIncident", null)
+                        .WithMany()
+                        .HasForeignKey("IncidentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Catalog.Market", null)
+                        .WithMany()
+                        .HasForeignKey("MarketId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("ProposedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("RejectedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PredictionMarket.Domain.Resolution.ResolutionCorrection", null)
+                        .WithMany()
+                        .HasForeignKey("SupersedesCorrectionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PredictionMarket.Domain.Catalog.Outcome", null)
+                        .WithMany()
+                        .HasForeignKey("WinningOutcomeId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.ResolutionCorrectionPayout", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Resolution.ResolutionCorrection", null)
+                        .WithMany("Payouts")
+                        .HasForeignKey("CorrectionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Catalog.Outcome", null)
+                        .WithMany()
+                        .HasForeignKey("OutcomeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.ResolutionIncident", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Resolution.MarketResolution", null)
+                        .WithMany()
+                        .HasForeignKey("BaselineResolutionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Catalog.Market", null)
+                        .WithMany()
+                        .HasForeignKey("MarketId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Automation.ReferenceCandle", null)
+                        .WithMany()
+                        .HasForeignKey("ObservedReferenceCandleId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PredictionMarket.Domain.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("OpenedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PredictionMarket.Domain.Resolution.ResolutionCorrection", null)
+                        .WithMany()
+                        .HasForeignKey("ResolvedByResolutionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PredictionMarket.Domain.Resolution.MarketDispute", null)
+                        .WithMany()
+                        .HasForeignKey("TriggerDisputeId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("PredictionMarket.Domain.Resolution.ResolutionPayout", b =>
@@ -1357,7 +1952,17 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.MarketDispute", b =>
+                {
+                    b.Navigation("Decision");
+                });
+
             modelBuilder.Entity("PredictionMarket.Domain.Resolution.MarketResolution", b =>
+                {
+                    b.Navigation("Payouts");
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.ResolutionCorrection", b =>
                 {
                     b.Navigation("Payouts");
                 });
