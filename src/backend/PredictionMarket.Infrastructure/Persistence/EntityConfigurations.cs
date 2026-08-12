@@ -138,7 +138,7 @@ internal sealed class ReferenceCandleConfiguration : IEntityTypeConfiguration<Re
         b.Property(x => x.Low).HasPrecision(38, 18); b.Property(x => x.High).HasPrecision(38, 18); b.Property(x => x.Open).HasPrecision(38, 18);
         b.Property(x => x.Close).HasPrecision(38, 18); b.Property(x => x.Volume).HasPrecision(38, 18);
         b.Property(x => x.EvidenceJson).HasColumnType("jsonb"); b.Property(x => x.SourceUrl).HasMaxLength(2_048);
-        b.HasIndex(x => x.JobId).IsUnique(); b.HasIndex(x => x.MarketId).IsUnique(); b.HasIndex(x => new { x.Provider, x.Symbol, x.WindowStart }).IsUnique();
+        b.HasIndex(x => x.JobId).IsUnique(); b.HasIndex(x => x.MarketId).IsUnique(); b.HasIndex(x => new { x.Provider, x.Symbol, x.WindowStart });
         b.HasOne<HourlyMarketJob>().WithOne().HasForeignKey<ReferenceCandle>(x => x.JobId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<Market>().WithOne().HasForeignKey<ReferenceCandle>(x => x.MarketId).OnDelete(DeleteBehavior.Restrict);
     }

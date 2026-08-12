@@ -175,8 +175,7 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.HasIndex("MarketId")
                         .IsUnique();
 
-                    b.HasIndex("Provider", "Symbol", "WindowStart")
-                        .IsUnique();
+                    b.HasIndex("Provider", "Symbol", "WindowStart");
 
                     b.ToTable("reference_candles", null, t =>
                         {

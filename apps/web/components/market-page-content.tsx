@@ -6,6 +6,7 @@ import { getServerLocale } from "@/lib/server-locale";
 import type { MarketDetail, MarketStatus } from "@/lib/types";
 import { LocalDateInterval, LocalDateTime } from "./local-date-time";
 import { MarketWorkspace } from "./market-workspace";
+import { MarketTradingStatus } from "./market-trading-status";
 import { DisputeWorkflow } from "./dispute-workflow";
 
 export async function MarketPageContent({ market, liveMode }: { market: MarketDetail; liveMode: boolean }) {
@@ -13,7 +14,7 @@ export async function MarketPageContent({ market, liveMode }: { market: MarketDe
   const marketStatusLabels: Record<MarketStatus, string> = {
     draft: pick(locale, "Черновик", "Draft"),
     scheduled: pick(locale, "Торги запланированы", "Trading scheduled"),
-    open: pick(locale, "Торги открыты", "Trading open"),
+    open: pick(locale, "Рынок активен", "Market active"),
     suspended: pick(locale, "Торги приостановлены", "Trading suspended"),
     closing: pick(locale, "Приём заявок завершён", "Order entry ended"),
     closed: pick(locale, "Рынок закрыт", "Market closed"),
@@ -54,7 +55,9 @@ export async function MarketPageContent({ market, liveMode }: { market: MarketDe
       <header className="market-header">
         <div className="market-header-main">
           <div className="market-status-row">
-            <span className={`market-status ${market.status}`}><i />{marketStatusLabels[market.status]}</span>
+            <span className={`market-status ${market.status}`}><i />{market.status === "open"
+              ? <MarketTradingStatus market={market} />
+              : marketStatusLabels[market.status]}</span>
             {market.kind === "price_direction" && <span className="auto-market-label">{pick(locale, "Автоматическое разрешение", "Automatic resolution")}</span>}
           </div>
           <h1>{market.title}</h1>

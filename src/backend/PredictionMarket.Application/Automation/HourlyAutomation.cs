@@ -63,6 +63,12 @@ public static class HourlyWindowPlanner
     public static string MarketSlug(string productId, DateTimeOffset observationStart) =>
         $"{NormalizeProductId(productId).ToLowerInvariant()}-{observationStart.ToUniversalTime():yyyyMMdd-HHmm}";
 
+    public static string LiveAutomationKey(string productId, DateTimeOffset observationStart) =>
+        $"hourly:live-v2:{NormalizeProductId(productId)}:{observationStart.ToUniversalTime():yyyyMMddTHHmmssZ}";
+
+    public static string LiveMarketSlug(string productId, DateTimeOffset observationStart) =>
+        $"{NormalizeProductId(productId).ToLowerInvariant()}-{observationStart.ToUniversalTime():yyyyMMdd-HHmm}-live-v2";
+
     public static string DailyEventSlug(DateTimeOffset observationStart) => $"crypto-hourly-{observationStart.ToUniversalTime():yyyyMMdd}";
 
     public static string DisplaySymbol(string productId) => NormalizeProductId(productId).Replace('-', '/');

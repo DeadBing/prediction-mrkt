@@ -24,7 +24,8 @@ public sealed record HourlyAutomationCycleResult(
 
 public interface IHourlyMarketAutomationService
 {
-    Task<HourlyAutomationCycleResult> RunCycleAsync(CancellationToken cancellationToken = default);
+    Task<HourlyAutomationCycleResult> RunProvisioningCycleAsync(CancellationToken cancellationToken = default);
+    Task<HourlyAutomationCycleResult> RunMaintenanceCycleAsync(CancellationToken cancellationToken = default);
 }
 
 public sealed record MarketLifecycleCycleResult(

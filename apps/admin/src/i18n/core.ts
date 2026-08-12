@@ -12,6 +12,10 @@ export const isAdminLocale = (value: string | null | undefined): value is AdminL
 export const localeTag = (locale: AdminLocale) => locale === "en" ? "en-US" : "ru-RU";
 
 const english: Record<string, string> = {
+  "Два источника Binance вернули одну и ту же окончательную свечу; финальная цена строго выше зафиксированного strike.": "Two Binance sources returned the same final candle; the final price is strictly above the frozen strike.",
+  "Окончательная свеча подтверждена дважды; финальная цена ниже зафиксированного strike, поэтому выигрывает NOT_UP.": "The final candle was confirmed twice; the final price is below the frozen strike, so NOT_UP wins.",
+  "В начале периода создан текущий рынок BTCUSDT с зафиксированной стартовой ценой; System MM не используется": "The current BTCUSDT market was created at the start of the period with a frozen start price; System MM is not used",
+  "В начале периода зафиксирована цена Binance Spot ETHUSDT 1h и сразу открыт текущий рынок": "The Binance Spot ETHUSDT 1h price was frozen at the start of the period and the current market opened immediately",
   // Shared shell and actions
   "Обзор": "Overview",
   "Управление рынком": "Market management",

@@ -1,3 +1,5 @@
+"use client";
+
 import Link from "next/link";
 import { ArrowUpRight, Clock3, UsersRound } from "lucide-react";
 import { formatCompactPoints, formatContractPrice, formatSignedPercent } from "@/lib/format";
@@ -5,12 +7,13 @@ import type { MarketSummary } from "@/lib/types";
 import { useI18n } from "./i18n-provider";
 import { LocalDateTime } from "./local-date-time";
 import { MiniLine } from "./mini-line";
+import { useMarketAcceptsOrders } from "./market-trading-status";
 
 export function MarketCard({ market, featured = false }: { market: MarketSummary; featured?: boolean }) {
   const { locale, localeTag, t } = useI18n();
   const primary = market.outcomes[0];
   const maxOutcomes = featured ? 4 : 3;
-  const tradeable = market.status === "open";
+  const tradeable = useMarketAcceptsOrders(market);
 
   return (
     <article className={`market-card ${featured ? "market-card-featured" : ""}`}>

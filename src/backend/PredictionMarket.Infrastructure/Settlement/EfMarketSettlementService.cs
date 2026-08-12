@@ -30,9 +30,12 @@ internal sealed class EfMarketSettlementService(
         if (initial.Status is not (MarketStatus.Resolving or MarketStatus.Settling))
             throw new DomainException("Market is not ready for settlement.");
 
+        var eligibilityCheckedAt = clock.GetUtcNow();
+        EnsureExpectedResolutionTimeReached(initial, eligibilityCheckedAt);
+
         var initialResolution = await LoadActiveResolutionAsync(marketId, false, cancellationToken);
         await EnsureResolutionWorkflowAllowsSettlementAsync(
-            marketId, initialResolution, clock.GetUtcNow(), cancellationToken);
+            marketId, initialResolution, eligibilityCheckedAt, cancellationToken);
 
         var openOrders = await db.Orders.AsNoTracking()
             .Where(x => x.MarketId == marketId && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
@@ -50,12 +53,14 @@ internal sealed class EfMarketSettlementService(
             return new SettlementExecutionResult(marketId, market.Status, true, 0, 0);
         }
         if (market.Status is not (MarketStatus.Resolving or MarketStatus.Settling)) throw new DomainException("Market is not ready for settlement.");
+        var lockedEligibilityCheckedAt = clock.GetUtcNow();
+        EnsureExpectedResolutionTimeReached(market, lockedEligibilityCheckedAt);
         if (await db.Orders.AnyAsync(x => x.MarketId == marketId && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled), cancellationToken))
             throw new DomainException("Open orders remain after cancellation.");
 
         var resolution = await LoadActiveResolutionAsync(marketId, true, cancellationToken);
         await EnsureResolutionWorkflowAllowsSettlementAsync(
-            marketId, resolution, clock.GetUtcNow(), cancellationToken);
+            marketId, resolution, lockedEligibilityCheckedAt, cancellationToken);
         var payoutVector = resolution.Payouts;
 
         var collateral = await db.MarketCollaterals.FromSqlInterpolated(
@@ -153,6 +158,7 @@ internal sealed class EfMarketSettlementService(
                     .Max(x => (DateTimeOffset?)x.ConfirmedAt)
                 where (market.Status == MarketStatus.Resolving || market.Status == MarketStatus.Settling) &&
                       resolution.Status == ResolutionStatus.Confirmed &&
+                      (!market.ExpectedResolutionAt.HasValue || market.ExpectedResolutionAt.Value <= now) &&
                       !db.Set<MarketDispute>().AsNoTracking().Any(x => x.MarketId == market.Id &&
                           (x.Status == MarketDisputeStatus.PendingReview || x.Status == MarketDisputeStatus.Accepted)) &&
                       !db.Set<ResolutionIncident>().AsNoTracking().Any(x => x.MarketId == market.Id &&
@@ -167,6 +173,12 @@ internal sealed class EfMarketSettlementService(
                 select market.Id)
             .Take(maxMarkets)
             .ToListAsync(cancellationToken);
+    }
+
+    private static void EnsureExpectedResolutionTimeReached(Market market, DateTimeOffset now)
+    {
+        if (market.ExpectedResolutionAt is { } expectedResolutionAt && now < expectedResolutionAt)
+            throw new DomainException("Market expected resolution time has not been reached.");
     }
 
     public async Task<SettlementReconciliationResult> ReconcileAsync(Guid marketId, CancellationToken cancellationToken = default)

@@ -1,8 +1,10 @@
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Infrastructure.Persistence;
 
@@ -106,6 +108,163 @@ public sealed class AdminAccountabilityContractTests
         var outbox = await db.OutboxMessages.AsNoTracking().ToListAsync();
         Assert.Contains(outbox, x => x.Type == "market.lifecycle-changed");
         Assert.Contains(outbox, x => x.Type == "admin.market-lifecycle-action");
+    }
+
+    [Fact]
+    public async Task Admin_close_cannot_end_hourly_observation_before_expected_resolution_boundary()
+    {
+        var expectedResolutionAt = new DateTimeOffset(2026, 8, 12, 13, 0, 0, TimeSpan.Zero);
+        var opensAt = expectedResolutionAt.AddHours(-1);
+        await using var db = CreateDb("admin-hourly-close-boundary");
+        var market = Market.Create(Guid.NewGuid(), "admin-hourly-close-boundary", "Hourly market",
+            "Immutable hourly rules", MarketTemplate.PriceDirection, opensAt, expectedResolutionAt,
+            opensAt.AddHours(-1), opensAt.AddMinutes(42));
+        market.ConfigureBinance("BTC-USDT", "1h", expectedResolutionAt, 118_500m);
+        var outcome = market.AddOutcome("up", "UP", 5_000, 0);
+        market.AddOutcome("down", "NOT_UP", 5_000, 1);
+        market.Open(opensAt);
+        var order = Order.Create(Guid.NewGuid(), market.Id, outcome.Id, OrderSide.Buy,
+            OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_000, 2, Guid.NewGuid(), 1,
+            opensAt.AddMinutes(10));
+        db.AddRange(market, order);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var before = await AdminEndpoints.CloseMarketAsync(market.Id, Guid.NewGuid(),
+            "Attempted close during observation", db,
+            new ExpiringOrderCommands(db, expectedResolutionAt.AddTicks(-1)),
+            new FixedTimeProvider(expectedResolutionAt.AddTicks(-1)), CancellationToken.None);
+
+        Assert.False(before.Changed);
+        Assert.Equal(expectedResolutionAt, before.ExpectedResolutionAt);
+        Assert.Equal(MarketStatus.Open, (await db.Markets.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal(OrderStatus.Open, (await db.Orders.AsNoTracking().SingleAsync()).Status);
+
+        var atBoundary = await AdminEndpoints.CloseMarketAsync(market.Id, Guid.NewGuid(),
+            "Close after observation completed", db,
+            new ExpiringOrderCommands(db, expectedResolutionAt),
+            new FixedTimeProvider(expectedResolutionAt), CancellationToken.None);
+
+        Assert.True(atBoundary.Changed);
+        Assert.Null(atBoundary.ExpectedResolutionAt);
+        Assert.Equal(MarketStatus.Closed, (await db.Markets.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal(OrderStatus.Expired, (await db.Orders.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task Resolution_preview_is_blocked_until_the_expected_resolution_boundary()
+    {
+        var expectedResolutionAt = new DateTimeOffset(2026, 8, 12, 13, 0, 0, TimeSpan.Zero);
+        await using var db = CreateDb("admin-resolution-preview");
+        var (market, winner) = CreateClosedHourlyMarket(expectedResolutionAt);
+        db.Markets.Add(market);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var request = new ResolutionPreviewRequest(winner.Id, false, "{\"source\":\"binance\"}",
+            "https://example.test/hourly-result");
+
+        var before = await AdminEndpoints.PreviewResolutionAsync(market.Id, request, db, Guid.NewGuid(),
+            expectedResolutionAt.AddTicks(-1), CancellationToken.None);
+
+        AssertResult(before, StatusCodes.Status409Conflict, "resolution_not_due");
+        Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
+
+        var atBoundary = await AdminEndpoints.PreviewResolutionAsync(market.Id, request, db, Guid.NewGuid(),
+            expectedResolutionAt, CancellationToken.None);
+
+        AssertResult(atBoundary, StatusCodes.Status200OK);
+        Assert.Single(await db.MarketResolutions.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task Resolution_confirmation_is_blocked_until_the_expected_resolution_boundary()
+    {
+        var expectedResolutionAt = new DateTimeOffset(2026, 8, 12, 14, 0, 0, TimeSpan.Zero);
+        await using var db = CreateDb("admin-resolution-confirm");
+        var (market, winner) = CreateClosedHourlyMarket(expectedResolutionAt);
+        var loser = market.Outcomes.Single(x => x.Id != winner.Id);
+        var proposingAdminId = Guid.NewGuid();
+        var resolution = MarketResolution.Propose(market.Id, ResolutionMethod.Manual, winner.Id, proposingAdminId,
+            "{\"source\":\"official\"}", "https://example.test/hourly-result", expectedResolutionAt.AddMinutes(-10));
+        resolution.AddPayout(winner.Id, MarketConstants.PayoutAtoms);
+        resolution.AddPayout(loser.Id, 0);
+        db.AddRange(market, resolution);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var confirmingAdminId = Guid.NewGuid();
+
+        var before = await AdminEndpoints.ConfirmResolutionAsync(resolution.Id, db, confirmingAdminId,
+            expectedResolutionAt.AddTicks(-1), CancellationToken.None);
+
+        AssertResult(before, StatusCodes.Status409Conflict, "resolution_not_due");
+        Assert.Equal(ResolutionStatus.Proposed,
+            (await db.MarketResolutions.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal(MarketStatus.Closed, (await db.Markets.AsNoTracking().SingleAsync()).Status);
+
+        var atBoundary = await AdminEndpoints.ConfirmResolutionAsync(resolution.Id, db, confirmingAdminId,
+            expectedResolutionAt, CancellationToken.None);
+
+        AssertResult(atBoundary, StatusCodes.Status200OK);
+        Assert.Equal(ResolutionStatus.Confirmed,
+            (await db.MarketResolutions.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal(MarketStatus.Resolving, (await db.Markets.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task Generic_market_without_expected_resolution_keeps_manual_resolution_workflow()
+    {
+        var now = new DateTimeOffset(2026, 8, 12, 15, 0, 0, TimeSpan.Zero);
+        await using var db = CreateDb("admin-generic-resolution");
+        var market = Market.Create(Guid.NewGuid(), "generic-resolution", "Generic resolution", "Immutable public rules",
+            MarketTemplate.ManualBinary, now.AddHours(-1), now.AddHours(1), now.AddHours(-2));
+        var winner = market.AddOutcome("yes", "Yes", 5_000, 0);
+        market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(now.AddMinutes(-30));
+        market.BeginClosing(now);
+        market.CompleteClosing(now);
+        db.Markets.Add(market);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var preview = await AdminEndpoints.PreviewResolutionAsync(market.Id,
+            new ResolutionPreviewRequest(winner.Id, false, "{\"source\":\"official\"}", "https://example.test/result"),
+            db, Guid.NewGuid(), now, CancellationToken.None);
+        AssertResult(preview, StatusCodes.Status200OK);
+        var resolution = await db.MarketResolutions.AsNoTracking().SingleAsync();
+
+        var confirmation = await AdminEndpoints.ConfirmResolutionAsync(resolution.Id, db, Guid.NewGuid(), now,
+            CancellationToken.None);
+
+        AssertResult(confirmation, StatusCodes.Status200OK);
+        Assert.Equal(MarketStatus.Resolving, (await db.Markets.AsNoTracking().SingleAsync()).Status);
+    }
+
+    private static PredictionMarketDbContext CreateDb(string prefix) => new(
+        new DbContextOptionsBuilder<PredictionMarketDbContext>()
+            .UseInMemoryDatabase($"{prefix}-{Guid.NewGuid():N}").Options);
+
+    private static (Market Market, Outcome Winner) CreateClosedHourlyMarket(DateTimeOffset expectedResolutionAt)
+    {
+        var opensAt = expectedResolutionAt.AddHours(-1);
+        var tradingClosesAt = opensAt.AddMinutes(42);
+        var market = Market.Create(Guid.NewGuid(), $"hourly-resolution-{Guid.NewGuid():N}", "Hourly resolution",
+            "Immutable hourly public rules", MarketTemplate.PriceDirection, opensAt, expectedResolutionAt,
+            opensAt.AddHours(-1), tradingClosesAt);
+        market.ConfigureBinance("BTC-USDT", "1h", expectedResolutionAt, 118_500m);
+        var winner = market.AddOutcome("up", "UP", 5_000, 0);
+        market.AddOutcome("down", "NOT_UP", 5_000, 1);
+        market.Open(opensAt);
+        market.BeginClosing(tradingClosesAt);
+        market.CompleteClosing(tradingClosesAt);
+        return (market, winner);
+    }
+
+    private static void AssertResult(IResult result, int expectedStatus, string? expectedError = null)
+    {
+        Assert.Equal(expectedStatus, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
+        if (expectedError is null) return;
+        var value = Assert.IsAssignableFrom<IValueHttpResult>(result).Value;
+        Assert.Equal(expectedError, JsonSerializer.SerializeToElement(value).GetProperty("error").GetString());
     }
 
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider

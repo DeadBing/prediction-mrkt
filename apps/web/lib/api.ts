@@ -5,6 +5,7 @@ import { activeSeason, homeSnapshot, leaderboardEntries, marketDetails, portfoli
 import { localeTag, pick, type Locale } from "./locale";
 import { getServerLocale } from "./server-locale";
 import { localizedPriceDirectionTitle, priceDirectionRules } from "./price-direction-copy";
+import { marketAcceptsOrders } from "./market-trading";
 import type {
   Category,
   AccountOrder,
@@ -378,6 +379,12 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, 
     opensAt: market.opensAt,
     closesAt: market.closesAt,
     tradingClosesAt: market.tradingClosesAt,
+    acceptsOrders: marketAcceptsOrders(
+      mapMarketStatus(market.status),
+      market.opensAt,
+      market.closesAt,
+      market.tradingClosesAt,
+    ),
     outcomes,
     volume: atomsToVusd(market.volumeAtoms),
     traders: market.traderCount,
@@ -515,7 +522,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       markets: mappedMarkets,
       platformStats: {
         volume24h: null,
-        openMarkets: mappedMarkets.filter((market) => market.status === "open").length,
+        openMarkets: mappedMarkets.filter((market) => market.acceptsOrders).length,
         tradersOnline: null,
       },
       pulse: mappedMarkets.slice(0, 4).map((market) => ({

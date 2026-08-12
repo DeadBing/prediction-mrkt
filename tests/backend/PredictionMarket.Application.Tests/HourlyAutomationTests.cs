@@ -80,6 +80,9 @@ public sealed class HourlyAutomationTests
         var start = new DateTimeOffset(2026, 8, 10, 9, 0, 0, TimeSpan.Zero);
 
         Assert.Equal("hourly:BTC-USDT:20260810T090000Z", HourlyWindowPlanner.AutomationKey(" btc-usdt ", start));
+        Assert.Equal("hourly:live-v2:BTC-USDT:20260810T090000Z", HourlyWindowPlanner.LiveAutomationKey(" btc-usdt ", start));
+        Assert.Equal("btc-usdt-20260810-0900", HourlyWindowPlanner.MarketSlug(" btc-usdt ", start));
+        Assert.Equal("btc-usdt-20260810-0900-live-v2", HourlyWindowPlanner.LiveMarketSlug(" btc-usdt ", start));
         Assert.Equal("BTC/USDT", HourlyWindowPlanner.DisplaySymbol("btc-usdt"));
         Assert.Throws<DomainException>(() => HourlyWindowPlanner.NormalizeProductId("BTC-USDT/../ETH"));
         Assert.Throws<DomainException>(() => HourlyWindowPlanner.NormalizeProductId("BTC--USDT"));

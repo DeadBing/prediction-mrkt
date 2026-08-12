@@ -55,6 +55,7 @@ const marketSummaries: MarketSummary[] = marketSeed.map((seed, index) => ({
   opensAt: seed.start,
   closesAt: seed.end,
   tradingClosesAt: isoAt(Date.parse(seed.start) + tradingMs),
+  acceptsOrders: seed.status === "open" && generatedAtMs < Date.parse(seed.start) + tradingMs,
   featured: index === 0,
   outcomes: [
     { id: `${seed.id}-up`, label: "Да / UP", shortLabel: "Да / UP", probability: seed.probability, change24h: index < 2 ? (index === 0 ? 4.1 : -1.8) : null, color: "#c9ff65" },

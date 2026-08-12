@@ -96,6 +96,8 @@ public static class AdminEndpoints
             if (actionKey == "close")
             {
                 var result = await CloseMarketAsync(id, actorId, reason!, db, commands, clock, ct);
+                if (result.ExpectedResolutionAt is { } expectedResolutionAt)
+                    return Results.Conflict(new { error = "observation_in_progress", expectedResolutionAt });
                 return Results.Ok(new { Id = result.MarketId, result.Status });
             }
 
@@ -122,34 +124,13 @@ public static class AdminEndpoints
         admin.MapPost("/markets/{id:guid}/resolution-preview", async (Guid id, ResolutionPreviewRequest request, PredictionMarketDbContext db,
             System.Security.Claims.ClaimsPrincipal principal, TimeProvider clock, CancellationToken ct) =>
         {
-            var market = await db.Markets.Include(x => x.Outcomes).SingleOrDefaultAsync(x => x.Id == id, ct); if (market is null) return Results.NotFound();
-            if (market.Status != MarketStatus.Closed) return Results.Conflict(new { error = "market_must_be_closed" });
-            if (await db.MarketResolutions.AnyAsync(x => x.MarketId == id, ct)) return Results.Conflict(new { error = "resolution_already_exists" });
-            if (!request.Void && (request.WinningOutcomeId is null || market.Outcomes.All(x => x.Id != request.WinningOutcomeId))) return Results.BadRequest(new { error = "invalid_winner" });
-            var resolution = MarketResolution.Propose(id, request.Void ? ResolutionMethod.Void : ResolutionMethod.Manual,
-                request.Void ? null : request.WinningOutcomeId, principal.GetUserId(), request.EvidenceJson, request.SourceUrl, clock.GetUtcNow());
-            if (request.Void)
-            {
-                var sorted = market.Outcomes.OrderBy(x => x.SortOrder).ToArray(); var each = MarketConstants.PayoutAtoms / sorted.Length; var remainder = MarketConstants.PayoutAtoms % sorted.Length;
-                for (var index = 0; index < sorted.Length; index++) resolution.AddPayout(sorted[index].Id, each + (index < remainder ? 1 : 0));
-            }
-            else foreach (var outcome in market.Outcomes) resolution.AddPayout(outcome.Id, outcome.Id == request.WinningOutcomeId ? MarketConstants.PayoutAtoms : 0);
-            db.MarketResolutions.Add(resolution); await db.SaveChangesAsync(ct); return Results.Ok(new { resolution.Id, resolution.Status, resolution.Payouts });
+            return await PreviewResolutionAsync(id, request, db, principal.GetUserId(), clock.GetUtcNow(), ct);
         }).RequireAntiforgery();
 
         admin.MapPost("/resolutions/{id:guid}/confirm", async (Guid id, PredictionMarketDbContext db,
             System.Security.Claims.ClaimsPrincipal principal, TimeProvider clock, CancellationToken ct) =>
         {
-            var resolution = await db.MarketResolutions.Include(x => x.Payouts).SingleOrDefaultAsync(x => x.Id == id, ct); if (resolution is null) return Results.NotFound();
-            var confirmingAdminId = principal.GetUserId();
-            if (resolution.ProposedByUserId == confirmingAdminId)
-                return Results.Conflict(new { error = "second_admin_required", detail = "Автор предварительного решения не может подтвердить его самостоятельно." });
-            var market = await db.Markets.SingleAsync(x => x.Id == resolution.MarketId, ct); resolution.Confirm(clock.GetUtcNow()); market.BeginResolving(clock.GetUtcNow());
-            db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.resolution-confirmed", market.Id,
-                RealtimePayloadJson.Serialize(new { MarketId = market.Id, ResolutionId = resolution.Id, ConfirmedByUserId = confirmingAdminId }), clock.GetUtcNow()));
-            db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.resolution-confirmed",
-                JsonSerializer.Serialize(new { MarketId = market.Id, ResolutionId = resolution.Id, ActorUserId = confirmingAdminId, ProposedByUserId = resolution.ProposedByUserId }), clock.GetUtcNow()));
-            await db.SaveChangesAsync(ct); return Results.Ok(new { resolution.Id, ResolutionStatus = resolution.Status, MarketStatus = market.Status });
+            return await ConfirmResolutionAsync(id, db, principal.GetUserId(), clock.GetUtcNow(), ct);
         }).RequireAntiforgery();
         admin.MapGet("/markets/{id:guid}/reconciliation", async (Guid id, IMarketSettlementService settlements, CancellationToken ct) =>
             Results.Ok(await settlements.ReconcileAsync(id, ct)));
@@ -211,6 +192,80 @@ public static class AdminEndpoints
         return endpoints;
     }
 
+    internal static async Task<IResult> PreviewResolutionAsync(
+        Guid marketId,
+        ResolutionPreviewRequest request,
+        PredictionMarketDbContext db,
+        Guid proposingAdminId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var market = await db.Markets.Include(x => x.Outcomes)
+            .SingleOrDefaultAsync(x => x.Id == marketId, cancellationToken);
+        if (market is null) return Results.NotFound();
+        if (market.Status != MarketStatus.Closed)
+            return Results.Conflict(new { error = "market_must_be_closed" });
+        if (ExpectedResolutionIsPending(market, now, out var expectedResolutionAt))
+            return Results.Conflict(new { error = "resolution_not_due", expectedResolutionAt });
+        if (await db.MarketResolutions.AnyAsync(x => x.MarketId == marketId, cancellationToken))
+            return Results.Conflict(new { error = "resolution_already_exists" });
+        if (!request.Void && (request.WinningOutcomeId is null || market.Outcomes.All(x => x.Id != request.WinningOutcomeId)))
+            return Results.BadRequest(new { error = "invalid_winner" });
+
+        var resolution = MarketResolution.Propose(marketId, request.Void ? ResolutionMethod.Void : ResolutionMethod.Manual,
+            request.Void ? null : request.WinningOutcomeId, proposingAdminId, request.EvidenceJson, request.SourceUrl, now);
+        if (request.Void)
+        {
+            var sorted = market.Outcomes.OrderBy(x => x.SortOrder).ToArray();
+            var each = MarketConstants.PayoutAtoms / sorted.Length;
+            var remainder = MarketConstants.PayoutAtoms % sorted.Length;
+            for (var index = 0; index < sorted.Length; index++)
+                resolution.AddPayout(sorted[index].Id, each + (index < remainder ? 1 : 0));
+        }
+        else
+        {
+            foreach (var outcome in market.Outcomes)
+                resolution.AddPayout(outcome.Id, outcome.Id == request.WinningOutcomeId ? MarketConstants.PayoutAtoms : 0);
+        }
+
+        db.MarketResolutions.Add(resolution);
+        await db.SaveChangesAsync(cancellationToken);
+        return Results.Ok(new { resolution.Id, resolution.Status, resolution.Payouts });
+    }
+
+    internal static async Task<IResult> ConfirmResolutionAsync(
+        Guid resolutionId,
+        PredictionMarketDbContext db,
+        Guid confirmingAdminId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var resolution = await db.MarketResolutions.Include(x => x.Payouts)
+            .SingleOrDefaultAsync(x => x.Id == resolutionId, cancellationToken);
+        if (resolution is null) return Results.NotFound();
+        if (resolution.ProposedByUserId == confirmingAdminId)
+            return Results.Conflict(new { error = "second_admin_required", detail = "Автор предварительного решения не может подтвердить его самостоятельно." });
+
+        var market = await db.Markets.SingleAsync(x => x.Id == resolution.MarketId, cancellationToken);
+        if (ExpectedResolutionIsPending(market, now, out var expectedResolutionAt))
+            return Results.Conflict(new { error = "resolution_not_due", expectedResolutionAt });
+
+        resolution.Confirm(now);
+        market.BeginResolving(now);
+        db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.resolution-confirmed", market.Id,
+            RealtimePayloadJson.Serialize(new { MarketId = market.Id, ResolutionId = resolution.Id, ConfirmedByUserId = confirmingAdminId }), now));
+        db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.resolution-confirmed",
+            JsonSerializer.Serialize(new { MarketId = market.Id, ResolutionId = resolution.Id, ActorUserId = confirmingAdminId, ProposedByUserId = resolution.ProposedByUserId }), now));
+        await db.SaveChangesAsync(cancellationToken);
+        return Results.Ok(new { resolution.Id, ResolutionStatus = resolution.Status, MarketStatus = market.Status });
+    }
+
+    private static bool ExpectedResolutionIsPending(Market market, DateTimeOffset now, out DateTimeOffset? expectedResolutionAt)
+    {
+        expectedResolutionAt = market.ExpectedResolutionAt;
+        return expectedResolutionAt.HasValue && now < expectedResolutionAt.Value;
+    }
+
     internal static async Task<AdminMarketCloseResult> CloseMarketAsync(
         Guid marketId,
         Guid actorId,
@@ -228,15 +283,22 @@ public static class AdminEndpoints
         var market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken)
             ?? throw new DomainException("Market was not found.");
         var beforeStatus = market.Status;
+        var transitionNow = clock.GetUtcNow();
+        if ((market.Status is MarketStatus.Open or MarketStatus.Suspended or MarketStatus.Closing) &&
+            market.ExpectedResolutionAt is { } expectedResolutionAt && transitionNow < expectedResolutionAt)
+        {
+            if (transition is not null) await transition.CommitAsync(cancellationToken);
+            return new AdminMarketCloseResult(marketId, market.Status, false, 0, expectedResolutionAt);
+        }
         if (market.Status is MarketStatus.Closed or MarketStatus.Resolving or MarketStatus.Settling or MarketStatus.Settled or MarketStatus.Cancelled)
         {
             db.OutboxMessages.Add(AdminActionAudit.MarketLifecycle(
                 actorId, marketId, "close", beforeStatus, market.Status, reason, clock.GetUtcNow()));
             await db.SaveChangesAsync(cancellationToken);
             if (transition is not null) await transition.CommitAsync(cancellationToken);
-            return new AdminMarketCloseResult(marketId, market.Status, false, 0);
+            return new AdminMarketCloseResult(marketId, market.Status, false, 0, null);
         }
-        if (market.Status is MarketStatus.Open or MarketStatus.Suspended) market.BeginClosing(clock.GetUtcNow());
+        if (market.Status is MarketStatus.Open or MarketStatus.Suspended) market.BeginClosing(transitionNow);
         else if (market.Status != MarketStatus.Closing) throw new DomainException("Market is not tradeable.");
 
         await db.SaveChangesAsync(cancellationToken);
@@ -283,11 +345,16 @@ public static class AdminEndpoints
             actorId, marketId, "close", beforeStatus, market.Status, reason, clock.GetUtcNow()));
         await db.SaveChangesAsync(cancellationToken);
         if (completion is not null) await completion.CommitAsync(cancellationToken);
-        return new AdminMarketCloseResult(marketId, market.Status, changed, openOrders.Count);
+        return new AdminMarketCloseResult(marketId, market.Status, changed, openOrders.Count, null);
     }
 }
 
-internal sealed record AdminMarketCloseResult(Guid MarketId, MarketStatus Status, bool Changed, int OrdersExpired);
+internal sealed record AdminMarketCloseResult(
+    Guid MarketId,
+    MarketStatus Status,
+    bool Changed,
+    int OrdersExpired,
+    DateTimeOffset? ExpectedResolutionAt);
 
 public sealed record CategoryRequest(string Slug, string Title, int SortOrder = 0, bool IsActive = true);
 public sealed record EventRequest(Guid CategoryId, string Slug, string Title, string? Description, string? ImageUrl, DateTimeOffset? StartsAt);

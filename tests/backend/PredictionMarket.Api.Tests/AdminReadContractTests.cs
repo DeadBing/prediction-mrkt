@@ -28,7 +28,7 @@ public sealed class AdminReadContractTests
         db.MarketResolutions.Add(resolution);
         await db.SaveChangesAsync();
 
-        var candidates = await AdminReadEndpoints.LoadResolutionCandidatesAsync(db, 10, CancellationToken.None);
+        var candidates = await AdminReadEndpoints.LoadResolutionCandidatesAsync(db, Now, 10, CancellationToken.None);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(Assert.Single(candidates)));
         var root = json.RootElement;
 
@@ -41,6 +41,32 @@ public sealed class AdminReadContractTests
         Assert.Equal(outcomes[2].Id, root.GetProperty("ProposedWinningOutcomeId").GetGuid());
         Assert.Equal("ORBIT", root.GetProperty("ProposedOutcome").GetString());
         Assert.Equal(3, root.GetProperty("ProposedPayouts").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Resolution_candidates_hide_hourly_market_until_expected_resolution_boundary()
+    {
+        await using var db = CreateDb();
+        var category = Category.Create("crypto", "Crypto");
+        var predictionEvent = PredictionEvent.Create(category.Id, $"event-{Guid.NewGuid():N}", "Hourly event", null, Now);
+        var expectedResolutionAt = Now.AddMinutes(18);
+        var opensAt = expectedResolutionAt.AddHours(-1);
+        var market = Market.Create(predictionEvent.Id, $"market-{Guid.NewGuid():N}", "Hourly market",
+            "Immutable hourly rules", MarketTemplate.PriceDirection, opensAt, expectedResolutionAt,
+            opensAt.AddHours(-1), opensAt.AddMinutes(42));
+        market.ConfigureBinance("BTC-USDT", "1h", expectedResolutionAt, 118_500m);
+        market.AddOutcome("up", "UP", 5_000, 0);
+        market.AddOutcome("down", "NOT_UP", 5_000, 1);
+        market.Open(opensAt);
+        market.BeginClosing(Now);
+        market.CompleteClosing(Now);
+        db.AddRange(category, predictionEvent, market);
+        await db.SaveChangesAsync();
+
+        Assert.Empty(await AdminReadEndpoints.LoadResolutionCandidatesAsync(
+            db, expectedResolutionAt.AddTicks(-1), 10, CancellationToken.None));
+        Assert.Single(await AdminReadEndpoints.LoadResolutionCandidatesAsync(
+            db, expectedResolutionAt, 10, CancellationToken.None));
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Application.Automation;
 using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Worker;
@@ -6,6 +7,83 @@ namespace PredictionMarket.Worker;
 public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configuration, TimeProvider clock, ILogger<Worker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var loopsCancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var provisioning = RunProvisioningLoopAsync(loopsCancellation.Token);
+        var maintenance = RunMaintenanceLoopAsync(loopsCancellation.Token);
+        var firstCompleted = await Task.WhenAny(provisioning, maintenance);
+
+        if (!stoppingToken.IsCancellationRequested)
+        {
+            loopsCancellation.Cancel();
+            var sibling = ReferenceEquals(firstCompleted, provisioning) ? maintenance : provisioning;
+            try { await sibling; }
+            catch (OperationCanceledException) when (loopsCancellation.IsCancellationRequested) { }
+
+            if (firstCompleted.IsCompletedSuccessfully)
+                throw new InvalidOperationException("A worker loop stopped unexpectedly.");
+            await firstCompleted;
+        }
+
+        loopsCancellation.Cancel();
+        try { await Task.WhenAll(provisioning, maintenance); }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
+    }
+
+    private async Task RunProvisioningLoopAsync(CancellationToken stoppingToken)
+    {
+        var creationGraceSeconds = Math.Clamp(configuration.GetValue("HourlyAutomation:CreationGraceSeconds", 180), 30, 300);
+        var creationGrace = TimeSpan.FromSeconds(creationGraceSeconds);
+        var retryDelay = TimeSpan.FromSeconds(Math.Clamp(creationGraceSeconds / 6, 5, 30));
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            var now = clock.GetUtcNow().ToUniversalTime();
+            var hourStart = HourlyWindowPlanner.UtcHourStart(now);
+            var deadline = hourStart + creationGrace;
+            if (now >= deadline)
+            {
+                await DelayUntilAsync(hourStart.AddHours(1), stoppingToken);
+                continue;
+            }
+
+            using var deadlineCancellation = new CancellationTokenSource(deadline - now, clock);
+            using var attemptCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+                stoppingToken,
+                deadlineCancellation.Token);
+            try
+            {
+                await using var scope = scopes.CreateAsyncScope();
+                var result = await scope.ServiceProvider.GetRequiredService<IHourlyMarketAutomationService>()
+                    .RunProvisioningCycleAsync(attemptCancellation.Token);
+                if (result.MarketsCreated > 0 || result.Failed > 0)
+                    logger.LogInformation("Hourly provisioning: {Created} created, {Failed} failed",
+                        result.MarketsCreated, result.Failed);
+            }
+            catch (OperationCanceledException) when (deadlineCancellation.IsCancellationRequested &&
+                                                     !stoppingToken.IsCancellationRequested)
+            {
+                logger.LogWarning("Hourly provisioning attempt reached the creation deadline for {Window}", hourStart);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
+            catch (Exception exception)
+            {
+                logger.LogError(exception, "Hourly provisioning iteration failed");
+            }
+
+            var afterAttempt = clock.GetUtcNow().ToUniversalTime();
+            var currentHourStart = HourlyWindowPlanner.UtcHourStart(afterAttempt);
+            if (currentHourStart > hourStart && afterAttempt < currentHourStart + creationGrace)
+                continue;
+
+            var nextAttempt = afterAttempt < deadline
+                ? Min(afterAttempt + retryDelay, deadline)
+                : currentHourStart.AddHours(1);
+            await DelayUntilAsync(nextAttempt, stoppingToken);
+        }
+    }
+
+    private async Task RunMaintenanceLoopAsync(CancellationToken stoppingToken)
     {
         var marketMakerOptions = MarketMakerRuntimeOptions.Read(configuration);
         var refreshSeconds = marketMakerOptions.RefreshSeconds;
@@ -55,7 +133,8 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
                     try
                     {
                         await using var automationScope = scopes.CreateAsyncScope();
-                        var automation = await automationScope.ServiceProvider.GetRequiredService<IHourlyMarketAutomationService>().RunCycleAsync(stoppingToken);
+                        var automation = await automationScope.ServiceProvider.GetRequiredService<IHourlyMarketAutomationService>()
+                            .RunMaintenanceCycleAsync(stoppingToken);
                         if (automation.MarketsCreated > 0 || automation.MarketsOpened > 0 || automation.MarketsClosed > 0 ||
                             automation.ResolutionsCreated > 0 || automation.JobsCompleted > 0 || automation.Retried > 0 || automation.Failed > 0)
                             logger.LogInformation("Hourly automation: {Created} created, {Opened} opened, {Closed} closed, {Resolved} resolving, {Completed} completed, {Retried} retried, {Failed} failed",
@@ -111,4 +190,12 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
             catch (Exception exception) { logger.LogError(exception, "Worker iteration failed"); }
         }
     }
+
+    private async Task DelayUntilAsync(DateTimeOffset target, CancellationToken cancellationToken)
+    {
+        var delay = target.ToUniversalTime() - clock.GetUtcNow().ToUniversalTime();
+        if (delay > TimeSpan.Zero) await Task.Delay(delay, clock, cancellationToken);
+    }
+
+    private static DateTimeOffset Min(DateTimeOffset left, DateTimeOffset right) => left <= right ? left : right;
 }

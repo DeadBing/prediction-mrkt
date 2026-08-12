@@ -92,7 +92,7 @@ public static class AdminReadEndpoints
         CancellationToken ct)
     {
         var markets = await LoadMarketSummariesAsync(db, 8, ct);
-        var resolutions = await LoadResolutionCandidatesAsync(db, 5, ct);
+        var resolutions = await LoadResolutionCandidatesAsync(db, clock.GetUtcNow(), 5, ct);
         var jobs = await LoadJobsAsync(db, clock.GetUtcNow(), configuration, ct);
         var userCount = await db.Users.CountAsync(x => x.Role == UserRole.User, ct);
         var openMarketCount = await db.Markets.CountAsync(x => x.Status == MarketStatus.Open, ct);
@@ -383,8 +383,11 @@ public static class AdminReadEndpoints
         return response;
     }
 
-    private static async Task<IResult> GetPendingResolutionsAsync(PredictionMarketDbContext db, CancellationToken ct) =>
-        Results.Ok(await LoadResolutionCandidatesAsync(db, 100, ct));
+    private static async Task<IResult> GetPendingResolutionsAsync(
+        PredictionMarketDbContext db,
+        TimeProvider clock,
+        CancellationToken ct) =>
+        Results.Ok(await LoadResolutionCandidatesAsync(db, clock.GetUtcNow(), 100, ct));
 
     private static async Task<IResult> GetUsersAsync(string? q, PredictionMarketDbContext db, CancellationToken ct)
     {
@@ -621,11 +624,16 @@ public static class AdminReadEndpoints
         }).ToList();
     }
 
-    internal static async Task<List<object>> LoadResolutionCandidatesAsync(PredictionMarketDbContext db, int take, CancellationToken ct)
+    internal static async Task<List<object>> LoadResolutionCandidatesAsync(
+        PredictionMarketDbContext db,
+        DateTimeOffset now,
+        int take,
+        CancellationToken ct)
     {
         var markets = await (from market in db.Markets.AsNoTracking()
                              join predictionEvent in db.Events.AsNoTracking() on market.EventId equals predictionEvent.Id
-                             where market.Status == MarketStatus.Closed
+                             where market.Status == MarketStatus.Closed &&
+                                   (!market.ExpectedResolutionAt.HasValue || market.ExpectedResolutionAt.Value <= now)
                              orderby market.ClosesAt
                              select new { market, predictionEvent }).Take(take).ToListAsync(ct);
         var ids = markets.Select(x => x.market.Id).ToArray();
