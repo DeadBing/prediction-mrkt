@@ -56,7 +56,7 @@ npm run build:frontends
 docker compose --env-file .env.example config --quiet
 ```
 
-Экономическая модель и фактический HTTP/realtime-контракт описаны в `docs/adr/0001-trading-and-collateral.md` и `docs/api-contract.md`.
+Экономическая модель и фактический HTTP/realtime-контракт описаны в `docs/adr/0001-trading-and-collateral.md` и `docs/api-contract.md`. Нормативная временная модель автоматических рынков находится в `docs/hourly-market-contract.md`, а обязательные инженерные правила для новых задач и ревью — в корневом `AGENTS.md`.
 
 ## Экономика запуска
 
