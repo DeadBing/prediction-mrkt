@@ -1,5 +1,6 @@
 import type {
   Category,
+  DiscoveryEvent,
   HomeSnapshot,
   LeaderboardEntry,
   MarketDetail,
@@ -56,6 +57,7 @@ function createBook(center: number) {
 const marketSummaries: MarketSummary[] = marketSeed.map((seed, index) => ({
   id: seed.id,
   slug: `${seed.symbol.toLowerCase()}-usdt-${seed.start.slice(0, 13).replace(/[-T]/g, "")}`,
+  eventId: `e-${seed.id}`,
   eyebrow: `${seed.symbol}/USDT · 1 час · Binance Spot`,
   title: `Будет ли цена ${seed.symbol}/USDT выше ${seed.strike.toLocaleString("ru-RU")} USDT через 1 час?`,
   category: "crypto",
@@ -203,6 +205,8 @@ const economicFactsBase = {
   result: null,
 } satisfies Omit<EconomicReleaseFacts, "variant">;
 
+const economicEventId = "e-econ-mock-cpiyy";
+
 const economicVariantSeed = [
   { variant: "Increase" as const, probability: 60, volume: 1_920, traders: 148 },
   { variant: "Decrease" as const, probability: 20, volume: 1_140, traders: 96 },
@@ -217,6 +221,7 @@ const economicSummaries: MarketSummary[] = economicVariantSeed.map((seed) => {
   return {
     id,
     slug: `econ-mock-cpiyy-${seed.variant.toLowerCase()}`,
+    eventId: economicEventId,
     eyebrow: ["Экономика", economicReleaseEyebrow(facts, "ru")].join(" · "),
     title: economicReleaseTitle(facts, "ru"),
     category: "economy",
@@ -270,9 +275,27 @@ const economicDetails: Record<string, MarketDetail> = Object.fromEntries(economi
 
 for (const [slug, detail] of Object.entries(economicDetails)) marketDetails[slug] = detail;
 
+const discoveryEvents: DiscoveryEvent[] = [
+  ...marketSeed.map((seed) => ({
+    id: `e-${seed.id}`,
+    title: `${seed.symbol}/USDT`,
+    grouping: "none" as const,
+    seriesKey: `crypto-hourly:${seed.symbol}-USDT`,
+    marketCount: 1,
+  })),
+  {
+    id: economicEventId,
+    title: "US CPI y/y",
+    grouping: "mutually_exclusive" as const,
+    seriesKey: "econ:mock:US:cpi-y-y",
+    marketCount: economicVariantSeed.length,
+  },
+];
+
 export const homeSnapshot: HomeSnapshot = {
   categories,
   markets: [...marketSummaries, ...economicSummaries],
+  events: discoveryEvents,
   platformStats: { volume24h: 14_829, openMarkets: 5, tradersOnline: 84 },
   pulse: marketSummaries.slice(0, 2).map((market) => ({
     id: market.id,

@@ -2,11 +2,21 @@
 
 import { Search } from "lucide-react";
 import { useMemo, useState } from "react";
-import type { Category, MarketSummary } from "@/lib/types";
+import { buildDiscoveryCards } from "@/lib/discovery-grouping";
+import type { Category, DiscoveryEvent, MarketSummary } from "@/lib/types";
 import { useI18n } from "./i18n-provider";
+import { EventCard } from "./event-card";
 import { MarketCard } from "./market-card";
 
-export function HomeDiscovery({ categories, markets }: { categories: Category[]; markets: MarketSummary[] }) {
+export function HomeDiscovery({
+  categories,
+  markets,
+  events,
+}: {
+  categories: Category[];
+  markets: MarketSummary[];
+  events: DiscoveryEvent[];
+}) {
   const { localeTag, t } = useI18n();
   const [category, setCategory] = useState("all");
   const [query, setQuery] = useState("");
@@ -19,6 +29,9 @@ export function HomeDiscovery({ categories, markets }: { categories: Category[];
       return categoryMatches && queryMatches;
     });
   }, [category, localeTag, markets, query]);
+
+  // Grouping runs after filtering so a search that matches one variant still shows it inside its event.
+  const cards = useMemo(() => buildDiscoveryCards(visibleMarkets, events), [events, visibleMarkets]);
 
   return (
     <section className="discovery-section" aria-labelledby="discovery-title">
@@ -55,11 +68,14 @@ export function HomeDiscovery({ categories, markets }: { categories: Category[];
         </div>
       </div>
 
-      {visibleMarkets.length > 0 ? (
+      {cards.length > 0 ? (
         <div className="market-grid">
-          {visibleMarkets.map((market, index) => (
-            <MarketCard key={market.id} market={market} featured={index === 0 && category === "all" && !query} />
-          ))}
+          {cards.map((card, index) => {
+            const featured = index === 0 && category === "all" && !query;
+            return card.kind === "event"
+              ? <EventCard key={card.key} event={card.event} markets={card.markets} featured={featured} />
+              : <MarketCard key={card.key} market={card.market} featured={featured} />;
+          })}
         </div>
       ) : (
         <div className="empty-state">

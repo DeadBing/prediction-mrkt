@@ -28,10 +28,13 @@ import type {
   AccountOrderStatus,
   AccountTrade,
   BalanceMovement,
+  DiscoveryEvent,
+  EventDetail,
   HomeSnapshot,
   LeaderboardEntry,
   LeaderboardPeriod,
   MarketDetail,
+  MarketGroupingKind,
   MarketKind,
   MarketStatus,
   MarketSummary,
@@ -60,6 +63,22 @@ interface BackendEvent {
   description: string | null;
   imageUrl: string | null;
   startsAt: string | null;
+  grouping: string;
+  seriesKey: string | null;
+  marketCount: number;
+}
+
+interface BackendEventDetail {
+  id: string;
+  categoryId: string;
+  slug: string;
+  title: string;
+  description: string | null;
+  imageUrl: string | null;
+  startsAt: string | null;
+  grouping: string;
+  seriesKey: string | null;
+  markets: BackendMarket[];
 }
 
 interface BackendOutcome {
@@ -344,6 +363,24 @@ function mapMarketStatus(status: string): MarketStatus {
   }
 }
 
+function mapMarketGrouping(grouping: string | undefined): MarketGroupingKind {
+  switch (grouping) {
+    case "MutuallyExclusive": return "mutually_exclusive";
+    case "Independent": return "independent";
+    default: return "none";
+  }
+}
+
+function mapDiscoveryEvent(event: BackendEvent): DiscoveryEvent {
+  return {
+    id: event.id,
+    title: event.title,
+    grouping: mapMarketGrouping(event.grouping),
+    seriesKey: event.seriesKey,
+    marketCount: event.marketCount,
+  };
+}
+
 function mapMarketKind(template: string | undefined): MarketKind {
   if (template === "PriceDirection") return "price_direction";
   if (template === "EconomicRelease") return "economic_release";
@@ -415,6 +452,7 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, 
   return {
     id: market.id,
     slug: market.slug,
+    eventId: market.eventId,
     eyebrow: eyebrow.filter(Boolean).join(" · "),
     title: localizedAutomaticTitle(market, locale),
     category: category?.slug ?? "other",
@@ -565,6 +603,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
     return {
       categories: [{ id: "all", slug: "all", label: pick(locale, "Все рынки", "All markets"), count: mappedMarkets.length }, ...mappedCategories],
       markets: mappedMarkets,
+      events: events.map(mapDiscoveryEvent),
       platformStats: {
         volume24h: null,
         openMarkets: mappedMarkets.filter((market) => market.acceptsOrders).length,
@@ -590,6 +629,31 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       throw error;
     }
     return this.getMarketDetail(rawMarket);
+  }
+
+  async getEvent(eventId: string): Promise<EventDetail | null> {
+    const locale = await getServerLocale();
+    let raw: BackendEventDetail;
+    try {
+      raw = await this.request<BackendEventDetail>(`/events/${encodeURIComponent(eventId)}`);
+    } catch (error) {
+      if (error instanceof BackendApiError && error.status === 404) return null;
+      throw error;
+    }
+    const { categories, events } = await this.getCatalogContext();
+    const context: MarketMappingContext = {
+      events: new Map(events.map((event) => [event.id, event])),
+      categories: new Map(categories.map((category) => [category.id, category])),
+    };
+    return {
+      id: raw.id,
+      slug: raw.slug,
+      title: raw.title,
+      description: raw.description,
+      grouping: mapMarketGrouping(raw.grouping),
+      seriesKey: raw.seriesKey,
+      markets: raw.markets.map((market) => mapMarketSummary(market, context, locale)),
+    };
   }
 
   async getMarketById(id: string): Promise<MarketDetail | null> {
@@ -943,6 +1007,23 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
   async getMarketById(id: string) {
     const market = Object.values(marketDetails).find((item) => item.id === id);
     return market ? this.getMarket(market.slug) : null;
+  }
+
+  async getEvent(eventId: string): Promise<EventDetail | null> {
+    const snapshot = await this.getHome();
+    const event = snapshot.events.find((item) => item.id === eventId);
+    if (!event) return null;
+    const markets = snapshot.markets.filter((market) => market.eventId === eventId);
+    if (markets.length === 0) return null;
+    return {
+      id: event.id,
+      slug: event.id,
+      title: event.title,
+      description: null,
+      grouping: event.grouping,
+      seriesKey: event.seriesKey,
+      markets,
+    };
   }
 
   async getPortfolio() {

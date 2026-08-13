@@ -674,6 +674,8 @@ public static class AdminReadEndpoints
                 row.predictionEvent.Id,
                 row.predictionEvent.Slug,
                 row.predictionEvent.Title,
+                Grouping = row.predictionEvent.Grouping.ToString(),
+                row.predictionEvent.SeriesKey,
                 Category = row.category.Title,
                 CategorySlug = row.category.Slug,
                 Status = status,

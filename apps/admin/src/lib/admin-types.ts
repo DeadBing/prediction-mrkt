@@ -84,10 +84,15 @@ export interface EventMarketSummary {
   volumeVusd: number;
 }
 
+/** How the markets of one event relate: a plain container, unrelated questions, or one winner among many. */
+export type MarketGrouping = "None" | "Independent" | "MutuallyExclusive";
+
 export interface EventSummary {
   id: string;
   slug?: string;
   title: string;
+  grouping?: MarketGrouping;
+  seriesKey?: string | null;
   category: string;
   categorySlug?: string;
   status: EventStatus;

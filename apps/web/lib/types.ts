@@ -12,6 +12,9 @@ export type MarketStatus =
   | "settled"
   | "cancelled";
 export type MarketKind = "manual" | "price_direction" | "economic_release";
+
+/** How the markets of one event relate to each other. `none` means the event is a plain container. */
+export type MarketGroupingKind = "none" | "independent" | "mutually_exclusive";
 export type OrderSide = "buy" | "sell";
 export type OrderTimeInForce = "GTC" | "IOC";
 export type LeaderboardPeriod = "week" | "month" | "all";
@@ -100,9 +103,28 @@ export interface MarketResolution {
 /** The structured economic-release facts, shared with the copy module so both languages read the same data. */
 export type EconomicReleaseSummary = EconomicReleaseFacts;
 
+export interface DiscoveryEvent {
+  id: string;
+  title: string;
+  grouping: MarketGroupingKind;
+  seriesKey: string | null;
+  marketCount: number;
+}
+
+export interface EventDetail {
+  id: string;
+  slug: string;
+  title: string;
+  description: string | null;
+  grouping: MarketGroupingKind;
+  seriesKey: string | null;
+  markets: MarketSummary[];
+}
+
 export interface MarketSummary {
   id: string;
   slug: string;
+  eventId: string;
   eyebrow: string;
   title: string;
   category: string;
@@ -294,6 +316,7 @@ export interface PublicProfile {
 export interface HomeSnapshot {
   categories: Category[];
   markets: MarketSummary[];
+  events: DiscoveryEvent[];
   platformStats: PlatformStats;
   pulse: PulseItem[];
   leaderboard: LeaderboardEntry[];
@@ -301,6 +324,7 @@ export interface HomeSnapshot {
 
 export interface PredictionMarketApi {
   getHome(): Promise<HomeSnapshot>;
+  getEvent(eventId: string): Promise<EventDetail | null>;
   getMarket(slug: string): Promise<MarketDetail | null>;
   getMarketById(id: string): Promise<MarketDetail | null>;
   getPortfolio(): Promise<PortfolioSnapshot>;
