@@ -122,6 +122,21 @@ public sealed class Market
         ConfigureHourlyPriceSource("mock", symbol, interval, expectedResolutionAt, strikePrice);
     }
 
+    public void ConfigureEconomicRelease(string provider, string externalId, DateTimeOffset expectedResolutionAt)
+    {
+        if (Template != MarketTemplate.EconomicRelease || Status != MarketStatus.Draft)
+            throw new DomainException("An economic-release source can only be configured for a draft economic-release market.");
+        var normalizedProvider = Category.Required(provider, 40).ToLowerInvariant();
+        if (normalizedProvider is not ("forexfactory" or "mock"))
+            throw new DomainException("Economic-release source is not supported.");
+        var normalizedExternalId = Category.Required(externalId, 32);
+        if (expectedResolutionAt < ClosesAt) throw new DomainException("Expected resolution must be at or after market close.");
+        SourceProvider = normalizedProvider;
+        SourceSymbol = normalizedExternalId;
+        SourceInterval = "release";
+        ExpectedResolutionAt = expectedResolutionAt;
+    }
+
     private void ConfigureHourlyPriceSource(string provider, string symbol, string interval, DateTimeOffset? expectedResolutionAt, decimal? strikePrice)
     {
         if (Template != MarketTemplate.PriceDirection || Status != MarketStatus.Draft)
@@ -194,8 +209,9 @@ public sealed class Market
     {
         if (Outcomes.Count is < MarketConstants.MinOutcomes or > MarketConstants.MaxOutcomes) throw new DomainException("A market must have between 2 and 10 outcomes.");
         if (Outcomes.Sum(x => x.InitialProbabilityBps) != MarketConstants.ProbabilityBasisPoints) throw new DomainException("Initial probabilities must sum to 10,000 basis points.");
-        if (Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection && Outcomes.Count != 2) throw new DomainException("Binary templates require exactly two outcomes.");
+        if (Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection or MarketTemplate.EconomicRelease && Outcomes.Count != 2) throw new DomainException("Binary templates require exactly two outcomes.");
         if (Template == MarketTemplate.PriceDirection && (SourceProvider is null || SourceSymbol is null || SourceInterval is null)) throw new DomainException("Price-direction market requires a source definition.");
+        if (Template == MarketTemplate.EconomicRelease && (SourceProvider is null || SourceSymbol is null || ExpectedResolutionAt is null)) throw new DomainException("Economic-release market requires a source definition and a resolution boundary.");
     }
 }
 

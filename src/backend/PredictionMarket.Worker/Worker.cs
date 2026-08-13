@@ -91,13 +91,16 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
         var lifecycleSeconds = Math.Clamp(configuration.GetValue("MarketLifecycle:CycleSeconds", 30), 5, 300);
         var safetySeconds = Math.Clamp(configuration.GetValue("PlatformSafety:ReconcileSeconds", 30), 5, 300);
         var lifecycleMaxMarkets = Math.Clamp(configuration.GetValue("MarketLifecycle:MaxMarketsPerCycle", 100), 1, 500);
+        var calendarSeconds = Math.Clamp(configuration.GetValue("EconomicCalendar:MonitorCycleSeconds", 60), 5, 3_600);
         var maxMarkets = marketMakerOptions.MaxMarketsPerCycle;
         var nextAutomationAt = DateTimeOffset.MinValue;
         var nextSafetyAt = DateTimeOffset.MinValue;
         var nextLifecycleAt = DateTimeOffset.MinValue;
         var nextMarketMakerAt = DateTimeOffset.MinValue;
+        var nextCalendarAt = DateTimeOffset.MinValue;
         // Keep settlement latency independent from the launch-disabled market maker.
-        var tickSeconds = Math.Min(safetySeconds, Math.Min(refreshSeconds, Math.Min(automationSeconds, lifecycleSeconds)));
+        var tickSeconds = Math.Min(safetySeconds,
+            Math.Min(refreshSeconds, Math.Min(automationSeconds, Math.Min(lifecycleSeconds, calendarSeconds))));
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(tickSeconds));
         var runImmediately = true;
         while (!stoppingToken.IsCancellationRequested &&
@@ -160,6 +163,31 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
                     }
                     catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
                     catch (Exception exception) { logger.LogError(exception, "Scheduled market lifecycle iteration failed"); }
+                }
+
+                if (now >= nextCalendarAt)
+                {
+                    nextCalendarAt = now.AddSeconds(calendarSeconds);
+                    try
+                    {
+                        await using var calendarScope = scopes.CreateAsyncScope();
+                        var calendar = calendarScope.ServiceProvider.GetRequiredService<IEconomicCalendarAutomationService>();
+                        var sync = await calendar.RunSyncCycleAsync(stoppingToken);
+                        if (sync.SyncRan)
+                            logger.LogInformation(
+                                "Economic-calendar sync: {Days} days fetched, {Discovered} discovered, {Updated} updated, {Created} market groups, {Skipped} skipped, {Failed} failed",
+                                sync.DaysFetched, sync.ReleasesDiscovered, sync.ReleasesUpdated, sync.MarketGroupsCreated,
+                                sync.Skipped, sync.Failed);
+                        var monitor = await calendar.RunMonitorCycleAsync(stoppingToken);
+                        if (monitor.MarketsClosed > 0 || monitor.ActualsObserved > 0 || monitor.ReleasesResolved > 0 ||
+                            monitor.ReleasesStalled > 0 || monitor.Retried > 0 || monitor.Failed > 0)
+                            logger.LogInformation(
+                                "Economic-calendar monitor: {Closed} closed, {Observed} actuals, {Resolved} resolved, {Stalled} stalled, {Retried} retried, {Failed} failed",
+                                monitor.MarketsClosed, monitor.ActualsObserved, monitor.ReleasesResolved,
+                                monitor.ReleasesStalled, monitor.Retried, monitor.Failed);
+                    }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
+                    catch (Exception exception) { logger.LogError(exception, "Economic-calendar iteration failed"); }
                 }
 
                 if (now >= nextMarketMakerAt)
