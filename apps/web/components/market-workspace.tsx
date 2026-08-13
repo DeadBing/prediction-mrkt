@@ -202,7 +202,12 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced }: {
   const guardedPrice = immediatePrice === undefined
     ? undefined
     : side === "buy" ? Math.min(0.99, immediatePrice + guard) : Math.max(0.01, immediatePrice - guard);
-  const quickQuantity = side === "buy" && guardedPrice ? Math.max(0, Math.floor(amount / guardedPrice)) : quantity;
+  // Quick buy is denominated in VUSD, so the contract count is derived. Without an executable
+  // price there is no honest count, and falling back to the manual quantity would leave a stale
+  // number under a chip the visitor just changed.
+  const quickQuantity = side === "buy"
+    ? (guardedPrice ? Math.max(0, Math.floor(amount / guardedPrice)) : 0)
+    : quantity;
   const submitPrice = mode === "quick" ? guardedPrice : limitPrice;
   const submitQuantity = mode === "quick" ? quickQuantity : quantity;
   const maximumQuantity = submitPrice === undefined ? 1 : Math.max(1, Math.floor(MAX_USER_ORDER_VUSD / submitPrice));
@@ -330,7 +335,10 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced }: {
                 <span>VUSD</span>
                 <button type="button" aria-label={t("Увеличить сумму", "Increase amount")} onClick={() => setAmount((value) => normalizeAmount(value + 5))}><Plus size={17} /></button>
               </div>
-              <div className="quantity-presets">{[5, 10, 15, 25].map((value) => <button key={value} type="button" onClick={() => setAmount(value)}>{value}</button>)}</div>
+              <div className="quantity-presets">{[5, 10, 15, 25].map((value) => <button key={value} type="button" onClick={() => setAmount(value)}>{value} VUSD</button>)}</div>
+              <small className="field-help">{guardedPrice === undefined
+                ? t("Количество контрактов появится, когда в книге будет доступная цена.", "The contract count appears once the book has an available price.")
+                : t(`${amount} VUSD по цене ${formatContractPrice(guardedPrice, locale)} — это ${quickQuantity} контрактов.`, `${amount} VUSD at ${formatContractPrice(guardedPrice, locale)} buys ${quickQuantity} contracts.`)}</small>
             </div>
           ) : (
             <QuantityField quantity={quantity} setQuantity={setQuantity} maximum={maximumQuantity} />
