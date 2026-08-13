@@ -4,6 +4,7 @@ import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 import { pick } from "@/lib/locale";
 import { getServerLocale } from "@/lib/server-locale";
+import { siteUrl } from "@/lib/site-url";
 import "./globals.css";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -16,7 +17,7 @@ export async function generateMetadata(): Promise<Metadata> {
     "BTC/USDT и ETH/USDT на один час. Открытая книга заявок и подтверждение результата по Binance Spot.",
     "One-hour BTC/USDT and ETH/USDT markets with an open order book and settlement using Binance Spot.");
   return {
-    metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:8080"),
+    metadataBase: siteUrl(),
     title: { default: title, template: "%s · Qanta" },
     description,
     openGraph: {
