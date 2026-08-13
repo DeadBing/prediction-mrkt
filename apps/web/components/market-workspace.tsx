@@ -336,9 +336,11 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced }: {
                 <button type="button" aria-label={t("Увеличить сумму", "Increase amount")} onClick={() => setAmount((value) => normalizeAmount(value + 5))}><Plus size={17} /></button>
               </div>
               <div className="quantity-presets">{[5, 10, 15, 25].map((value) => <button key={value} type="button" onClick={() => setAmount(value)}>{value} VUSD</button>)}</div>
+              {/* The count uses the guarded price, not the best quote shown above, so name it
+                  explicitly: two different prices on one screen otherwise look contradictory. */}
               <small className="field-help">{guardedPrice === undefined
                 ? t("Количество контрактов появится, когда в книге будет доступная цена.", "The contract count appears once the book has an available price.")
-                : t(`${amount} VUSD по цене ${formatContractPrice(guardedPrice, locale)} — это ${quickQuantity} контрактов.`, `${amount} VUSD at ${formatContractPrice(guardedPrice, locale)} buys ${quickQuantity} contracts.`)}</small>
+                : t(`${amount} VUSD — это ${quickQuantity} контрактов по цене с защитой ${formatContractPrice(guardedPrice, locale)}.`, `${amount} VUSD buys ${quickQuantity} contracts at the protected price of ${formatContractPrice(guardedPrice, locale)}.`)}</small>
             </div>
           ) : (
             <QuantityField quantity={quantity} setQuantity={setQuantity} maximum={maximumQuantity} />
