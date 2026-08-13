@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { ArrowRight, Check, Eye, EyeOff, LockKeyhole, Mail, UserRound } from "lucide-react";
 import { FormEvent, useRef, useState } from "react";
 import { BrowserApiError, googleOAuthStartPath, login, register as registerUser } from "@/lib/browser-api";
+import { normalizeHandle, validateAuthForm, type AuthValidationCode } from "@/lib/auth-validation";
 import { useI18n } from "./i18n-provider";
 
 function GoogleMark() {
@@ -16,17 +17,6 @@ function GoogleMark() {
       <path fill="#ea4335" d="M9 3.578c1.322 0 2.508.454 3.441 1.346l2.582-2.582C13.463.892 11.426 0 9 0A9 9 0 0 0 .956 4.956l3.007 2.333C4.671 5.163 6.656 3.578 9 3.578Z" />
     </svg>
   );
-}
-
-function validateRegistrationPassword(password: string, message: string): string | null {
-  const characters = Array.from(password);
-  const hasUpper = characters.some((character) => character.toUpperCase() === character && character.toLowerCase() !== character);
-  const hasLower = characters.some((character) => character.toLowerCase() === character && character.toUpperCase() !== character);
-  const hasDigit = characters.some((character) => /\p{N}/u.test(character));
-  const hasSymbol = characters.some((character) => !/[\p{L}\p{N}]/u.test(character));
-  return password.length >= 10 && hasUpper && hasLower && hasDigit && hasSymbol
-    ? null
-    : message;
 }
 
 export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oauthError?: string }) {
@@ -47,6 +37,20 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
     account_blocked: t("Этот аккаунт заблокирован.", "This account is blocked."),
     admin_link_forbidden: t("Для аккаунта администратора публичный вход через Google отключён.", "Public Google sign-in is disabled for administrator accounts."),
     registration_unavailable: t("Регистрация временно недоступна. Попробуйте ещё раз позже.", "Registration is temporarily unavailable. Try again later."),
+  };
+  const validationMessages: Record<AuthValidationCode, string> = {
+    email_required: t("Укажите электронную почту.", "Enter your email address."),
+    email_invalid: t("Проверьте электронную почту: адрес указан в неверном формате.", "Check your email address: the format is not valid."),
+    password_required: t("Введите пароль.", "Enter your password."),
+    password_weak: t(
+      "Пароль должен содержать минимум 10 символов, заглавную и строчную буквы, цифру и специальный знак.",
+      "Password must contain at least 10 characters, uppercase and lowercase letters, a number, and a symbol.",
+    ),
+    display_name_length: t("Публичное имя должно содержать от 2 до 40 символов.", "Public name must contain 2 to 40 characters."),
+    handle_invalid: t(
+      "Никнейм: 3–24 символа, латинские буквы, цифры или _. Первый символ — буква или цифра.",
+      "Handle: 3–24 characters using Latin letters, numbers, or _. Start with a letter or number.",
+    ),
   };
   const oauthErrorMessage = oauthError
     ? (Object.hasOwn(oauthErrorMessages, oauthError)
@@ -73,24 +77,11 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
     const email = String(form.get("email") ?? "").trim();
     const password = String(form.get("password") ?? "");
     const displayName = String(form.get("displayName") ?? "").trim();
-    const handle = String(form.get("handle") ?? "").trim().toLocaleLowerCase("en");
-    if (isRegister) {
-      if (displayName.length < 2 || displayName.length > 40) {
-        setMessage(t("Публичное имя должно содержать от 2 до 40 символов.", "Public name must contain 2 to 40 characters."));
-        return;
-      }
-      if (!/^[a-z0-9][a-z0-9_]{2,23}$/.test(handle)) {
-        setMessage(t("Никнейм: 3–24 символа, латинские буквы, цифры или _. Первый символ — буква или цифра.", "Handle: 3–24 characters using Latin letters, numbers, or _. Start with a letter or number."));
-        return;
-      }
-      const passwordError = validateRegistrationPassword(password, t(
-        "Пароль должен содержать минимум 10 символов, заглавную и строчную буквы, цифру и специальный знак.",
-        "Password must contain at least 10 characters, uppercase and lowercase letters, a number, and a symbol.",
-      ));
-      if (passwordError) {
-        setMessage(passwordError);
-        return;
-      }
+    const handle = normalizeHandle(String(form.get("handle") ?? ""));
+    const validationCode = validateAuthForm(mode, { email, password, displayName, handle });
+    if (validationCode) {
+      setMessage(validationMessages[validationCode]);
+      return;
     }
 
     setPending(true);
@@ -156,7 +147,9 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
 
       <div className="auth-divider" aria-hidden="true"><span>{t("или по электронной почте", "or use email")}</span></div>
 
-      <form className="auth-form" onSubmit={submit}>
+      {/* noValidate keeps validation in JavaScript: native browser bubbles speak the browser
+          language, which would break the bilingual UI on a Russian page. */}
+      <form className="auth-form" onSubmit={submit} noValidate>
         {isRegister && (
           <label>
             <span>{t("Публичное имя", "Public name")}</span>
