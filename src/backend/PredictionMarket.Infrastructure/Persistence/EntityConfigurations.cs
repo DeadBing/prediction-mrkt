@@ -199,6 +199,35 @@ internal sealed class TwelveDataMinuteCreditUsageConfiguration : IEntityTypeConf
     }
 }
 
+internal sealed class TwelveDataRestObservationConfiguration : IEntityTypeConfiguration<TwelveDataRestObservation>
+{
+    public void Configure(EntityTypeBuilder<TwelveDataRestObservation> b)
+    {
+        b.ToTable("twelve_data_rest_observations", t =>
+        {
+            t.HasCheckConstraint("ck_twelve_data_rest_observations_interval",
+                "\"Interval\" IN ('1h', '1d', '1mo', '1y')");
+            t.HasCheckConstraint("ck_twelve_data_rest_observations_window",
+                "(\"Interval\" = '1h' AND \"WindowStart\" = (date_trunc('hour', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 hour') OR (\"Interval\" = '1d' AND \"WindowStart\" = (date_trunc('day', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 day') OR (\"Interval\" = '1mo' AND \"WindowStart\" = (date_trunc('month', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 month') OR (\"Interval\" = '1y' AND \"WindowStart\" = (date_trunc('year', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 year')");
+            t.HasCheckConstraint("ck_twelve_data_rest_observations_values",
+                "\"CandleCount\" > 0 AND \"Open\" > 0 AND \"Close\" > 0 AND \"Low\" > 0 AND \"High\" >= \"Low\" AND \"High\" >= GREATEST(\"Open\", \"Close\") AND \"Low\" <= LEAST(\"Open\", \"Close\") AND \"Volume\" >= 0");
+            t.HasCheckConstraint("ck_twelve_data_rest_observations_fingerprint",
+                "length(\"SeriesFingerprint\") = 64 AND \"SeriesFingerprint\" ~ '^[0-9a-f]{64}$'");
+        });
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Symbol).HasMaxLength(32).IsRequired();
+        b.Property(x => x.Interval).HasMaxLength(10).IsRequired();
+        b.Property(x => x.SeriesFingerprint).HasMaxLength(64).IsRequired();
+        b.Property(x => x.Open).HasPrecision(38, 18);
+        b.Property(x => x.High).HasPrecision(38, 18);
+        b.Property(x => x.Low).HasPrecision(38, 18);
+        b.Property(x => x.Close).HasPrecision(38, 18);
+        b.Property(x => x.Volume).HasPrecision(38, 18);
+        b.Property(x => x.EvidenceSource).HasMaxLength(2_048).IsRequired();
+        b.HasIndex(x => new { x.Symbol, x.Interval, x.WindowStart, x.WindowEnd, x.ObservedAt });
+    }
+}
+
 internal sealed class WalletAccountConfiguration : IEntityTypeConfiguration<WalletAccount>
 {
     public void Configure(EntityTypeBuilder<WalletAccount> b)

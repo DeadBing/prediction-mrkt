@@ -14,6 +14,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../../src/backend/PredictionMarket.Api/PredictionMarket.Api.csproj" />
+    <ProjectReference Include="../../../src/backend/PredictionMarket.Worker/PredictionMarket.Worker.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

@@ -40,6 +40,53 @@ public sealed class HourlyAutomationEntityTests
     }
 
     [Fact]
+    public void Rest_observation_normalizes_and_preserves_immutable_evidence()
+    {
+        var start = new DateTimeOffset(2026, 8, 13, 12, 0, 0, TimeSpan.Zero);
+        var observedAt = start.AddHours(1).AddMinutes(2);
+
+        var observation = TwelveDataRestObservation.Create(" eur-usd ", "1H", start, start.AddHours(1),
+            new string('A', 64), 4, 1.1m, 1.2m, 1.0m, 1.15m, 0m,
+            " https://api.twelvedata.com/time_series ", observedAt);
+
+        Assert.Equal("EUR-USD", observation.Symbol);
+        Assert.Equal("1h", observation.Interval);
+        Assert.Equal(new string('a', 64), observation.SeriesFingerprint);
+        Assert.Equal(4, observation.CandleCount);
+        Assert.Equal((1.1m, 1.2m, 1.0m, 1.15m, 0m),
+            (observation.Open, observation.High, observation.Low, observation.Close, observation.Volume));
+        Assert.Equal("https://api.twelvedata.com/time_series", observation.EvidenceSource);
+        Assert.Equal(observedAt, observation.ObservedAt);
+    }
+
+    [Theory]
+    [InlineData("short", 4, 1.1, 1.2, 1.0, 1.15, 0, "https://example.test")]
+    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaag", 4, 1.1, 1.2, 1.0, 1.15, 0, "https://example.test")]
+    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 0, 1.1, 1.2, 1.0, 1.15, 0, "https://example.test")]
+    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 4, 1.1, 1.0, 1.0, 1.15, 0, "https://example.test")]
+    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 4, 1.1, 1.2, 1.0, 1.15, -1, "https://example.test")]
+    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 4, 1.1, 1.2, 1.0, 1.15, 0, "")]
+    public void Rest_observation_rejects_invalid_evidence(string fingerprint, int count, double open,
+        double high, double low, double close, double volume, string evidenceSource)
+    {
+        var start = new DateTimeOffset(2026, 8, 13, 12, 0, 0, TimeSpan.Zero);
+
+        Assert.Throws<DomainException>(() => TwelveDataRestObservation.Create("EUR-USD", "1h", start,
+            start.AddHours(1), fingerprint, count, (decimal)open, (decimal)high, (decimal)low, (decimal)close,
+            (decimal)volume, evidenceSource, start.AddHours(1)));
+    }
+
+    [Fact]
+    public void Rest_observation_rejects_a_non_exact_window()
+    {
+        var start = new DateTimeOffset(2026, 8, 13, 12, 1, 0, TimeSpan.Zero);
+
+        Assert.Throws<DomainException>(() => TwelveDataRestObservation.Create("EUR-USD", "1h", start,
+            start.AddHours(1), new string('a', 64), 4, 1.1m, 1.2m, 1.0m, 1.15m, 0m,
+            "https://example.test", start.AddHours(1)));
+    }
+
+    [Fact]
     public void Price_direction_market_records_expected_candle_end()
     {
         var now = new DateTimeOffset(2026, 8, 10, 10, 0, 0, TimeSpan.Zero);
@@ -77,6 +124,17 @@ public sealed class HourlyAutomationEntityTests
             MarketTemplate.PriceDirection, now, now.AddHours(1), now);
 
         Assert.Throws<DomainException>(() => market.ConfigureBinance(symbol, interval, now.AddHours(2)));
+    }
+
+    [Fact]
+    public void New_twelve_data_market_rejects_a_legacy_symbol()
+    {
+        var now = new DateTimeOffset(2026, 8, 13, 12, 0, 0, TimeSpan.Zero);
+        var market = Market.Create(Guid.NewGuid(), "legacy-forex-source", "Legacy Forex", "Rules",
+            MarketTemplate.PriceDirection, now, now.AddHours(1), now);
+
+        Assert.Throws<DomainException>(() =>
+            market.ConfigureTwelveData("GBP-USD", "1h", now.AddHours(1), 1.25m));
     }
 
     [Fact]

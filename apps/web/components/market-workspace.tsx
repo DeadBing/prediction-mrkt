@@ -451,11 +451,16 @@ export function MarketWorkspace({ market, liveMode = false }: { market: MarketDe
       || referenceProvider === "twelvedata")
     ? market.reference.symbol
     : null;
+  const realtimeReferenceSymbol = referenceProvider === "twelvedata"
+    && (referenceSymbol === "EUR-USD" || referenceSymbol === "XAU-USD")
+    ? referenceSymbol
+    : null;
   const [chartView, setChartView] = useState<"reference" | "contract">(referenceSymbol ? "reference" : "contract");
   const [now, setNow] = useState<number | null>(null);
   const realtime = useMarketRealtime({
     enabled: liveMode && market.status === "open" && guidPattern.test(market.id),
     marketId: market.id,
+    referencePriceSymbol: realtimeReferenceSymbol,
     initialOrderBooks: market.orderBooks,
     initialRecentTrades: market.recentTrades,
   });
@@ -494,7 +499,15 @@ export function MarketWorkspace({ market, liveMode = false }: { market: MarketDe
             </div>
           </div>}
           {chartView === "reference" && referenceSymbol
-            ? <ReferencePriceChart key={`${market.id}:${referenceProvider}:${referenceSymbol}`} marketId={market.id} provider={market.reference?.provider} symbol={referenceSymbol} observationEndsAt={market.observationEndsAt} />
+            ? <ReferencePriceChart
+                key={`${market.id}:${referenceProvider}:${referenceSymbol}`}
+                marketId={market.id}
+                provider={market.reference?.provider}
+                symbol={referenceSymbol}
+                observationEndsAt={market.observationEndsAt}
+                livePoint={realtime.referencePricePoint}
+                realtimeState={realtime.referenceConnectionState}
+              />
             : <ProbabilityChart marketId={market.id} outcome={outcome} mockHistory={market.priceHistory[outcome.id] ?? []} liveMode={liveMode} lastTradeSequence={realtime.lastTradeSequence} historyRefreshRevision={realtime.historyRefreshRevision} />}
         </div>
         <OrderBook market={visibleMarket} outcomeId={outcome.id} connectionState={realtime.connectionState} lastSequence={realtime.lastSequence} />

@@ -19,6 +19,7 @@ public sealed class TwelveDataQuoteWorker(
     TwelveDataLiveQuoteStore liveQuotes,
     TwelveDataSubscriptionState subscriptions,
     TwelveDataCandleAggregator aggregator,
+    LiveReferenceQuoteBuffer liveReferenceQuotes,
     TwelveDataRestOptions restOptions,
     TimeProvider clock,
     ILogger<TwelveDataQuoteWorker> logger) : BackgroundService
@@ -141,15 +142,16 @@ public sealed class TwelveDataQuoteWorker(
                 var json = Encoding.UTF8.GetString(message.GetBuffer(), 0, checked((int)message.Length));
                 message.SetLength(0);
                 var parsed = TwelveDataWebSocketParser.Parse(json);
+                var receivedAt = clock.GetUtcNow().ToUniversalTime();
+                TwelveDataLiveQuoteIngestion.TryRecord(
+                    parsed, receivedAt, liveQuotes, aggregator, liveReferenceQuotes);
                 switch (parsed.Message)
                 {
-                    case TwelveDataPriceEvent price:
-                        liveQuotes.Record(price);
-                        aggregator.Add(price);
+                    case TwelveDataPriceEvent:
                         break;
                     case TwelveDataSubscribeStatusEvent status:
-                        aggregator.ActivateSession(clock.GetUtcNow().ToUniversalTime());
-                        subscriptions.Apply(status, clock.GetUtcNow().ToUniversalTime());
+                        aggregator.ActivateSession(receivedAt);
+                        subscriptions.Apply(status, receivedAt);
                         backoff.Reset();
                         logger.LogInformation(
                             "Twelve Data subscription result: {Active} active, {Failed} REST fallback",

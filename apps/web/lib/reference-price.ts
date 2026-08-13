@@ -4,12 +4,23 @@ const BINANCE_REST_URL = "https://data-api.binance.vision/api/v3/klines";
 const BINANCE_STREAM_URL = "wss://data-stream.binance.vision:443/ws";
 
 export type ReferencePriceSymbol = "BTC-USDT" | "ETH-USDT";
+export type RealtimeReferencePriceSymbol = "EUR-USD" | "XAU-USD";
 export type ReferencePriceRange = "15m" | "1h" | "4h" | "1d";
 
 export interface ReferencePricePoint {
   at: string;
   price: number;
 }
+
+export interface ReferencePriceCandle extends ReferencePricePoint {
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+export const REFERENCE_PRICE_FRESHNESS_MS = 30_000;
+export const REFERENCE_PRICE_FUTURE_SKEW_MS = 5_000;
 
 export interface ReferencePriceSnapshot {
   symbol: string;
@@ -26,12 +37,7 @@ export function shouldPollBackendReferenceHistory(observationEnd: number | null,
   return !Number.isFinite(asOfTime) || asOfTime < observationEnd;
 }
 
-interface BackendReferencePricePoint {
-  at: string;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
+interface BackendReferencePricePoint extends ReferencePriceCandle {
   volume: number | null;
 }
 
@@ -195,6 +201,48 @@ function backendDecimal(value: unknown, field: string): number {
   return value;
 }
 
+export function realtimeReferencePriceSymbol(symbol: string | null | undefined): RealtimeReferencePriceSymbol | null {
+  return symbol === "EUR-USD" || symbol === "XAU-USD" ? symbol : null;
+}
+
+export function parseRealtimeReferencePriceEvent(
+  value: unknown,
+  expectedSymbol: RealtimeReferencePriceSymbol,
+  receivedAt = Date.now(),
+): ReferencePricePoint {
+  const event = record(value, "Invalid realtime reference price event.");
+  if (event.provider !== "twelvedata" || event.symbol !== expectedSymbol) {
+    throw new ReferencePriceError("Realtime reference price event does not match the selected market.");
+  }
+  const point = {
+    at: backendUtc(event.at, "referencePriceEvent.at").text,
+    price: backendDecimal(event.price, "referencePriceEvent.price"),
+  };
+  if (!isFreshReferencePricePoint(point, receivedAt)) {
+    throw new ReferencePriceError("Realtime reference price event is stale or from the future.");
+  }
+  return point;
+}
+
+export function isFreshReferencePricePoint(
+  point: ReferencePricePoint | null | undefined,
+  now: number,
+  maximumAge = REFERENCE_PRICE_FRESHNESS_MS,
+): point is ReferencePricePoint {
+  if (!point || !Number.isFinite(now) || !Number.isFinite(maximumAge) || maximumAge <= 0) return false;
+  const at = Date.parse(point.at);
+  const age = now - at;
+  return Number.isFinite(at) && age >= -REFERENCE_PRICE_FUTURE_SKEW_MS && age < maximumAge;
+}
+
+export function isReferencePriceCandle(point: ReferencePricePoint): point is ReferencePriceCandle {
+  const candle = point as Partial<ReferencePriceCandle>;
+  return typeof candle.open === "number"
+    && typeof candle.high === "number"
+    && typeof candle.low === "number"
+    && typeof candle.close === "number";
+}
+
 function parseBackendPoint(value: unknown, index: number): BackendReferencePricePoint {
   const point = record(value, `Invalid backend reference candle: ${index}.`);
   const at = backendUtc(point.at, `points[${index}].at`).text;
@@ -208,7 +256,7 @@ function parseBackendPoint(value: unknown, index: number): BackendReferencePrice
   if (point.volume !== null && (typeof point.volume !== "number" || !Number.isFinite(point.volume) || point.volume < 0)) {
     throw new ReferencePriceError(`Invalid backend reference volume: ${index}.`);
   }
-  return { at, open, high, low, close, volume: point.volume as number | null };
+  return { at, price: close, open, high, low, close, volume: point.volume as number | null };
 }
 
 export function backendReferencePriceHistoryUrl(
@@ -286,7 +334,14 @@ export async function fetchBackendReferencePriceHistory(
     endTime: toTime ?? null,
     intervalSeconds: 15 * 60,
     asOf: asOf.text,
-    points: candles.map((point) => ({ at: point.at, price: point.close })),
+    points: candles.map((point) => ({
+      at: point.at,
+      price: point.close,
+      open: point.open,
+      high: point.high,
+      low: point.low,
+      close: point.close,
+    })),
   };
 }
 

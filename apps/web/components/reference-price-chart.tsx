@@ -5,13 +5,17 @@ import { RefreshCw } from "lucide-react";
 import {
   fetchBackendReferencePriceHistory,
   fetchReferencePriceHistory,
+  isFreshReferencePricePoint,
+  isReferencePriceCandle,
   parseReferencePriceStreamEvent,
   referencePriceStreamUrl,
   shouldPollBackendReferenceHistory,
+  type ReferencePriceCandle,
   type ReferencePricePoint,
   type ReferencePriceRange,
   type ReferencePriceSnapshot,
 } from "@/lib/reference-price";
+import type { RealtimeConnectionState } from "@/lib/realtime";
 import { useI18n } from "./i18n-provider";
 import { useBrowserTimeReady } from "./local-date-time";
 
@@ -42,27 +46,46 @@ interface ChartCoordinate {
   y: number;
 }
 
+interface CandleCoordinate {
+  point: ReferencePriceCandle;
+  atMs: number;
+  x: number;
+  width: number;
+  openY: number;
+  highY: number;
+  lowY: number;
+  closeY: number;
+}
+
 interface ChartModel {
   coordinates: ChartCoordinate[];
+  candles: CandleCoordinate[];
   line: string;
   area: string;
   ticks: number[];
   xTicks: number[];
   firstPrice: number;
   currentPrice: number;
+  provisional?: ChartCoordinate;
+  provisionalLine: string;
+}
+
+function priceFractionDigits(symbol: string): number {
+  const quote = symbol.split("-").at(-1) ?? "";
+  return quote === "JPY" ? 3 : /^(?:EUR|GBP|AUD|USD)-/.test(symbol) ? 5 : 2;
 }
 
 function formatPrice(value: number, localeTag: "ru-RU" | "en-US", symbol: string): string {
   const quote = symbol.split("-").at(-1) ?? "";
-  const maximumFractionDigits = quote === "JPY" ? 3 : /^(?:EUR|GBP|AUD|USD)-/.test(symbol) ? 5 : 2;
-  return `${new Intl.NumberFormat(localeTag, { minimumFractionDigits: 2, maximumFractionDigits }).format(value)} ${quote}`;
+  return `${new Intl.NumberFormat(localeTag, { minimumFractionDigits: 2, maximumFractionDigits: priceFractionDigits(symbol) }).format(value)} ${quote}`;
 }
 
-function formatDelta(value: number, percent: number, localeTag: "ru-RU" | "en-US"): string {
+function formatDelta(value: number, percent: number, localeTag: "ru-RU" | "en-US", symbol: string): string {
   const valueSign = value > 0 ? "+" : "";
   const percentSign = percent > 0 ? "+" : "";
-  const formatter = new Intl.NumberFormat(localeTag, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  return `${valueSign}${formatter.format(value)} · ${percentSign}${formatter.format(percent)}%`;
+  const valueFormatter = new Intl.NumberFormat(localeTag, { minimumFractionDigits: 2, maximumFractionDigits: priceFractionDigits(symbol) });
+  const percentFormatter = new Intl.NumberFormat(localeTag, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${valueSign}${valueFormatter.format(value)} · ${percentSign}${percentFormatter.format(percent)}%`;
 }
 
 function formatTime(value: number, localeTag: "ru-RU" | "en-US"): string {
@@ -82,9 +105,16 @@ function formatAxisTime(value: number, range: ReferencePriceRange, localeTag: "r
   }).format(new Date(value));
 }
 
-function buildChartModel(history: ReferencePricePoint[], live: ReferencePricePoint[], range: ReferencePriceRange, endTime: number | null): ChartModel | null {
+export function buildChartModel(
+  history: ReferencePricePoint[],
+  live: ReferencePricePoint[],
+  range: ReferencePriceRange,
+  endTime: number | null,
+  candlesticks = false,
+): ChartModel | null {
   const byTime = new Map<number, ReferencePricePoint>();
-  for (const point of [...history, ...live]) {
+  const liveTimes = new Set(live.map((point) => Date.parse(point.at)));
+  for (const point of candlesticks ? [...live, ...history] : [...history, ...live]) {
     const atMs = Date.parse(point.at);
     if (Number.isFinite(atMs) && (endTime === null || atMs <= endTime) && Number.isFinite(point.price) && point.price > 0) byTime.set(atMs, point);
   }
@@ -99,10 +129,14 @@ function buildChartModel(history: ReferencePricePoint[], live: ReferencePricePoi
   const prices = points.map((point) => point.price);
   const firstAt = times[0];
   const lastAt = times[times.length - 1];
-  const xStart = firstAt === lastAt ? lastAt - rangeDurations[range] : firstAt;
+  const xStart = candlesticks || firstAt === lastAt ? lastAt - rangeDurations[range] : firstAt;
   const xSpan = Math.max(1, lastAt - xStart);
-  const rawMin = Math.min(...prices);
-  const rawMax = Math.max(...prices);
+  const candlePoints = candlesticks ? points.filter(isReferencePriceCandle) : [];
+  const extrema = candlesticks
+    ? points.flatMap((point) => isReferencePriceCandle(point) ? [point.low, point.high] : [point.price])
+    : prices;
+  const rawMin = Math.min(...extrema);
+  const rawMax = Math.max(...extrema);
   const rawSpan = rawMax - rawMin;
   const padding = Math.max(rawMax * 0.0004, rawSpan * 0.12, 0.01);
   const min = rawMin - padding;
@@ -114,21 +148,59 @@ function buildChartModel(history: ReferencePricePoint[], live: ReferencePricePoi
     x: ((times[index] - xStart) / xSpan) * CHART_WIDTH,
     y: ((max - point.price) / ySpan) * CHART_HEIGHT,
   }));
+  const coordinateByTime = new Map(coordinates.map((coordinate) => [coordinate.atMs, coordinate]));
+  const candleWidth = Math.max(3, Math.min(18, (CHART_WIDTH / Math.max(2, candlePoints.length)) * 0.55));
+  const candles = candlePoints.map((point) => ({
+    point,
+    atMs: Date.parse(point.at),
+    x: coordinateByTime.get(Date.parse(point.at))!.x,
+    width: candleWidth,
+    openY: ((max - point.open) / ySpan) * CHART_HEIGHT,
+    highY: ((max - point.high) / ySpan) * CHART_HEIGHT,
+    lowY: ((max - point.low) / ySpan) * CHART_HEIGHT,
+    closeY: ((max - point.close) / ySpan) * CHART_HEIGHT,
+  }));
   const line = coordinates.map((coordinate, index) => `${index === 0 ? "M" : "L"}${coordinate.x.toFixed(1)},${coordinate.y.toFixed(1)}`).join(" ");
   const area = `${line} L${coordinates[coordinates.length - 1].x.toFixed(1)},${CHART_HEIGHT} L${coordinates[0].x.toFixed(1)},${CHART_HEIGHT} Z`;
+  const provisional = candlesticks
+    ? coordinates.findLast((coordinate) => liveTimes.has(coordinate.atMs) && !isReferencePriceCandle(coordinate.point))
+    : undefined;
+  const provisionalBase = provisional
+    ? coordinates.findLast((coordinate) => coordinate.atMs < provisional.atMs)
+    : undefined;
+  const provisionalLine = provisional && provisionalBase
+    ? `M${provisionalBase.x.toFixed(1)},${provisionalBase.y.toFixed(1)} L${provisional.x.toFixed(1)},${provisional.y.toFixed(1)}`
+    : "";
 
   return {
     coordinates,
+    candles,
     line,
     area,
     ticks: Array.from({ length: 4 }, (_, index) => max - (ySpan * index) / 3),
     xTicks: [xStart, xStart + xSpan / 2, lastAt],
     firstPrice: points[0].price,
     currentPrice: points[points.length - 1].price,
+    provisional,
+    provisionalLine,
   };
 }
 
-export function ReferencePriceChart({ marketId, provider = "binance", symbol, observationEndsAt }: { marketId?: string; provider?: string; symbol: string; observationEndsAt: string | null }) {
+export function ReferencePriceChart({
+  marketId,
+  provider = "binance",
+  symbol,
+  observationEndsAt,
+  livePoint = null,
+  realtimeState = "disabled",
+}: {
+  marketId?: string;
+  provider?: string;
+  symbol: string;
+  observationEndsAt: string | null;
+  livePoint?: ReferencePricePoint | null;
+  realtimeState?: RealtimeConnectionState;
+}) {
   const { localeTag, t } = useI18n();
   const timeReady = useBrowserTimeReady();
   const [range, setRange] = useState<ReferencePriceRange>("1h");
@@ -137,7 +209,7 @@ export function ReferencePriceChart({ marketId, provider = "binance", symbol, ob
   const [livePoints, setLivePoints] = useState<ReferencePricePoint[]>([]);
   const [requestState, setRequestState] = useState<RequestState>("loading");
   const [streamState, setStreamState] = useState<StreamState>("connecting");
-  const [lastUpdateAt, setLastUpdateAt] = useState<number | null>(null);
+  const [binanceLastUpdateAt, setBinanceLastUpdateAt] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [retryRevision, setRetryRevision] = useState(0);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
@@ -151,6 +223,15 @@ export function ReferencePriceChart({ marketId, provider = "binance", symbol, ob
   const historyEndTime = observationComplete ? observationEnd - (backendMode ? 0 : 1) : null;
   const binanceStreamActive = observationEnd === null || clock < observationEnd + FINAL_CANDLE_GRACE_MS;
   const backendPollingActive = shouldPollBackendReferenceHistory(observationEnd, snapshot?.asOf ?? null);
+  const backendLivePoint = backendMode
+    && !observationComplete
+    && isFreshReferencePricePoint(livePoint, clock)
+    && (observationEnd === null || Date.parse(livePoint.at) < observationEnd)
+    ? livePoint
+    : null;
+  const lastUpdateAt = backendMode
+    ? backendLivePoint ? Date.parse(backendLivePoint.at) : null
+    : binanceLastUpdateAt;
 
   useEffect(() => {
     const timer = window.setInterval(() => setClock(Date.now()), 1_000);
@@ -237,7 +318,7 @@ export function ReferencePriceChart({ marketId, provider = "binance", symbol, ob
               : [...current, point];
             return next.slice(-3_600);
           });
-          setLastUpdateAt(Date.parse(point.at));
+          setBinanceLastUpdateAt(Date.parse(point.at));
         } catch {
           // Ignore malformed upstream events; a later valid kline keeps the chart live.
         }
@@ -256,8 +337,12 @@ export function ReferencePriceChart({ marketId, provider = "binance", symbol, ob
 
   const activeSnapshot = snapshot?.range === range && snapshot.symbol === symbol && snapshot.endTime === historyEndTime ? snapshot : null;
   const model = useMemo(
-    () => activeSnapshot ? buildChartModel(activeSnapshot.points, livePoints, range, historyEndTime) : null,
-    [activeSnapshot, historyEndTime, livePoints, range],
+    () => backendMode
+      ? buildChartModel(activeSnapshot?.points ?? [], backendLivePoint ? [backendLivePoint] : [], range, historyEndTime, true)
+      : activeSnapshot
+        ? buildChartModel(activeSnapshot.points, livePoints, range, historyEndTime)
+        : null,
+    [activeSnapshot, backendLivePoint, backendMode, historyEndTime, livePoints, range],
   );
   const hovered = hoverIndex === null || !model ? undefined : model.coordinates[Math.min(hoverIndex, model.coordinates.length - 1)];
   const delta = model ? model.currentPrice - model.firstPrice : 0;
@@ -265,16 +350,30 @@ export function ReferencePriceChart({ marketId, provider = "binance", symbol, ob
   const isLoading = requestState === "loading" && !model;
   const isWaitingForCandles = requestState === "ready" && activeSnapshot?.points.length === 0;
   const isRefreshing = requestState === "refreshing";
-  const isFresh = lastUpdateAt !== null && clock - lastUpdateAt < 5_000;
+  const updateAge = lastUpdateAt === null ? null : clock - lastUpdateAt;
+  const isFresh = backendMode
+    ? backendLivePoint !== null
+    : updateAge !== null && updateAge >= 0 && updateAge < 5_000;
   const latestKnownAt = lastUpdateAt ?? (activeSnapshot ? Date.parse(activeSnapshot.asOf) : null);
+  const referenceRealtimeEnabled = backendMode && realtimeState !== "disabled";
   const statusCopy = backendMode
     ? observationComplete
       ? latestKnownAt
         ? t(`период завершён · данные на ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`, `period complete · data as of ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`)
         : t("период наблюдения завершён", "observation period complete")
-      : latestKnownAt
-        ? t(`серверные котировки · данные на ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`, `server quotes · data as of ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`)
-        : t("ждём первую завершённую свечу", "waiting for the first completed candle")
+      : referenceRealtimeEnabled && realtimeState === "connected" && isFresh
+        ? t(`live · предварительная цена · обновлено ${timeReady ? formatTime(lastUpdateAt!, localeTag) : "—"}`, `live · provisional price · updated ${timeReady ? formatTime(lastUpdateAt!, localeTag) : "—"}`)
+        : referenceRealtimeEnabled && realtimeState === "connected"
+          ? t("поток подключён · ждём новую цену", "stream connected · waiting for a new price")
+          : referenceRealtimeEnabled && (realtimeState === "connecting" || realtimeState === "reconnecting")
+            ? t("подключаем серверный realtime", "connecting server realtime")
+            : referenceRealtimeEnabled && realtimeState === "disconnected"
+              ? latestKnownAt
+                ? t(`realtime недоступен · данные на ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`, `realtime unavailable · data as of ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`)
+                : t("серверный realtime временно недоступен", "server realtime is temporarily unavailable")
+              : latestKnownAt
+                ? t(`серверные котировки · данные на ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`, `server quotes · data as of ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`)
+                : t("ждём первую завершённую свечу", "waiting for the first completed candle")
     : observationComplete
       ? latestKnownAt
         ? t(`период завершён · данные на ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`, `period complete · data as of ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`)
@@ -288,7 +387,19 @@ export function ReferencePriceChart({ marketId, provider = "binance", symbol, ob
             : latestKnownAt
               ? t(`поток недоступен · данные на ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`, `stream unavailable · data as of ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`)
               : t("поток Binance временно недоступен", "Binance stream is temporarily unavailable");
-  const statusTone = observationComplete ? "complete" : backendMode && latestKnownAt ? "live" : streamState === "connected" && isFresh ? "live" : streamState === "offline" ? "offline" : "stale";
+  const statusTone = observationComplete
+    ? "complete"
+    : backendMode
+      ? realtimeState === "connected" && isFresh
+        ? "live"
+        : realtimeState === "disconnected"
+          ? "offline"
+          : "stale"
+      : streamState === "connected" && isFresh
+        ? "live"
+        : streamState === "offline"
+          ? "offline"
+          : "stale";
 
   function selectRange(nextRange: ReferencePriceRange) {
     if (nextRange === range) return;
@@ -326,7 +437,7 @@ export function ReferencePriceChart({ marketId, provider = "binance", symbol, ob
           <span className="section-kicker">{t("Базовый актив", "Underlying asset")} · {symbol.replace("-", "/")}</span>
           <div className="chart-value-row">
             <h2 id={titleId}>{model ? formatPrice(model.currentPrice, localeTag, symbol) : "—"}</h2>
-            {model && <span className={delta > 0 ? "positive" : delta < 0 ? "negative" : undefined}>{formatDelta(delta, deltaPercent, localeTag)}</span>}
+            {model && <span className={delta > 0 ? "positive" : delta < 0 ? "negative" : undefined}>{formatDelta(delta, deltaPercent, localeTag, symbol)}</span>}
           </div>
           <span className={`chart-data-status ${statusTone}`}>{statusCopy}</span>
         </div>
@@ -341,14 +452,14 @@ export function ReferencePriceChart({ marketId, provider = "binance", symbol, ob
       {model ? (
         <div className="main-chart">
           <div className="chart-axis" aria-hidden="true">
-            {model.ticks.map((tick) => <span key={tick}>{new Intl.NumberFormat(localeTag, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(tick)}</span>)}
+            {model.ticks.map((tick) => <span key={tick}>{new Intl.NumberFormat(localeTag, { minimumFractionDigits: 2, maximumFractionDigits: priceFractionDigits(symbol) }).format(tick)}</span>)}
           </div>
           <div className="chart-plot">
             <svg
               viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
               role="img"
               tabIndex={0}
-              aria-label={t(`Цена ${providerLabel} ${symbol.replace("-", "/")}: сейчас ${formatPrice(model.currentPrice, localeTag, symbol)}, изменение за выбранный период ${formatDelta(delta, deltaPercent, localeTag)}`, `${providerLabel} ${symbol.replace("-", "/")} price: currently ${formatPrice(model.currentPrice, localeTag, symbol)}, change over selected range ${formatDelta(delta, deltaPercent, localeTag)}`)}
+              aria-label={t(`Цена ${providerLabel} ${symbol.replace("-", "/")}: сейчас ${formatPrice(model.currentPrice, localeTag, symbol)}, изменение за выбранный период ${formatDelta(delta, deltaPercent, localeTag, symbol)}${model.provisional ? "; последняя live-цена предварительная и не является завершённой свечой" : ""}`, `${providerLabel} ${symbol.replace("-", "/")} price: currently ${formatPrice(model.currentPrice, localeTag, symbol)}, change over selected range ${formatDelta(delta, deltaPercent, localeTag, symbol)}${model.provisional ? "; the latest live price is provisional and is not a completed candle" : ""}`)}
               preserveAspectRatio="none"
               onPointerMove={moveTooltip}
               onPointerLeave={() => setHoverIndex(null)}
@@ -363,10 +474,26 @@ export function ReferencePriceChart({ marketId, provider = "binance", symbol, ob
                 </linearGradient>
               </defs>
               {model.ticks.map((tick, index) => <line key={tick} x1="0" x2={CHART_WIDTH} y1={(CHART_HEIGHT * index) / 3} y2={(CHART_HEIGHT * index) / 3} className="chart-grid-line" />)}
-              <path d={model.area} fill={`url(#${gradientId})`} />
-              <path d={model.line} fill="none" className="reference-price-line" vectorEffect="non-scaling-stroke" />
-              {model.coordinates.length === 1 && <circle cx={model.coordinates[0].x} cy={model.coordinates[0].y} r="5" className="reference-live-point" />}
-              {model.coordinates.length > 1 && <circle cx={model.coordinates[model.coordinates.length - 1].x} cy={model.coordinates[model.coordinates.length - 1].y} r="4" className="reference-live-point" />}
+              {backendMode ? model.candles.map((candle) => {
+                const bodyTop = Math.min(candle.openY, candle.closeY);
+                const bodyHeight = Math.max(1.5, Math.abs(candle.openY - candle.closeY));
+                return <g
+                  key={candle.point.at}
+                  className={`reference-candle ${candle.point.close >= candle.point.open ? "up" : "down"}`}
+                >
+                  <line x1={candle.x} x2={candle.x} y1={candle.highY} y2={candle.lowY} />
+                  <rect x={candle.x - candle.width / 2} y={bodyTop - (bodyHeight === 1.5 ? 0.75 : 0)} width={candle.width} height={bodyHeight} rx="1" />
+                </g>;
+              }) : <>
+                <path d={model.area} fill={`url(#${gradientId})`} />
+                <path d={model.line} fill="none" className="reference-price-line" vectorEffect="non-scaling-stroke" />
+                {model.coordinates.length === 1 && <circle cx={model.coordinates[0].x} cy={model.coordinates[0].y} r="5" className="reference-live-point" />}
+                {model.coordinates.length > 1 && <circle cx={model.coordinates[model.coordinates.length - 1].x} cy={model.coordinates[model.coordinates.length - 1].y} r="4" className="reference-live-point" />}
+              </>}
+              {backendMode && model.provisional && <>
+                {model.provisionalLine && <path d={model.provisionalLine} fill="none" className="reference-provisional-line" vectorEffect="non-scaling-stroke" />}
+                <circle cx={model.provisional.x} cy={model.provisional.y} r="5" className="reference-provisional-point" />
+              </>}
               {hovered && <>
                 <line x1={hovered.x} x2={hovered.x} y1="0" y2={CHART_HEIGHT} className="chart-crosshair" />
                 <circle cx={hovered.x} cy={hovered.y} r="5" className="reference-hover-point" />
@@ -376,6 +503,11 @@ export function ReferencePriceChart({ marketId, provider = "binance", symbol, ob
               <span>{providerLabel} · {symbol.replace("-", "/")}</span>
               <strong>{formatPrice(hovered.point.price, localeTag, symbol)}</strong>
               <time dateTime={hovered.point.at}>{timeReady ? formatTime(hovered.atMs, localeTag) : "—"}</time>
+              {isReferencePriceCandle(hovered.point) && <em>
+                O {formatPrice(hovered.point.open, localeTag, symbol)} · H {formatPrice(hovered.point.high, localeTag, symbol)}<br />
+                L {formatPrice(hovered.point.low, localeTag, symbol)} · C {formatPrice(hovered.point.close, localeTag, symbol)}
+              </em>}
+              {model.provisional?.atMs === hovered.atMs && <em>{t("Предварительная live-цена — не завершённая свеча", "Provisional live price — not a completed candle")}</em>}
             </div>}
             {isRefreshing && <span className="chart-refreshing" role="status"><RefreshCw size={12} /> {t("обновляем", "refreshing")}</span>}
           </div>

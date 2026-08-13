@@ -852,7 +852,7 @@ internal sealed class EfHourlyMarketAutomationService(
         return true;
     }
 
-    private async Task<ResolutionPassResult> ResolveDueMarketsAsync(
+    internal async Task<ResolutionPassResult> ResolveDueMarketsAsync(
         AutomationMaintenanceSettings settings,
         CancellationToken cancellationToken)
     {
@@ -1001,7 +1001,7 @@ internal sealed class EfHourlyMarketAutomationService(
                 : referencePrices.Name;
             var method = ValidateResolutionProviderIdentity(market.SourceProvider, configuredProvider, candle.Provider);
             if (string.IsNullOrWhiteSpace(candle.SourceUrl) || string.IsNullOrWhiteSpace(candle.VerificationSourceUrl))
-                throw new DomainException("Automated resolution requires two matching reference-price confirmations.");
+                throw new DomainException("Automated resolution requires two matching reference-price confirmations or stability observations.");
             var strikePrice = market.StrikePrice ?? candle.Open;
             var decision = HourlyCandleResolver.Decide(strikePrice, candle.Close);
             var evidenceJson = JsonSerializer.Serialize(new
@@ -1010,7 +1010,7 @@ internal sealed class EfHourlyMarketAutomationService(
                 candle.Low, candle.High, candle.Open, candle.Close, candle.Volume,
                 StrikePrice = strikePrice, FinalPrice = candle.Close,
                 PrimarySourceUrl = candle.SourceUrl, candle.VerificationSourceUrl, Confirmations = 2,
-                ConfirmationKind = candle.Provider == "twelvedata" ? "stream-or-rest-plus-delayed-rest-stability-check" : "independent-provider-hosts",
+                ConfirmationKind = candle.Provider == "twelvedata" ? "two-delayed-rest-stability-observations" : "independent-provider-hosts",
                 Decision = decision.ToString(), EqualPricesResolveTo = "NOT_UP",
                 RetrievedAt = now, AutomationKey = job.AutomationKey
             });
@@ -1144,7 +1144,7 @@ internal sealed class EfHourlyMarketAutomationService(
     }
 
     internal sealed record LifecyclePassResult(int Opened, int Closed, int Completed, int Retried, int Failed);
-    private sealed record ResolutionPassResult(int Resolved, int Retried, int Failed);
+    internal sealed record ResolutionPassResult(int Resolved, int Retried, int Failed);
     internal enum PersistResolutionOutcome { Created, Retry, AlreadyDone }
 }
 
@@ -1186,7 +1186,7 @@ internal sealed record ForexAutomationSettings(
     TimeSpan CreationGrace)
 {
     private static readonly string[] SupportedSymbols =
-        ["EUR-USD", "GBP-USD", "USD-JPY", "AUD-USD", "XAU-USD", "XAG-USD", "WTI-USD", "XBR-USD"];
+        TwelveDataSymbols.SupportedInternalSymbols.ToArray();
 
     public TimeSpan EffectiveCreationGrace =>
         CreationGrace > TimeSpan.Zero ? CreationGrace : AutomatedMarketWindowPlanner.DefaultCreationGrace;
@@ -1197,7 +1197,7 @@ internal sealed record ForexAutomationSettings(
         var symbols = configured.Select(HourlyWindowPlanner.NormalizeProductId)
             .Distinct(StringComparer.Ordinal).ToArray();
         if (symbols.Length != SupportedSymbols.Length || SupportedSymbols.Any(symbol => !symbols.Contains(symbol, StringComparer.Ordinal)))
-            throw new DomainException("Forex automation must use exactly EUR-USD, GBP-USD, USD-JPY, AUD-USD, XAU-USD, XAG-USD, WTI-USD, and XBR-USD.");
+            throw new DomainException("Forex automation must use exactly EUR-USD and XAU-USD.");
         return new ForexAutomationSettings(
             configuration.GetValue("ForexAutomation:Enabled", false),
             symbols,

@@ -11,7 +11,8 @@ public sealed class ForexCfdMigrationTests
     private const string Previous = "20260812190000_AllowReferenceCandleReuse";
     private const string Forex = "20260813082722_ForexCfdAutomation";
     private const string DailyBudget = "20260813102758_TwelveDataDailyCreditBudget";
-    private const string Current = "20260813103520_TwelveDataMinuteCreditBudget";
+    private const string MinuteBudget = "20260813103520_TwelveDataMinuteCreditBudget";
+    private const string Current = "20260813142810_TwelveDataRestObservations";
 
     [Fact]
     public void Upgrade_keeps_old_automation_rows_compatible_with_one_hour_defaults()
@@ -66,12 +67,36 @@ public sealed class ForexCfdMigrationTests
     }
 
     [Fact]
+    public void Rest_observation_migration_is_additive_indexed_and_fails_closed_on_history()
+    {
+        using var db = ModelOnlyDb();
+
+        var upgrade = db.GetService<IMigrator>().GenerateScript(MinuteBudget, Current);
+        var rollback = db.GetService<IMigrator>().GenerateScript(Current, MinuteBudget);
+
+        Assert.Contains("CREATE TABLE twelve_data_rest_observations", upgrade, StringComparison.Ordinal);
+        Assert.Contains("\"Symbol\", \"Interval\", \"WindowStart\", \"WindowEnd\", \"ObservedAt\"", upgrade,
+            StringComparison.Ordinal);
+        Assert.Contains("ck_twelve_data_rest_observations_fingerprint", upgrade, StringComparison.Ordinal);
+        Assert.Contains("LOCK TABLE twelve_data_rest_observations IN ACCESS EXCLUSIVE MODE", rollback,
+            StringComparison.Ordinal);
+        Assert.Contains("Cannot roll back TwelveDataRestObservations", rollback, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Postgres_fail_closed_rollbacks_lock_concurrent_history_before_checking_it()
     {
         if (string.IsNullOrWhiteSpace(PostgresMigrationDatabase.ConfiguredConnectionString)) return;
 
         await AssertConcurrentRollbackBlockedAsync(
             Current,
+            MinuteBudget,
+            RestObservationInsertSql,
+            "twelve_data_rest_observations",
+            "Cannot roll back TwelveDataRestObservations");
+
+        await AssertConcurrentRollbackBlockedAsync(
+            MinuteBudget,
             DailyBudget,
             """
             INSERT INTO twelve_data_minute_credit_usage ("MinuteStart", "CreditsUsed", "UpdatedAt")
@@ -117,6 +142,8 @@ public sealed class ForexCfdMigrationTests
             await using var connection = await upgrade.OpenAsync();
             var (jobId, candleId) = await SeedPreviousSchemaAsync(connection);
 
+            await MigrateAsync(upgrade, MinuteBudget);
+            await InsertQuoteAsync(connection);
             await MigrateAsync(upgrade, Current);
 
             Assert.Equal("1h", await ScalarAsync<string>(connection,
@@ -127,6 +154,21 @@ public sealed class ForexCfdMigrationTests
                 "SELECT to_regclass('public.twelve_data_daily_credit_usage') IS NOT NULL"));
             Assert.True(await ScalarAsync<bool>(connection,
                 "SELECT to_regclass('public.twelve_data_minute_credit_usage') IS NOT NULL"));
+            Assert.True(await ScalarAsync<bool>(connection,
+                "SELECT to_regclass('public.twelve_data_rest_observations') IS NOT NULL"));
+            Assert.Equal(1L, await ScalarAsync<long>(connection, "SELECT COUNT(*) FROM quote_candles"));
+
+            await ExecuteAsync(connection, RestObservationInsertSql);
+            var observationRollback = await Assert.ThrowsAsync<PostgresException>(() =>
+                MigrateAsync(upgrade, MinuteBudget));
+            Assert.Equal(PostgresErrorCodes.RaiseException, observationRollback.SqlState);
+            Assert.Contains("Cannot roll back TwelveDataRestObservations", observationRollback.MessageText,
+                StringComparison.Ordinal);
+            Assert.Equal(1L, await ScalarAsync<long>(connection,
+                "SELECT COUNT(*) FROM twelve_data_rest_observations"));
+            await ExecuteAsync(connection, "DELETE FROM twelve_data_rest_observations");
+            await MigrateAsync(upgrade, MinuteBudget);
+            await MigrateAsync(upgrade, Current);
 
             var constraintError = await Assert.ThrowsAsync<PostgresException>(async () =>
             {
@@ -135,7 +177,6 @@ public sealed class ForexCfdMigrationTests
             });
             Assert.Equal(PostgresErrorCodes.CheckViolation, constraintError.SqlState);
 
-            await InsertQuoteAsync(connection);
             await MigrateAsync(upgrade, Forex);
             await AssertRollbackBlockedAsync(upgrade);
             await MigrateAsync(upgrade, Current);
@@ -175,10 +216,24 @@ public sealed class ForexCfdMigrationTests
                 "SELECT to_regclass('public.twelve_data_daily_credit_usage') IS NOT NULL"));
             Assert.True(await ScalarAsync<bool>(connection,
                 "SELECT to_regclass('public.twelve_data_minute_credit_usage') IS NOT NULL"));
+            Assert.True(await ScalarAsync<bool>(connection,
+                "SELECT to_regclass('public.twelve_data_rest_observations') IS NOT NULL"));
             Assert.Equal(1L, await ScalarAsync<long>(connection,
-                "SELECT COUNT(*) FROM \"__EFMigrationsHistory\" WHERE \"MigrationId\" = '20260813103520_TwelveDataMinuteCreditBudget'"));
+                "SELECT COUNT(*) FROM \"__EFMigrationsHistory\" WHERE \"MigrationId\" = '20260813142810_TwelveDataRestObservations'"));
         }
     }
+
+    private const string RestObservationInsertSql =
+        """
+        INSERT INTO twelve_data_rest_observations
+            ("Id", "Symbol", "Interval", "WindowStart", "WindowEnd", "SeriesFingerprint", "CandleCount",
+             "Open", "High", "Low", "Close", "Volume", "EvidenceSource", "ObservedAt")
+        VALUES
+            ('20000000-0000-0000-0000-000000000001', 'EUR-USD', '1h',
+             TIMESTAMPTZ '2026-08-13 10:00:00+00', TIMESTAMPTZ '2026-08-13 11:00:00+00', repeat('a', 64), 4,
+             1.1, 1.2, 1.0, 1.15, 0, 'https://api.twelvedata.com/time_series',
+             TIMESTAMPTZ '2026-08-13 11:02:00+00')
+        """;
 
     private static async Task<(Guid JobId, Guid CandleId)> SeedPreviousSchemaAsync(NpgsqlConnection connection)
     {

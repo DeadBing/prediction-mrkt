@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using PredictionMarket.Domain.Automation;
 using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Persistence;
@@ -169,17 +170,17 @@ public sealed class TwelveDataQuoteCandleTests
     public void Subscription_state_preserves_partial_success_and_fails_omissions_closed()
     {
         var state = new TwelveDataSubscriptionState();
-        state.BeginConnection(["EUR-USD", "XAU-USD", "WTI-USD"]);
+        state.BeginConnection(["EUR-USD", "XAU-USD"]);
 
         state.Apply(new TwelveDataSubscribeStatusEvent("warning",
             [new TwelveDataSubscriptionSuccess("EUR-USD", "EUR/USD")],
-            [new TwelveDataSubscriptionFailure("WTI-USD", "WTI/USD", "404", "not available")]),
+            []),
             Start);
         var snapshot = state.Snapshot();
 
         Assert.True(snapshot.Connected);
         Assert.Equal(["EUR-USD"], snapshot.ActiveSymbols);
-        Assert.Equal(["WTI-USD", "XAU-USD"], snapshot.FailedSymbols.Order());
+        Assert.Equal(["XAU-USD"], snapshot.FailedSymbols);
         Assert.Empty(snapshot.PendingSymbols);
         Assert.True(snapshot.HasContinuousCoverage("EUR-USD", Start));
         Assert.False(snapshot.HasContinuousCoverage("EUR-USD", Start.AddTicks(-1)));
@@ -187,18 +188,29 @@ public sealed class TwelveDataQuoteCandleTests
         snapshot = state.Snapshot();
         Assert.False(snapshot.Connected);
         Assert.Empty(snapshot.ActiveSymbols);
-        Assert.Equal(3, snapshot.FailedSymbols.Count);
+        Assert.Equal(2, snapshot.FailedSymbols.Count);
+    }
+
+    [Fact]
+    public void Live_quote_pipeline_rejects_legacy_symbols()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            new TwelveDataSubscriptionState().BeginConnection(["GBP-USD"]));
+        Assert.Throws<ArgumentException>(() =>
+            new TwelveDataCandleAggregator().BeginSession(Start, ["GBP-USD"]));
+        Assert.Throws<ArgumentException>(() => new TwelveDataLiveQuoteStore().Record(
+            Price(Start, 1m) with { Symbol = "GBP-USD", ProviderSymbol = "GBP/USD" }));
     }
 
     [Fact]
     public void Recovery_selects_only_failed_subscriptions_but_all_symbols_after_disconnect()
     {
-        var desired = new[] { "EUR-USD", "XAU-USD", "WTI-USD" };
+        var desired = new[] { "EUR-USD", "XAU-USD" };
         var connected = new TwelveDataSubscriptionSnapshot(true,
-            new HashSet<string>(["EUR-USD"]), new HashSet<string>(["WTI-USD"]),
-            new HashSet<string>(["XAU-USD"]));
+            new HashSet<string>(["EUR-USD"]), new HashSet<string>(["XAU-USD"]),
+            new HashSet<string>());
 
-        Assert.Equal(["WTI-USD"], TwelveDataRecoveryPlanner.SelectSymbols(desired, connected));
+        Assert.Equal(["XAU-USD"], TwelveDataRecoveryPlanner.SelectSymbols(desired, connected));
         Assert.Equal(desired.Order(), TwelveDataRecoveryPlanner.SelectSymbols(desired,
             connected with { Connected = false }).Order());
         Assert.Equal(desired.Order(), TwelveDataRecoveryPlanner.SelectClosedGapSymbols(desired).Order());
@@ -395,6 +407,40 @@ public sealed class TwelveDataQuoteCandleTests
         Assert.Equal(1.5m, persisted.Close);
     }
 
+    [Fact]
+    public async Task PostgreSql_persistence_batches_large_ranges_and_keeps_transaction_semantics()
+    {
+        if (ConfiguredConnectionString is null) return;
+        await using var database = await QuoteCandleDatabase.CreateAsync();
+        await using (var migrate = database.CreateDbContext())
+            await migrate.Database.MigrateAsync();
+
+        var candles = Enumerable.Range(0, 1_201)
+            .Select(index => Candle(Start.AddMinutes(index * 15), 1m, 2m, 0.5m, 1.5m,
+                index % 2 == 0 ? null : index))
+            .ToArray();
+
+        await using (var rolledBack = database.CreateDbContext())
+        {
+            await using var transaction = await rolledBack.Database.BeginTransactionAsync();
+            Assert.Equal(candles.Length, await QuoteCandlePersistence.PersistAsync(rolledBack, candles));
+            Assert.Equal(candles.Length, await rolledBack.QuoteCandles.CountAsync());
+            await transaction.RollbackAsync();
+        }
+
+        await using (var persisted = database.CreateDbContext())
+        {
+            Assert.Empty(await persisted.QuoteCandles.AsNoTracking().ToListAsync());
+            Assert.Equal(candles.Length, await QuoteCandlePersistence.PersistAsync(persisted, candles));
+            Assert.Equal(0, await QuoteCandlePersistence.PersistAsync(persisted, candles));
+            Assert.Equal(candles.Length, await persisted.QuoteCandles.CountAsync());
+            Assert.Null((await persisted.QuoteCandles.AsNoTracking()
+                .SingleAsync(x => x.WindowStart == Start)).Volume);
+            Assert.Equal(1m, (await persisted.QuoteCandles.AsNoTracking()
+                .SingleAsync(x => x.WindowStart == Start.AddMinutes(15))).Volume);
+        }
+    }
+
     private static TwelveDataPriceEvent Price(DateTimeOffset timestamp, decimal price) =>
         new("EUR-USD", "EUR/USD", timestamp, price, null, null, null,
             "Forex", "FOREX", "Forex", "USD", "EUR", "USD");
@@ -409,4 +455,51 @@ public sealed class TwelveDataQuoteCandleTests
     private static QuoteCandle Candle(DateTimeOffset start, decimal open, decimal high, decimal low, decimal close,
         decimal? volume) => QuoteCandle.Create("twelvedata", "EUR-USD", "15m", start, start.AddMinutes(15),
         open, high, low, close, volume, "rest", start.AddMinutes(16));
+
+    private static string? ConfiguredConnectionString =>
+        Environment.GetEnvironmentVariable("ConnectionStrings__Postgres")
+        ?? Environment.GetEnvironmentVariable("ConnectionStrings:Postgres");
+
+    private sealed class QuoteCandleDatabase(
+        string adminConnectionString,
+        string connectionString,
+        string databaseName) : IAsyncDisposable
+    {
+        private const string Prefix = "prediction_market_quote_batch_";
+
+        public static async Task<QuoteCandleDatabase> CreateAsync()
+        {
+            var databaseName = $"{Prefix}{Guid.NewGuid():N}";
+            var admin = new NpgsqlConnectionStringBuilder(ConfiguredConnectionString)
+                { Database = "postgres", Pooling = false };
+            var test = new NpgsqlConnectionStringBuilder(ConfiguredConnectionString)
+                { Database = databaseName, Pooling = false };
+            await using var connection = new NpgsqlConnection(admin.ConnectionString);
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand($"CREATE DATABASE \"{databaseName}\"", connection);
+            await command.ExecuteNonQueryAsync();
+            return new QuoteCandleDatabase(admin.ConnectionString, test.ConnectionString, databaseName);
+        }
+
+        public PredictionMarketDbContext CreateDbContext() => new(
+            new DbContextOptionsBuilder<PredictionMarketDbContext>().UseNpgsql(connectionString).Options);
+
+        public async ValueTask DisposeAsync()
+        {
+            if (!databaseName.StartsWith(Prefix, StringComparison.Ordinal) ||
+                !Guid.TryParseExact(databaseName[Prefix.Length..], "N", out _)) return;
+            NpgsqlConnection.ClearAllPools();
+            await using var connection = new NpgsqlConnection(adminConnectionString);
+            await connection.OpenAsync();
+            await using (var terminate = new NpgsqlCommand(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = @database AND pid <> pg_backend_pid()",
+                connection))
+            {
+                terminate.Parameters.AddWithValue("database", databaseName);
+                await terminate.ExecuteNonQueryAsync();
+            }
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{databaseName}\"", connection);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
 }

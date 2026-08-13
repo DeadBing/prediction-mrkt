@@ -31,6 +31,8 @@ public static class DependencyInjection
         // not inside EF's execution strategy, which cannot safely replay a user-managed transaction.
         services.AddDbContext<PredictionMarketDbContext>(options => options.UseNpgsql(connectionString));
         services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(LiveReferenceQuoteTransportOptions.Read(configuration));
+        services.AddSingleton<LiveReferenceQuoteBuffer>();
         services.AddSingleton<OrderMatchingEngine>();
         services.AddScoped<IOrderCommandService, EfOrderCommandService>();
         services.AddScoped<IMarketQueryService, EfMarketQueryService>();

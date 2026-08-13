@@ -22,6 +22,26 @@ public sealed class HourlyAutomationSettingsTests
     }
 
     [Fact]
+    public void Forex_defaults_use_only_the_production_allowlist()
+    {
+        var settings = ForexAutomationSettings.Read(new ConfigurationBuilder().Build());
+
+        Assert.Equal(["EUR-USD", "XAU-USD"], settings.Symbols);
+    }
+
+    [Fact]
+    public void Forex_configuration_rejects_legacy_symbols()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ForexAutomation:Symbols:0"] = "EUR-USD",
+            ["ForexAutomation:Symbols:1"] = "GBP-USD"
+        }).Build();
+
+        Assert.Throws<DomainException>(() => ForexAutomationSettings.Read(configuration));
+    }
+
+    [Fact]
     public void Pre_minted_inventory_is_explicit_opt_in()
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>

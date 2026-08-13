@@ -1,9 +1,15 @@
 using System.Collections.ObjectModel;
+using System.Data;
 using System.Data.Common;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
+using Npgsql;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Application.Automation;
 using PredictionMarket.Domain.Automation;
@@ -87,39 +93,55 @@ public sealed class TwelveDataRestClient(
     public Task<TwelveDataRestFetchResult> FetchExact15MinutesAsync(IEnumerable<string> internalSymbols,
         DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken = default) =>
         FetchExactAsync(internalSymbols, start, end, TwelveDataTimeSeriesParser.Interval,
-            minute: false, allowSparse: false, background: false, cancellationToken);
+            minute: false, allowSparse: false, background: false, allowExistingMarketSymbols: false,
+            cancellationToken);
 
     public Task<TwelveDataRestFetchResult> FetchAvailable15MinutesAsync(IEnumerable<string> internalSymbols,
         DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken = default) =>
         FetchExactAsync(internalSymbols, start, end, TwelveDataTimeSeriesParser.Interval,
-            minute: false, allowSparse: true, background: false, cancellationToken);
+            minute: false, allowSparse: true, background: false, allowExistingMarketSymbols: false,
+            cancellationToken);
+
+    internal Task<TwelveDataRestFetchResult> FetchAvailable15MinutesForExistingMarketAsync(
+        IEnumerable<string> internalSymbols, DateTimeOffset start, DateTimeOffset end,
+        CancellationToken cancellationToken = default) =>
+        FetchExactAsync(internalSymbols, start, end, TwelveDataTimeSeriesParser.Interval,
+            minute: false, allowSparse: true, background: false, allowExistingMarketSymbols: true,
+            cancellationToken);
 
     public Task<TwelveDataRestFetchResult> FetchBackgroundAvailable15MinutesAsync(
         IEnumerable<string> internalSymbols, DateTimeOffset start, DateTimeOffset end,
         CancellationToken cancellationToken = default) =>
         FetchExactAsync(internalSymbols, start, end, TwelveDataTimeSeriesParser.Interval,
-            minute: false, allowSparse: true, background: true, cancellationToken);
+            minute: false, allowSparse: true, background: true, allowExistingMarketSymbols: false,
+            cancellationToken);
 
     public Task<TwelveDataRestFetchResult> FetchExactMinuteAsync(IEnumerable<string> internalSymbols,
         DateTimeOffset start, CancellationToken cancellationToken = default) =>
         FetchExactAsync(internalSymbols, start, start + TwelveDataTimeSeriesParser.MinuteInterval,
             TwelveDataTimeSeriesParser.MinuteInterval, minute: true, allowSparse: false,
-            background: false, cancellationToken);
+            background: false, allowExistingMarketSymbols: false, cancellationToken);
 
     private async Task<TwelveDataRestFetchResult> FetchExactAsync(IEnumerable<string> internalSymbols,
         DateTimeOffset start, DateTimeOffset end, TimeSpan interval, bool minute, bool allowSparse, bool background,
-        CancellationToken cancellationToken)
+        bool allowExistingMarketSymbols, CancellationToken cancellationToken)
     {
         TwelveDataTimeSeriesParser.ValidateRange(start, end, interval);
         var symbols = internalSymbols.Distinct(StringComparer.Ordinal).ToArray();
         if (symbols.Length == 0)
             throw new ArgumentException("At least one Twelve Data symbol is required.", nameof(internalSymbols));
         foreach (var symbol in symbols)
+        {
+            if (!allowExistingMarketSymbols)
+                TwelveDataSymbols.RequireSupportedInternalSymbol(symbol);
             _ = TwelveDataSymbols.ToProvider(symbol);
+        }
 
-        var evidenceSource = (minute
-            ? TwelveDataEndpoints.CreateMinuteTimeSeriesUri(options.RestBaseAddress, symbols, start, end)
-            : TwelveDataEndpoints.CreateTimeSeriesUri(options.RestBaseAddress, symbols, start, end)).ToString();
+        var evidenceSource = (allowExistingMarketSymbols
+            ? TwelveDataEndpoints.CreateTimeSeriesUriForExistingMarket(options.RestBaseAddress, symbols, start, end)
+            : minute
+                ? TwelveDataEndpoints.CreateMinuteTimeSeriesUri(options.RestBaseAddress, symbols, start, end)
+                : TwelveDataEndpoints.CreateTimeSeriesUri(options.RestBaseAddress, symbols, start, end)).ToString();
         if (string.IsNullOrEmpty(options.ApiKey))
             return FailureForAll(symbols, "Twelve Data REST recovery is not configured.", evidenceSource);
 
@@ -151,7 +173,8 @@ public sealed class TwelveDataRestClient(
             var maximumChunkEnd = cursor + TimeSpan.FromTicks(
                 checked(interval.Ticks * MaximumPointsPerRequest));
             var chunkEnd = maximumChunkEnd < end ? maximumChunkEnd : end;
-            var chunk = await FetchChunkAsync(symbols, cursor, chunkEnd, minute, allowSparse, cancellationToken);
+            var chunk = await FetchChunkAsync(symbols, cursor, chunkEnd, minute, allowSparse,
+                allowExistingMarketSymbols, cancellationToken);
             foreach (var symbol in symbols)
             {
                 if (chunk.Errors.TryGetValue(symbol, out var error))
@@ -180,11 +203,14 @@ public sealed class TwelveDataRestClient(
     }
 
     private async Task<TwelveDataTimeSeriesResult> FetchChunkAsync(string[] symbols, DateTimeOffset start,
-        DateTimeOffset end, bool minute, bool allowSparse, CancellationToken cancellationToken)
+        DateTimeOffset end, bool minute, bool allowSparse, bool allowExistingMarketSymbols,
+        CancellationToken cancellationToken)
     {
-        var requestUri = minute
-            ? TwelveDataEndpoints.CreateMinuteTimeSeriesUri(options.RestBaseAddress, symbols, start, end)
-            : TwelveDataEndpoints.CreateTimeSeriesUri(options.RestBaseAddress, symbols, start, end);
+        var requestUri = allowExistingMarketSymbols
+            ? TwelveDataEndpoints.CreateTimeSeriesUriForExistingMarket(options.RestBaseAddress, symbols, start, end)
+            : minute
+                ? TwelveDataEndpoints.CreateMinuteTimeSeriesUri(options.RestBaseAddress, symbols, start, end)
+                : TwelveDataEndpoints.CreateTimeSeriesUri(options.RestBaseAddress, symbols, start, end);
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, requestUri);
@@ -199,7 +225,9 @@ public sealed class TwelveDataRestClient(
             return Sanitize(minute
                 ? TwelveDataTimeSeriesParser.ParseExactMinutes(json, symbols, start, end)
                 : allowSparse
-                    ? TwelveDataTimeSeriesParser.ParseAvailable15Minutes(json, symbols, start, end)
+                    ? allowExistingMarketSymbols
+                        ? TwelveDataTimeSeriesParser.ParseAvailable15MinutesForExistingMarket(json, symbols, start, end)
+                        : TwelveDataTimeSeriesParser.ParseAvailable15Minutes(json, symbols, start, end)
                     : TwelveDataTimeSeriesParser.ParseExact15Minutes(json, symbols, start, end));
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -246,6 +274,8 @@ public sealed class TwelveDataReferencePriceProvider(
     TwelveDataLiveQuoteStore liveQuotes,
     TwelveDataSubscriptionState subscriptions) : IReferencePriceProvider
 {
+    internal const string RestObservationAdvisorySql =
+        "SELECT pg_advisory_xact_lock(hashtextextended(@lock_name, 0))";
     private readonly Dictionary<(DateTimeOffset Start, string Symbols), TwelveDataRestFetchResult>
         periodStartMinuteBatches = [];
 
@@ -262,18 +292,21 @@ public sealed class TwelveDataReferencePriceProvider(
     public async Task<ReferencePriceFetchResult> FetchFinalAsync(string productId, string interval,
         DateTimeOffset windowStart, DateTimeOffset windowEnd, CancellationToken cancellationToken = default)
     {
-        var symbol = NormalizeRequest(productId, interval, windowStart, windowEnd);
-        var stored = await ReadAvailableStoredSeriesAsync(symbol, windowStart, windowEnd, cancellationToken);
-        if (!stored.IsAvailable)
-        {
-            var recovery = await RecoverAvailableStoredCandlesAsync(symbol, windowStart, windowEnd, cancellationToken);
-            return ReferencePriceFetchResult.Retryable($"{stored.Result.RetryableError} {recovery}");
-        }
-        if (clock.GetUtcNow() < stored.LatestRetrievedAt + options.StabilityDelay)
-            return ReferencePriceFetchResult.Retryable(
-                "Stored Twelve Data candles are awaiting the delayed REST stability observation.");
+        var symbol = NormalizeRequest(productId, interval, windowStart, windowEnd,
+            allowExistingMarketSymbol: true);
+        var priorObservations = await LoadRestObservationsAsync(
+            symbol, interval, windowStart, windowEnd, cancellationToken);
+        if (TryFindConfirmedPair(priorObservations, out var first, out var confirmation))
+            return ReferencePriceFetchResult.Available(FromConfirmedObservations(first, confirmation));
 
-        var verification = await rest.FetchAvailable15MinutesAsync([symbol], windowStart, windowEnd, cancellationToken);
+        var previous = priorObservations.LastOrDefault();
+        var now = clock.GetUtcNow().ToUniversalTime();
+        if (previous is not null && now < previous.ObservedAt + options.StabilityDelay)
+            return ReferencePriceFetchResult.Retryable(
+                "The first Twelve Data REST observation is awaiting the configured stability delay.");
+
+        var verification = await rest.FetchAvailable15MinutesForExistingMarketAsync(
+            [symbol], windowStart, windowEnd, cancellationToken);
         if (verification.Data.Errors.TryGetValue(symbol, out var verificationError) ||
             !verification.Data.Series.TryGetValue(symbol, out var verificationBars))
             return ReferencePriceFetchResult.Retryable(
@@ -283,28 +316,20 @@ public sealed class TwelveDataReferencePriceProvider(
             return ReferencePriceFetchResult.Retryable(
                 "Twelve Data returned no session candles inside the market window; a final price cannot be determined.");
 
-        if (!BarsMatch(stored.Bars, verificationBars))
-        {
-            var inserted = await PersistMissingBarsAsync(verificationBars, cancellationToken);
-            return ReferencePriceFetchResult.Retryable(
-                inserted > 0
-                    ? $"Recovered {inserted} missing Twelve Data session candle(s); delayed stability verification must be retried."
-                    : "Stored and delayed REST Twelve Data candle timestamps or OHLC values do not match.");
-        }
-
-        await PersistVerifiedRollupAsync(symbol, interval, windowStart, windowEnd, verificationBars,
-            cancellationToken);
-
-        return ReferencePriceFetchResult.Available(stored.Result.Candle! with
-        {
-            VerificationSourceUrl = verification.EvidenceSource
-        });
+        // Provider stability is measured between completed REST observations. Waiting for a database lock must
+        // never manufacture the configured delay between two responses fetched at nearly the same time.
+        var fetchedAt = clock.GetUtcNow().ToUniversalTime();
+        var aggregate = Aggregate(symbol, windowStart, windowEnd, verificationBars);
+        return await RecordRestObservationAsync(symbol, interval, windowStart, windowEnd,
+            verificationBars, aggregate, Fingerprint(verificationBars), verification.EvidenceSource,
+            fetchedAt, cancellationToken);
     }
 
     public async Task<ReferencePriceFetchResult> FetchPeriodStartAsync(string productId, string interval,
         DateTimeOffset windowStart, DateTimeOffset windowEnd, CancellationToken cancellationToken = default)
     {
-        var symbol = NormalizeRequest(productId, interval, windowStart, windowEnd);
+        var symbol = NormalizeRequest(productId, interval, windowStart, windowEnd,
+            allowExistingMarketSymbol: false);
         var firstEnd = windowStart + TwelveDataTimeSeriesParser.Interval;
         var firstMinuteEnd = windowStart + TwelveDataTimeSeriesParser.MinuteInterval;
         var now = clock.GetUtcNow().ToUniversalTime();
@@ -366,52 +391,6 @@ public sealed class TwelveDataReferencePriceProvider(
             first.Open, first.High, first.Low, first.Close, first.Volume, recovery.EvidenceSource));
     }
 
-    private async Task<StoredSeriesResult> ReadAvailableStoredSeriesAsync(string symbol, DateTimeOffset start,
-        DateTimeOffset end, CancellationToken cancellationToken)
-    {
-        var candles = await db.QuoteCandles.AsNoTracking()
-            .Where(candle => candle.Provider == Name && candle.Symbol == symbol && candle.Interval == "15m" &&
-                candle.WindowStart >= start && candle.WindowEnd <= end)
-            .OrderBy(candle => candle.WindowStart)
-            .ToListAsync(cancellationToken);
-        if (candles.Count == 0)
-            return StoredSeriesResult.Retryable("Stored Twelve Data series has no available 15m session candles.");
-        for (var index = 0; index < candles.Count; index++)
-        {
-            if (candles[index].WindowStart.Ticks % TwelveDataTimeSeriesParser.Interval.Ticks != 0 ||
-                candles[index].WindowEnd != candles[index].WindowStart + TwelveDataTimeSeriesParser.Interval)
-                return StoredSeriesResult.Retryable("Stored Twelve Data series contains a malformed 15m candle.");
-            if (index > 0 && candles[index - 1].WindowStart >= candles[index].WindowStart)
-                return StoredSeriesResult.Retryable("Stored Twelve Data series contains duplicate or unordered candles.");
-        }
-
-        var bars = candles.Select(candle => new TwelveDataBar(
-            symbol, candle.WindowStart, candle.WindowEnd, candle.Open, candle.High, candle.Low,
-            candle.Close, candle.Volume)).ToArray();
-        var aggregate = Aggregate(symbol, start, end, bars) with
-        {
-            SourceUrl = StoreEvidence(symbol, start, end)
-        };
-        return StoredSeriesResult.Available(ReferencePriceFetchResult.Available(aggregate),
-            candles.Max(candle => candle.RetrievedAt), bars);
-    }
-
-    private async Task<string> RecoverAvailableStoredCandlesAsync(string symbol, DateTimeOffset start,
-        DateTimeOffset end, CancellationToken cancellationToken)
-    {
-        var recovery = await rest.FetchAvailable15MinutesAsync([symbol], start, end, cancellationToken);
-        if (recovery.Data.Errors.TryGetValue(symbol, out var error) ||
-            !recovery.Data.Series.TryGetValue(symbol, out var bars))
-            return $"REST session recovery is unavailable: {error ?? "series missing"}";
-        if (bars.Count == 0)
-            return "Twelve Data confirmed no session candles in the market window; the final price remains unavailable.";
-
-        var inserted = await PersistMissingBarsAsync(bars, cancellationToken);
-        return inserted > 0
-            ? $"Recovered {inserted} available 15m session candle(s); delayed stability verification remains pending."
-            : "The stored series must be retried after concurrent quote persistence completes.";
-    }
-
     private async Task<int> PersistMissingBarsAsync(IReadOnlyList<TwelveDataBar> bars,
         CancellationToken cancellationToken)
     {
@@ -439,6 +418,142 @@ public sealed class TwelveDataReferencePriceProvider(
         await QuoteCandlePersistence.PersistAsync(db, [rollup], cancellationToken);
     }
 
+    private async Task<ReferencePriceFetchResult> RecordRestObservationAsync(
+        string symbol,
+        string interval,
+        DateTimeOffset start,
+        DateTimeOffset end,
+        IReadOnlyList<TwelveDataBar> bars,
+        ReferenceCandleData aggregate,
+        string fingerprint,
+        string evidenceSource,
+        DateTimeOffset fetchedAt,
+        CancellationToken cancellationToken)
+    {
+        // REST I/O has completed before this short transaction. The versioned per-window lock makes the
+        // candidate/confirmation decision deterministic across worker processes without widening a market lock.
+        await using var transaction = db.Database.IsNpgsql()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        await AcquireRestObservationLockAsync(db, symbol, interval, start, cancellationToken);
+
+        var observations = await LoadRestObservationsAsync(
+            symbol, interval, start, end, cancellationToken, tracking: true);
+        if (TryFindConfirmedPair(observations, out var first, out var confirmation))
+        {
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+            return ReferencePriceFetchResult.Available(FromConfirmedObservations(first, confirmation));
+        }
+
+        var previous = observations.LastOrDefault();
+        var observation = TwelveDataRestObservation.Create(symbol, interval, start, end,
+            fingerprint, bars.Count, aggregate.Open, aggregate.High, aggregate.Low, aggregate.Close,
+            aggregate.Volume, evidenceSource, fetchedAt);
+        if (previous is not null && fetchedAt <= previous.ObservedAt)
+        {
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+            return ReferencePriceFetchResult.Retryable(
+                "The delayed Twelve Data REST observation is stale or out of order.");
+        }
+        if (previous is not null && SameSeries(previous, observation))
+        {
+            if (fetchedAt < previous.ObservedAt + options.StabilityDelay)
+            {
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return ReferencePriceFetchResult.Retryable(
+                    "The first Twelve Data REST observation is awaiting the configured stability delay.");
+            }
+            // The quote history and confirming pair commit atomically. Once committed, this pair is terminal
+            // evidence for the window and is never pruned or replaced by a later in-flight REST response.
+            await PersistMissingBarsAsync(bars, cancellationToken);
+            await PersistVerifiedRollupAsync(symbol, interval, start, end, bars, cancellationToken);
+            db.TwelveDataRestObservations.RemoveRange(
+                observations.Where(candidate => candidate.Id != previous.Id));
+            db.TwelveDataRestObservations.Add(observation);
+            await db.SaveChangesAsync(cancellationToken);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+            return ReferencePriceFetchResult.Available(aggregate with
+            {
+                SourceUrl = ObservationEvidence(previous),
+                VerificationSourceUrl = ObservationEvidence(observation)
+            });
+        }
+
+        // No observation is confirmed yet, so older candidates are not audit evidence. Keep only the fetched
+        // candidate; the next stable observation either confirms it or replaces it again.
+        db.TwelveDataRestObservations.RemoveRange(observations);
+        db.TwelveDataRestObservations.Add(observation);
+        await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        return ReferencePriceFetchResult.Retryable(previous is null
+            ? "The first Twelve Data REST observation was stored; a later matching observation is required."
+            : "The delayed Twelve Data REST observation changed; a later matching observation is required.");
+    }
+
+    private Task<List<TwelveDataRestObservation>> LoadRestObservationsAsync(
+        string symbol,
+        string interval,
+        DateTimeOffset start,
+        DateTimeOffset end,
+        CancellationToken cancellationToken,
+        bool tracking = false)
+    {
+        IQueryable<TwelveDataRestObservation> query = db.TwelveDataRestObservations;
+        if (!tracking) query = query.AsNoTracking();
+        return query
+            .Where(observation => observation.Symbol == symbol && observation.Interval == interval &&
+                observation.WindowStart == start && observation.WindowEnd == end)
+            .OrderBy(observation => observation.ObservedAt)
+            .ThenBy(observation => observation.Id)
+            .ToListAsync(cancellationToken);
+    }
+
+    private bool TryFindConfirmedPair(
+        IReadOnlyList<TwelveDataRestObservation> observations,
+        out TwelveDataRestObservation first,
+        out TwelveDataRestObservation confirmation)
+    {
+        if (observations.Count >= 2)
+        {
+            var candidate = observations[^2];
+            var next = observations[^1];
+            if (next.ObservedAt >= candidate.ObservedAt + options.StabilityDelay && SameSeries(candidate, next))
+            {
+                first = candidate;
+                confirmation = next;
+                return true;
+            }
+        }
+
+        first = null!;
+        confirmation = null!;
+        return false;
+    }
+
+    internal static string RestObservationLockName(
+        string symbol,
+        string interval,
+        DateTimeOffset windowStart) =>
+        $"prediction-market:twelvedata-rest-observation:v1:{symbol}:{interval}:{windowStart.ToUnixTimeSeconds()}";
+
+    private static async Task AcquireRestObservationLockAsync(
+        PredictionMarketDbContext db,
+        string symbol,
+        string interval,
+        DateTimeOffset windowStart,
+        CancellationToken cancellationToken)
+    {
+        if (!db.Database.IsNpgsql()) return;
+        var transaction = db.Database.CurrentTransaction?.GetDbTransaction() as NpgsqlTransaction
+            ?? throw new InvalidOperationException(
+                "A PostgreSQL transaction is required before taking a Twelve Data REST observation lock.");
+        await using var command = ((NpgsqlConnection)db.Database.GetDbConnection()).CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = RestObservationAdvisorySql;
+        command.Parameters.AddWithValue("lock_name", RestObservationLockName(symbol, interval, windowStart));
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     internal static ReferenceCandleData Aggregate(string symbol, DateTimeOffset start, DateTimeOffset end,
         IReadOnlyList<TwelveDataBar> bars)
     {
@@ -463,16 +578,44 @@ public sealed class TwelveDataReferencePriceProvider(
         decimal open, decimal high, decimal low, decimal close, decimal? volume, string source) =>
         new("twelvedata", symbol, start, end, low, high, open, close, volume ?? 0m, source);
 
-    private static bool BarsMatch(IReadOnlyList<TwelveDataBar> stored, IReadOnlyList<TwelveDataBar> verification) =>
-        stored.Count == verification.Count && stored.Zip(verification).All(pair =>
-            pair.First.Symbol == pair.Second.Symbol && pair.First.Start == pair.Second.Start &&
-            pair.First.End == pair.Second.End && pair.First.Open == pair.Second.Open &&
-            pair.First.High == pair.Second.High && pair.First.Low == pair.Second.Low &&
-            pair.First.Close == pair.Second.Close);
+    private static string Fingerprint(IReadOnlyList<TwelveDataBar> bars)
+    {
+        var canonical = new StringBuilder("twelvedata-ohlc-v1\n");
+        foreach (var bar in bars)
+        {
+            canonical.Append(bar.Symbol).Append('|')
+                .Append(bar.Start.ToUnixTimeSeconds()).Append('|')
+                .Append(bar.End.ToUnixTimeSeconds()).Append('|')
+                .Append(bar.Open.ToString("G29", CultureInfo.InvariantCulture)).Append('|')
+                .Append(bar.High.ToString("G29", CultureInfo.InvariantCulture)).Append('|')
+                .Append(bar.Low.ToString("G29", CultureInfo.InvariantCulture)).Append('|')
+                .Append(bar.Close.ToString("G29", CultureInfo.InvariantCulture)).Append('\n');
+        }
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString())))
+            .ToLowerInvariant();
+    }
 
-    private static string NormalizeRequest(string productId, string interval, DateTimeOffset start, DateTimeOffset end)
+    private static bool SameSeries(TwelveDataRestObservation first, TwelveDataRestObservation second) =>
+        first.SeriesFingerprint == second.SeriesFingerprint && first.CandleCount == second.CandleCount &&
+        first.Open == second.Open && first.High == second.High && first.Low == second.Low &&
+        first.Close == second.Close;
+
+    private static string ObservationEvidence(TwelveDataRestObservation observation) =>
+        $"https://api.twelvedata.com/time_series#observation={observation.Id:N}" +
+        $"&observedAt={observation.ObservedAt.ToUnixTimeMilliseconds()}&fingerprint={observation.SeriesFingerprint}";
+
+    private static ReferenceCandleData FromConfirmedObservations(
+        TwelveDataRestObservation first, TwelveDataRestObservation confirmation) =>
+        new("twelvedata", confirmation.Symbol, confirmation.WindowStart, confirmation.WindowEnd,
+            confirmation.Low, confirmation.High, confirmation.Open, confirmation.Close, confirmation.Volume,
+            ObservationEvidence(first), ObservationEvidence(confirmation));
+
+    private static string NormalizeRequest(string productId, string interval, DateTimeOffset start,
+        DateTimeOffset end, bool allowExistingMarketSymbol)
     {
         var symbol = HourlyWindowPlanner.NormalizeProductId(productId);
+        if (!allowExistingMarketSymbol)
+            TwelveDataSymbols.RequireSupportedInternalSymbol(symbol);
         _ = TwelveDataSymbols.ToProvider(symbol);
         if (start.Offset != TimeSpan.Zero || end.Offset != TimeSpan.Zero || end <= start)
             throw new DomainException("Twelve Data reference window must be a positive exact UTC period.");
@@ -495,15 +638,6 @@ public sealed class TwelveDataReferencePriceProvider(
     private static string LiveEvidence(string symbol, DateTimeOffset start, DateTimeOffset tick) =>
         $"quote-live://twelvedata/{symbol}?periodStart={start.ToUnixTimeSeconds()}&tick={tick.ToUnixTimeMilliseconds()}";
 
-    private sealed record StoredSeriesResult(ReferencePriceFetchResult Result, DateTimeOffset LatestRetrievedAt,
-        IReadOnlyList<TwelveDataBar> Bars)
-    {
-        public bool IsAvailable => Result.IsAvailable;
-        public static StoredSeriesResult Available(ReferencePriceFetchResult result, DateTimeOffset latestRetrievedAt,
-            IReadOnlyList<TwelveDataBar> bars) => new(result, latestRetrievedAt, bars);
-        public static StoredSeriesResult Retryable(string error) =>
-            new(ReferencePriceFetchResult.Retryable(error), DateTimeOffset.MinValue, Array.Empty<TwelveDataBar>());
-    }
 }
 
 public sealed class ReferencePriceProviderRouter(

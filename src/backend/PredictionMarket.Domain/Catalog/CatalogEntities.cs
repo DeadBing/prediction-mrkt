@@ -136,9 +136,9 @@ public sealed class Market
         if (provider == "binance" && (normalizedSymbol is not ("BTC-USDT" or "ETH-USDT") || normalizedInterval != "1h"))
             throw new DomainException("Binance price-direction markets support only BTC-USDT and ETH-USDT on 1h.");
         if (provider == "twelvedata" &&
-            (normalizedSymbol is not ("EUR-USD" or "GBP-USD" or "USD-JPY" or "AUD-USD" or "XAU-USD" or "XAG-USD" or "WTI-USD" or "XBR-USD") ||
+            (normalizedSymbol is not ("EUR-USD" or "XAU-USD") ||
              normalizedInterval is not ("1h" or "1d" or "1mo" or "1y")))
-            throw new DomainException("Twelve Data automation supports only the configured Forex/CFD symbols and periods.");
+            throw new DomainException("Twelve Data automation supports only EUR-USD and XAU-USD on the configured periods.");
         if (provider == "mock" && normalizedInterval is not ("1h" or "1d" or "1mo" or "1y"))
             throw new DomainException("Mock price-direction period is not supported.");
         if (provider is not ("binance" or "twelvedata" or "mock")) throw new DomainException("Price source is not supported.");
