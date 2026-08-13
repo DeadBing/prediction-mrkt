@@ -39,7 +39,7 @@ internal sealed class EfEconomicCalendarAutomationService(
         if (!settings.Enabled) return new EconomicCalendarSyncResult(false, false, false, 0, 0, 0, 0, 0, 0);
         if (!await CycleAdvisoryLock.TryAcquireAsync(db, SyncAdvisoryLockName, cancellationToken))
         {
-            await db.Database.CloseConnectionAsync();
+            await CloseCycleConnectionAsync();
             return new EconomicCalendarSyncResult(true, false, false, 0, 0, 0, 0, 0, 0);
         }
 
@@ -50,7 +50,7 @@ internal sealed class EfEconomicCalendarAutomationService(
         finally
         {
             await CycleAdvisoryLock.ReleaseAsync(db, SyncAdvisoryLockName);
-            await db.Database.CloseConnectionAsync();
+            await CloseCycleConnectionAsync();
         }
     }
 
@@ -60,7 +60,7 @@ internal sealed class EfEconomicCalendarAutomationService(
         if (!settings.Enabled) return new EconomicCalendarMonitorResult(false, false, 0, 0, 0, 0, 0, 0);
         if (!await CycleAdvisoryLock.TryAcquireAsync(db, MonitorAdvisoryLockName, cancellationToken))
         {
-            await db.Database.CloseConnectionAsync();
+            await CloseCycleConnectionAsync();
             return new EconomicCalendarMonitorResult(true, false, 0, 0, 0, 0, 0, 0);
         }
 
@@ -75,7 +75,7 @@ internal sealed class EfEconomicCalendarAutomationService(
         finally
         {
             await CycleAdvisoryLock.ReleaseAsync(db, MonitorAdvisoryLockName);
-            await db.Database.CloseConnectionAsync();
+            await CloseCycleConnectionAsync();
         }
     }
 
@@ -831,6 +831,11 @@ internal sealed class EfEconomicCalendarAutomationService(
             ? db.EconomicReleases.FromSqlInterpolated($"SELECT * FROM economic_releases WHERE \"Id\" = {releaseId} FOR UPDATE")
                 .SingleOrDefaultAsync(cancellationToken)
             : db.EconomicReleases.SingleOrDefaultAsync(x => x.Id == releaseId, cancellationToken);
+
+    private async Task CloseCycleConnectionAsync()
+    {
+        if (db.Database.IsRelational()) await db.Database.CloseConnectionAsync();
+    }
 
     private async Task<WalletAccount?> LockFirstMarketMakerAsync(CancellationToken cancellationToken)
     {

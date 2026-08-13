@@ -1,0 +1,143 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Migrations;
+using PredictionMarket.Domain.Automation;
+using PredictionMarket.Infrastructure.Persistence;
+
+namespace PredictionMarket.Infrastructure.Tests;
+
+public sealed class EconomicCalendarConfigurationTests
+{
+    private const string MigrationId = "20260813131643_EconomicCalendarMarkets";
+
+    [Fact]
+    public void One_provider_release_can_only_exist_once()
+    {
+        var release = Model<EconomicRelease>();
+
+        var identity = release.GetIndexes().Single(index => index.Properties.Select(property => property.Name)
+            .SequenceEqual([nameof(EconomicRelease.Provider), nameof(EconomicRelease.ExternalId)]));
+
+        Assert.True(identity.IsUnique);
+    }
+
+    [Fact]
+    public void One_release_owns_at_most_one_prediction_event()
+    {
+        var release = Model<EconomicRelease>();
+
+        var eventIndex = release.GetIndexes().Single(index => index.Properties.Select(property => property.Name)
+            .SequenceEqual([nameof(EconomicRelease.PredictionEventId)]));
+
+        Assert.True(eventIndex.IsUnique);
+        Assert.Equal("\"PredictionEventId\" IS NOT NULL", eventIndex.GetFilter());
+    }
+
+    [Fact]
+    public void One_release_owns_at_most_one_market_per_variant_and_one_market_belongs_to_one_release()
+    {
+        var link = Model<EconomicReleaseMarket>();
+
+        var variantIndex = link.GetIndexes().Single(index => index.Properties.Select(property => property.Name)
+            .SequenceEqual([nameof(EconomicReleaseMarket.ReleaseId), nameof(EconomicReleaseMarket.Variant)]));
+        var marketIndex = link.GetIndexes().Single(index => index.Properties.Select(property => property.Name)
+            .SequenceEqual([nameof(EconomicReleaseMarket.MarketId)]));
+
+        Assert.True(variantIndex.IsUnique);
+        Assert.True(marketIndex.IsUnique);
+    }
+
+    [Fact]
+    public void One_calendar_provider_has_exactly_one_sync_state_row()
+    {
+        var state = Model<EconomicCalendarSyncState>();
+
+        var providerIndex = state.GetIndexes().Single(index => index.Properties.Select(property => property.Name)
+            .SequenceEqual([nameof(EconomicCalendarSyncState.Provider)]));
+
+        Assert.True(providerIndex.IsUnique);
+    }
+
+    [Fact]
+    public void Economic_tables_use_the_repository_naming_and_column_types()
+    {
+        Assert.Equal("economic_releases", Model<EconomicRelease>().GetTableName());
+        Assert.Equal("economic_release_markets", Model<EconomicReleaseMarket>().GetTableName());
+        Assert.Equal("economic_calendar_sync_states", Model<EconomicCalendarSyncState>().GetTableName());
+
+        var release = Model<EconomicRelease>();
+        Assert.Equal("jsonb", release.FindProperty(nameof(EconomicRelease.EvidenceJson))!.GetColumnType());
+        foreach (var name in new[]
+                 {
+                     nameof(EconomicRelease.ForecastValueNum), nameof(EconomicRelease.PreviousValueNum),
+                     nameof(EconomicRelease.ActualValueNum), nameof(EconomicRelease.ObservedPreviousValueNum),
+                     nameof(EconomicRelease.EpsilonUsed)
+                 })
+            Assert.Equal("numeric(38,18)", release.FindProperty(name)!.GetColumnType());
+
+        // Enums are stored as strings so an unreadable value is visible rather than a silently shifted ordinal.
+        Assert.Equal("character varying(30)", release.FindProperty(nameof(EconomicRelease.Status))!.GetColumnType());
+        Assert.Equal("character varying(8)", release.FindProperty(nameof(EconomicRelease.Country))!.GetColumnType());
+        Assert.Equal("character varying(20)", release.FindProperty(nameof(EconomicRelease.Result))!.GetColumnType());
+        Assert.Equal("character varying(20)",
+            Model<EconomicReleaseMarket>().FindProperty(nameof(EconomicReleaseMarket.Variant))!.GetColumnType());
+    }
+
+    [Fact]
+    public void The_database_refuses_a_resolved_release_without_its_evidence()
+    {
+        var constraints = Model<EconomicRelease>().GetCheckConstraints().Select(constraint => constraint.Name).ToArray();
+
+        Assert.Contains("ck_economic_releases_resolved", constraints);
+        Assert.Contains("ck_economic_releases_status", constraints);
+        Assert.Contains("ck_economic_releases_market_group", constraints);
+        Assert.Contains("ck_economic_releases_actual", constraints);
+    }
+
+    [Fact]
+    public void The_economic_calendar_migration_is_registered()
+    {
+        using var db = CreateModelOnlyContext();
+
+        Assert.Contains(MigrationId, db.Database.GetMigrations());
+    }
+
+    [Fact]
+    public void Rolling_back_the_migration_fails_closed_once_a_release_owns_markets()
+    {
+        using var db = CreateModelOnlyContext();
+
+        var script = db.GetService<IMigrator>().GenerateScript(MigrationId, "20260812190000_AllowReferenceCandleReuse");
+
+        Assert.Contains("Cannot drop the economic-calendar tables", script, StringComparison.Ordinal);
+        Assert.Contains("FROM economic_release_markets", script, StringComparison.Ordinal);
+        Assert.Contains("RAISE EXCEPTION", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_migration_only_adds_tables_so_an_older_binary_keeps_reading_the_existing_schema()
+    {
+        using var db = CreateModelOnlyContext();
+
+        var script = db.GetService<IMigrator>().GenerateScript("20260812190000_AllowReferenceCandleReuse", MigrationId);
+
+        Assert.Contains("CREATE TABLE economic_releases", script, StringComparison.Ordinal);
+        Assert.Contains("CREATE TABLE economic_release_markets", script, StringComparison.Ordinal);
+        Assert.Contains("CREATE TABLE economic_calendar_sync_states", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("DROP TABLE", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("ALTER TABLE markets", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("ALTER TABLE outcomes", script, StringComparison.Ordinal);
+    }
+
+    private static IEntityType Model<T>()
+    {
+        using var db = CreateModelOnlyContext();
+        return db.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(T))!;
+    }
+
+    private static PredictionMarketDbContext CreateModelOnlyContext() => new(
+        new DbContextOptionsBuilder<PredictionMarketDbContext>()
+            .UseNpgsql("Host=localhost;Database=model_only;Username=model_only;Password=model_only")
+            .Options);
+}

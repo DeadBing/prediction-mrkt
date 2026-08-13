@@ -1,0 +1,592 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Application.Automation;
+using PredictionMarket.Application.Trading;
+using PredictionMarket.Domain.Automation;
+using PredictionMarket.Domain.Catalog;
+using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Identity;
+using PredictionMarket.Domain.Safety;
+using PredictionMarket.Domain.Trading;
+using PredictionMarket.Domain.Wallet;
+using PredictionMarket.Infrastructure.Automation;
+using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Trading;
+
+namespace PredictionMarket.Infrastructure.Tests;
+
+public sealed class EconomicCalendarAutomationTests
+{
+    private static readonly DateTimeOffset Publish = new(2026, 8, 13, 12, 30, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset BeforePublish = Publish.AddHours(-3);
+
+    [Fact]
+    public async Task Sync_creates_one_event_with_three_binary_variant_markets()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+
+        var result = await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        Assert.True(result.SyncRan);
+        Assert.Equal(1, result.ReleasesDiscovered);
+        Assert.Equal(1, result.MarketGroupsCreated);
+        Assert.Equal(0, result.Failed);
+
+        var release = await db.EconomicReleases.AsNoTracking().SingleAsync();
+        Assert.Equal(EconomicReleaseStatus.MarketsCreated, release.Status);
+        Assert.Equal(-0.4m, release.PreviousValueNum);
+        Assert.Equal(0.2m, release.ForecastValueNum);
+
+        var markets = await db.Markets.AsNoTracking().Include(x => x.Outcomes).ToListAsync();
+        Assert.Equal(3, markets.Count);
+        Assert.Single(await db.Events.AsNoTracking().ToListAsync());
+        Assert.All(markets, market =>
+        {
+            Assert.Equal(MarketTemplate.EconomicRelease, market.Template);
+            Assert.Equal(MarketStatus.Open, market.Status);
+            Assert.Equal(Publish.AddMinutes(-5), market.ClosesAt);
+            Assert.Equal(Publish, market.ExpectedResolutionAt);
+            Assert.Equal(["yes", "no"], market.Outcomes.OrderBy(outcome => outcome.SortOrder).Select(outcome => outcome.Slug));
+            Assert.Equal(MarketConstants.ProbabilityBasisPoints, market.Outcomes.Sum(outcome => outcome.InitialProbabilityBps));
+        });
+
+        var links = await db.EconomicReleaseMarkets.AsNoTracking().ToListAsync();
+        Assert.Equal(3, links.Count);
+        Assert.Equal(EconomicReleasePlanner.Variants.OrderBy(variant => variant),
+            links.Select(link => link.Variant).OrderBy(variant => variant));
+
+        // Each variant's YES probability is the documented table value and the three sum to one.
+        var yesByVariant = links.ToDictionary(link => link.Variant,
+            link => markets.Single(market => market.Id == link.MarketId).Outcomes.Single(outcome => outcome.Slug == "yes").InitialProbabilityBps);
+        Assert.Equal(6_000, yesByVariant[EconomicReleaseVariant.Increase]);
+        Assert.Equal(2_000, yesByVariant[EconomicReleaseVariant.Decrease]);
+        Assert.Equal(2_000, yesByVariant[EconomicReleaseVariant.Unchanged]);
+        Assert.Equal(MarketConstants.ProbabilityBasisPoints, yesByVariant.Values.Sum());
+
+        Assert.Equal(3, await db.MarketCollaterals.CountAsync());
+    }
+
+    [Fact]
+    public async Task Every_variant_market_can_mint_a_complete_set_from_two_opposing_participant_buys()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+        await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        var orders = new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build());
+        var buyer = await CreateFundedUserAsync(db, "buyer@qanta.test");
+        var seller = await CreateFundedUserAsync(db, "counterparty@qanta.test");
+
+        foreach (var market in await db.Markets.AsNoTracking().Include(x => x.Outcomes).ToListAsync())
+        {
+            var yes = market.Outcomes.Single(outcome => outcome.Slug == "yes");
+            var no = market.Outcomes.Single(outcome => outcome.Slug == "no");
+            await orders.PlaceAsync(new PlaceOrderCommand(buyer, market.Id, yes.Id, OrderSide.Buy,
+                OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 6_000, 5, Guid.NewGuid()));
+            var taker = await orders.PlaceAsync(new PlaceOrderCommand(seller, market.Id, no.Id, OrderSide.Buy,
+                OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_000, 5, Guid.NewGuid()));
+
+            Assert.Equal(5, taker.FilledQuantity);
+        }
+
+        Assert.Equal(3, await db.MarketCollaterals.CountAsync(x => x.OutstandingSets == 5));
+        Assert.All(await db.Fills.AsNoTracking().ToListAsync(), fill => Assert.Equal(FillKind.CompleteSetMint, fill.Kind));
+    }
+
+    [Fact]
+    public async Task A_release_without_usable_forecast_or_previous_is_stored_without_markets()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var provider = new StubCalendarProvider([
+            HighImpact("1", "PPI m/m", "USD", "n/a", "-0.4%"),
+            HighImpact("2", "CPI y/y", "EUR", "2.6%", "n/a"),
+            HighImpact("3", "Trade Balance", "GBP", "about 2", "1")
+        ]);
+
+        var result = await CreateService(db, provider, new MutableClock(BeforePublish)).RunSyncCycleAsync();
+
+        Assert.Equal(3, result.ReleasesDiscovered);
+        Assert.Equal(0, result.MarketGroupsCreated);
+        Assert.Equal(3, result.Skipped);
+        Assert.Empty(await db.Markets.AsNoTracking().ToListAsync());
+        var releases = await db.EconomicReleases.AsNoTracking().ToListAsync();
+        Assert.All(releases, release =>
+        {
+            Assert.Equal(EconomicReleaseStatus.Discovered, release.Status);
+            Assert.NotNull(release.SkipReason);
+        });
+    }
+
+    [Fact]
+    public async Task Low_impact_disallowed_country_and_non_english_entries_are_never_stored()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var provider = new StubCalendarProvider([
+            new EconomicCalendarEntry("10", "PPI m/m", "USD", "low", Publish, "0.2%", "-0.4%", null),
+            new EconomicCalendarEntry("11", "PPI m/m", "USD", "medium", Publish, "0.2%", "-0.4%", null),
+            new EconomicCalendarEntry("12", "Official Cash Rate", "NZD", "high", Publish, "3.0%", "3.0%", null),
+            new EconomicCalendarEntry("13", "Индекс цен", "USD", "high", Publish, "0.2%", "-0.4%", null)
+        ]);
+
+        var result = await CreateService(db, provider, new MutableClock(BeforePublish)).RunSyncCycleAsync();
+
+        Assert.Equal(0, result.ReleasesDiscovered);
+        Assert.Empty(await db.EconomicReleases.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task A_release_publishing_inside_the_minimum_lead_gets_no_market()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+
+        // Betting would close at 12:25; with a fifteen-minute minimum lead, 12:11 is already too late.
+        var result = await CreateService(db, provider, new MutableClock(Publish.AddMinutes(-14))).RunSyncCycleAsync();
+
+        Assert.Equal(0, result.MarketGroupsCreated);
+        Assert.Equal(1, result.Skipped);
+        var release = await db.EconomicReleases.AsNoTracking().SingleAsync();
+        Assert.Equal(EconomicReleaseStatus.Discovered, release.Status);
+        Assert.Contains("too soon", release.SkipReason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Re_running_the_sync_never_duplicates_a_release_event_or_market()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+
+        var first = await CreateService(db, provider, clock).RunSyncCycleAsync();
+        // A completed weekly epoch is not repeated, and the following epoch still finds nothing to duplicate.
+        var sameEpoch = await CreateService(db, provider, clock).RunSyncCycleAsync();
+        clock.Advance(TimeSpan.FromDays(7));
+        var nextEpoch = await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        Assert.True(first.SyncRan);
+        Assert.False(sameEpoch.SyncRan);
+        Assert.True(nextEpoch.SyncRan);
+        Assert.Equal(0, nextEpoch.MarketGroupsCreated);
+        Assert.Single(await db.EconomicReleases.AsNoTracking().ToListAsync());
+        Assert.Single(await db.Events.AsNoTracking().ToListAsync());
+        Assert.Equal(3, await db.Markets.CountAsync());
+        Assert.Equal(3, await db.EconomicReleaseMarkets.CountAsync());
+    }
+
+    [Fact]
+    public async Task Platform_safe_stop_blocks_new_market_creation()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var safety = await db.PlatformSafetyStates.SingleAsync();
+        safety.StopForReconciliationDrift(Guid.NewGuid(), ["collateral drift"], BeforePublish);
+        await db.SaveChangesAsync();
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+
+        var result = await CreateService(db, provider, new MutableClock(BeforePublish)).RunSyncCycleAsync();
+
+        Assert.Equal(0, result.MarketGroupsCreated);
+        Assert.Equal(1, result.Failed);
+        Assert.Empty(await db.Markets.AsNoTracking().ToListAsync());
+        Assert.Equal(EconomicReleaseStatus.Discovered, (await db.EconomicReleases.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task A_disabled_automation_does_nothing_at_all()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+        var service = CreateService(db, provider, new MutableClock(BeforePublish), enabled: false);
+
+        var sync = await service.RunSyncCycleAsync();
+        var monitor = await service.RunMonitorCycleAsync();
+
+        Assert.False(sync.Enabled);
+        Assert.False(monitor.Enabled);
+        Assert.Equal(0, provider.DayFetches);
+        Assert.Empty(await db.EconomicReleases.AsNoTracking().ToListAsync());
+    }
+
+    [Theory]
+    [InlineData(-1, MarketStatus.Open)]
+    [InlineData(0, MarketStatus.Closed)]
+    [InlineData(1, MarketStatus.Closed)]
+    public async Task Betting_closes_exactly_at_the_cutoff_boundary(int secondsFromBoundary, MarketStatus expected)
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+        await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        clock.Set(Publish.AddMinutes(-5).AddSeconds(secondsFromBoundary));
+        await CreateService(db, provider, clock).RunMonitorCycleAsync();
+
+        Assert.All(await db.Markets.AsNoTracking().ToListAsync(), market => Assert.Equal(expected, market.Status));
+    }
+
+    [Fact]
+    public async Task Closing_expires_resting_orders_and_releases_their_holds()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+        await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        var orders = new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build());
+        var trader = await CreateFundedUserAsync(db, "resting@qanta.test");
+        var market = await db.Markets.AsNoTracking().Include(x => x.Outcomes).FirstAsync();
+        var yes = market.Outcomes.Single(outcome => outcome.Slug == "yes");
+        await orders.PlaceAsync(new PlaceOrderCommand(trader, market.Id, yes.Id, OrderSide.Buy,
+            OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 3_000, 4, Guid.NewGuid()));
+        var reservedBefore = (await db.WalletAccounts.AsNoTracking().SingleAsync(x => x.Id == trader)).ReservedAtoms;
+
+        clock.Set(Publish.AddMinutes(-5));
+        var monitor = await CreateService(db, provider, clock).RunMonitorCycleAsync();
+
+        Assert.Equal(3, monitor.MarketsClosed);
+        Assert.True(reservedBefore > 0);
+        Assert.Equal(0, (await db.WalletAccounts.AsNoTracking().SingleAsync(x => x.Id == trader)).ReservedAtoms);
+        Assert.Equal(OrderStatus.Expired, (await db.Orders.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Theory]
+    [InlineData("0.0%", EconomicReleaseDirection.Up, EconomicReleaseVariant.Increase)]
+    [InlineData("-0.5%", EconomicReleaseDirection.Down, EconomicReleaseVariant.Decrease)]
+    [InlineData("-0.4%", EconomicReleaseDirection.Unchanged, EconomicReleaseVariant.Unchanged)]
+    public async Task Resolution_compares_the_actual_with_the_previous_value_and_exactly_one_variant_wins(
+        string actualRaw, EconomicReleaseDirection direction, EconomicReleaseVariant winningVariant)
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+        await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        provider.Entries = [HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%", actualRaw)];
+        clock.Set(Publish.AddMinutes(1));
+        var monitor = await CreateService(db, provider, clock).RunMonitorCycleAsync();
+
+        Assert.Equal(3, monitor.MarketsClosed);
+        Assert.Equal(1, monitor.ActualsObserved);
+        Assert.Equal(1, monitor.ReleasesResolved);
+
+        var release = await db.EconomicReleases.AsNoTracking().SingleAsync();
+        Assert.Equal(EconomicReleaseStatus.Resolved, release.Status);
+        Assert.Equal(direction, release.Result);
+
+        var links = await db.EconomicReleaseMarkets.AsNoTracking().ToListAsync();
+        var resolutions = await db.MarketResolutions.AsNoTracking().Include(x => x.Payouts).ToListAsync();
+        Assert.Equal(3, resolutions.Count);
+        var outcomes = await db.Outcomes.AsNoTracking().ToListAsync();
+        var winners = new List<EconomicReleaseVariant>();
+        foreach (var resolution in resolutions)
+        {
+            Assert.Equal(ResolutionStatus.Confirmed, resolution.Status);
+            Assert.Equal(ResolutionMethod.MockEconomicRelease, resolution.Method);
+            Assert.Equal(MarketConstants.PayoutAtoms, resolution.Payouts.Sum(payout => payout.PayoutAtoms));
+            var winner = outcomes.Single(outcome => outcome.Id == resolution.WinningOutcomeId);
+            var variant = links.Single(link => link.MarketId == resolution.MarketId).Variant;
+            if (winner.Slug == "yes") winners.Add(variant);
+            Assert.Equal(MarketConstants.PayoutAtoms, resolution.Payouts.Single(payout => payout.OutcomeId == winner.Id).PayoutAtoms);
+        }
+
+        Assert.Equal([winningVariant], winners);
+        Assert.All(await db.Markets.AsNoTracking().ToListAsync(), market => Assert.Equal(MarketStatus.Resolving, market.Status));
+        Assert.Equal(3, await db.EconomicReleaseMarkets.CountAsync(x => x.ResolutionId != null));
+    }
+
+    [Fact]
+    public async Task Resolution_uses_the_frozen_previous_value_even_after_the_provider_revises_it()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+        await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        // The observed release publishes 0.0% and revises previous upward to -0.1%. Against the revised value the
+        // move would still be up, but the frozen -0.4% is what participants traded on and must decide the payout.
+        provider.Entries = [HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.1%", "-0.2%")];
+        clock.Set(Publish.AddMinutes(1));
+        await CreateService(db, provider, clock).RunMonitorCycleAsync();
+
+        var release = await db.EconomicReleases.AsNoTracking().SingleAsync();
+        Assert.Equal(-0.4m, release.PreviousValueNum);
+        Assert.Equal(-0.1m, release.ObservedPreviousValueNum);
+        Assert.Equal(EconomicReleaseDirection.Up, release.Result);
+
+        var evidence = await db.MarketResolutions.AsNoTracking().Select(x => x.EvidenceJson).FirstAsync();
+        Assert.Contains("\"PreviousRevisedAfterCreation\":true", evidence, StringComparison.Ordinal);
+        Assert.Contains("\"ForecastUsedInResolution\":false", evidence, StringComparison.Ordinal);
+        Assert.Contains("\"FrozenPreviousRaw\":\"-0.4%\"", evidence, StringComparison.Ordinal);
+        Assert.Contains("\"ObservedPreviousRaw\":\"-0.1%\"", evidence, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Nothing_resolves_before_the_publication_boundary()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+        await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        // The provider already exposes an actual value, but the boundary has not been reached.
+        provider.Entries = [HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%", "0.0%")];
+        clock.Set(Publish.AddSeconds(-1));
+        var monitor = await CreateService(db, provider, clock).RunMonitorCycleAsync();
+
+        Assert.Equal(0, monitor.ActualsObserved);
+        Assert.Equal(0, monitor.ReleasesResolved);
+        Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
+        Assert.Null((await db.EconomicReleases.AsNoTracking().SingleAsync()).ActualValueNum);
+    }
+
+    [Fact]
+    public async Task A_missing_actual_value_stalls_the_release_and_never_voids_it()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+        await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        clock.Set(Publish.AddMinutes(11));
+        var stalledCycle = await CreateService(db, provider, clock).RunMonitorCycleAsync();
+
+        Assert.Equal(1, stalledCycle.ReleasesStalled);
+        Assert.Equal(0, stalledCycle.ReleasesResolved);
+        var stalled = await db.EconomicReleases.AsNoTracking().SingleAsync();
+        Assert.Equal(EconomicReleaseStatus.Stalled, stalled.Status);
+        Assert.NotNull(stalled.LastError);
+        Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
+        Assert.All(await db.Markets.AsNoTracking().ToListAsync(), market => Assert.Equal(MarketStatus.Closed, market.Status));
+
+        // A late arrival still resolves the release; the stall is a waiting state, not a terminal one.
+        provider.Entries = [HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%", "0.1%")];
+        clock.Set(Publish.AddMinutes(30));
+        var recovered = await CreateService(db, provider, clock).RunMonitorCycleAsync();
+
+        Assert.Equal(1, recovered.ReleasesResolved);
+        Assert.Equal(EconomicReleaseStatus.Resolved, (await db.EconomicReleases.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task A_provider_failure_is_retryable_and_never_selects_a_direction()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+        await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        provider.ConfirmedError = "provider timed out";
+        clock.Set(Publish.AddMinutes(1));
+        var monitor = await CreateService(db, provider, clock).RunMonitorCycleAsync();
+
+        Assert.Equal(0, monitor.ActualsObserved);
+        Assert.Equal(1, monitor.Retried);
+        var release = await db.EconomicReleases.AsNoTracking().SingleAsync();
+        Assert.Null(release.Result);
+        Assert.Equal(1, release.Attempts);
+        Assert.Contains("provider timed out", release.LastError, StringComparison.Ordinal);
+        Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task A_non_numeric_actual_value_does_not_resolve_anything()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+        await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        provider.Entries = [HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%", "pending")];
+        clock.Set(Publish.AddMinutes(1));
+        var monitor = await CreateService(db, provider, clock).RunMonitorCycleAsync();
+
+        Assert.Equal(0, monitor.ActualsObserved);
+        Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
+        Assert.Contains("not numeric", (await db.EconomicReleases.AsNoTracking().SingleAsync()).LastError, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Resolution_is_idempotent_across_repeated_monitor_cycles()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+        await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        provider.Entries = [HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%", "0.0%")];
+        clock.Set(Publish.AddMinutes(1));
+        await CreateService(db, provider, clock).RunMonitorCycleAsync();
+        clock.Set(Publish.AddMinutes(2));
+        var second = await CreateService(db, provider, clock).RunMonitorCycleAsync();
+
+        Assert.Equal(0, second.ReleasesResolved);
+        Assert.Equal(3, await db.MarketResolutions.CountAsync());
+        Assert.Equal(EconomicReleaseDirection.Up, (await db.EconomicReleases.AsNoTracking().SingleAsync()).Result);
+    }
+
+    [Fact]
+    public async Task Resolution_waits_when_a_variant_market_has_not_closed_yet()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%", "0.0%")]);
+        await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        clock.Set(Publish.AddMinutes(1));
+        var release = await db.EconomicReleases.SingleAsync();
+        release.MarkAwaitingActual(clock.GetUtcNow());
+        release.RecordActual("0.0%", 0m, "-0.4%", -0.4m, null, null, clock.GetUtcNow());
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var outcome = await CreateService(db, provider, clock)
+            .PersistResolutionAsync(release.Id, (await db.Users.AsNoTracking().FirstAsync(x => x.Role == UserRole.Admin)).Id,
+                EconomicCalendarSettings.Read(Configuration(true)), CancellationToken.None);
+
+        Assert.Equal(EfEconomicCalendarAutomationService.ResolutionOutcome.Retry, outcome);
+        Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
+        Assert.Contains("must be closed", (await db.EconomicReleases.AsNoTracking().SingleAsync()).LastError, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Epsilon_can_make_a_small_move_count_as_unchanged()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("55", "CPI y/y", "USD", "2.6%", "2.4%")]);
+        var configuration = Configuration(true, new Dictionary<string, string?>
+        {
+            ["EconomicCalendar:EpsilonOverrides:InflationCpiYoY"] = "0.05"
+        });
+        await new EfEconomicCalendarAutomationService(db, RejectingOrders(db, clock), provider, configuration, clock,
+            NullLogger<EfEconomicCalendarAutomationService>.Instance).RunSyncCycleAsync();
+
+        provider.Entries = [HighImpact("55", "CPI y/y", "USD", "2.6%", "2.4%", "2.43%")];
+        clock.Set(Publish.AddMinutes(1));
+        await new EfEconomicCalendarAutomationService(db, RealOrders(db, clock), provider, configuration, clock,
+            NullLogger<EfEconomicCalendarAutomationService>.Instance).RunMonitorCycleAsync();
+
+        var release = await db.EconomicReleases.AsNoTracking().SingleAsync();
+        Assert.Equal(EconomicReleaseDirection.Unchanged, release.Result);
+        Assert.Equal(0.05m, release.EpsilonUsed);
+    }
+
+    // ---------------------------------------------------------------- fixtures
+
+    private static EconomicCalendarEntry HighImpact(string externalId, string name, string currency,
+        string forecast, string previous, string? actual = null) =>
+        new(externalId, name, currency, "high", Publish, forecast, previous, actual);
+
+    private static IConfiguration Configuration(bool enabled, IDictionary<string, string?>? extra = null)
+    {
+        var values = new Dictionary<string, string?>
+        {
+            ["EconomicCalendar:Enabled"] = enabled ? "true" : "false",
+            ["EconomicCalendar:Mode"] = "Mock",
+            ["EconomicCalendar:SyncHorizonDays"] = "1"
+        };
+        if (extra is not null)
+            foreach (var pair in extra) values[pair.Key] = pair.Value;
+        return new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+    }
+
+    private static EfEconomicCalendarAutomationService CreateService(
+        PredictionMarketDbContext db, IEconomicCalendarProvider provider, TimeProvider clock, bool enabled = true) =>
+        new(db, RealOrders(db, clock), provider, Configuration(enabled), clock,
+            NullLogger<EfEconomicCalendarAutomationService>.Instance);
+
+    private static IOrderCommandService RealOrders(PredictionMarketDbContext db, TimeProvider clock) =>
+        new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build());
+
+    private static IOrderCommandService RejectingOrders(PredictionMarketDbContext db, TimeProvider clock) =>
+        RealOrders(db, clock);
+
+    private static PredictionMarketDbContext CreateDb() => new(
+        new DbContextOptionsBuilder<PredictionMarketDbContext>()
+            .UseInMemoryDatabase($"economic-calendar-{Guid.NewGuid():N}")
+            .Options);
+
+    private static async Task SeedPlatformAsync(PredictionMarketDbContext db)
+    {
+        var admin = User.Register("admin@qanta.test", "Admin", BeforePublish);
+        admin.PromoteToAdmin(BeforePublish);
+        db.Users.Add(admin);
+        db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "System MM", BeforePublish));
+        db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.Treasury, "Treasury", BeforePublish));
+        if (!await db.PlatformSafetyStates.AnyAsync()) db.PlatformSafetyStates.Add(PlatformSafetyState.CreateOperational(BeforePublish));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+    }
+
+    private static async Task<Guid> CreateFundedUserAsync(PredictionMarketDbContext db, string email)
+    {
+        var user = User.Register(email, email.Split('@')[0], BeforePublish);
+        var wallet = WalletAccount.CreateUser(user.Id, BeforePublish);
+        wallet.Credit(1_000_000, BeforePublish);
+        db.Users.Add(user);
+        db.WalletAccounts.Add(wallet);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        return wallet.Id;
+    }
+
+    private sealed class MutableClock(DateTimeOffset now) : TimeProvider
+    {
+        private DateTimeOffset _now = now;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Set(DateTimeOffset value) => _now = value;
+        public void Advance(TimeSpan delta) => _now = _now.Add(delta);
+    }
+
+    private sealed class StubCalendarProvider(IReadOnlyList<EconomicCalendarEntry> entries) : IEconomicCalendarProvider
+    {
+        public string Name => "mock";
+        public IReadOnlyList<EconomicCalendarEntry> Entries { get; set; } = entries;
+        public string? DayError { get; set; }
+        public string? ConfirmedError { get; set; }
+        public int DayFetches { get; private set; }
+        public int ConfirmedFetches { get; private set; }
+
+        public Task<EconomicCalendarFetchResult> FetchDayAsync(DateOnly calendarDate, CancellationToken cancellationToken = default)
+        {
+            DayFetches++;
+            return Task.FromResult(DayError is null
+                ? EconomicCalendarFetchResult.Available(ForDate(calendarDate), "mock://primary", "mock://verification")
+                : EconomicCalendarFetchResult.Retryable(DayError));
+        }
+
+        public Task<EconomicCalendarFetchResult> FetchConfirmedDayAsync(DateOnly calendarDate, CancellationToken cancellationToken = default)
+        {
+            ConfirmedFetches++;
+            return Task.FromResult(ConfirmedError is null
+                ? EconomicCalendarFetchResult.Available(ForDate(calendarDate), "mock://primary", "mock://verification")
+                : EconomicCalendarFetchResult.Retryable(ConfirmedError));
+        }
+
+        private IReadOnlyList<EconomicCalendarEntry> ForDate(DateOnly calendarDate) =>
+            Entries.Where(entry => EconomicCalendarClock.ToProviderDate(entry.PublishTime) == calendarDate).ToArray();
+    }
+}

@@ -87,7 +87,8 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                 var last = marketFills.FirstOrDefault(x => x.OutcomeId == outcome.Id);
                 var directBestAsk = outcomeOrders.Where(x => x.Side == OrderSide.Sell).Select(x => (int?)x.LimitPriceAtoms).Min();
                 int? impliedBestAsk = null;
-                if (market.Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection && marketOutcomes.Length == 2)
+                if (market.Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection or MarketTemplate.EconomicRelease &&
+                    marketOutcomes.Length == 2)
                 {
                     var oppositeBestParticipantBid = marketOrders
                         .Where(x => x.OutcomeId != outcome.Id && x.Side == OrderSide.Buy && x.Source != OrderSource.MarketMaker)
