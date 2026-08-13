@@ -9,7 +9,7 @@ namespace PredictionMarket.Infrastructure.Tests;
 
 public sealed class EconomicCalendarConfigurationTests
 {
-    private const string MigrationId = "20260813131643_EconomicCalendarMarkets";
+    private const string MigrationId = "20260813145055_EconomicCalendarMarkets";
 
     [Fact]
     public void One_provider_release_can_only_exist_once()
@@ -111,7 +111,7 @@ public sealed class EconomicCalendarConfigurationTests
     {
         using var db = CreateModelOnlyContext();
 
-        var script = db.GetService<IMigrator>().GenerateScript(MigrationId, "20260812190000_AllowReferenceCandleReuse");
+        var script = db.GetService<IMigrator>().GenerateScript(MigrationId, "20260813103520_TwelveDataMinuteCreditBudget");
 
         Assert.Contains("Cannot drop the economic-calendar tables", script, StringComparison.Ordinal);
         Assert.Contains("FROM economic_release_markets", script, StringComparison.Ordinal);
@@ -123,7 +123,7 @@ public sealed class EconomicCalendarConfigurationTests
     {
         using var db = CreateModelOnlyContext();
 
-        var script = db.GetService<IMigrator>().GenerateScript("20260812190000_AllowReferenceCandleReuse", MigrationId);
+        var script = db.GetService<IMigrator>().GenerateScript("20260813103520_TwelveDataMinuteCreditBudget", MigrationId);
 
         Assert.Contains("CREATE TABLE economic_releases", script, StringComparison.Ordinal);
         Assert.Contains("CREATE TABLE economic_release_markets", script, StringComparison.Ordinal);

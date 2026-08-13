@@ -19,6 +19,7 @@ public static class DependencyInjection
 {
     private const string BinancePrimaryClientName = "BinancePrimary";
     private const string BinanceVerificationClientName = "BinanceVerification";
+    private const string TwelveDataRestClientName = "TwelveDataRest";
     private const string EconomicCalendarPrimaryClientName = "EconomicCalendarPrimary";
     private const string EconomicCalendarVerificationClientName = "EconomicCalendarVerification";
 
@@ -26,6 +27,8 @@ public static class DependencyInjection
     {
         var connectionString = configuration.GetConnectionString("Postgres")
             ?? "Host=localhost;Port=5432;Database=prediction_market;Username=postgres;Password=postgres";
+        var twelveDataOptions = TwelveDataRestOptions.Read(configuration,
+            configuration.GetValue("ForexAutomation:Enabled", false));
         // Commands own explicit multi-aggregate transactions. Retries happen at the idempotent command boundary,
         // not inside EF's execution strategy, which cannot safely replay a user-managed transaction.
         services.AddDbContext<PredictionMarketDbContext>(options => options.UseNpgsql(connectionString));
@@ -34,6 +37,7 @@ public static class DependencyInjection
         services.AddScoped<IOrderCommandService, EfOrderCommandService>();
         services.AddScoped<IMarketQueryService, EfMarketQueryService>();
         services.AddScoped<IMarketHistoryQueryService, EfMarketHistoryQueryService>();
+        services.AddScoped<IReferenceHistoryQueryService, EfReferenceHistoryQueryService>();
         services.AddScoped<IMarketSettlementService, EfMarketSettlementService>();
         services.AddScoped<IDisputeWorkflowService, EfDisputeWorkflowService>();
         services.AddScoped<IResolutionCorrectionService, EfResolutionCorrectionService>();
@@ -80,15 +84,46 @@ public static class DependencyInjection
             return new BinanceReferencePriceProvider(primary, verification);
         });
         services.AddSingleton<MockReferencePriceProvider>();
-        services.AddTransient<IReferencePriceProvider>(provider =>
+        services.AddSingleton(twelveDataOptions);
+        services.AddSingleton<TwelveDataLiveQuoteStore>();
+        services.AddSingleton<TwelveDataSubscriptionState>();
+        services.AddSingleton<TwelveDataCandleAggregator>();
+        services.AddSingleton(provider => new TwelveDataCreditLimiter(
+            provider.GetRequiredService<TimeProvider>(),
+            twelveDataOptions.CreditsPerMinute,
+            twelveDataOptions.CreditsPerDay,
+            provider.GetRequiredService<IServiceScopeFactory>()));
+        services.AddScoped<TwelveDataDailyCreditLedger>();
+        services.AddHttpClient(TwelveDataRestClientName, client =>
+        {
+            client.BaseAddress = twelveDataOptions.RestBaseAddress;
+            client.Timeout = twelveDataOptions.Timeout;
+            client.MaxResponseContentBufferSize = 2_000_000;
+            client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(["Authorization"]);
+        services.AddTransient<TwelveDataRestClient>(provider => new TwelveDataRestClient(
+            provider.GetRequiredService<IHttpClientFactory>().CreateClient(TwelveDataRestClientName),
+            twelveDataOptions,
+            provider.GetRequiredService<TwelveDataCreditLimiter>()));
+        services.AddScoped<TwelveDataReferencePriceProvider>();
+        services.AddScoped<ReferencePriceProviderRouter>(provider =>
         {
             var mode = provider.GetRequiredService<IConfiguration>()["PriceProvider:Mode"] ?? "Binance";
-            return mode.Equals("Mock", StringComparison.OrdinalIgnoreCase)
+            var binance = provider.GetRequiredService<BinanceReferencePriceProvider>();
+            IReferencePriceProvider defaultProvider = mode.Equals("Mock", StringComparison.OrdinalIgnoreCase)
                 ? provider.GetRequiredService<MockReferencePriceProvider>()
                 : mode.Equals("Binance", StringComparison.OrdinalIgnoreCase)
-                    ? provider.GetRequiredService<BinanceReferencePriceProvider>()
+                    ? binance
                     : throw new InvalidOperationException("PriceProvider:Mode must be Mock or Binance.");
+            return new ReferencePriceProviderRouter(
+                defaultProvider,
+                binance,
+                provider.GetRequiredService<TwelveDataReferencePriceProvider>(),
+                provider.GetRequiredService<MockReferencePriceProvider>());
         });
+        services.AddScoped<IReferencePriceProvider>(provider =>
+            provider.GetRequiredService<ReferencePriceProviderRouter>());
         services.AddScoped<IHourlyMarketAutomationService, EfHourlyMarketAutomationService>();
         services.AddScoped<IMarketLifecycleAutomationService, EfMarketLifecycleAutomationService>();
         // The economic calendar is served by a self-hosted ForexFactoryScrapper. Both confirmations may point at the

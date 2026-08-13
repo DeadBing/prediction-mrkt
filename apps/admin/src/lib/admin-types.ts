@@ -46,6 +46,8 @@ export interface MarketSummary {
   sourceSymbol?: string | null;
   sourceInterval?: string | null;
   strikePrice?: number | null;
+  opensAt?: string | null;
+  expectedResolutionAt?: string | null;
   status: MarketStatus;
   yesPrice: number;
   noPrice: number;

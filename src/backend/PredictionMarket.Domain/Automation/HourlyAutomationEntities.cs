@@ -5,16 +5,16 @@ namespace PredictionMarket.Domain.Automation;
 public sealed class HourlyMarketJob
 {
     private HourlyMarketJob() { }
-    private HourlyMarketJob(string automationKey, Guid eventId, Guid marketId, string symbol,
+    private HourlyMarketJob(string automationKey, Guid eventId, Guid marketId, string symbol, string period,
         DateTimeOffset observationStart, DateTimeOffset observationEnd, DateTimeOffset now)
     {
         if (string.IsNullOrWhiteSpace(automationKey) || automationKey.Length > 200) throw new DomainException("Automation key is invalid.");
         if (string.IsNullOrWhiteSpace(symbol) || symbol.Length > 32) throw new DomainException("Automation symbol is invalid.");
-        if (observationStart.Offset != TimeSpan.Zero || observationEnd.Offset != TimeSpan.Zero || observationEnd - observationStart != TimeSpan.FromHours(1) ||
-            observationStart.TimeOfDay.Ticks % TimeSpan.TicksPerHour != 0)
-            throw new DomainException("Hourly observation must be one exact UTC hour.");
+        var normalizedPeriod = NormalizePeriod(period);
+        if (!IsExactUtcWindow(normalizedPeriod, observationStart, observationEnd))
+            throw new DomainException("Automation observation must be an exact UTC 1h, 1d, 1mo, or 1y window.");
         Id = Guid.NewGuid(); AutomationKey = automationKey; EventId = eventId; MarketId = marketId; Symbol = symbol;
-        ObservationStart = observationStart; ObservationEnd = observationEnd; Status = HourlyMarketJobStatus.Scheduled;
+        Period = normalizedPeriod; ObservationStart = observationStart; ObservationEnd = observationEnd; Status = HourlyMarketJobStatus.Scheduled;
         CreatedAt = now; UpdatedAt = now;
     }
 
@@ -24,6 +24,7 @@ public sealed class HourlyMarketJob
     public Guid MarketId { get; private set; }
     public Guid? ResolutionId { get; private set; }
     public string Symbol { get; private set; } = string.Empty;
+    public string Period { get; private set; } = "1h";
     public DateTimeOffset ObservationStart { get; private set; }
     public DateTimeOffset ObservationEnd { get; private set; }
     public HourlyMarketJobStatus Status { get; private set; }
@@ -37,7 +38,11 @@ public sealed class HourlyMarketJob
 
     public static HourlyMarketJob Create(string automationKey, Guid eventId, Guid marketId, string symbol,
         DateTimeOffset observationStart, DateTimeOffset observationEnd, DateTimeOffset now) =>
-        new(automationKey, eventId, marketId, symbol, observationStart, observationEnd, now);
+        new(automationKey, eventId, marketId, symbol, "1h", observationStart, observationEnd, now);
+
+    public static HourlyMarketJob Create(string automationKey, Guid eventId, Guid marketId, string symbol, string period,
+        DateTimeOffset observationStart, DateTimeOffset observationEnd, DateTimeOffset now) =>
+        new(automationKey, eventId, marketId, symbol, period, observationStart, observationEnd, now);
 
     public void MarkTrading(DateTimeOffset now)
     {
@@ -85,25 +90,47 @@ public sealed class HourlyMarketJob
         var error = string.IsNullOrWhiteSpace(value) ? "Unknown automation error." : value.Trim();
         return error.Length <= 2_000 ? error : error[..2_000];
     }
+
+    internal static string NormalizePeriod(string value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "1h" => "1h",
+        "1d" => "1d",
+        "1mo" => "1mo",
+        "1y" => "1y",
+        _ => throw new DomainException("Automation period must be 1h, 1d, 1mo, or 1y.")
+    };
+
+    internal static bool IsExactUtcWindow(string period, DateTimeOffset start, DateTimeOffset end)
+    {
+        if (start.Offset != TimeSpan.Zero || end.Offset != TimeSpan.Zero || end <= start) return false;
+        return period switch
+        {
+            "1h" => start.Ticks % TimeSpan.TicksPerHour == 0 && end == start.AddHours(1),
+            "1d" => start.TimeOfDay == TimeSpan.Zero && end == start.AddDays(1),
+            "1mo" => start.Day == 1 && start.TimeOfDay == TimeSpan.Zero && end == start.AddMonths(1),
+            "1y" => start.Month == 1 && start.Day == 1 && start.TimeOfDay == TimeSpan.Zero && end == start.AddYears(1),
+            _ => false
+        };
+    }
 }
 
 public sealed class ReferenceCandle
 {
     private ReferenceCandle() { }
-    private ReferenceCandle(Guid jobId, Guid marketId, string provider, string symbol, DateTimeOffset windowStart,
+    private ReferenceCandle(Guid jobId, Guid marketId, string provider, string symbol, string interval, DateTimeOffset windowStart,
         DateTimeOffset windowEnd, decimal low, decimal high, decimal open, decimal close, decimal volume,
         string evidenceJson, string? sourceUrl, DateTimeOffset retrievedAt)
     {
         if (string.IsNullOrWhiteSpace(provider) || provider.Length > 40 || string.IsNullOrWhiteSpace(symbol) || symbol.Length > 32)
             throw new DomainException("Reference candle source is invalid.");
-        if (windowStart.Offset != TimeSpan.Zero || windowEnd.Offset != TimeSpan.Zero || windowEnd - windowStart != TimeSpan.FromHours(1) ||
-            windowStart.TimeOfDay.Ticks % TimeSpan.TicksPerHour != 0)
-            throw new DomainException("Reference candle must cover one exact UTC hour.");
+        var normalizedInterval = HourlyMarketJob.NormalizePeriod(interval);
+        if (!HourlyMarketJob.IsExactUtcWindow(normalizedInterval, windowStart, windowEnd))
+            throw new DomainException("Reference candle must cover an exact UTC 1h, 1d, 1mo, or 1y window.");
         if (open <= 0 || close <= 0 || low <= 0 || high <= 0 || volume < 0 || high < Math.Max(open, close) || low > Math.Min(open, close) || low > high)
             throw new DomainException("Reference candle values are inconsistent.");
         if (string.IsNullOrWhiteSpace(evidenceJson) || evidenceJson.Length > 20_000) throw new DomainException("Reference candle evidence is invalid.");
         if (sourceUrl?.Length > 2_048) throw new DomainException("Reference candle source URL is too long.");
-        Id = Guid.NewGuid(); JobId = jobId; MarketId = marketId; Provider = provider.Trim().ToLowerInvariant(); Symbol = symbol.Trim().ToUpperInvariant();
+        Id = Guid.NewGuid(); JobId = jobId; MarketId = marketId; Provider = provider.Trim().ToLowerInvariant(); Symbol = symbol.Trim().ToUpperInvariant(); Interval = normalizedInterval;
         WindowStart = windowStart; WindowEnd = windowEnd; Low = low; High = high; Open = open; Close = close; Volume = volume;
         EvidenceJson = evidenceJson; SourceUrl = string.IsNullOrWhiteSpace(sourceUrl) ? null : sourceUrl; RetrievedAt = retrievedAt;
     }
@@ -113,6 +140,7 @@ public sealed class ReferenceCandle
     public Guid MarketId { get; private set; }
     public string Provider { get; private set; } = string.Empty;
     public string Symbol { get; private set; } = string.Empty;
+    public string Interval { get; private set; } = "1h";
     public DateTimeOffset WindowStart { get; private set; }
     public DateTimeOffset WindowEnd { get; private set; }
     public decimal Low { get; private set; }
@@ -127,5 +155,10 @@ public sealed class ReferenceCandle
     public static ReferenceCandle Create(Guid jobId, Guid marketId, string provider, string symbol, DateTimeOffset windowStart,
         DateTimeOffset windowEnd, decimal low, decimal high, decimal open, decimal close, decimal volume,
         string evidenceJson, string? sourceUrl, DateTimeOffset retrievedAt) =>
-        new(jobId, marketId, provider, symbol, windowStart, windowEnd, low, high, open, close, volume, evidenceJson, sourceUrl, retrievedAt);
+        new(jobId, marketId, provider, symbol, "1h", windowStart, windowEnd, low, high, open, close, volume, evidenceJson, sourceUrl, retrievedAt);
+
+    public static ReferenceCandle Create(Guid jobId, Guid marketId, string provider, string symbol, string interval,
+        DateTimeOffset windowStart, DateTimeOffset windowEnd, decimal low, decimal high, decimal open, decimal close, decimal volume,
+        string evidenceJson, string? sourceUrl, DateTimeOffset retrievedAt) =>
+        new(jobId, marketId, provider, symbol, interval, windowStart, windowEnd, low, high, open, close, volume, evidenceJson, sourceUrl, retrievedAt);
 }

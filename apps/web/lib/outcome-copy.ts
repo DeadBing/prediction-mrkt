@@ -3,6 +3,7 @@ import { pick, type Locale } from "./locale";
 export function displayOutcomeTitle(title: string, locale: Locale): string {
   const value = title.trim();
   if (
+    value === "NO" ||
     value === "NOT_UP" ||
     value === "Нет / NOT_UP" ||
     value === "No / NOT_UP" ||
@@ -13,6 +14,7 @@ export function displayOutcomeTitle(title: string, locale: Locale): string {
     return pick(locale, "Нет", "No");
   }
   if (
+    value === "YES" ||
     value === "UP" ||
     value === "Да / UP" ||
     value === "Yes / UP" ||

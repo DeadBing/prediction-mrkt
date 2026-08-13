@@ -10,13 +10,13 @@ import "./globals.css";
 
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await getServerLocale();
-  const title = pick(locale, "Qanta — часовой рынок прогнозов", "Qanta — hourly prediction markets");
+  const title = pick(locale, "Qanta — автоматические рынки прогнозов", "Qanta — automatic prediction markets");
   const description = pick(locale,
-    "Qanta — часовые рынки BTC/USDT и ETH/USDT на виртуальный баланс VUSD без денежной стоимости.",
-    "Qanta offers hourly BTC/USDT and ETH/USDT markets using a virtual VUSD balance with no cash value.");
+    "Qanta — автоматические рынки криптовалют, Forex и CFD на виртуальный баланс VUSD без денежной стоимости.",
+    "Qanta offers automatic cryptocurrency, Forex, and CFD markets using a virtual VUSD balance with no cash value.");
   const socialDescription = pick(locale,
-    "BTC/USDT и ETH/USDT на один час. Открытая книга заявок и подтверждение результата по Binance Spot.",
-    "One-hour BTC/USDT and ETH/USDT markets with an open order book and settlement using Binance Spot.");
+    "Криптовалюты, Forex и CFD с открытой книгой заявок и проверяемым источником результата.",
+    "Cryptocurrency, Forex, and CFD markets with an open order book and a verifiable outcome source.");
   return {
     metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:8080"),
     title: { default: title, template: "%s · Qanta" },
@@ -33,8 +33,8 @@ export async function generateMetadata(): Promise<Metadata> {
       card: "summary_large_image",
       title,
       description: pick(locale,
-        "BTC/USDT и ETH/USDT на один час. VUSD не имеет денежной стоимости.",
-        "One-hour BTC/USDT and ETH/USDT markets. VUSD has no cash value."),
+        "Автоматические рынки криптовалют, Forex и CFD. VUSD не имеет денежной стоимости.",
+        "Automatic cryptocurrency, Forex, and CFD markets. VUSD has no cash value."),
       images: ["/qanta-social-preview.png"],
     },
   };

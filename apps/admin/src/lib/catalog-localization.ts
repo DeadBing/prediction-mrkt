@@ -10,6 +10,8 @@ type MarketLabelSource = {
   strikePrice?: number | null;
   opensAt?: string | null;
   expectedResolutionAt?: string | null;
+  closesAt?: string | null;
+  closeAt?: string | null;
 };
 
 type EventLabelSource = {
@@ -17,13 +19,89 @@ type EventLabelSource = {
   markets?: readonly MarketLabelSource[];
 };
 
-export function formatSourceSymbol(value: string | null | undefined): string | null {
+type Period = "hour" | "day" | "month" | "year";
+
+const instrumentNames: Record<string, string> = {
+  "EUR-USD": "EUR/USD",
+  "GBP-USD": "GBP/USD",
+  "USD-JPY": "USD/JPY",
+  "AUD-USD": "AUD/USD",
+  "XAU-USD": "Gold",
+  "XAG-USD": "Silver",
+  "WTI-USD": "WTI Crude Oil",
+  "XBR-USD": "Brent Crude Oil",
+};
+
+function normalizedSourceSymbol(value: string | null | undefined): string | null {
   if (!value) return null;
-  const normalized = value.trim().toUpperCase().replaceAll("-", "").replaceAll("/", "");
-  const quote = ["USDT", "USDC", "USD", "BTC", "ETH"].find((candidate) =>
-    normalized.length > candidate.length && normalized.endsWith(candidate));
-  if (!quote) return value.trim().toUpperCase();
-  return `${normalized.slice(0, -quote.length)}/${quote}`;
+  const normalized = value.trim().toUpperCase().replace("/", "-");
+  if (/^[A-Z0-9]{2,12}-[A-Z0-9]{2,12}$/.test(normalized)) return normalized;
+  const compact = normalized.replaceAll("-", "");
+  const quote = ["USDT", "USDC", "USD", "JPY", "BTC", "ETH"].find((candidate) =>
+    compact.length > candidate.length + 1 && compact.endsWith(candidate));
+  return quote ? `${compact.slice(0, -quote.length)}-${quote}` : null;
+}
+
+export function formatSourceSymbol(value: string | null | undefined): string | null {
+  return normalizedSourceSymbol(value)?.replace("-", "/") ?? (value?.trim().toUpperCase() || null);
+}
+
+function instrumentName(value: string | null | undefined): string | null {
+  const normalized = normalizedSourceSymbol(value);
+  return normalized ? instrumentNames[normalized] ?? normalized.replace("-", "/") : null;
+}
+
+export function formatSourceProvider(value: string | null | undefined): string | null {
+  const normalized = value?.trim().toLocaleLowerCase("en").replaceAll(/[\s_-]/g, "");
+  if (!normalized) return null;
+  if (normalized === "binance" || normalized === "binancespot") return "Binance Spot";
+  if (normalized === "twelvedata") return "Twelve Data";
+  return value!.trim();
+}
+
+function marketPeriod(market: MarketLabelSource): Period | null {
+  const start = parseDate(market.opensAt);
+  const end = parseDate(market.expectedResolutionAt ?? market.closesAt ?? market.closeAt);
+  if (start && end && end.getTime() > start.getTime()) {
+    if (shiftUtc(start, "hour").getTime() === end.getTime()) return "hour";
+    if (shiftUtc(start, "day").getTime() === end.getTime()) return "day";
+    if (shiftUtc(start, "month").getTime() === end.getTime()) return "month";
+    if (shiftUtc(start, "year").getTime() === end.getTime()) return "year";
+  }
+  switch (market.sourceInterval?.trim().toLocaleLowerCase("en")) {
+    case "1h": return "hour";
+    case "1d": return "day";
+    case "1mo": return "month";
+    case "1y": return "year";
+    default: return null;
+  }
+}
+
+function periodLabel(period: Period, locale: AdminLocale): string {
+  const labels: Record<Period, [string, string]> = {
+    hour: ["1 час", "1 hour"],
+    day: ["1 день", "1 day"],
+    month: ["1 месяц", "1 month"],
+    year: ["1 год", "1 year"],
+  };
+  return labels[period][locale === "en" ? 1 : 0];
+}
+
+function twelveDataTitle(instrument: string, period: Period, year: number | null, locale: AdminLocale): string | null {
+  if (period === "year") {
+    if (!year) return null;
+    return locale === "en"
+      ? `Will ${instrument} rise by the end of ${year}?`
+      : `Вырастет ли ${instrument} к концу ${year} года?`;
+  }
+  const phrase = {
+    hour: ["часа", "hour"],
+    day: ["дня", "day"],
+    month: ["месяца", "month"],
+  }[period];
+  return locale === "en"
+    ? `Will ${instrument} rise over the next ${phrase[1]}?`
+    : `Вырастет ли ${instrument} в течение следующего ${phrase[0]}?`;
 }
 
 const RU_SHORT_MONTHS = ["\u044f\u043d\u0432", "\u0444\u0435\u0432", "\u043c\u0430\u0440", "\u0430\u043f\u0440", "\u043c\u0430\u0439", "\u0438\u044e\u043d", "\u0438\u044e\u043b", "\u0430\u0432\u0433", "\u0441\u0435\u043d", "\u043e\u043a\u0442", "\u043d\u043e\u044f", "\u0434\u0435\u043a"];
@@ -57,59 +135,67 @@ export function localizedMarketTitle(market: MarketLabelSource, locale: AdminLoc
   if (market.template === "EconomicRelease") {
     return locale === "en" ? englishEconomicReleaseTitle(market.title) ?? market.title : market.title;
   }
-  const symbol = formatSourceSymbol(market.sourceSymbol) ?? formatSourceSymbol(/\b(BTC|ETH)[/-]?USDT\b/i.exec(market.title)?.[0] ?? null);
-  if (typeof market.strikePrice === "number" && market.strikePrice > 0 && symbol) {
-    const price = new Intl.NumberFormat(locale === "en" ? "en-US" : "ru-RU", { maximumFractionDigits: 8 }).format(market.strikePrice);
+  const symbol = formatSourceSymbol(market.sourceSymbol)
+    ?? formatSourceSymbol(/\b[A-Z0-9]{2,12}[/-][A-Z0-9]{2,12}\b/i.exec(market.title)?.[0] ?? null);
+  const period = marketPeriod(market);
+  if (formatSourceProvider(market.sourceProvider) === "Twelve Data" && period) {
+    const instrument = instrumentName(market.sourceSymbol);
+    const year = parseDate(market.opensAt)?.getUTCFullYear() ?? null;
+    const title = instrument ? twelveDataTitle(instrument, period, year, locale) : null;
+    if (title) return title;
+  }
+  if (typeof market.strikePrice === "number" && market.strikePrice > 0 && symbol && period) {
+    const price = formatPrice(market.strikePrice, locale);
+    const currency = normalizedSourceSymbol(market.sourceSymbol)?.split("-")[1] ?? symbol.split("/").at(-1);
     return locale === "en"
-      ? `Will the ${symbol} price be above ${price} USDT in 1 hour?`
-      : `Будет ли цена ${symbol} выше ${price} USDT через 1 час?`;
+      ? `Will the ${symbol} price be above ${price} ${currency} in ${periodLabel(period, locale)}?`
+      : `Будет ли цена ${symbol} выше ${price} ${currency} через ${periodLabel(period, locale)}?`;
   }
-  if (market.template !== "PriceDirection") {
-    if (locale === "en") {
-      const compactSymbol = /\b(BTC|ETH)[/-]?USDT\b/i.exec(market.title)?.[0];
-      if (compactSymbol && /(?:Будет|Была) ли цена закрытия|выше цены открытия/i.test(market.title)) {
-        const legacySymbol = formatSourceSymbol(compactSymbol);
-        if (legacySymbol) return `Will the ${legacySymbol} closing price be higher than its opening price over the observation hour?`;
-      }
-      const strikeMatch = /Будет ли цена ([A-Z]{3,}\/USDT) выше (.+) USDT через (.+)\?/i.exec(market.title);
-      if (strikeMatch) {
-        return `Will the ${strikeMatch[1]} price be above ${strikeMatch[2]} USDT in ${strikeMatch[3]
-          .replace("1 час", "1 hour")
-          .replace("час", "hour")}?`;
-      }
-    }
-    return market.title;
-  }
-  if (!symbol) return market.title;
-  if (/(?:Будет|Была) ли цена закрытия|выше цены открытия|closing price be higher/i.test(market.title)) {
+  if (symbol && /(?:Будет|Была) ли цена закрытия|выше цены открытия|closing price be higher/i.test(market.title)) {
     return locale === "en"
       ? `Will the ${symbol} closing price be higher than its opening price over the observation hour?`
       : `Будет ли цена закрытия ${symbol} выше цены открытия за час наблюдения?`;
   }
+  const storedTwelveDataTitle = localizeStoredTwelveDataTitle(market.title, locale);
+  if (storedTwelveDataTitle) return storedTwelveDataTitle;
   if (locale === "en") {
-    const strikeMatch = /Будет ли цена ([A-Z]{3,}\/USDT) выше (.+) USDT через (.+)\?/i.exec(market.title);
+    const strikeMatch = /Будет ли цена ([A-Z0-9]{2,12}\/[A-Z0-9]{2,12}) выше (.+) ([A-Z0-9]{2,12}) через (.+)\?/i.exec(market.title);
     if (strikeMatch) {
-      return `Will the ${strikeMatch[1]} price be above ${strikeMatch[2]} USDT in ${strikeMatch[3]
-        .replace("1 час", "1 hour")
-        .replace("час", "hour")}?`;
+      return `Will the ${strikeMatch[1]} price be above ${strikeMatch[2]} ${strikeMatch[3]} in ${translateStoredPeriod(strikeMatch[4])}?`;
     }
   }
   return market.title;
 }
 
 export function localizedMarketRules(market: MarketLabelSource, locale: AdminLocale): string {
-  if (locale === "ru" || market.template !== "PriceDirection") return market.rules ?? "";
-  const symbol = formatSourceSymbol(market.sourceSymbol) ?? market.sourceSymbol ?? "the selected symbol";
-  const provider = market.sourceProvider?.trim() || "Binance Spot";
+  if (market.template !== "PriceDirection") return market.rules ?? "";
+  const symbol = formatSourceSymbol(market.sourceSymbol) ?? (locale === "en" ? "the selected instrument" : "выбранного инструмента");
+  const provider = formatSourceProvider(market.sourceProvider) ?? (locale === "en" ? "the published provider" : "зафиксированный источник");
+  const currency = normalizedSourceSymbol(market.sourceSymbol)?.split("-")[1];
   const price = typeof market.strikePrice === "number" && market.strikePrice > 0
-    ? new Intl.NumberFormat("en-US", { maximumFractionDigits: 8 }).format(market.strikePrice)
+    ? [formatPrice(market.strikePrice, locale), currency].filter(Boolean).join(" ")
     : null;
-  return [
+  const period = marketPeriod(market);
+  const periodSuffix = period
+    ? locale === "en" ? ` during the ${periodLabel(period, locale)} period` : ` за период «${periodLabel(period, locale)}»`
+    : "";
+  const isBinance = provider === "Binance Spot";
+  return locale === "en" ? [
     `The outcome source is the final ${provider} price for ${symbol} at the end of the published interval.`,
     price
-      ? `The strike price ${price} USDT is the opening price of the in-progress hourly candle. It is captured at period start and never changes. UP wins when the final price is strictly above that strike; NOT_UP wins when the final price is lower or equal.`
-      : "UP wins when the final price is strictly above the frozen strike; NOT_UP wins when the final price is lower or equal.",
-    "Betting closes after 70% of the period. The result is published only after two matching confirmations. Unavailable or conflicting data remains pending for retry and is not automatically voided.",
+      ? `The opening price ${price} is captured at period start and never changes. Yes wins when the final price is strictly above it; No wins when the final price is lower or equal.`
+      : "Yes wins when the final price is strictly above the frozen opening price; No wins when the final price is lower or equal.",
+    isBinance
+      ? `Betting closes after 70% of the period. The result is published only after two matching Binance confirmations${periodSuffix}. Unavailable or conflicting data remains pending for retry and is not automatically voided.`
+      : `Betting closes after 70% of the period. The result uses the last close in the verified set of available 15-minute ${provider} session candles${periodSuffix}; no missing interval is filled, and unavailable or conflicting data remains pending for retry.`,
+  ].join(" ") : [
+    `Источник результата — окончательная цена ${provider} ${symbol} в конце опубликованного интервала.`,
+    price
+      ? `Цена открытия ${price} фиксируется в начале периода и больше не изменяется. «Да» выигрывает, если итоговая цена строго выше неё; «Нет» выигрывает, если итоговая цена ниже или равна ей.`
+      : "«Да» выигрывает, если итоговая цена строго выше зафиксированной цены открытия; «Нет» выигрывает, если итоговая цена ниже или равна ей.",
+    isBinance
+      ? `Приём ставок закрывается после 70% периода. Результат публикуется только после двух совпавших подтверждений Binance${periodSuffix}; недоступные или расходящиеся данные остаются на повторной проверке без автоматического void.`
+      : `Приём ставок закрывается после 70% периода. Результат определяется по последней цене закрытия в проверенном наборе доступных 15-минутных сессионных свечей ${provider}${periodSuffix}; пропуски не заполняются, а недоступные или расходящиеся данные остаются на повторной проверке.`,
   ].join(" ");
 }
 
@@ -123,19 +209,59 @@ export function localizedEventTitle(event: EventLabelSource, locale: AdminLocale
   }
   const automaticMarkets = event.markets?.filter((market) => market.template === "PriceDirection") ?? [];
   if (!automaticMarkets.length) return event.title;
-  const symbols = [...new Set(automaticMarkets
-    .map((market) => formatSourceSymbol(market.sourceSymbol))
-    .filter((symbol): symbol is string => Boolean(symbol)))];
-  if (!symbols.length) return event.title;
-  return locale === "en"
-    ? `${symbols.join(" + ")} · hourly markets`
-    : `${symbols.join(" + ")} · часовые рынки`;
+  const instruments = [...new Set(automaticMarkets
+    .map((market) => instrumentName(market.sourceSymbol))
+    .filter((instrument): instrument is string => Boolean(instrument)))];
+  if (!instruments.length) return event.title;
+  const periods = [...new Set(automaticMarkets
+    .map(marketPeriod)
+    .filter((period): period is Period => Boolean(period))
+    .map((period) => periodLabel(period, locale)))];
+  return `${instruments.join(" + ")}${periods.length ? ` · ${periods.join(" + ")}` : ""}`;
 }
 
 export function localizedCategoryTitle(title: string, slug: string | null | undefined, locale: AdminLocale): string {
+  if (slug === "forex") return locale === "en" ? "Forex & CFDs" : "Forex и CFD";
   if (locale === "ru") return title;
   if (slug === "crypto") return "Cryptocurrency";
   if (slug === "economy") return "Economy";
   if (slug?.includes("crypto") && slug?.includes("hour")) return "Crypto · 1 hour";
   return title;
+}
+
+function localizeStoredTwelveDataTitle(title: string, locale: AdminLocale): string | null {
+  const ruPeriod = /^Вырастет ли (.+) в течение следующего (часа|дня|месяца)\?$/i.exec(title);
+  if (ruPeriod) {
+    const periods: Record<string, Period> = { часа: "hour", дня: "day", месяца: "month" };
+    return twelveDataTitle(ruPeriod[1], periods[ruPeriod[2].toLocaleLowerCase("ru")], null, locale);
+  }
+  const ruYear = /^Вырастет ли (.+) к концу (\d{4}) года\?$/i.exec(title);
+  if (ruYear) return twelveDataTitle(ruYear[1], "year", Number(ruYear[2]), locale);
+  const enPeriod = /^Will (.+) rise over the next (hour|day|month)\?$/i.exec(title);
+  if (enPeriod) return twelveDataTitle(enPeriod[1], enPeriod[2].toLocaleLowerCase("en") as Period, null, locale);
+  const enYear = /^Will (.+) rise by the end of (\d{4})\?$/i.exec(title);
+  return enYear ? twelveDataTitle(enYear[1], "year", Number(enYear[2]), locale) : null;
+}
+
+function translateStoredPeriod(value: string): string {
+  return value.replace("1 час", "1 hour").replace("1 день", "1 day").replace("1 месяц", "1 month").replace("1 год", "1 year");
+}
+
+function formatPrice(value: number, locale: AdminLocale): string {
+  return new Intl.NumberFormat(locale === "en" ? "en-US" : "ru-RU", { maximumFractionDigits: 8 }).format(value);
+}
+
+function parseDate(value?: string | null): Date | null {
+  if (!value) return null;
+  const parsed = new Date(value);
+  return Number.isFinite(parsed.getTime()) ? parsed : null;
+}
+
+function shiftUtc(value: Date, period: Period): Date {
+  const shifted = new Date(value.getTime());
+  if (period === "hour") shifted.setUTCHours(shifted.getUTCHours() + 1);
+  if (period === "day") shifted.setUTCDate(shifted.getUTCDate() + 1);
+  if (period === "month") shifted.setUTCMonth(shifted.getUTCMonth() + 1);
+  if (period === "year") shifted.setUTCFullYear(shifted.getUTCFullYear() + 1);
+  return shifted;
 }

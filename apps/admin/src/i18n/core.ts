@@ -627,7 +627,7 @@ const english: Record<string, string> = {
   "Правила определения исхода": "Resolution rules",
   "Основной источник": "Primary source",
   "Нейтральный расчёт": "Neutral settlement",
-  "Только для заранее предусмотренного неопределимого события 1 VUSD делится поровну между исходами. Временная недоступность Binance не запускает отмену.": "Only for a predefined indeterminate event, 1 VUSD is split equally between outcomes. Temporary Binance downtime does not trigger a void.",
+  "Только для заранее предусмотренного неопределимого события 1 VUSD делится поровну между исходами. Временная недоступность источника не запускает отмену.": "Only for a predefined indeterminate event, 1 VUSD is split equally between outcomes. Temporary source downtime does not trigger a void.",
   "Проверка перед публикацией": "Pre-publication review",
   "После публикации критические условия станут неизменяемыми.": "Critical conditions become immutable after publication.",
   "Рынков · {markets} · исходов · {outcomes}": "Markets · {markets} · outcomes · {outcomes}",
@@ -871,6 +871,9 @@ function interpolate(template: string, values?: TranslationValues): string {
 }
 
 export function translateAdmin(locale: AdminLocale, message: string, values?: TranslationValues): string {
+  const outcome = message.trim().toUpperCase().replaceAll(/[\s-]/g, "_");
+  if (outcome === "UP" || outcome === "YES") return locale === "en" ? "Yes" : "Да";
+  if (outcome === "NOT_UP" || outcome === "NO") return locale === "en" ? "No" : "Нет";
   const template = locale === "en" ? english[message] ?? message : message;
   return interpolate(template, values);
 }

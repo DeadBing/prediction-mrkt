@@ -9,6 +9,26 @@ public interface IReferencePriceProvider
         DateTimeOffset windowEnd, CancellationToken cancellationToken = default);
     Task<ReferencePriceFetchResult> FetchPeriodStartAsync(string productId, DateTimeOffset windowStart,
         DateTimeOffset windowEnd, CancellationToken cancellationToken = default);
+
+    Task<ReferencePriceFetchResult> FetchFinalAsync(string productId, string interval, DateTimeOffset windowStart,
+        DateTimeOffset windowEnd, CancellationToken cancellationToken = default) =>
+        interval == "1h"
+            ? FetchHourlyAsync(productId, windowStart, windowEnd, cancellationToken)
+            : Task.FromResult(ReferencePriceFetchResult.Retryable($"{Name} does not support the {interval} market period."));
+
+    Task<ReferencePriceFetchResult> FetchPeriodStartAsync(string productId, string interval,
+        DateTimeOffset windowStart, DateTimeOffset windowEnd, CancellationToken cancellationToken = default) =>
+        interval == "1h"
+            ? FetchPeriodStartAsync(productId, windowStart, windowEnd, cancellationToken)
+            : Task.FromResult(ReferencePriceFetchResult.Retryable($"{Name} does not support the {interval} market period."));
+}
+
+public interface IReferencePriceProviderRouter
+{
+    Task<ReferencePriceFetchResult> FetchFinalAsync(string provider, string productId, string interval,
+        DateTimeOffset windowStart, DateTimeOffset windowEnd, CancellationToken cancellationToken = default);
+    Task<ReferencePriceFetchResult> FetchPeriodStartAsync(string provider, string productId, string interval,
+        DateTimeOffset windowStart, DateTimeOffset windowEnd, CancellationToken cancellationToken = default);
 }
 
 public sealed record HourlyAutomationCycleResult(

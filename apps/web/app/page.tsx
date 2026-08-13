@@ -20,8 +20,8 @@ export default async function HomePage() {
       <section className="hero shell">
         <div className="hero-copy">
           <span className="hero-label"><span className="live-ping" /> {isLiveApiConfigured ? pick(locale, "Live-стакан и сделки — внутри каждого рынка", "Live order book and trades inside every market") : pick(locale, "Закрытый пилот · демонстрационные данные", "Closed pilot · demo data")}</span>
-          <h1>{pick(locale, "Выше или ниже", "Higher or lower")}<br />{pick(locale, "через", "in")} <em>{pick(locale, "час?", "one hour?")}</em></h1>
-          <p>{pick(locale, "Qanta — часовые рынки BTC/USDT и ETH/USDT. Цена контракта показывает оценку участников, а результат подтверждается окончательной свечой Binance Spot.", "Qanta offers hourly BTC/USDT and ETH/USDT markets. Contract prices reflect participants’ estimates, and outcomes are verified using final Binance Spot candles.")}</p>
+          <h1>{pick(locale, "Выше или ниже", "Higher or lower")}<br /><em>{pick(locale, "к концу периода?", "by period end?")}</em></h1>
+          <p>{pick(locale, "Qanta — автоматические рынки криптовалют, Forex и CFD. Цена контракта показывает оценку участников, а результат подтверждается по опубликованному источнику котировок.", "Qanta offers automatic cryptocurrency, Forex, and CFD markets. Contract prices reflect participants’ estimates, and outcomes are verified against the published quote source.")}</p>
           <div className="hero-actions">
             <Link className="button button-primary" href={featuredMarket ? `/markets/id/${featuredMarket.id}` : "/register"}>
               {pick(locale, "Открыть ближайший рынок", "Open the nearest market")} <ArrowRight size={18} />
@@ -79,7 +79,7 @@ export default async function HomePage() {
       <section className="shell onboarding-strip" aria-labelledby="onboarding-title">
         <div><span className="section-kicker">{pick(locale, "Как это работает", "How it works")}</span><h2 id="onboarding-title">{pick(locale, "Заявка — ещё не сделка", "An order is not a trade yet")}</h2></div>
         <ol>
-          <li><span>01</span><div><strong>{pick(locale, "Выберите исход", "Choose an outcome")}</strong><p>{pick(locale, "«Да / UP» выигрывает, только если итоговая цена строго выше зафиксированного страйка; равенство означает «Нет / NOT_UP».", "UP wins only when the final price is strictly above the frozen strike; a tie means NOT_UP.")}</p></div></li>
+          <li><span>01</span><div><strong>{pick(locale, "Выберите исход", "Choose an outcome")}</strong><p>{pick(locale, "«Да» выигрывает, только если итоговая цена строго выше зафиксированной цены открытия; равенство означает «Нет».", "Yes wins only when the final price is strictly above the frozen opening price; a tie means No.")}</p></div></li>
           <li><span>02</span><div><strong>{pick(locale, "Подтвердите цену", "Confirm the price")}</strong><p>{pick(locale, "Покупка идёт от лучшей заявки. Защита цены ограничивает максимальное списание.", "A purchase uses the best available order. Price protection caps the maximum debit.")}</p></div></li>
           <li><span>03</span><div><strong>{pick(locale, "Дождитесь исполнения", "Wait for execution")}</strong><p>{pick(locale, "Заявка может исполниться полностью, частично или не исполниться. Позиция появляется только после сделки.", "An order may fill fully, partially, or not at all. A position appears only after a trade.")}</p></div></li>
         </ol>

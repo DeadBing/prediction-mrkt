@@ -5,7 +5,15 @@ import { activeSeason, homeSnapshot, leaderboardEntries, marketDetails, portfoli
 import { localeTag, pick, type Locale } from "./locale";
 import { getServerLocale } from "./server-locale";
 import { displayOutcomeTitle } from "./outcome-copy";
-import { localizedPriceDirectionTitle, priceDirectionRules } from "./price-direction-copy";
+import {
+  displaySourceSymbol,
+  isTwelveDataProvider,
+  localizedPriceDirectionTitle,
+  priceDirectionDescription,
+  priceDirectionPeriodLabel,
+  priceDirectionRules,
+  sourceProviderLabel,
+} from "./price-direction-copy";
 import { marketAcceptsOrders } from "./market-trading";
 import {
   economicReleaseDescription,
@@ -364,14 +372,13 @@ function mapOutcome(outcome: BackendOutcome, index: number, locale: Locale, auto
 }
 
 function displaySymbol(market: Pick<BackendMarket, "sourceSymbol" | "slug">): string | null {
-  if (market.sourceSymbol) return market.sourceSymbol.replace("-", "/");
-  const match = /^(btc|eth)-usdt/i.exec(market.slug);
-  return match ? `${match[1].toUpperCase()}/USDT` : null;
+  return displaySourceSymbol(market.sourceSymbol, market.slug);
 }
 
 function localizedCategoryTitle(category: BackendCategory | undefined, locale: Locale): string | undefined {
   if (!category) return undefined;
   if (category.slug === "crypto") return pick(locale, "Криптовалюты", "Cryptocurrency");
+  if (category.slug === "forex") return pick(locale, "Forex и CFD", "Forex & CFDs");
   return category.title;
 }
 
@@ -389,8 +396,7 @@ function automaticRules(market: BackendMarket, locale: Locale): string[] | null 
   const release = economicReleaseFacts(market);
   if (release) return economicReleaseRules(release, market.closesAt, locale);
   if (market.template !== "PriceDirection") return null;
-  const symbol = displaySymbol(market) ?? market.sourceSymbol ?? "the selected symbol";
-  return priceDirectionRules(symbol, market.strikePrice, locale);
+  return priceDirectionRules(market, locale);
 }
 
 function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, locale: Locale): MarketSummary {
@@ -402,7 +408,10 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, 
     mapOutcome(outcome, index, locale, template === "PriceDirection" || release !== null));
   const eyebrow = release
     ? [localizedCategoryTitle(category, locale), economicReleaseEyebrow(release, locale)]
-    : [localizedCategoryTitle(category, locale), template === "PriceDirection" ? pick(locale, "1 час", "1 hour") : predictionEvent?.title];
+    : [
+        localizedCategoryTitle(category, locale),
+        template === "PriceDirection" ? priceDirectionPeriodLabel(market, locale) : predictionEvent?.title,
+      ];
   return {
     id: market.id,
     slug: market.slug,
@@ -539,7 +548,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
     const fallbackOpen = markets
       .filter((market) => mapMarketStatus(market.status) === "open" && !featuredIds.has(market.id))
       .sort((left, right) => Date.parse(left.closesAt) - Date.parse(right.closesAt));
-    const visibleMarkets = [...featured, ...fallbackOpen, ...scheduled].slice(0, 12);
+    const visibleMarkets = [...featured, ...fallbackOpen, ...scheduled].slice(0, 100);
     const mappedMarkets = visibleMarkets.map((market) => mapMarketSummary(market, context, locale));
     const eventById = new Map(events.map((event) => [event.id, event]));
     const countByCategory = new Map<string, number>();
@@ -611,13 +620,11 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
     const bookByOutcome = new Map(book.outcomes.map((outcome) => [outcome.id, outcome]));
     const rules = automaticRules(rawMarket, locale)
       ?? rawMarket.rules.split(/\r?\n(?:\s*\r?\n)*/).map((rule) => rule.trim()).filter(Boolean);
-    const providerKey = rawMarket.sourceProvider?.toLocaleLowerCase("en");
-    const provider = providerKey === "binance"
-      ? "Binance Spot"
-      : providerKey === "mock"
+    const providerKey = rawMarket.sourceProvider?.trim().toLocaleLowerCase("en");
+    const provider = providerKey === "mock"
         ? pick(locale, "Детерминированный demo-источник", "Deterministic demo source")
-        : rawMarket.sourceProvider;
-    const sourceParts = [provider, rawMarket.sourceSymbol, rawMarket.sourceInterval].filter(Boolean);
+        : sourceProviderLabel(rawMarket.sourceProvider);
+    const sourceParts = [provider, displaySymbol(rawMarket), rawMarket.sourceInterval].filter(Boolean);
 
     let resolutionEvidence: Record<string, unknown> = {};
     if (rawMarket.resolution?.evidenceJson) {
@@ -634,12 +641,14 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       eventTitle: summary.economicRelease
         ? economicReleaseEventTitle(summary.economicRelease, locale)
         : summary.kind === "price_direction"
-          ? pick(locale, "Почасовые рынки криптовалют", "Hourly cryptocurrency markets")
+          ? isTwelveDataProvider(rawMarket.sourceProvider)
+            ? pick(locale, "Автоматические рынки Forex и CFD", "Forex & CFD automatic markets")
+            : pick(locale, "Автоматические рынки криптовалют", "Automatic cryptocurrency markets")
           : predictionEvent?.title ?? localizedCategoryTitle(category, locale) ?? pick(locale, "Рынок прогнозов", "Prediction market"),
       description: summary.economicRelease
         ? economicReleaseDescription(summary.economicRelease, locale)
         : summary.kind === "price_direction"
-          ? pick(locale, "Автоматические рынки BTC/USDT и ETH/USDT: цена фиксируется в момент создания, исход — по итоговой цене Binance Spot.", "Automated BTC/USDT and ETH/USDT markets: the strike is captured at creation and settled against the final Binance Spot price.")
+          ? priceDirectionDescription(rawMarket, locale)
           : predictionEvent?.description ?? pick(locale, "Описание события не указано.", "No event description was provided."),
       rules,
       sourceLabel: sourceParts.length > 0 ? sourceParts.join(" · ") : pick(locale, "Источник определяется условиями рынка", "The source is defined by the market rules"),

@@ -33,6 +33,27 @@ public sealed class HourlyAutomationSettingsTests
     }
 
     [Fact]
+    public void Maintenance_keeps_provider_specific_grace_and_retry_settings()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["HourlyAutomation:CandleGraceMinutes"] = "4",
+            ["HourlyAutomation:RetryMinutes"] = "5",
+            ["ForexAutomation:CandleGraceMinutes"] = "7",
+            ["ForexAutomation:RetryMinutes"] = "9"
+        }).Build();
+
+        var settings = AutomationMaintenanceSettings.From(
+            HourlyAutomationSettings.Read(configuration),
+            ForexAutomationSettings.Read(configuration));
+
+        Assert.Equal(new AutomationMaintenanceTiming(TimeSpan.FromMinutes(4), TimeSpan.FromMinutes(5)),
+            settings.ForProvider("binance"));
+        Assert.Equal(new AutomationMaintenanceTiming(TimeSpan.FromMinutes(7), TimeSpan.FromMinutes(9)),
+            settings.ForProvider("twelvedata"));
+    }
+
+    [Fact]
     public void Legacy_usd_product_ids_are_rejected()
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
@@ -52,7 +73,9 @@ public sealed class HourlyAutomationSettingsTests
         services.AddPredictionMarketInfrastructure(configuration);
         using var provider = services.BuildServiceProvider();
 
-        Assert.IsType<BinanceReferencePriceProvider>(provider.GetRequiredService<IReferencePriceProvider>());
+        var prices = Assert.IsType<ReferencePriceProviderRouter>(provider.GetRequiredService<IReferencePriceProvider>());
+        Assert.Equal("binance", prices.Name);
+        Assert.IsAssignableFrom<IReferencePriceProviderRouter>(prices);
     }
 
     [Fact]

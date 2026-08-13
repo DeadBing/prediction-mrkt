@@ -16,7 +16,29 @@ public static class PublicCatalogEndpoints
         {
             var query = db.Events.AsNoTracking().AsQueryable();
             if (categoryId.HasValue) query = query.Where(x => x.CategoryId == categoryId.Value);
-            return Results.Ok(await query.OrderByDescending(x => x.CreatedAt).Take(100)
+
+            var discoverableStatuses = new[]
+            {
+                MarketStatus.Scheduled,
+                MarketStatus.Open,
+                MarketStatus.Suspended,
+                MarketStatus.Closing,
+                MarketStatus.Closed,
+                MarketStatus.Resolving,
+                MarketStatus.Settling
+            };
+            var activeEventIds = await query
+                .Where(x => db.Markets.Any(market => market.EventId == x.Id && discoverableStatuses.Contains(market.Status)))
+                .OrderByDescending(x => x.CreatedAt)
+                .Select(x => x.Id)
+                .Take(500)
+                .ToListAsync(ct);
+            var recentEventIds = await query.OrderByDescending(x => x.CreatedAt)
+                .Select(x => x.Id)
+                .Take(100)
+                .ToListAsync(ct);
+            var eventIds = activeEventIds.Concat(recentEventIds).Distinct().ToArray();
+            return Results.Ok(await query.Where(x => eventIds.Contains(x.Id)).OrderByDescending(x => x.CreatedAt)
                 .Select(x => new { x.Id, x.CategoryId, x.Slug, x.Title, x.Description, x.ImageUrl, x.StartsAt }).ToListAsync(ct));
         });
         endpoints.MapGet("/api/home", async (PredictionMarketDbContext db, CancellationToken ct) =>
