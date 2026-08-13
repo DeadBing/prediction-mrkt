@@ -162,6 +162,39 @@ public sealed class TwelveDataProtocolTests
     }
 
     [Fact]
+    public void A_symbol_outside_the_allowlist_does_not_discard_the_acknowledgement()
+    {
+        // The provider echoes the whole session subscription set. Discarding the acknowledgement because of a symbol
+        // this platform does not track would also discard the REST-fallback bookkeeping for the ones it does.
+        var result = TwelveDataWebSocketParser.Parse(
+            """
+            {"event":"subscribe-status","status":"ok",
+             "success":[{"symbol":"EUR/USD","type":"Forex"},{"symbol":"GBP/USD","type":"Forex"},{"symbol":"XAU/USD","type":"Forex"}],
+             "fails":[{"symbol":"WTI/USD","code":404,"message":"not available on plan"}]}
+            """);
+
+        var status = Assert.IsType<TwelveDataSubscribeStatusEvent>(result.Message);
+        Assert.Equal(["EUR-USD", "XAU-USD"], status.Successes.Select(x => x.Symbol));
+        Assert.Empty(status.Failures);
+    }
+
+    [Fact]
+    public void A_structurally_broken_subscription_entry_is_still_invalid()
+    {
+        var missingSymbol = TwelveDataWebSocketParser.Parse(
+            """
+            {"event":"subscribe-status","status":"ok","success":[{"type":"Forex"}],"fails":[]}
+            """);
+        Assert.Null(missingSymbol.Message);
+
+        var brokenFailure = TwelveDataWebSocketParser.Parse(
+            """
+            {"event":"subscribe-status","status":"ok","success":[],"fails":[12345]}
+            """);
+        Assert.Null(brokenFailure.Message);
+    }
+
+    [Fact]
     public void WebSocket_heartbeat_and_error_are_distinguished()
     {
         var heartbeat = TwelveDataWebSocketParser.Parse(

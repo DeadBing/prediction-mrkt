@@ -220,13 +220,18 @@ public static class TwelveDataWebSocketParser
             !TryOptionalArray(root, "fails", out var failureEntries))
             return TwelveDataWebSocketParseResult.Invalid("Twelve Data subscription entries must be arrays.");
 
+        // The provider echoes the whole subscription set of the session. An entry for a symbol this platform does not
+        // track is ignored rather than treated as a malformed message: discarding the entire acknowledgement would
+        // also discard the REST-fallback bookkeeping for the symbols that were asked about. A structurally broken
+        // entry is still invalid.
         var successes = new List<TwelveDataSubscriptionSuccess>();
         foreach (var entry in successEntries)
         {
-            if (!TryEntrySymbol(entry, out var providerSymbol) ||
-                !TwelveDataSymbols.TryFromProvider(providerSymbol, out var symbol) ||
+            if (!TryEntrySymbol(entry, out var providerSymbol))
+                return TwelveDataWebSocketParseResult.Invalid("Twelve Data subscription success entry is malformed.");
+            if (!TwelveDataSymbols.TryFromProvider(providerSymbol, out var symbol) ||
                 !TwelveDataSymbols.IsSupportedInternalSymbol(symbol))
-                return TwelveDataWebSocketParseResult.Invalid("Twelve Data subscription success contains an unsupported symbol.");
+                continue;
             successes.Add(new TwelveDataSubscriptionSuccess(symbol, providerSymbol));
         }
 
@@ -234,7 +239,11 @@ public static class TwelveDataWebSocketParser
         foreach (var entry in failureEntries)
         {
             if (!TryFailure(entry, out var failure))
+            {
+                if (DescribesAnUntrackedSymbol(entry)) continue;
                 return TwelveDataWebSocketParseResult.Invalid("Twelve Data subscription failure entry is malformed.");
+            }
+
             failures.Add(failure);
         }
 
@@ -283,6 +292,16 @@ public static class TwelveDataWebSocketParser
             return TwelveDataWebSocketParseResult.Invalid("Twelve Data error event has no message.");
         return TwelveDataWebSocketParseResult.Success(new TwelveDataErrorEvent(ReadScalar(root, "code"), message));
     }
+
+    /// <summary>
+    /// True when the entry is well formed but names a symbol outside this platform's allowlist, which the provider may
+    /// echo from the wider session.
+    /// </summary>
+    private static bool DescribesAnUntrackedSymbol(JsonElement entry) =>
+        entry.ValueKind == JsonValueKind.Object &&
+        TryEntrySymbol(entry, out var providerSymbol) &&
+        (!TwelveDataSymbols.TryFromProvider(providerSymbol, out var symbol) ||
+         !TwelveDataSymbols.IsSupportedInternalSymbol(symbol));
 
     private static bool TryFailure(JsonElement entry, out TwelveDataSubscriptionFailure failure)
     {
