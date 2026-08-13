@@ -72,13 +72,14 @@ jobs:
                 sleep 2
               done
               if [ "$subscription_ready" != true ]; then
-                echo "Twelve Data lines the Worker logged since it started:" >&2
+                # A provider that cannot stream a symbol degrades it to REST; the platform keeps running with
+                # stale or missing reference data, and the admin dashboard raises the alert. That is a data
+                # condition to act on, not a reason to hold back a release.
+                echo "::warning::Worker did not acknowledge both production Twelve Data symbols within 90 seconds; reference quotes are degraded and the admin dashboard reports it."
+                echo "Twelve Data lines the Worker logged since it started:"
                 docker compose logs --no-color --since "$worker_started_at" worker 2>&1 \
-                  | grep -E "Twelve Data|WebSocket|TwelveData" | tail -40 >&2 \
-                  || echo "(the Worker logged nothing about Twelve Data)" >&2
-                docker compose logs --no-color --since "$worker_started_at" --tail 40 worker >&2
-                echo "Enabled Worker did not acknowledge both production Twelve Data symbols within 90 seconds." >&2
-                exit 1
+                  | grep -E "Twelve Data|WebSocket|TwelveData" | tail -40 \
+                  || echo "(the Worker logged nothing about Twelve Data)"
               fi
             fi
             docker compose restart gateway

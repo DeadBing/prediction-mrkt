@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Infrastructure.Persistence;
@@ -118,7 +119,7 @@ public static class AdminReadEndpoints
             Metric("Оборот", FormatVusd(fillVolume), "VUSD", "за всё время", [0]),
             Metric("Пользователи", userCount.ToString(CultureInfo.InvariantCulture), "зарегистрировано", "без системных счетов", [userCount])
         };
-        var queues = new object[]
+        object[] queues =
         {
             Queue("resolution", "Ждут решения", "Закрытые рынки и preview результата", resolutions.Count, "ручная очередь", resolutions.Count > 0 ? "warning" : "positive", "/resolution"),
             Queue("settlement", "Очередь расчёта", "Подтверждённые payout-векторы", settlementQueue, "worker cycle", settlementQueue > 0 ? "info" : "positive", "/jobs"),
@@ -126,6 +127,15 @@ public static class AdminReadEndpoints
             Queue("jobs", "Ошибки ликвидности", "MM kill switch и повторные попытки", failedMm, "текущие ошибки", failedMm > 0 ? "danger" : "positive", "/jobs"),
             Queue("users", "Пользователи", "Контроль блокировок и резервов", userCount, "текущий снимок", "neutral", "/users")
         };
+        var quoteAlert = await LoadReferenceSubscriptionAlertAsync(db, configuration, ct);
+        if (quoteAlert.Status != "healthy")
+            queues =
+            [
+                Queue("reference-quotes", "Котировки Twelve Data", quoteAlert.Detail ?? "Поток котировок деградировал",
+                    quoteAlert.FallbackCount, "запасной REST",
+                    quoteAlert.Status == "failed" ? "danger" : "warning", "/jobs"),
+                .. queues
+            ];
 
         return Results.Ok(new
         {
@@ -860,6 +870,7 @@ public static class AdminReadEndpoints
             x => x.PredictionEventId != null && x.Status != EconomicReleaseStatus.Resolved, ct);
         var calendarStalled = await db.EconomicReleases.CountAsync(x => x.Status == EconomicReleaseStatus.Stalled, ct);
         var lastCalendar = await db.EconomicReleases.MaxAsync(x => (DateTimeOffset?)x.UpdatedAt, ct);
+        var quotes = await LoadReferenceSubscriptionAlertAsync(db, configuration, ct);
         return
         [
             Job("realtime-outbox", "Доставка realtime событий", "Outbox",
@@ -871,9 +882,47 @@ public static class AdminReadEndpoints
                 "worker cycle", lastHourly ?? now, now.AddSeconds(10), hourlyPending, hourlyErrors),
             Job("economic-calendar", "Экономический календарь: создание и разрешение", "Lifecycle",
                 calendarStalled > 0 ? "warning" : "healthy", "worker cycle", lastCalendar ?? now, now.AddSeconds(60),
-                calendarPending, calendarStalled)
+                calendarPending, calendarStalled),
+            Job("reference-quotes", "Котировки Twelve Data: поток и запасной REST", "Lifecycle", quotes.Status,
+                "worker session", quotes.LastRunAt ?? now, now.AddSeconds(60), quotes.ActiveCount, quotes.FallbackCount)
         ];
     }
+
+    /// <summary>
+    /// Reads the Worker's mirrored subscription state. A provider that cannot stream a symbol degrades it to REST
+    /// rather than stopping the platform, so the condition has to reach an operator through the admin surface.
+    /// </summary>
+    internal static async Task<ReferenceSubscriptionAlert> LoadReferenceSubscriptionAlertAsync(
+        PredictionMarketDbContext db,
+        IConfiguration configuration,
+        CancellationToken ct)
+    {
+        if (!configuration.GetValue("ForexAutomation:Enabled", false))
+            return new ReferenceSubscriptionAlert("healthy", 0, 0, null, null);
+
+        var health = await db.ReferenceSubscriptionHealth.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Provider == ReferenceSubscriptionProviders.TwelveData, ct);
+        if (health is null)
+            return new ReferenceSubscriptionAlert("warning", 0, 0, null,
+                "Воркер ещё не сообщил о подписке на котировки.");
+
+        var active = health.ReadActiveSymbols();
+        var fallback = health.ReadFallbackSymbols();
+        if (!health.Connected)
+            return new ReferenceSubscriptionAlert("failed", 0, fallback.Count, health.UpdatedAt,
+                health.LastFailureReason ?? "Сессия котировок не активна: цены берутся только из REST.");
+        if (fallback.Count > 0)
+            return new ReferenceSubscriptionAlert("warning", active.Count, fallback.Count, health.UpdatedAt,
+                $"Провайдер не отдаёт поток по символам: {string.Join(", ", fallback)}. Эти котировки берутся из REST.");
+        return new ReferenceSubscriptionAlert("healthy", active.Count, 0, health.UpdatedAt, null);
+    }
+
+    internal sealed record ReferenceSubscriptionAlert(
+        string Status,
+        int ActiveCount,
+        int FallbackCount,
+        DateTimeOffset? LastRunAt,
+        string? Detail);
 
     private static object Metric(string label, string value, string delta, string detail, int[] points) =>
         new { Label = label, Value = value, Delta = delta, Tone = "info", Detail = detail, Points = points };
