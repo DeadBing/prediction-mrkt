@@ -12,6 +12,14 @@ export function formatPoints(value: number, locale: Locale): string {
   return `${vusdFormatter(locale).format(value)} VUSD`;
 }
 
+// Russian needs three forms for a counted noun, so "43 контрактов" has to become "43 контракта".
+export function formatContractCount(quantity: number, locale: Locale): string {
+  if (locale === "en") return `${quantity} ${quantity === 1 ? "contract" : "contracts"}`;
+  const form = new Intl.PluralRules("ru-RU").select(quantity);
+  const noun = form === "one" ? "контракт" : form === "few" ? "контракта" : "контрактов";
+  return `${quantity} ${noun}`;
+}
+
 export function formatCompactPoints(value: number, locale: Locale): string {
   return `${compactFormatter(locale).format(value)} VUSD`;
 }

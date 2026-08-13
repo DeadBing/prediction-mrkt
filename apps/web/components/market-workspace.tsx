@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowDown, ArrowUp, Check, ChevronDown, Info, Minus, Plus, Radio, RotateCcw, Zap } from "lucide-react";
 import { BrowserApiError, placeOrder } from "@/lib/browser-api";
-import { formatContractPrice, formatPoints, formatProbability } from "@/lib/format";
+import { formatContractCount, formatContractPrice, formatPoints, formatProbability } from "@/lib/format";
 import { useMarketRealtime, type RealtimeConnectionState } from "@/lib/realtime";
 import type { MarketDetail, MarketStatus, OrderBookLevel, OrderSide, OrderTimeInForce, Outcome } from "@/lib/types";
 import { marketAcceptsOrders } from "@/lib/market-trading";
@@ -340,7 +340,7 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced }: {
                   explicitly: two different prices on one screen otherwise look contradictory. */}
               <small className="field-help">{guardedPrice === undefined
                 ? t("Количество контрактов появится, когда в книге будет доступная цена.", "The contract count appears once the book has an available price.")
-                : t(`${amount} VUSD — это ${quickQuantity} контрактов по цене с защитой ${formatContractPrice(guardedPrice, locale)}.`, `${amount} VUSD buys ${quickQuantity} contracts at the protected price of ${formatContractPrice(guardedPrice, locale)}.`)}</small>
+                : t(`${amount} VUSD — это ${formatContractCount(quickQuantity, "ru")} по цене с защитой ${formatContractPrice(guardedPrice, locale)}.`, `${amount} VUSD buys ${formatContractCount(quickQuantity, "en")} at the protected price of ${formatContractPrice(guardedPrice, locale)}.`)}</small>
             </div>
           ) : (
             <QuantityField quantity={quantity} setQuantity={setQuantity} maximum={maximumQuantity} />
