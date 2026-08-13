@@ -35,6 +35,7 @@ jobs:
           rsync -az --delete \
             --exclude='.env' \
             --exclude='.git/' \
+            --exclude='.local_secrets/' \
             --exclude='node_modules/' \
             --exclude='artifacts/' \
             ./ deploy@88.218.92.54:/opt/prediction-market/
@@ -45,19 +46,57 @@ jobs:
             set -eu
             cd /opt/prediction-market
             stop_worker() {
-              docker ps --quiet \
+              worker_ids=$(docker ps --quiet \
                 --filter label=com.docker.compose.project=prediction-market \
-                --filter label=com.docker.compose.service=worker \
-                | xargs --no-run-if-empty docker stop --time 30
+                --filter label=com.docker.compose.service=worker) || return $?
+              if [ -n "$worker_ids" ]; then
+                docker stop --time 30 $worker_ids
+              fi
             }
-            stop_worker
-            trap stop_worker EXIT
+            services_may_have_changed=false
+            gateway_refreshed=false
+            worker_must_be_stopped=false
+            cleanup_failed_deploy() {
+              status=$?
+              trap - EXIT
+              if [ "$worker_must_be_stopped" = true ]; then
+                if ! stop_worker; then
+                  echo "Could not stop the Worker while failing the deploy." >&2
+                fi
+              fi
+              if [ "$services_may_have_changed" = true ] && [ "$gateway_refreshed" != true ]; then
+                if ! docker compose restart gateway; then
+                  echo "Could not refresh the gateway after a partial service replacement." >&2
+                fi
+              fi
+              exit "$status"
+            }
+            trap cleanup_failed_deploy EXIT
             docker compose config --quiet
+            # The isolated syntax check has no application containers to resolve. Add loopback-only aliases inside
+            # this disposable container so nginx can validate the mounted upstream names without touching prod.
+            docker compose run --rm --no-deps --entrypoint sh gateway -ec \
+              "printf \"%s\\n\" \"127.0.0.1 web admin api\" >> /etc/hosts; exec nginx -t"
             COMPOSE_PARALLEL_LIMIT=1 docker compose build
             docker compose run --rm --no-deps migrator --validate-seed-config
+            # Build and read-only validation do not require an automation outage. Stop only at cutover, then keep
+            # the fail-closed behavior if replacement or public verification fails.
+            worker_must_be_stopped=true
+            stop_worker
+            services_may_have_changed=true
             COMPOSE_PARALLEL_LIMIT=1 docker compose up \
               -d --no-build --remove-orphans \
               --wait --wait-timeout 240
+            # Compose may recreate named upstream containers while the long-lived nginx process still holds their
+            # previous addresses. Refresh routing and prove the public surfaces before any provider diagnostics.
+            docker compose restart gateway
+            gateway_refreshed=true
+            for path in / /admin /health/ready; do
+              curl --fail --silent --show-error \
+                --retry 20 --retry-delay 1 --retry-all-errors \
+                "http://127.0.0.1$path" >/dev/null
+            done
+            services_may_have_changed=false
             worker_id=$(docker compose ps --all --quiet worker)
             worker_started_at=$(docker inspect --format "{{.State.StartedAt}}" "$worker_id")
             if docker inspect --format "{{json .Config.Env}}" "$worker_id" \
@@ -77,17 +116,17 @@ jobs:
                 # condition to act on, not a reason to hold back a release.
                 echo "::warning::Worker did not acknowledge both production Twelve Data symbols within 90 seconds; reference quotes are degraded and the admin dashboard reports it."
                 echo "Twelve Data lines the Worker logged since it started:"
-                docker compose logs --no-color --since "$worker_started_at" worker 2>&1 \
-                  | grep -E "Twelve Data|WebSocket|TwelveData" | tail -40 \
-                  || echo "(the Worker logged nothing about Twelve Data)"
+                twelve_data_lines=$(docker compose logs --no-color --since "$worker_started_at" worker 2>&1 \
+                  | grep -E "Twelve Data|WebSocket|TwelveData" \
+                  | tail -40 \
+                  | sed -E "s/(apikey=)[^&[:space:]]+/\\1[REDACTED]/g")
+                if [ -n "$twelve_data_lines" ]; then
+                  printf "%s\n" "$twelve_data_lines"
+                else
+                  echo "(the Worker logged nothing about Twelve Data)"
+                fi
               fi
             fi
-            docker compose restart gateway
-            for path in / /admin /health/ready; do
-              curl --fail --silent --show-error \
-                --retry 20 --retry-delay 1 --retry-all-errors \
-                "http://127.0.0.1$path" >/dev/null
-            done
             docker compose ps
             trap - EXIT
           '

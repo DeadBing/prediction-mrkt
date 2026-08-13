@@ -7,6 +7,7 @@ using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Resolution;
+using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Persistence;
 using PredictionMarket.Infrastructure.Trading;
 
@@ -15,6 +16,7 @@ namespace PredictionMarket.Api;
 public static class AdminReadEndpoints
 {
     internal const string BlockUserLockSql = "SELECT * FROM users WHERE \"Id\" = {0} FOR UPDATE";
+    internal static readonly TimeSpan ReferenceSubscriptionLease = ReferenceSubscriptionHealthPolicy.LeaseDuration;
 
     public static IEndpointRouteBuilder MapAdminReadEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -127,7 +129,7 @@ public static class AdminReadEndpoints
             Queue("jobs", "Ошибки ликвидности", "MM kill switch и повторные попытки", failedMm, "текущие ошибки", failedMm > 0 ? "danger" : "positive", "/jobs"),
             Queue("users", "Пользователи", "Контроль блокировок и резервов", userCount, "текущий снимок", "neutral", "/users")
         };
-        var quoteAlert = await LoadReferenceSubscriptionAlertAsync(db, configuration, ct);
+        var quoteAlert = await LoadReferenceSubscriptionAlertAsync(db, configuration, now, ct);
         if (quoteAlert.Status != "healthy")
             queues =
             [
@@ -870,7 +872,7 @@ public static class AdminReadEndpoints
             x => x.PredictionEventId != null && x.Status != EconomicReleaseStatus.Resolved, ct);
         var calendarStalled = await db.EconomicReleases.CountAsync(x => x.Status == EconomicReleaseStatus.Stalled, ct);
         var lastCalendar = await db.EconomicReleases.MaxAsync(x => (DateTimeOffset?)x.UpdatedAt, ct);
-        var quotes = await LoadReferenceSubscriptionAlertAsync(db, configuration, ct);
+        var quotes = await LoadReferenceSubscriptionAlertAsync(db, configuration, now, ct);
         return
         [
             Job("realtime-outbox", "Доставка realtime событий", "Outbox",
@@ -895,9 +897,15 @@ public static class AdminReadEndpoints
     internal static async Task<ReferenceSubscriptionAlert> LoadReferenceSubscriptionAlertAsync(
         PredictionMarketDbContext db,
         IConfiguration configuration,
+        DateTimeOffset now,
         CancellationToken ct)
     {
-        if (!configuration.GetValue("ForexAutomation:Enabled", false))
+        // The API deliberately does not receive the Worker's Forex flag because that flag also makes the
+        // infrastructure layer require the provider secret at API startup. Compose supplies this non-secret mirror
+        // so the admin surface can still report the Worker's persisted subscription health.
+        var enabled = configuration.GetValue<bool?>("ReferenceQuotes:Enabled") ??
+                      configuration.GetValue("ForexAutomation:Enabled", false);
+        if (!enabled)
             return new ReferenceSubscriptionAlert("healthy", 0, 0, null, null);
 
         var health = await db.ReferenceSubscriptionHealth.AsNoTracking()
@@ -908,6 +916,10 @@ public static class AdminReadEndpoints
 
         var active = health.ReadActiveSymbols();
         var fallback = health.ReadFallbackSymbols();
+        var observedAt = now.ToUniversalTime();
+        if (health.Connected && observedAt - health.UpdatedAt > ReferenceSubscriptionLease)
+            return new ReferenceSubscriptionAlert("failed", 0, active.Count + fallback.Count, health.UpdatedAt,
+                "Воркер котировок перестал обновлять состояние подписки; последнее известное состояние устарело.");
         if (!health.Connected)
             return new ReferenceSubscriptionAlert("failed", 0, fallback.Count, health.UpdatedAt,
                 health.LastFailureReason ?? "Сессия котировок не активна: цены берутся только из REST.");

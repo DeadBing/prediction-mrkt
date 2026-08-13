@@ -359,17 +359,19 @@ public sealed class TwelveDataReferencePriceProvider(
                 $"Twelve Data period-start tick is not available yet (WebSocket subscription {state}); exact REST fallback starts only after the first 1m candle closes.");
         }
 
-        if (subscription.PendingSymbols.Contains(symbol) ||
-            subscription.Connected && !subscription.ActiveSymbols.Contains(symbol) &&
-            !subscription.FailedSymbols.Contains(symbol))
-            return ReferencePriceFetchResult.Retryable(
-                $"Twelve Data period-start tick is not available yet (WebSocket subscription {state}); REST fallback is disabled for non-failed live subscriptions.");
-
         var fallbackSymbols = (subscription.Connected
-                ? subscription.FailedSymbols.Concat(subscription.ActiveSymbols.Where(active =>
-                    !subscription.HasContinuousCoverage(active, windowStart) ||
-                    !liveQuotes.TryGetAtOrAfter(active, windowStart, now.AddTicks(1), out _)))
+                ? subscription.FailedSymbols
+                    .Concat(subscription.PendingSymbols)
+                    .Concat(!subscription.ActiveSymbols.Contains(symbol) &&
+                            !subscription.PendingSymbols.Contains(symbol) &&
+                            !subscription.FailedSymbols.Contains(symbol)
+                        ? [symbol]
+                        : [])
+                    .Concat(subscription.ActiveSymbols.Where(active =>
+                        !subscription.HasContinuousCoverage(active, windowStart) ||
+                        !liveQuotes.TryGetAtOrAfter(active, windowStart, now.AddTicks(1), out _)))
                 : TwelveDataSymbols.SupportedInternalSymbols.ToHashSet(StringComparer.Ordinal))
+            .Distinct(StringComparer.Ordinal)
             .OrderBy(value => value, StringComparer.Ordinal)
             .ToArray();
         if (!fallbackSymbols.Contains(symbol, StringComparer.Ordinal))

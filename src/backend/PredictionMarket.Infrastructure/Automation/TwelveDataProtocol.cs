@@ -423,7 +423,7 @@ public static class TwelveDataWebSocketParser
 
     private static bool TryOptionalArray(JsonElement root, string property, out IReadOnlyList<JsonElement> values)
     {
-        if (!root.TryGetProperty(property, out var element))
+        if (!root.TryGetProperty(property, out var element) || element.ValueKind == JsonValueKind.Null)
         {
             values = Array.Empty<JsonElement>();
             return true;

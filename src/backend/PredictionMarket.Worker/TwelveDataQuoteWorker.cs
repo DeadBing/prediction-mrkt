@@ -35,6 +35,7 @@ public sealed class TwelveDataQuoteWorker(
         configuration.GetValue("TwelveData:RecoveryLookbackHours", 24), 1, 168);
     private readonly TimeSpan provisioningGrace = TimeSpan.FromSeconds(Math.Clamp(
         configuration.GetValue("ForexAutomation:CreationGraceSeconds", 180), 30, 300));
+    private readonly string providerApiKey = configuration["TwelveData:ApiKey"]?.Trim() ?? string.Empty;
     private readonly List<QuoteCandle> unpersisted = new();
     private readonly HashSet<TwelveDataCandleRecoveryWindow> incomplete = new();
     private readonly TwelveDataRecoveryCursor recoveryCursor = new(Math.Clamp(
@@ -42,6 +43,7 @@ public sealed class TwelveDataQuoteWorker(
     private readonly TwelveDataHistoricalSessionConfirmations historicalConfirmations = new(Math.Clamp(
         configuration.GetValue("TwelveData:RecoveryLookbackHours", 24), 1, 168));
     private DateTimeOffset? lastIncompleteRecoveryStart;
+    private DateTimeOffset? lastSubscriptionHealthWriteAttemptAt;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -76,7 +78,17 @@ public sealed class TwelveDataQuoteWorker(
                 {
                     aggregator.EndSession(clock.GetUtcNow().ToUniversalTime());
                     subscriptions.MarkDisconnected();
-                    await RecordSubscriptionHealthAsync(sessionFailure, stoppingToken);
+                    if (stoppingToken.IsCancellationRequested)
+                    {
+                        using var shutdownWrite = new CancellationTokenSource(
+                            ReferenceSubscriptionHealthPolicy.ShutdownWriteTimeout);
+                        await RecordSubscriptionHealthAsync(sessionFailure ?? "Worker is stopping.",
+                            shutdownWrite.Token, force: true);
+                    }
+                    else
+                    {
+                        await RecordSubscriptionHealthAsync(sessionFailure, stoppingToken, force: true);
+                    }
                     sessionFailure = null;
                 }
 
@@ -147,6 +159,8 @@ public sealed class TwelveDataQuoteWorker(
                 message.SetLength(0);
                 var parsed = TwelveDataWebSocketParser.Parse(json);
                 var receivedAt = clock.GetUtcNow().ToUniversalTime();
+                if (parsed.Message is TwelveDataPriceEvent or TwelveDataHeartbeatEvent)
+                    await RefreshSubscriptionHealthLeaseAsync(receivedAt, cancellationToken);
                 TwelveDataLiveQuoteIngestion.TryRecord(
                     parsed, receivedAt, liveQuotes, aggregator, liveReferenceQuotes);
                 switch (parsed.Message)
@@ -157,17 +171,18 @@ public sealed class TwelveDataQuoteWorker(
                         aggregator.ActivateSession(receivedAt);
                         subscriptions.Apply(status, receivedAt);
                         backoff.Reset();
+                        var snapshot = subscriptions.Snapshot();
                         logger.LogInformation(
                             "Twelve Data subscription result: {Active} active, {Failed} REST fallback",
-                            status.Successes.Count, subscriptions.Snapshot().FailedSymbols.Count);
-                        await RecordSubscriptionHealthAsync(null, cancellationToken);
+                            snapshot.ActiveSymbols.Count, snapshot.FailedSymbols.Count);
+                        await RecordSubscriptionHealthAsync(null, cancellationToken, force: true);
                         break;
                     case TwelveDataHeartbeatEvent:
                         break;
                     case TwelveDataErrorEvent error:
                         throw new WebSocketException($"Twelve Data reported WebSocket error code {error.Code ?? "unknown"}.");
                     default:
-                        logger.LogWarning("Ignored an invalid Twelve Data WebSocket message");
+                        logger.LogWarning("Ignored an invalid Twelve Data WebSocket message: {Reason}", parsed.Error);
                         break;
                 }
             }
@@ -183,11 +198,32 @@ public sealed class TwelveDataQuoteWorker(
     /// the mirror a provider that cannot stream a symbol would degrade it to REST invisibly to operators. A failure to
     /// write is logged and dropped: observability must never take the quote stream down.
     /// </summary>
-    private async Task RecordSubscriptionHealthAsync(string? failureReason, CancellationToken cancellationToken)
+    private bool ShouldRefreshSubscriptionHealthLease(DateTimeOffset receivedAt)
+    {
+        var snapshot = subscriptions.Snapshot();
+        return ReferenceSubscriptionHealthPolicy.ShouldRefresh(
+            snapshot.Connected, snapshot.PendingSymbols.Count, lastSubscriptionHealthWriteAttemptAt, receivedAt);
+    }
+
+    private Task RefreshSubscriptionHealthLeaseAsync(DateTimeOffset receivedAt,
+        CancellationToken cancellationToken)
+    {
+        if (!ShouldRefreshSubscriptionHealthLease(receivedAt))
+            return Task.CompletedTask;
+        return RecordSubscriptionHealthAsync(null, cancellationToken, force: false);
+    }
+
+    private async Task RecordSubscriptionHealthAsync(string? failureReason, CancellationToken cancellationToken,
+        bool force)
     {
         if (cancellationToken.IsCancellationRequested) return;
         var snapshot = subscriptions.Snapshot();
         var now = clock.GetUtcNow().ToUniversalTime();
+        if (!force && lastSubscriptionHealthWriteAttemptAt is { } last &&
+            now - last < ReferenceSubscriptionHealthPolicy.RefreshInterval) return;
+        lastSubscriptionHealthWriteAttemptAt = now;
+        var safeFailureReason = ReferenceSubscriptionHealthPolicy.RedactFailureReason(
+            failureReason, providerApiKey);
         try
         {
             await using var scope = scopes.CreateAsyncScope();
@@ -204,7 +240,7 @@ public sealed class TwelveDataQuoteWorker(
                 health.RecordAcknowledgement(snapshot.ActiveSymbols,
                     snapshot.FailedSymbols.Concat(snapshot.PendingSymbols), now);
             else
-                health.RecordDisconnected(failureReason, now);
+                health.RecordDisconnected(safeFailureReason, now);
 
             await db.SaveChangesAsync(cancellationToken);
         }

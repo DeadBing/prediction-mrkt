@@ -515,6 +515,7 @@ const english: Record<string, string> = {
   "сессия обработчика": "worker session",
   "Поток котировок деградировал": "The quote stream is degraded",
   "Воркер ещё не сообщил о подписке на котировки.": "The Worker has not reported the quote subscription yet.",
+  "Воркер котировок перестал обновлять состояние подписки; последнее известное состояние устарело.": "The quote Worker stopped refreshing subscription state; the last known state is stale.",
   "Сессия котировок не активна: цены берутся только из REST.": "The quote session is not active: prices come from REST only.",
   "Группировка": "Grouping",
   "Один вопрос": "Single question",

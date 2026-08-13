@@ -149,6 +149,37 @@ public sealed class TwelveDataProtocolTests
     }
 
     [Fact]
+    public void WebSocket_subscription_accepts_provider_null_for_an_empty_failure_list()
+    {
+        // Twelve Data uses null, rather than [], when every requested symbol was accepted. Rejecting this real
+        // provider shape leaves every subscription pending forever even though the stream is healthy.
+        var result = TwelveDataWebSocketParser.Parse("""
+            {"event":"subscribe-status","status":"ok",
+             "success":[
+               {"symbol":"EUR/USD","exchange":"PHYSICAL CURRENCY","type":"PHYSICAL_CURRENCY"},
+               {"symbol":"XAU/USD","exchange":"COMMODITY","type":"PRECIOUS_METAL"}],
+             "fails":null}
+            """);
+
+        var status = Assert.IsType<TwelveDataSubscribeStatusEvent>(result.Message);
+        Assert.Equal(["EUR-USD", "XAU-USD"], status.Successes.Select(x => x.Symbol));
+        Assert.Empty(status.Failures);
+    }
+
+    [Fact]
+    public void WebSocket_subscription_accepts_provider_null_for_an_empty_success_list()
+    {
+        var result = TwelveDataWebSocketParser.Parse("""
+            {"event":"subscribe-status","status":"failed","success":null,
+             "fails":[{"symbol":"XAU/USD","code":403,"message":"not available on plan"}]}
+            """);
+
+        var status = Assert.IsType<TwelveDataSubscribeStatusEvent>(result.Message);
+        Assert.Empty(status.Successes);
+        Assert.Equal("XAU-USD", Assert.Single(status.Failures).Symbol);
+    }
+
+    [Fact]
     public void WebSocket_subscription_accepts_provider_symbol_only_failures()
     {
         var result = TwelveDataWebSocketParser.Parse("""

@@ -32,6 +32,7 @@ npm-debug.log*
 
 # Local data
 .data/
+.local_secrets/
 artifacts/
 secrets/
 secrets.json

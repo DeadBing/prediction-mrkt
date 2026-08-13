@@ -37,6 +37,9 @@ x-api-environment: &api-environment
   <<: *dotnet-environment
   Auth__Google__ClientId: ${GOOGLE_CLIENT_ID:-}
   Auth__Google__ClientSecret: ${GOOGLE_CLIENT_SECRET:-}
+  # Non-secret mirror for admin observability. Passing ForexAutomation__Enabled to the API would also require the
+  # Worker-only Twelve Data credential during API startup.
+  ReferenceQuotes__Enabled: ${FOREX_AUTOMATION_ENABLED:-false}
 
 services:
   postgres:

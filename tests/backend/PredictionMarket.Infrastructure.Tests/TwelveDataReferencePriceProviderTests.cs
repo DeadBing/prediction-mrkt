@@ -653,6 +653,65 @@ public sealed class TwelveDataReferencePriceProviderTests
     }
 
     [Fact]
+    public async Task Pending_subscription_uses_exact_first_minute_after_the_acknowledgement_deadline()
+    {
+        await using var db = CreateDb();
+        var subscriptions = new TwelveDataSubscriptionState();
+        subscriptions.BeginConnection(["EUR-USD"]);
+        var handler = new RecordingHandler(_ => JsonMinute("EUR/USD", 100.10m));
+        var provider = CreateProvider(db, handler, new FixedTimeProvider(Start.AddMinutes(2)),
+            subscriptions: subscriptions);
+
+        var result = await provider.FetchPeriodStartAsync("EUR-USD", "1h", Start, Start.AddHours(1));
+
+        Assert.True(result.IsAvailable);
+        Assert.Equal(100.10m, result.Candle!.Open);
+        Assert.Contains("interval=1min", result.Candle.SourceUrl!, StringComparison.Ordinal);
+        Assert.Equal(1, handler.RequestCount);
+    }
+
+    [Fact]
+    public async Task Connected_unavailable_subscription_waits_until_the_exact_first_minute_closes()
+    {
+        await using var db = CreateDb();
+        var liveQuotes = new TwelveDataLiveQuoteStore();
+        liveQuotes.Record(new TwelveDataPriceEvent("XAU-USD", "XAU/USD", Start, 2550m,
+            null, null, null, "Precious Metal", null, "Precious Metal", "USD", "XAU", "USD"));
+        var subscriptions = ActiveSubscriptions(Start, "XAU-USD");
+        var handler = new RecordingHandler(_ => throw new InvalidOperationException("REST must not run"));
+        var provider = CreateProvider(db, handler, new FixedTimeProvider(Start.AddMinutes(1).AddTicks(-1)),
+            liveQuotes, subscriptions);
+
+        var result = await provider.FetchPeriodStartAsync("EUR-USD", "1h", Start, Start.AddHours(1));
+
+        Assert.False(result.IsAvailable);
+        Assert.Contains("subscription unavailable", result.RetryableError!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("after the first 1m candle closes", result.RetryableError!,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Null(handler.RequestUri);
+    }
+
+    [Fact]
+    public async Task Connected_unavailable_subscription_uses_exact_minute_at_the_boundary()
+    {
+        await using var db = CreateDb();
+        var liveQuotes = new TwelveDataLiveQuoteStore();
+        liveQuotes.Record(new TwelveDataPriceEvent("XAU-USD", "XAU/USD", Start, 2550m,
+            null, null, null, "Precious Metal", null, "Precious Metal", "USD", "XAU", "USD"));
+        var subscriptions = ActiveSubscriptions(Start, "XAU-USD");
+        var handler = new RecordingHandler(_ => JsonMinute("EUR/USD", 100.10m));
+        var provider = CreateProvider(db, handler, new FixedTimeProvider(Start.AddMinutes(1)),
+            liveQuotes, subscriptions);
+
+        var result = await provider.FetchPeriodStartAsync("EUR-USD", "1h", Start, Start.AddHours(1));
+
+        Assert.True(result.IsAvailable);
+        Assert.Equal(100.10m, result.Candle!.Open);
+        Assert.Contains("interval=1min", result.Candle.SourceUrl!, StringComparison.Ordinal);
+        Assert.Equal(1, handler.RequestCount);
+    }
+
+    [Fact]
     public async Task Failed_subscription_uses_exact_first_minute_open_as_period_start()
     {
         await using var db = CreateDb();
