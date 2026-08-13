@@ -513,7 +513,8 @@ public static class TwelveDataTimeSeriesParser
         if (!envelope.TryGetProperty("meta", out var meta) || meta.ValueKind != JsonValueKind.Object ||
             !TryString(meta, "symbol", out var responseSymbol) || responseSymbol != providerSymbol ||
             !TryString(meta, "interval", out var interval) || interval != providerInterval ||
-            !TryString(meta, "timezone", out var timezone) || timezone != "UTC")
+            (meta.TryGetProperty("timezone", out _) &&
+             (!TryString(meta, "timezone", out var timezone) || timezone != "UTC")))
             return Fail($"Twelve Data metadata does not match the requested symbol, {providerInterval} interval, and UTC timezone.", out error);
         if (!envelope.TryGetProperty("values", out var values) || values.ValueKind != JsonValueKind.Array)
             return Fail("Twelve Data time_series values are missing.", out error);

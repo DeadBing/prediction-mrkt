@@ -148,10 +148,10 @@ public sealed class TwelveDataProtocolTests
     }
 
     [Fact]
-    public void Single_time_series_accepts_reverse_order_and_nullable_or_missing_volume()
+    public void Single_time_series_accepts_provider_metadata_without_timezone_and_nullable_or_missing_volume()
     {
         var result = TwelveDataTimeSeriesParser.ParseExact15Minutes("""
-            {"meta":{"symbol":"EUR/USD","interval":"15min","timezone":"UTC"},"values":[
+            {"meta":{"symbol":"EUR/USD","interval":"15min","currency_base":"Euro","currency_quote":"US Dollar","type":"Physical Currency"},"values":[
               {"datetime":"2026-08-13 12:15:00","open":"1.1","high":"1.3","low":"1.0","close":"1.2","volume":null},
               {"datetime":"2026-08-13 12:00:00","open":"1.0","high":"1.2","low":"0.9","close":"1.1"}
             ],"status":"ok"}
@@ -183,7 +183,7 @@ public sealed class TwelveDataProtocolTests
     public void Exact_minute_batch_keeps_valid_boundary_bar_and_per_symbol_error()
     {
         var result = TwelveDataTimeSeriesParser.ParseExactMinutes("""
-            {"GBP/USD":{"meta":{"symbol":"GBP/USD","interval":"1min","timezone":"UTC"},"values":[
+            {"GBP/USD":{"meta":{"symbol":"GBP/USD","interval":"1min"},"values":[
                {"datetime":"2026-08-13 12:00:00","open":"1.31","high":"1.32","low":"1.30","close":"1.315"}
              ],"status":"ok"},
              "XAG/USD":{"status":"error","code":403,"message":"not available on plan"}}
@@ -240,10 +240,9 @@ public sealed class TwelveDataProtocolTests
     [Theory]
     [InlineData("{\"meta\":{\"symbol\":\"EUR/USD\",\"interval\":\"15min\",\"timezone\":\"UTC\"},\"values\":[]}", "every exact")]
     [InlineData("{\"meta\":{\"symbol\":\"EUR/USD\",\"interval\":\"1h\",\"timezone\":\"UTC\"},\"values\":[]}", "metadata")]
-    [InlineData("{\"meta\":{\"symbol\":\"EUR/USD\",\"interval\":\"15min\"},\"values\":[]}", "metadata")]
     [InlineData("{\"meta\":{\"symbol\":\"EUR/USD\",\"interval\":\"15min\",\"timezone\":\"UTC\"},\"values\":[{\"datetime\":\"2026-08-13 12:00:00\",\"open\":\"1\",\"high\":\"0.8\",\"low\":\"0.9\",\"close\":\"1.1\"}]}", "inconsistent")]
     [InlineData("{\"meta\":{\"symbol\":\"EUR/USD\",\"interval\":\"15min\",\"timezone\":\"UTC\"},\"values\":[{\"datetime\":\"2026-08-13T16:00:00+04:00\",\"open\":\"1\",\"high\":\"1.2\",\"low\":\"0.9\",\"close\":\"1.1\"}]}", "malformed")]
-    public void Time_series_rejects_missing_wrong_interval_inconsistent_or_non_utc_candles(string json, string errorPart)
+    public void Time_series_rejects_wrong_interval_inconsistent_or_non_utc_candles(string json, string errorPart)
     {
         var result = TwelveDataTimeSeriesParser.ParseExact15Minutes(json, ["EUR-USD"], Start, Start.AddMinutes(15));
 
