@@ -133,7 +133,11 @@ services:
       context: .
       dockerfile: src/backend/Dockerfile
       target: worker-runtime
-    environment: *dotnet-environment
+    environment:
+      <<: *dotnet-environment
+      ForexAutomation__Enabled: ${FOREX_AUTOMATION_ENABLED:-false}
+      ForexAutomation__CompleteSets: ${FOREX_AUTOMATION_COMPLETE_SETS:-0}
+      TwelveData__ApiKey: ${TWELVE_DATA_API_KEY:-}
     depends_on:
       migrator:
         condition: service_completed_successfully

@@ -3,9 +3,11 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { RefreshCw } from "lucide-react";
 import {
+  fetchBackendReferencePriceHistory,
   fetchReferencePriceHistory,
   parseReferencePriceStreamEvent,
   referencePriceStreamUrl,
+  shouldPollBackendReferenceHistory,
   type ReferencePricePoint,
   type ReferencePriceRange,
   type ReferencePriceSnapshot,
@@ -50,8 +52,10 @@ interface ChartModel {
   currentPrice: number;
 }
 
-function formatPrice(value: number, localeTag: "ru-RU" | "en-US"): string {
-  return `${new Intl.NumberFormat(localeTag, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)} USDT`;
+function formatPrice(value: number, localeTag: "ru-RU" | "en-US", symbol: string): string {
+  const quote = symbol.split("-").at(-1) ?? "";
+  const maximumFractionDigits = quote === "JPY" ? 3 : /^(?:EUR|GBP|AUD|USD)-/.test(symbol) ? 5 : 2;
+  return `${new Intl.NumberFormat(localeTag, { minimumFractionDigits: 2, maximumFractionDigits }).format(value)} ${quote}`;
 }
 
 function formatDelta(value: number, percent: number, localeTag: "ru-RU" | "en-US"): string {
@@ -124,7 +128,7 @@ function buildChartModel(history: ReferencePricePoint[], live: ReferencePricePoi
   };
 }
 
-export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BTC-USDT" | "ETH-USDT"; observationEndsAt: string | null }) {
+export function ReferencePriceChart({ marketId, provider = "binance", symbol, observationEndsAt }: { marketId?: string; provider?: string; symbol: string; observationEndsAt: string | null }) {
   const { localeTag, t } = useI18n();
   const timeReady = useBrowserTimeReady();
   const [range, setRange] = useState<ReferencePriceRange>("1h");
@@ -138,11 +142,15 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
   const [retryRevision, setRetryRevision] = useState(0);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const [clock, setClock] = useState(() => Date.now());
+  const backendMode = provider.toLocaleLowerCase("en") === "twelvedata";
+  const binanceSymbol = symbol === "BTC-USDT" || symbol === "ETH-USDT" ? symbol : null;
+  const providerLabel = backendMode ? "Twelve Data" : "Binance Spot";
   const parsedObservationEnd = observationEndsAt ? Date.parse(observationEndsAt) : Number.NaN;
   const observationEnd = Number.isFinite(parsedObservationEnd) ? parsedObservationEnd : null;
   const observationComplete = observationEnd !== null && clock >= observationEnd;
-  const historyEndTime = observationComplete ? observationEnd - 1 : null;
-  const streamActive = observationEnd === null || clock < observationEnd + FINAL_CANDLE_GRACE_MS;
+  const historyEndTime = observationComplete ? observationEnd - (backendMode ? 0 : 1) : null;
+  const binanceStreamActive = observationEnd === null || clock < observationEnd + FINAL_CANDLE_GRACE_MS;
+  const backendPollingActive = shouldPollBackendReferenceHistory(observationEnd, snapshot?.asOf ?? null);
 
   useEffect(() => {
     const timer = window.setInterval(() => setClock(Date.now()), 1_000);
@@ -154,7 +162,12 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
     const current = snapshotRef.current;
     setRequestState(current?.range === range && current.symbol === symbol && current.endTime === historyEndTime ? "refreshing" : "loading");
     setError("");
-    void fetchReferencePriceHistory(symbol, range, controller.signal, historyEndTime ?? undefined)
+    const request = backendMode && marketId
+      ? fetchBackendReferencePriceHistory(marketId, symbol, range, controller.signal, historyEndTime ?? undefined)
+      : binanceSymbol
+        ? fetchReferencePriceHistory(binanceSymbol, range, controller.signal, historyEndTime ?? undefined)
+        : Promise.reject(new Error("Unsupported reference price source."));
+    void request
       .then((next) => {
         snapshotRef.current = next;
         setSnapshot(next);
@@ -162,14 +175,21 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
       })
       .catch((reason: unknown) => {
         if (reason instanceof DOMException && reason.name === "AbortError") return;
-        setError(t("Не удалось загрузить котировки Binance.", "Could not load Binance quotes."));
+        setError(t(`Не удалось загрузить котировки ${providerLabel}.`, `Could not load ${providerLabel} quotes.`));
         setRequestState("error");
       });
     return () => controller.abort();
-  }, [historyEndTime, range, retryRevision, symbol, t]);
+  }, [backendMode, binanceSymbol, historyEndTime, marketId, providerLabel, range, retryRevision, symbol, t]);
 
   useEffect(() => {
-    if (!streamActive) return;
+    if (!backendMode || !backendPollingActive) return;
+    const timer = window.setInterval(() => setRetryRevision((value) => value + 1), 30_000);
+    return () => window.clearInterval(timer);
+  }, [backendMode, backendPollingActive]);
+
+  useEffect(() => {
+    if (backendMode || !binanceSymbol || !binanceStreamActive) return;
+    const streamSymbol = binanceSymbol;
     let disposed = false;
     let socket: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -191,7 +211,7 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
       setStreamState(retryIndex === 0 ? "connecting" : "reconnecting");
       let nextSocket: WebSocket;
       try {
-        nextSocket = new WebSocket(referencePriceStreamUrl(symbol));
+        nextSocket = new WebSocket(referencePriceStreamUrl(streamSymbol));
       } catch {
         reconnect();
         return;
@@ -203,7 +223,7 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
       nextSocket.onmessage = (event) => {
         if (disposed || typeof event.data !== "string") return;
         try {
-          const point = parseReferencePriceStreamEvent(event.data, symbol);
+          const point = parseReferencePriceStreamEvent(event.data, streamSymbol);
           const pointAt = Date.parse(point.at);
           if (observationEnd !== null && pointAt >= observationEnd) return;
           if (refreshHistoryAfterReconnect) {
@@ -232,7 +252,7 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
       if (reconnectTimer) clearTimeout(reconnectTimer);
       socket?.close();
     };
-  }, [observationEnd, streamActive, symbol]);
+  }, [backendMode, binanceStreamActive, binanceSymbol, observationEnd]);
 
   const activeSnapshot = snapshot?.range === range && snapshot.symbol === symbol && snapshot.endTime === historyEndTime ? snapshot : null;
   const model = useMemo(
@@ -243,23 +263,32 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
   const delta = model ? model.currentPrice - model.firstPrice : 0;
   const deltaPercent = model && model.firstPrice > 0 ? (delta / model.firstPrice) * 100 : 0;
   const isLoading = requestState === "loading" && !model;
+  const isWaitingForCandles = requestState === "ready" && activeSnapshot?.points.length === 0;
   const isRefreshing = requestState === "refreshing";
   const isFresh = lastUpdateAt !== null && clock - lastUpdateAt < 5_000;
   const latestKnownAt = lastUpdateAt ?? (activeSnapshot ? Date.parse(activeSnapshot.asOf) : null);
-  const statusCopy = observationComplete
-    ? latestKnownAt
-      ? t(`период завершён · данные на ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`, `period complete · data as of ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`)
-      : t("период наблюдения завершён", "observation period complete")
-    : streamState === "connected" && isFresh
-    ? t(`live · обновлено ${timeReady ? formatTime(lastUpdateAt!, localeTag) : "—"}`, `live · updated ${timeReady ? formatTime(lastUpdateAt!, localeTag) : "—"}`)
-    : streamState === "connected"
-      ? t("поток подключён · ждём новую цену", "stream connected · waiting for a new price")
-      : streamState === "reconnecting" || streamState === "connecting"
-        ? t("подключаем realtime Binance", "connecting Binance realtime")
-        : latestKnownAt
-          ? t(`поток недоступен · данные на ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`, `stream unavailable · data as of ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`)
-          : t("поток Binance временно недоступен", "Binance stream is temporarily unavailable");
-  const statusTone = observationComplete ? "complete" : streamState === "connected" && isFresh ? "live" : streamState === "offline" ? "offline" : "stale";
+  const statusCopy = backendMode
+    ? observationComplete
+      ? latestKnownAt
+        ? t(`период завершён · данные на ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`, `period complete · data as of ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`)
+        : t("период наблюдения завершён", "observation period complete")
+      : latestKnownAt
+        ? t(`серверные котировки · данные на ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`, `server quotes · data as of ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`)
+        : t("ждём первую завершённую свечу", "waiting for the first completed candle")
+    : observationComplete
+      ? latestKnownAt
+        ? t(`период завершён · данные на ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`, `period complete · data as of ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`)
+        : t("период наблюдения завершён", "observation period complete")
+      : streamState === "connected" && isFresh
+        ? t(`live · обновлено ${timeReady ? formatTime(lastUpdateAt!, localeTag) : "—"}`, `live · updated ${timeReady ? formatTime(lastUpdateAt!, localeTag) : "—"}`)
+        : streamState === "connected"
+          ? t("поток подключён · ждём новую цену", "stream connected · waiting for a new price")
+          : streamState === "reconnecting" || streamState === "connecting"
+            ? t("подключаем realtime Binance", "connecting Binance realtime")
+            : latestKnownAt
+              ? t(`поток недоступен · данные на ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`, `stream unavailable · data as of ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`)
+              : t("поток Binance временно недоступен", "Binance stream is temporarily unavailable");
+  const statusTone = observationComplete ? "complete" : backendMode && latestKnownAt ? "live" : streamState === "connected" && isFresh ? "live" : streamState === "offline" ? "offline" : "stale";
 
   function selectRange(nextRange: ReferencePriceRange) {
     if (nextRange === range) return;
@@ -286,8 +315,9 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
     setHoverIndex((current) => Math.max(0, Math.min(model.coordinates.length - 1, (current ?? model.coordinates.length - 1) + direction)));
   }
 
-  const titleId = `reference-price-chart-${symbol.toLocaleLowerCase("en")}`;
-  const gradientId = `reference-price-fill-${symbol.toLocaleLowerCase("en")}`;
+  const idSuffix = `${marketId ?? symbol}-${symbol}`.toLocaleLowerCase("en").replace(/[^a-z0-9-]/g, "-");
+  const titleId = `reference-price-chart-${idSuffix}`;
+  const gradientId = `reference-price-fill-${idSuffix}`;
 
   return (
     <section className="chart-panel reference-price-chart" aria-labelledby={titleId}>
@@ -295,13 +325,13 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
         <div>
           <span className="section-kicker">{t("Базовый актив", "Underlying asset")} · {symbol.replace("-", "/")}</span>
           <div className="chart-value-row">
-            <h2 id={titleId}>{model ? formatPrice(model.currentPrice, localeTag) : "—"}</h2>
+            <h2 id={titleId}>{model ? formatPrice(model.currentPrice, localeTag, symbol) : "—"}</h2>
             {model && <span className={delta > 0 ? "positive" : delta < 0 ? "negative" : undefined}>{formatDelta(delta, deltaPercent, localeTag)}</span>}
           </div>
           <span className={`chart-data-status ${statusTone}`}>{statusCopy}</span>
         </div>
         <div className="reference-chart-controls">
-          <span>{t("Binance Spot · не цена контракта", "Binance Spot · not the contract price")}</span>
+          <span>{providerLabel} · {t("не цена контракта", "not the contract price")}</span>
           <div className="range-picker" role="group" aria-label={t("Период графика базового актива", "Underlying asset chart range")}>
             {rangeOptions.map((item) => <button key={item.value} type="button" className={range === item.value ? "active" : undefined} aria-pressed={range === item.value} onClick={() => selectRange(item.value)}>{t(item.ru, item.en)}</button>)}
           </div>
@@ -318,7 +348,7 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
               viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
               role="img"
               tabIndex={0}
-              aria-label={t(`Цена Binance Spot ${symbol.replace("-", "/")}: сейчас ${formatPrice(model.currentPrice, localeTag)}, изменение за выбранный период ${formatDelta(delta, deltaPercent, localeTag)}`, `Binance Spot ${symbol.replace("-", "/")} price: currently ${formatPrice(model.currentPrice, localeTag)}, change over selected range ${formatDelta(delta, deltaPercent, localeTag)}`)}
+              aria-label={t(`Цена ${providerLabel} ${symbol.replace("-", "/")}: сейчас ${formatPrice(model.currentPrice, localeTag, symbol)}, изменение за выбранный период ${formatDelta(delta, deltaPercent, localeTag)}`, `${providerLabel} ${symbol.replace("-", "/")} price: currently ${formatPrice(model.currentPrice, localeTag, symbol)}, change over selected range ${formatDelta(delta, deltaPercent, localeTag)}`)}
               preserveAspectRatio="none"
               onPointerMove={moveTooltip}
               onPointerLeave={() => setHoverIndex(null)}
@@ -343,8 +373,8 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
               </>}
             </svg>
             {hovered && <div className={`chart-tooltip ${hovered.x < 125 ? "align-left" : hovered.x > 595 ? "align-right" : ""}`} style={{ left: `${(hovered.x / CHART_WIDTH) * 100}%`, top: `${Math.max(8, Math.min(78, (hovered.y / CHART_HEIGHT) * 100))}%` }} role="status">
-              <span>Binance Spot · {symbol.replace("-", "/")}</span>
-              <strong>{formatPrice(hovered.point.price, localeTag)}</strong>
+              <span>{providerLabel} · {symbol.replace("-", "/")}</span>
+              <strong>{formatPrice(hovered.point.price, localeTag, symbol)}</strong>
               <time dateTime={hovered.point.at}>{timeReady ? formatTime(hovered.atMs, localeTag) : "—"}</time>
             </div>}
             {isRefreshing && <span className="chart-refreshing" role="status"><RefreshCw size={12} /> {t("обновляем", "refreshing")}</span>}
@@ -354,11 +384,11 @@ export function ReferencePriceChart({ symbol, observationEndsAt }: { symbol: "BT
           </div>
           {error && requestState === "error" && <button type="button" className="chart-inline-error" onClick={() => setRetryRevision((value) => value + 1)}>{error} {t("Повторить", "Retry")}</button>}
         </div>
-      ) : isLoading ? (
-        <div className="chart-empty-state chart-loading-state" role="status"><RefreshCw className="spin" size={19} /><strong>{t(`Загружаем цену ${symbol.replace("-", "/")}`, `Loading ${symbol.replace("-", "/")} price`)}</strong><p>{t("Получаем публичные котировки Binance Spot.", "Fetching public Binance Spot quotes.")}</p></div>
+      ) : isLoading || isWaitingForCandles ? (
+        <div className="chart-empty-state chart-loading-state" role="status"><RefreshCw className="spin" size={19} /><strong>{isWaitingForCandles ? t("Ждём завершённую свечу", "Waiting for a completed candle") : t(`Загружаем цену ${symbol.replace("-", "/")}`, `Loading ${symbol.replace("-", "/")} price`)}</strong><p>{isWaitingForCandles ? t("График появится после сохранения первых данных.", "The chart will appear after the first data is stored.") : backendMode ? t("Получаем котировки через наш сервер.", "Fetching quotes through our server.") : t("Получаем публичные котировки Binance Spot.", "Fetching public Binance Spot quotes.")}</p></div>
       ) : (
         <div className="chart-empty-state chart-error-state" role="alert">
-          <strong>{error || t("Котировки Binance пока недоступны", "Binance quotes are currently unavailable")}</strong>
+          <strong>{error || t(`Котировки ${providerLabel} пока недоступны`, `${providerLabel} quotes are currently unavailable`)}</strong>
           <p>{t("Цена контракта остаётся доступной в соседнем режиме графика.", "The contract price remains available in the adjacent chart mode.")}</p>
           <button type="button" className="button button-ghost" onClick={() => setRetryRevision((value) => value + 1)}>{t("Повторить запрос", "Retry request")}</button>
         </div>

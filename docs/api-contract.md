@@ -14,11 +14,14 @@ VUSD is a virtual balance with no cash value: it cannot be purchased, withdrawn,
 - `GET /api/markets/by-slug/{slug}` — legacy lookup; ambiguous slugs are rejected
 - `GET /api/markets/{marketId}/book`
 - `GET /api/markets/{marketId}/history?range=1h|1d|1w|1mo|all`
+- `GET /api/markets/{marketId}/reference-history?interval=15m|1h|4h|1d|1mo&from={UTC}&to={UTC}`
 - `GET /api/leaderboard?period=week|month|all`
 - `GET /api/profiles/{handle}`
 - `GET /api/media/{objectName}`
 
 Public market details contain authored rules, template and lifecycle status, open/close/trading-close/resolution timestamps, source metadata, the frozen `strikePrice` for automated price-direction markets, outcomes, best bid/ask/last price, volume/trader/liquidity aggregates, recent fills, and public resolution evidence. Draft markets are never public. The web application uses the GUID route as its canonical trading URL.
+
+The public event catalog includes up to 500 events that own a scheduled, active, or resolution-pending market plus the 100 newest events. This keeps long-lived day/month/year markets discoverable even after newer event rows are created.
 
 For a binary `ManualBinary` or `PriceDirection` market, outcome `bestAsk` includes executable implied liquidity from the best opposite participant bid: `10_000 − oppositeBid` atoms. This does not make Qanta the seller; the matching engine can mint one fully backed complete set from the two participant BUY orders.
 
@@ -31,6 +34,8 @@ For a binary `ManualBinary` or `PriceDirection` market, outcome `bestAsk` includ
 Each recent fill leg includes `kind` (`Trade` or `CompleteSetMint`) and `executionGroupId`. A binary complete-set execution has two `CompleteSetMint` legs with the same group ID. The raw book keeps opposite bids on their authored outcome; clients may derive the same implied ask used by the matcher.
 
 Price history is derived only from this exchange's immutable fills, never generated or imported from another prediction market. The server chooses a bounded bucket size and returns per-outcome OHLC, traded notional, trade count, a baseline, `asOf`, and a truncation flag. Queries read at most 50,000 source fills and return at most 500 points per outcome. Empty buckets carry the last known price with zero volume/trades so low-liquidity markets remain readable without fabricating executions. This bounded PostgreSQL contract does not require ClickHouse for the current MVP.
+
+Reference history is distinct from contract-price history. For a published Twelve Data market it returns only complete server-persisted underlying OHLC candles for the market's configured symbol. `from` and `to` form a UTC half-open range, at most 400 days; responses contain at most 2,000 points and use `Cache-Control: no-store`. The browser never receives provider credentials and never calls Twelve Data directly.
 
 ## Authentication and account
 

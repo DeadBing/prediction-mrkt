@@ -1,0 +1,47 @@
+using Microsoft.EntityFrameworkCore;
+using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Domain.Common;
+using PredictionMarket.Infrastructure.Persistence;
+
+namespace PredictionMarket.Infrastructure.Markets;
+
+internal sealed class EfReferenceHistoryQueryService(PredictionMarketDbContext db) : IReferenceHistoryQueryService
+{
+    public async Task<ReferenceHistoryDto?> GetAsync(
+        Guid marketId,
+        string interval,
+        DateTimeOffset from,
+        DateTimeOffset to,
+        CancellationToken cancellationToken = default)
+    {
+        var market = await db.Markets.AsNoTracking()
+            .Where(x => x.Id == marketId && x.Status != MarketStatus.Draft &&
+                        x.SourceProvider == "twelvedata" && x.SourceSymbol != null)
+            .Select(x => new { x.Id, Provider = x.SourceProvider!, Symbol = x.SourceSymbol!, x.OpensAt, x.ClosesAt })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (market is null) return null;
+
+        var boundedFrom = from < market.OpensAt ? market.OpensAt : from;
+        var boundedTo = to > market.ClosesAt ? market.ClosesAt : to;
+        if (boundedTo <= boundedFrom)
+            return new ReferenceHistoryDto(market.Id, market.Provider, market.Symbol, interval, boundedFrom, []);
+
+        var candles = await db.QuoteCandles.AsNoTracking()
+            .Where(x => x.Provider == market.Provider && x.Symbol == market.Symbol && x.Interval == interval &&
+                        x.WindowStart >= boundedFrom && x.WindowStart < boundedTo && x.WindowEnd <= boundedTo)
+            .OrderBy(x => x.WindowStart)
+            .Take(ReferenceHistoryPolicy.MaxPoints + 1)
+            .Select(x => new
+            {
+                Point = new ReferenceHistoryPointDto(x.WindowStart, x.Open, x.High, x.Low, x.Close, x.Volume),
+                x.WindowEnd
+            })
+            .ToListAsync(cancellationToken);
+        if (candles.Count > ReferenceHistoryPolicy.MaxPoints)
+            throw new DomainException("Reference history range contains too many points; request a larger interval.");
+
+        var asOf = candles.Count == 0 ? boundedFrom : candles[^1].WindowEnd;
+        return new ReferenceHistoryDto(market.Id, market.Provider, market.Symbol, interval, asOf,
+            candles.Select(x => x.Point).ToArray());
+    }
+}

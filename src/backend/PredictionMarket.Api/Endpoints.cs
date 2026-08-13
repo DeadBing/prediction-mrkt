@@ -26,6 +26,25 @@ public static class Endpoints
                 ? Results.Ok(history)
                 : Results.NotFound();
         }).RequireRateLimiting(AuthPolicies.HistoryRateLimit);
+        markets.MapGet("/{marketId:guid}/reference-history", async (
+            Guid marketId,
+            string? interval,
+            DateTimeOffset? from,
+            DateTimeOffset? to,
+            HttpContext context,
+            IReferenceHistoryQueryService queries,
+            CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            var requestedInterval = interval ?? "15m";
+            if (!ReferenceHistoryPolicy.IsAllowedInterval(requestedInterval))
+                return Results.BadRequest(new { Error = "invalid_reference_interval", Allowed = ReferenceHistoryPolicy.AllowedIntervals });
+            if (!from.HasValue || !to.HasValue || !ReferenceHistoryPolicy.IsValidRange(from.Value, to.Value))
+                return Results.BadRequest(new { Error = "invalid_reference_range", MaxDays = 400 });
+            return await queries.GetAsync(marketId, requestedInterval, from.Value, to.Value, ct) is { } history
+                ? Results.Ok(history)
+                : Results.NotFound();
+        }).RequireRateLimiting(AuthPolicies.HistoryRateLimit);
         markets.MapGet("/{marketId:guid}", async (Guid marketId, IMarketQueryService queries, CancellationToken ct) =>
             await queries.GetMarketAsync(marketId, ct) is { } market ? Results.Ok(market) : Results.NotFound());
         markets.MapGet("/{marketId:guid}/book", GetMarketBookAsync);

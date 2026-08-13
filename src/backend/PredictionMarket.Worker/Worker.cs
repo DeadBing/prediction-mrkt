@@ -32,7 +32,16 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
 
     private async Task RunProvisioningLoopAsync(CancellationToken stoppingToken)
     {
-        var creationGraceSeconds = Math.Clamp(configuration.GetValue("HourlyAutomation:CreationGraceSeconds", 180), 30, 300);
+        var hourlyEnabled = configuration.GetValue("HourlyAutomation:Enabled", true);
+        var forexEnabled = configuration.GetValue("ForexAutomation:Enabled", false);
+        var hourlyGraceSeconds = hourlyEnabled
+            ? Math.Clamp(configuration.GetValue("HourlyAutomation:CreationGraceSeconds", 180), 30, 300)
+            : 0;
+        var forexGraceSeconds = forexEnabled
+            ? Math.Clamp(configuration.GetValue("ForexAutomation:CreationGraceSeconds", 180), 30, 300)
+            : 0;
+        var creationGraceSeconds = Math.Max(hourlyGraceSeconds, forexGraceSeconds);
+        if (creationGraceSeconds == 0) creationGraceSeconds = 180;
         var creationGrace = TimeSpan.FromSeconds(creationGraceSeconds);
         var retryDelay = TimeSpan.FromSeconds(Math.Clamp(creationGraceSeconds / 6, 5, 30));
 

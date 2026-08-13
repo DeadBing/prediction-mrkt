@@ -9,7 +9,7 @@ These instructions apply to the entire repository. Keep this file concise and en
    - economics and collateral: `docs/adr/0001-trading-and-collateral.md`;
    - application and persistence shape: `docs/adr/0002-application-shape.md`;
    - HTTP, lifecycle, resolution, settlement, and realtime: `docs/api-contract.md`;
-   - automated hourly markets: `docs/hourly-market-contract.md` and `src/backend/README.md`;
+   - automated hourly and Forex/CFD markets: `docs/hourly-market-contract.md`, `docs/forex-cfd-market-contract.md`, and `src/backend/README.md`;
    - release limitations: `docs/qanta-v2.1-audit.md`.
 3. Trace behavior end to end: domain, application contracts, infrastructure, API/worker, public web, admin, mocks, documentation, and tests. Do not fix only the first visible layer.
 4. Before implementation, consider boundary time, retry, restart, slow I/O, duplicate delivery, concurrent commands, safe-stop, existing production rows, migration upgrade, rollback, and rolling deployment.

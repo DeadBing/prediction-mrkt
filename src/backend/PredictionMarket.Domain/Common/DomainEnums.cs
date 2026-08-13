@@ -16,7 +16,7 @@ public enum OrderSource { Limit, Quick, MarketMaker }
 public enum OrderStatus { Open, PartiallyFilled, Filled, Cancelled, Rejected, Expired }
 public enum FillKind { Trade, CompleteSetMint }
 // CoinbaseCandle remains readable for immutable historical rows; no active provider can create it.
-public enum ResolutionMethod { Manual, BinanceSpotKline, MockKline, Void, CoinbaseCandle }
+public enum ResolutionMethod { Manual, BinanceSpotKline, TwelveDataTimeSeries, MockKline, Void, CoinbaseCandle }
 public enum ResolutionStatus { Proposed, Confirmed }
 public enum PositionMovementType { Mint, Trade, Merge, Settlement, Void }
 public enum OutboxAudience { System, PublicMarket, PrivateUser }

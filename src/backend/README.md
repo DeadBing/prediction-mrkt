@@ -25,6 +25,18 @@ Useful environment overrides use standard .NET configuration names:
 - `HourlyAutomation__CreationGraceSeconds` (default `180`; clamp `30..300`)
 - `PriceProvider__Mode`, `PriceProvider__BinancePrimaryBaseUrl`, `PriceProvider__BinanceVerificationBaseUrl`, `PriceProvider__TimeoutSeconds`
 
+## Forex and CFD automation
+
+Optional Forex/CFD automation supports the exact eight-symbol Twelve Data allowlist and UTC `1h`, `1d`, `1mo`, and `1y` windows. It is disabled by default. It reuses the safe automation/lifecycle/settlement path above; trading ends at 70% of the actual calendar duration, while observation continues to the boundary. Missing provider data remains retryable rather than becoming an automatic void. See `docs/forex-cfd-market-contract.md` for the normative contract.
+
+For a local Worker, store the API key outside tracked configuration:
+
+```powershell
+dotnet user-secrets set "TwelveData:ApiKey" "<test-key>" --project src/backend/PredictionMarket.Worker/PredictionMarket.Worker.csproj
+```
+
+Containers use `TWELVE_DATA_API_KEY` -> `TwelveData__ApiKey`. Enable with `FOREX_AUTOMATION_ENABLED=true`. Other overrides include `FOREX_AUTOMATION_COMPLETE_SETS`, `ForexAutomation__CreationGraceSeconds`, `ForexAutomation__CandleGraceMinutes`, `ForexAutomation__RetryMinutes`, `TwelveData__TimeoutSeconds`, `TwelveData__CreditsPerMinute`, and `TwelveData__CreditsPerDay`. The key is sent only in the REST authorization header or the required WebSocket connection query and is redacted from logs, evidence, errors, and persisted URLs. Before each REST request, its cost is atomically reserved in the PostgreSQL UTC-minute and UTC-day usage tables; multi-request ranges reserve per chunk and stop before unsent chunks consume credits. Both caps survive Worker restarts and are shared by all processes using the database. Apply migrations and drain old Worker instances before enabling Forex automation.
+
 Persisted `HourlyMarketJob` rows expose attempts, status, next retry, and the last error for the admin jobs view. Successful source observations are stored as immutable `ReferenceCandle` rows together with resolution evidence. Administrators can open an incident and propose an append-only correction or reaffirmation; a different administrator must confirm it. A pre-settlement correction restarts the five-minute dispute window, while a terminal correction pays only positive Treasury-funded compensation and never claws back an earlier payout. Automatic monitoring for a provider's later candle revision remains a separate operational enhancement.
 
 ## Participant matching and collateral

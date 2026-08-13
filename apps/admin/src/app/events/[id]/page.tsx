@@ -8,6 +8,7 @@ import { getAdminI18n } from "@/i18n/server";
 import { getAdminApi } from "@/lib/admin-api";
 import {
   formatSourceSymbol,
+  formatSourceProvider,
   localizedCategoryTitle,
   localizedEventTitle,
   localizedMarketTitle,
@@ -72,7 +73,7 @@ export default async function EventDetailPage({ params }: { params: Promise<{ id
                 const status = translatedMarketStatus(market.status, t);
                 return (
                   <tr key={market.id}>
-                    <td><strong>{symbol ?? "—"}</strong><small className="table-subline">{[market.sourceProvider, market.sourceInterval].filter(Boolean).join(" · ") || "—"}</small></td>
+                    <td><strong>{symbol ?? "—"}</strong><small className="table-subline">{[formatSourceProvider(market.sourceProvider), market.sourceInterval].filter(Boolean).join(" · ") || "—"}</small></td>
                     <td><strong>{marketTitle}</strong><small className="table-subline">{market.id}</small></td>
                     <td><Badge tone={status.tone} dot>{status.label}</Badge></td>
                     <td><LocalDateTime value={market.opensAt} /><small className="table-subline">→ <LocalDateTime value={market.closesAt} /></small></td>

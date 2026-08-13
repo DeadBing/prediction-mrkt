@@ -122,16 +122,26 @@ public sealed class Market
         ConfigureHourlyPriceSource("mock", symbol, interval, expectedResolutionAt, strikePrice);
     }
 
+    public void ConfigureTwelveData(string symbol, string interval, DateTimeOffset? expectedResolutionAt = null, decimal? strikePrice = null)
+    {
+        ConfigureHourlyPriceSource("twelvedata", symbol, interval, expectedResolutionAt, strikePrice);
+    }
+
     private void ConfigureHourlyPriceSource(string provider, string symbol, string interval, DateTimeOffset? expectedResolutionAt, decimal? strikePrice)
     {
         if (Template != MarketTemplate.PriceDirection || Status != MarketStatus.Draft)
             throw new DomainException("A price source can only be configured for a draft price-direction market.");
         var normalizedSymbol = Category.Required(symbol, 32).ToUpperInvariant();
         var normalizedInterval = Category.Required(interval, 32);
-        if (normalizedSymbol is not ("BTC-USDT" or "ETH-USDT"))
-            throw new DomainException("Hourly price-direction markets support only BTC-USDT and ETH-USDT.");
-        if (normalizedInterval != "1h") throw new DomainException("Hourly price-direction markets require the exact 1h interval.");
-        if (provider is not ("binance" or "mock")) throw new DomainException("Hourly price source is not supported.");
+        if (provider == "binance" && (normalizedSymbol is not ("BTC-USDT" or "ETH-USDT") || normalizedInterval != "1h"))
+            throw new DomainException("Binance price-direction markets support only BTC-USDT and ETH-USDT on 1h.");
+        if (provider == "twelvedata" &&
+            (normalizedSymbol is not ("EUR-USD" or "GBP-USD" or "USD-JPY" or "AUD-USD" or "XAU-USD" or "XAG-USD" or "WTI-USD" or "XBR-USD") ||
+             normalizedInterval is not ("1h" or "1d" or "1mo" or "1y")))
+            throw new DomainException("Twelve Data automation supports only the configured Forex/CFD symbols and periods.");
+        if (provider == "mock" && normalizedInterval is not ("1h" or "1d" or "1mo" or "1y"))
+            throw new DomainException("Mock price-direction period is not supported.");
+        if (provider is not ("binance" or "twelvedata" or "mock")) throw new DomainException("Price source is not supported.");
         if (strikePrice.HasValue && strikePrice.Value <= 0) throw new DomainException("Strike price must be positive.");
         SourceProvider = provider; SourceSymbol = normalizedSymbol; SourceInterval = normalizedInterval;
         StrikePrice = strikePrice;

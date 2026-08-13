@@ -444,9 +444,11 @@ function QuantityField({ quantity, setQuantity, maximum }: { quantity: number; s
 export function MarketWorkspace({ market, liveMode = false }: { market: MarketDetail; liveMode?: boolean }) {
   const { t } = useI18n();
   const [outcomeId, setOutcomeId] = useState(market.outcomes[0].id);
+  const referenceProvider = market.reference?.provider.toLocaleLowerCase("en");
   const referenceSymbol = market.kind === "price_direction"
-    && market.reference?.provider.toLocaleLowerCase("en") === "binance"
-    && (market.reference.symbol === "BTC-USDT" || market.reference.symbol === "ETH-USDT")
+    && market.reference
+    && ((referenceProvider === "binance" && (market.reference.symbol === "BTC-USDT" || market.reference.symbol === "ETH-USDT"))
+      || referenceProvider === "twelvedata")
     ? market.reference.symbol
     : null;
   const [chartView, setChartView] = useState<"reference" | "contract">(referenceSymbol ? "reference" : "contract");
@@ -492,7 +494,7 @@ export function MarketWorkspace({ market, liveMode = false }: { market: MarketDe
             </div>
           </div>}
           {chartView === "reference" && referenceSymbol
-            ? <ReferencePriceChart symbol={referenceSymbol} observationEndsAt={market.observationEndsAt} />
+            ? <ReferencePriceChart key={`${market.id}:${referenceProvider}:${referenceSymbol}`} marketId={market.id} provider={market.reference?.provider} symbol={referenceSymbol} observationEndsAt={market.observationEndsAt} />
             : <ProbabilityChart marketId={market.id} outcome={outcome} mockHistory={market.priceHistory[outcome.id] ?? []} liveMode={liveMode} lastTradeSequence={realtime.lastTradeSequence} historyRefreshRevision={realtime.historyRefreshRevision} />}
         </div>
         <OrderBook market={visibleMarket} outcomeId={outcome.id} connectionState={realtime.connectionState} lastSequence={realtime.lastSequence} />
@@ -519,7 +521,7 @@ function TradingUnavailable({ status, opensAt, expired = false, outcomes, select
     open: t("Приём заявок завершён. Наблюдение продолжается до конца периода.", "Order entry has ended. Observation continues until the period ends."),
     suspended: t("Торги временно приостановлены. Причина должна быть зафиксирована оператором.", "Trading is temporarily suspended. The operator must record a reason."),
     closing: t("Приём новых заявок завершён; неисполненные остатки снимаются.", "New orders are closed; unfilled remainders are being cancelled."),
-    closed: t("Торги завершены. Идёт наблюдение или ожидание окончательных данных Binance.", "Trading has ended. The system is observing the period or waiting for final Binance data."),
+    closed: t("Торги завершены. Идёт наблюдение или ожидание окончательных данных источника.", "Trading has ended. The system is observing the period or waiting for final provider data."),
     resolving: t("Предварительный результат и доказательства проходят проверку.", "The preliminary result and evidence are under review."),
     settling: t("Окно оспаривания завершено; выплаты рассчитываются.", "The review window has ended; payouts are being calculated."),
     settled: t("Рынок рассчитан, новые заявки не принимаются.", "The market is settled and no longer accepts orders."),

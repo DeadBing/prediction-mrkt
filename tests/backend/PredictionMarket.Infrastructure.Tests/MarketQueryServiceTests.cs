@@ -41,7 +41,7 @@ public sealed class MarketQueryServiceTests
     }
 
     [Fact]
-    public async Task Public_queries_hide_drafts_keep_scheduled_and_slug_lookup_is_not_limited_by_list_page()
+    public async Task Public_queries_hide_drafts_keep_all_active_markets_and_slug_lookup_is_not_limited_by_recent_terminal_page()
     {
         var options = new DbContextOptionsBuilder<PredictionMarketDbContext>()
             .UseInMemoryDatabase($"market-query-{Guid.NewGuid():N}").Options;
@@ -67,10 +67,10 @@ public sealed class MarketQueryServiceTests
         var hiddenDraftById = await queries.GetMarketAsync(draft.Id);
         var hiddenDraftBySlug = await queries.GetMarketBySlugAsync(draft.Slug);
 
-        Assert.Equal(100, list.Count);
+        Assert.Equal(101, list.Count);
         Assert.All(list, market => Assert.NotEqual(MarketStatus.Draft, market.Status));
         Assert.Contains(list, market => market.Status == MarketStatus.Scheduled);
-        Assert.DoesNotContain(list, market => market.Slug == "scheduled-0");
+        Assert.Contains(list, market => market.Slug == "scheduled-0");
         Assert.NotNull(outsideFirstPage);
         Assert.Equal("Rules 0", outsideFirstPage!.Rules);
         Assert.Equal(MarketTemplate.ManualBinary, outsideFirstPage.Template);
