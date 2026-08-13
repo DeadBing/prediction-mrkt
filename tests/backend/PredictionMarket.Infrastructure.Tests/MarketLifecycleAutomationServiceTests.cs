@@ -67,7 +67,7 @@ public sealed class MarketLifecycleAutomationServiceTests
         var orderCommands = new EfOrderCommandService(db, new OrderMatchingEngine(), clock,
             new ConfigurationBuilder().Build());
         var service = new EfMarketLifecycleAutomationService(db, orderCommands, clock,
-            NullLogger<EfMarketLifecycleAutomationService>.Instance);
+            new ConfigurationBuilder().Build(), NullLogger<EfMarketLifecycleAutomationService>.Instance);
 
         var result = await service.RunCycleAsync(10);
 
@@ -139,7 +139,7 @@ public sealed class MarketLifecycleAutomationServiceTests
     private static EfMarketLifecycleAutomationService CreateService(
         PredictionMarketDbContext db,
         IOrderCommandService commands) =>
-        new(db, commands, new FixedTimeProvider(Now), NullLogger<EfMarketLifecycleAutomationService>.Instance);
+        new(db, commands, new FixedTimeProvider(Now), new ConfigurationBuilder().Build(), NullLogger<EfMarketLifecycleAutomationService>.Instance);
 
     private static Market CreateScheduledMarket(string slug, DateTimeOffset opensAt, DateTimeOffset closesAt)
     {

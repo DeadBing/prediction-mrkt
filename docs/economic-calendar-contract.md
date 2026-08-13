@@ -145,6 +145,8 @@ Market (x3):     Open -> Closing -> Closed -> Resolving -> Settling -> Settled
 
 `Stalled` is entered from `AwaitingActual` when the actual has not arrived by `PublishTime + StallAfter`, and is left again for `Resolved` once a valid actual is confirmed. `Discovered` is terminal for a release that never qualified for markets.
 
+While `EconomicCalendar:Enabled` is true, the calendar monitor is the only pass that closes these markets; the generic scheduled lifecycle cycle skips them so the boundary is not worked twice. When the flag is switched off while markets already exist, the generic cycle takes them back and still performs the staged close, because closing releases risk and must stay available even with the owning automation disabled. Observation and resolution remain the calendar's own responsibility and simply wait.
+
 `Resolved` is the terminal automation state. The markets reach `Settled` through the ordinary `IMarketSettlementService` batch, which enforces the challenge window, dispute and incident gates, and platform safe-stop.
 
 ## Identity, restart, and rolling deploy

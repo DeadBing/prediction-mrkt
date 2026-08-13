@@ -1,6 +1,7 @@
 using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Catalog;
@@ -15,6 +16,7 @@ internal sealed class EfMarketLifecycleAutomationService(
     PredictionMarketDbContext db,
     IOrderCommandService orderCommands,
     TimeProvider clock,
+    IConfiguration configuration,
     ILogger<EfMarketLifecycleAutomationService> logger) : IMarketLifecycleAutomationService
 {
     private const int MaxOrdersPerMarketPerCycle = 1_000;
@@ -26,8 +28,13 @@ internal sealed class EfMarketLifecycleAutomationService(
     {
         var batchSize = Math.Clamp(maxMarkets, 1, 500);
         var now = clock.GetUtcNow().ToUniversalTime();
+        // Economic-release markets are closed by their own monitor while that automation is enabled. When it is
+        // disabled they would otherwise never close, so this cycle stays their safety net: closing releases risk and
+        // must remain available even when the owning automation is switched off.
+        var calendarOwnsItsMarkets = configuration.GetValue("EconomicCalendar:Enabled", false);
         var marketIds = await db.Markets.AsNoTracking()
             .Where(market => !db.HourlyMarketJobs.Any(job => job.MarketId == market.Id) &&
+                (!calendarOwnsItsMarkets || !db.EconomicReleaseMarkets.Any(link => link.MarketId == market.Id)) &&
                 ((market.Status == MarketStatus.Scheduled && market.OpensAt <= now) ||
                  (market.ClosesAt <= now &&
                   (market.Status == MarketStatus.Scheduled || market.Status == MarketStatus.Open ||
@@ -195,12 +202,17 @@ internal sealed class EfMarketLifecycleAutomationService(
             }, PublicEventJsonOptions), now));
 
     /// <summary>
-    /// A market that a dedicated automation owns is left alone. Both paths are lock-protected and idempotent, so an
-    /// overlap would not corrupt state, but it would duplicate order expiry and lifecycle events at the boundary.
+    /// A market whose dedicated automation is running is left alone. Both paths are lock-protected and idempotent, so
+    /// an overlap would not corrupt state, but it would duplicate order expiry and lifecycle events at the boundary.
+    /// A disabled automation hands its markets back, so their close is never stranded.
     /// </summary>
-    private async Task<bool> IsAutomationOwnedMarketAsync(Guid marketId, CancellationToken cancellationToken) =>
-        await db.HourlyMarketJobs.AsNoTracking().AnyAsync(job => job.MarketId == marketId, cancellationToken) ||
-        await db.EconomicReleaseMarkets.AsNoTracking().AnyAsync(link => link.MarketId == marketId, cancellationToken);
+    private async Task<bool> IsAutomationOwnedMarketAsync(Guid marketId, CancellationToken cancellationToken)
+    {
+        if (await db.HourlyMarketJobs.AsNoTracking().AnyAsync(job => job.MarketId == marketId, cancellationToken))
+            return true;
+        return configuration.GetValue("EconomicCalendar:Enabled", false) &&
+               await db.EconomicReleaseMarkets.AsNoTracking().AnyAsync(link => link.MarketId == marketId, cancellationToken);
+    }
 
     private sealed record MarketAdvanceResult(bool Opened, bool Closed, int OrdersCancelled)
     {

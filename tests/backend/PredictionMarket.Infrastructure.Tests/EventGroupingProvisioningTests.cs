@@ -181,10 +181,7 @@ public sealed class EventGroupingProvisioningTests
 
         // Past the betting cutoff both services see a closable market; only the owning automation may act.
         clock.Set(Publish);
-        var lifecycle = await new EfMarketLifecycleAutomationService(db,
-                new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build()),
-                clock, NullLogger<EfMarketLifecycleAutomationService>.Instance)
-            .RunCycleAsync(100, CancellationToken.None);
+        var lifecycle = await CreateLifecycleService(db, clock, calendarEnabled: true).RunCycleAsync(100, CancellationToken.None);
 
         Assert.Equal(0, lifecycle.MarketsClosed);
         Assert.Equal(0, lifecycle.OrdersCancelled);
@@ -196,6 +193,26 @@ public sealed class EventGroupingProvisioningTests
         var monitor = await CreateCalendarService(db, calendar, clock).RunMonitorCycleAsync();
 
         Assert.Equal(3, monitor.MarketsClosed);
+        Assert.All(await db.Markets.AsNoTracking().ToListAsync(), market => Assert.Equal(MarketStatus.Closed, market.Status));
+    }
+
+    [Fact]
+    public async Task A_disabled_calendar_hands_its_markets_back_so_their_close_is_never_stranded()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(Publish.AddHours(-3));
+        var calendar = new StubCalendar([
+            new EconomicCalendarEntry("151505", "CPI y/y", "USD", "high", Publish, "2.6%", "2.4%", null)
+        ]);
+        await CreateCalendarService(db, calendar, clock).RunSyncCycleAsync();
+
+        // The automation is switched off after its markets exist. Closing releases risk, so it must still happen.
+        clock.Set(Publish);
+        var lifecycle = await CreateLifecycleService(db, clock, calendarEnabled: false).RunCycleAsync(100, CancellationToken.None);
+
+        Assert.Equal(3, lifecycle.MarketsClosed);
+        Assert.Equal(0, lifecycle.Failed);
         Assert.All(await db.Markets.AsNoTracking().ToListAsync(), market => Assert.Equal(MarketStatus.Closed, market.Status));
     }
 
@@ -235,6 +252,15 @@ public sealed class EventGroupingProvisioningTests
         if (open) market.Open(HourStart);
         return market;
     }
+
+    private static EfMarketLifecycleAutomationService CreateLifecycleService(
+        PredictionMarketDbContext db, TimeProvider clock, bool calendarEnabled) =>
+        new(db, new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build()), clock,
+            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["EconomicCalendar:Enabled"] = calendarEnabled ? "true" : "false"
+            }).Build(),
+            NullLogger<EfMarketLifecycleAutomationService>.Instance);
 
     private static EfHourlyMarketAutomationService CreateHourlyService(
         PredictionMarketDbContext db, IReferencePriceProvider provider, DateTimeOffset now) =>
