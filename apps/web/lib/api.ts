@@ -416,6 +416,7 @@ function localizedCategoryTitle(category: BackendCategory | undefined, locale: L
   if (!category) return undefined;
   if (category.slug === "crypto") return pick(locale, "Криптовалюты", "Cryptocurrency");
   if (category.slug === "forex") return pick(locale, "Forex и CFD", "Forex & CFDs");
+  if (category.slug === "economy") return pick(locale, "Экономика", "Economy");
   return category.title;
 }
 

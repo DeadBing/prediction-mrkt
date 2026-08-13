@@ -109,7 +109,7 @@ internal sealed class EfMarketLifecycleAutomationService(
             : null;
         await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
         var market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken);
-        if (market is null || await IsHourlyMarketAsync(marketId, cancellationToken))
+        if (market is null || await IsAutomationOwnedMarketAsync(marketId, cancellationToken))
         {
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
             return PreparedTransition.None;
@@ -154,7 +154,7 @@ internal sealed class EfMarketLifecycleAutomationService(
             : null;
         await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
         var market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken);
-        if (market is null || await IsHourlyMarketAsync(marketId, cancellationToken) || now < market.ClosesAt)
+        if (market is null || await IsAutomationOwnedMarketAsync(marketId, cancellationToken) || now < market.ClosesAt)
         {
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
             return false;
@@ -194,8 +194,13 @@ internal sealed class EfMarketLifecycleAutomationService(
                 ExpiredOrders = cancelledOrders
             }, PublicEventJsonOptions), now));
 
-    private Task<bool> IsHourlyMarketAsync(Guid marketId, CancellationToken cancellationToken) =>
-        db.HourlyMarketJobs.AsNoTracking().AnyAsync(job => job.MarketId == marketId, cancellationToken);
+    /// <summary>
+    /// A market that a dedicated automation owns is left alone. Both paths are lock-protected and idempotent, so an
+    /// overlap would not corrupt state, but it would duplicate order expiry and lifecycle events at the boundary.
+    /// </summary>
+    private async Task<bool> IsAutomationOwnedMarketAsync(Guid marketId, CancellationToken cancellationToken) =>
+        await db.HourlyMarketJobs.AsNoTracking().AnyAsync(job => job.MarketId == marketId, cancellationToken) ||
+        await db.EconomicReleaseMarkets.AsNoTracking().AnyAsync(link => link.MarketId == marketId, cancellationToken);
 
     private sealed record MarketAdvanceResult(bool Opened, bool Closed, int OrdersCancelled)
     {

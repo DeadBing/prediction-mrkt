@@ -4,6 +4,7 @@ import Link from "next/link";
 import { ArrowUpRight, Clock3, Layers, UsersRound } from "lucide-react";
 import { formatCompactPoints, formatContractPrice } from "@/lib/format";
 import { groupTotals } from "@/lib/discovery-grouping";
+import { economicReleaseEventTitle } from "@/lib/economic-release-copy";
 import type { DiscoveryEvent, MarketSummary } from "@/lib/types";
 import { useI18n } from "./i18n-provider";
 import { LocalDateTime } from "./local-date-time";
@@ -25,6 +26,9 @@ export function EventCard({
   const totals = groupTotals(markets);
   const mutuallyExclusive = event.grouping === "mutually_exclusive";
   const first = markets[0];
+  // The backend authors the event title in Russian. Where the markets carry structured facts, the heading is
+  // composed in the reader's language instead, which also keeps the live and mock adapters identical.
+  const heading = first.economicRelease ? economicReleaseEventTitle(first.economicRelease, locale) : event.title;
 
   return (
     <article className={`market-card event-card ${featured ? "market-card-featured" : ""}`}>
@@ -37,7 +41,7 @@ export function EventCard({
       </div>
 
       <Link href={`/events/id/${event.id}`} className="market-title-link">
-        <h3>{event.title}</h3>
+        <h3>{heading}</h3>
       </Link>
 
       <p className="event-card-hint">
@@ -72,7 +76,7 @@ export function EventCard({
           <Clock3 size={14} aria-hidden="true" /> {t("Торги до ", "Trades until ")}
           <LocalDateTime value={first.tradingClosesAt ?? first.closesAt} />
         </span>
-        <Link href={`/events/id/${event.id}`} className="market-arrow" aria-label={t(`Открыть событие: ${event.title}`, `Open event: ${event.title}`)}>
+        <Link href={`/events/id/${event.id}`} className="market-arrow" aria-label={t(`Открыть событие: ${heading}`, `Open event: ${heading}`)}>
           <ArrowUpRight size={18} />
         </Link>
       </footer>

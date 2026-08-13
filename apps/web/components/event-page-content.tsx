@@ -4,6 +4,7 @@ import Link from "next/link";
 import { ArrowUpRight, Clock3, Layers, UsersRound } from "lucide-react";
 import { formatCompactPoints, formatContractPrice } from "@/lib/format";
 import { groupTotals } from "@/lib/discovery-grouping";
+import { economicReleaseEventTitle } from "@/lib/economic-release-copy";
 import type { EventDetail } from "@/lib/types";
 import { useI18n } from "./i18n-provider";
 import { LocalDateTime } from "./local-date-time";
@@ -15,12 +16,13 @@ export function EventPageContent({ event }: { event: EventDetail }) {
   const mutuallyExclusive = event.grouping === "mutually_exclusive";
   const first = event.markets[0];
   const yesTotal = event.markets.reduce((sum, market) => sum + (market.outcomes[0]?.probability ?? 0), 0);
+  const heading = first.economicRelease ? economicReleaseEventTitle(first.economicRelease, locale) : event.title;
 
   return (
     <div className="shell event-page">
       <header className="event-page-header">
         <span className="eyebrow">{first.eyebrow}</span>
-        <h1>{event.title}</h1>
+        <h1>{heading}</h1>
         {event.description ? <p className="event-page-description">{event.description}</p> : null}
         <div className="event-page-meta">
           <span>

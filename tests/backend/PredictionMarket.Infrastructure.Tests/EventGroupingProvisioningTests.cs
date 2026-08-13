@@ -151,6 +151,55 @@ public sealed class EventGroupingProvisioningTests
     }
 
     [Fact]
+    public async Task An_event_whose_markets_are_all_draft_is_returned_with_no_markets()
+    {
+        await using var db = CreateDb();
+        var category = Category.Create("economy", "Экономика");
+        var predictionEvent = PredictionEvent.Create(category.Id, "draft-only", "Draft only", null, HourStart);
+        predictionEvent.ConfigureGrouping(MarketGrouping.MutuallyExclusive, null, HourStart);
+        db.AddRange(category, predictionEvent, CreateBinaryMarket(predictionEvent.Id, "draft", open: false));
+        await db.SaveChangesAsync();
+
+        var loaded = await new EfMarketQueryService(db).GetEventAsync(predictionEvent.Id);
+
+        // The event exists but has nothing public in it, so a client must treat this as not found rather than
+        // dereference a first market.
+        Assert.NotNull(loaded);
+        Assert.Empty(loaded.Markets);
+    }
+
+    [Fact]
+    public async Task The_generic_lifecycle_cycle_leaves_economic_release_markets_to_their_own_automation()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(Publish.AddHours(-3));
+        var calendar = new StubCalendar([
+            new EconomicCalendarEntry("151505", "CPI y/y", "USD", "high", Publish, "2.6%", "2.4%", null)
+        ]);
+        await CreateCalendarService(db, calendar, clock).RunSyncCycleAsync();
+
+        // Past the betting cutoff both services see a closable market; only the owning automation may act.
+        clock.Set(Publish);
+        var lifecycle = await new EfMarketLifecycleAutomationService(db,
+                new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build()),
+                clock, NullLogger<EfMarketLifecycleAutomationService>.Instance)
+            .RunCycleAsync(100, CancellationToken.None);
+
+        Assert.Equal(0, lifecycle.MarketsClosed);
+        Assert.Equal(0, lifecycle.OrdersCancelled);
+        Assert.Equal(0, lifecycle.Failed);
+        Assert.All(await db.Markets.AsNoTracking().ToListAsync(), market => Assert.Equal(MarketStatus.Open, market.Status));
+        Assert.Empty(await db.OutboxMessages.AsNoTracking().Where(x => x.Type == "market.lifecycle-changed").ToListAsync());
+
+        // The owning automation still closes them.
+        var monitor = await CreateCalendarService(db, calendar, clock).RunMonitorCycleAsync();
+
+        Assert.Equal(3, monitor.MarketsClosed);
+        Assert.All(await db.Markets.AsNoTracking().ToListAsync(), market => Assert.Equal(MarketStatus.Closed, market.Status));
+    }
+
+    [Fact]
     public async Task An_unknown_event_is_reported_as_missing_rather_than_as_an_empty_group()
     {
         await using var db = CreateDb();
