@@ -61,7 +61,9 @@ public static class MarketHistoryRangePolicy
 
     public static bool TryParse(string value, out MarketHistoryRange range)
     {
-        var definition = Definitions.SingleOrDefault(x => string.Equals(x.Name, value, StringComparison.Ordinal));
+        // Range names are an enum-like path of the query string, not user data. Accepting "1D"
+        // alongside "1d" costs nothing and removes a needless client-side trap.
+        var definition = Definitions.SingleOrDefault(x => string.Equals(x.Name, value?.Trim(), StringComparison.OrdinalIgnoreCase));
         if (definition is null)
         {
             range = default;

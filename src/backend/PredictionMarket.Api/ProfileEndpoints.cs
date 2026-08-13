@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using PredictionMarket.Domain.Common;
@@ -50,17 +51,16 @@ public static class ProfileEndpoints
         };
         var rows = await LoadPerformanceAsync(db, start, ct);
         var leaders = BuildLeaders(rows, MinimumLeaderboardMarkets);
-        var quarterMonth = ((now.Month - 1) / 3) * 3 + 1;
-        var seasonStart = new DateTimeOffset(now.Year, quarterMonth, 1, 0, 0, 0, TimeSpan.Zero);
-        var seasonEnd = seasonStart.AddMonths(3);
+        var earliestSettledAt = rows.Count == 0 ? now : rows.Min(x => x.SettledAt);
+        var season = BuildSeason(normalizedPeriod, start, earliestSettledAt);
         return Results.Ok(new
         {
             Season = new
             {
-                Id = $"{seasonStart:yyyy}-q{(quarterMonth - 1) / 3 + 1}",
-                Title = $"Демо-сезон · {seasonStart:yyyy} Q{(quarterMonth - 1) / 3 + 1}",
-                StartsAt = seasonStart,
-                EndsAt = seasonEnd
+                season.Id,
+                season.Title,
+                season.StartsAt,
+                season.EndsAt
             },
             Entries = leaders.Select((leader, index) => new
             {
@@ -76,6 +76,29 @@ public static class ProfileEndpoints
             })
         });
     }
+
+    // The response used to advertise a calendar quarter while the rows were filtered to the
+    // requested period, so the board could show a week of results under a "Q3" heading.
+    // The season now describes exactly the window the entries came from.
+    internal static SeasonDescriptor BuildSeason(string normalizedPeriod, DateTimeOffset start, DateTimeOffset earliestSettledAt) =>
+        normalizedPeriod switch
+        {
+            "week" => new SeasonDescriptor(
+                $"{start:yyyy}-w{ISOWeek.GetWeekOfYear(start.UtcDateTime):D2}",
+                $"Демо-период · неделя {ISOWeek.GetWeekOfYear(start.UtcDateTime)}, {start:yyyy}",
+                start,
+                start.AddDays(7)),
+            "month" => new SeasonDescriptor(
+                $"{start:yyyy}-m{start.Month:D2}",
+                $"Демо-период · {start:MM}.{start:yyyy}",
+                start,
+                start.AddMonths(1)),
+            // All-time has no scheduled end, and the Unix epoch would render as a misleading
+            // start date, so the window opens at the earliest result actually counted.
+            _ => new SeasonDescriptor("all-time", "Демо-период · за всё время", earliestSettledAt, null)
+        };
+
+    internal sealed record SeasonDescriptor(string Id, string Title, DateTimeOffset StartsAt, DateTimeOffset? EndsAt);
 
     private static async Task<IResult> GetPublicProfileAsync(string handle, PredictionMarketDbContext db,
         CancellationToken ct)
