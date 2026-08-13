@@ -71,6 +71,15 @@ REST capacity is shared across scopes and Worker processes. UTC-minute and UTC-d
 
 For local non-container Worker runs, store the key with .NET Secret Manager as `TwelveData:ApiKey`. Never commit it to `appsettings`, `.env`, URLs, logs, evidence, or exception messages. Startup requires a key only when Forex automation is enabled.
 
+Each instrument, period and window owns its own `PredictionEvent`:
+
+```text
+EventSlug = automatic-{periodToken}-{symbol}-{yyyyMMdd-HHmmss}
+SeriesKey = automatic:{periodToken}:{SYMBOL}
+```
+
+`Grouping` is `None`, so the event carries one question and its market is surfaced directly. The previous single `forex-automatic` container event is no longer created; existing rows keep it and keep reading as individual markets.
+
 `ForexAutomation:Enabled` is also the first-release activation gate. Keep it `false` while the migration and new API/Worker binaries initially roll out, drain every previous API and Worker instance, and only then enable Forex automation. A previous API binary does not know the new `TwelveDataTimeSeries` resolution enum value, and a previous Worker does not understand Forex jobs; neither may overlap enabled Forex automation. Subsequent CI deploys stop the existing Worker before any image build or configuration validation, leave it stopped on every deploy failure, and start the new Worker only through the final prebuilt-image `compose up`. This fail-closed fence prevents an older enabled Worker from provisioning at a UTC boundary during cutover; lifecycle and resolution maintenance catch up after a successful restart. When Forex automation is enabled, CI additionally requires a new-session `2 active, 0 REST fallback` subscription acknowledgement within 90 seconds; it deliberately does not require a price tick, because a valid provider session may be quiet while a market is closed.
 
 ## Regression map

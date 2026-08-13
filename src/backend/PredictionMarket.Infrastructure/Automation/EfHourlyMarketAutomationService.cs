@@ -183,7 +183,9 @@ internal sealed class EfHourlyMarketAutomationService(
                 category = Category.Create("crypto", "Криптовалюты"); category.Update("Криптовалюты", 0, true); db.Categories.Add(category);
             }
 
-            var eventSlugs = missing.Select(x => HourlyWindowPlanner.DailyEventSlug(x.Window.ObservationStart)).Distinct().ToArray();
+            // One event per symbol and window. Adopting an existing row keeps provisioning idempotent after a restart.
+            var eventSlugs = missing.Select(x => HourlyWindowPlanner.LiveEventSlug(x.Symbol, x.Window.ObservationStart))
+                .Distinct().ToArray();
             var events = await db.Events.Where(x => x.CategoryId == category.Id && eventSlugs.Contains(x.Slug))
                 .ToDictionaryAsync(x => x.Slug, cancellationToken);
             var creationNow = clock.GetUtcNow().ToUniversalTime();
@@ -205,20 +207,22 @@ internal sealed class EfHourlyMarketAutomationService(
                     identityRows.Any(row => row.Job.AutomationKey == target.LegacyKey &&
                                             IsLiveWindowContract(row.Job, row.Market)))
                     continue;
-                var eventSlug = HourlyWindowPlanner.DailyEventSlug(target.Window.ObservationStart);
-                if (!events.TryGetValue(eventSlug, out var predictionEvent))
-                {
-                    predictionEvent = PredictionEvent.Create(category.Id, eventSlug, "Почасовые рынки криптовалют",
-                        "Автоматические часовые рынки BTC/USDT и ETH/USDT по окончательным свечам Binance Spot.", creationNow);
-                    var dayStart = new DateTimeOffset(target.Window.ObservationStart.Year, target.Window.ObservationStart.Month,
-                        target.Window.ObservationStart.Day, 0, 0, 0, TimeSpan.Zero);
-                    predictionEvent.Update(predictionEvent.Title, predictionEvent.Description, null, dayStart, creationNow);
-                    db.Events.Add(predictionEvent); events.Add(eventSlug, predictionEvent);
-                }
-
                 var displaySymbol = HourlyWindowPlanner.DisplaySymbol(target.Symbol);
                 var duration = target.Window.ObservationEnd - target.Window.ObservationStart;
                 var strike = candle.Open;
+                var eventSlug = HourlyWindowPlanner.LiveEventSlug(target.Symbol, target.Window.ObservationStart);
+                if (!events.TryGetValue(eventSlug, out var predictionEvent))
+                {
+                    predictionEvent = PredictionEvent.Create(category.Id, eventSlug,
+                        PriceDirectionMarketCopy.Title(displaySymbol, strike, duration),
+                        $"Автоматический часовой рынок {displaySymbol} по окончательной свече Binance Spot.", creationNow);
+                    predictionEvent.Update(predictionEvent.Title, predictionEvent.Description, null,
+                        target.Window.ObservationStart, creationNow);
+                    // A single question, so the event is a plain container and its market is surfaced directly.
+                    predictionEvent.ConfigureGrouping(MarketGrouping.None, HourlyWindowPlanner.SeriesKey(target.Symbol), creationNow);
+                    db.Events.Add(predictionEvent); events.Add(eventSlug, predictionEvent);
+                }
+
                 var market = Market.Create(predictionEvent.Id, HourlyWindowPlanner.LiveMarketSlug(target.Symbol, target.Window.ObservationStart),
                     PriceDirectionMarketCopy.Title(displaySymbol, strike, duration),
                     PriceDirectionMarketCopy.Rules(displaySymbol, strike, duration),
@@ -368,16 +372,13 @@ internal sealed class EfHourlyMarketAutomationService(
                 category.Update("Forex и сырьевые товары", 1, true);
                 db.Categories.Add(category);
             }
-            var predictionEvent = await db.Events.SingleOrDefaultAsync(
-                x => x.CategoryId == category.Id && x.Slug == "forex-automatic", cancellationToken);
             var creationNow = clock.GetUtcNow().ToUniversalTime();
-            if (predictionEvent is null)
-            {
-                predictionEvent = PredictionEvent.Create(category.Id, "forex-automatic", "Forex и CFD",
-                    "Автоматические рынки по котировкам Twelve Data с UTC-периодами и правилом 70/30.", creationNow);
-                predictionEvent.Update(predictionEvent.Title, predictionEvent.Description, null, null, creationNow);
-                db.Events.Add(predictionEvent);
-            }
+            // One event per instrument, period and window. Adopting an existing row keeps provisioning idempotent.
+            var eventSlugs = missing
+                .Select(x => AutomatedMarketWindowPlanner.EventSlug(x.Symbol, x.Window.Period, x.Window.ObservationStart))
+                .Distinct().ToArray();
+            var events = await db.Events.Where(x => x.CategoryId == category.Id && eventSlugs.Contains(x.Slug))
+                .ToDictionaryAsync(x => x.Slug, cancellationToken);
 
             var created = 0;
             foreach (var target in missing)
@@ -390,6 +391,19 @@ internal sealed class EfHourlyMarketAutomationService(
                 var copy = AutomatedPriceDirectionMarketCopy.Title(instrumentName, target.Window.Period,
                     target.Window.ObservationStart);
                 var rules = ForexRules(instrumentName, target.Period, quote.Open);
+                var eventSlug = AutomatedMarketWindowPlanner.EventSlug(target.Symbol, target.Window.Period, target.Window.ObservationStart);
+                if (!events.TryGetValue(eventSlug, out var predictionEvent))
+                {
+                    predictionEvent = PredictionEvent.Create(category.Id, eventSlug, copy.En,
+                        $"Автоматический рынок {instrumentName} по котировкам Twelve Data с правилом 70/30.", creationNow);
+                    predictionEvent.Update(predictionEvent.Title, predictionEvent.Description, null,
+                        target.Window.ObservationStart, creationNow);
+                    predictionEvent.ConfigureGrouping(MarketGrouping.None,
+                        AutomatedMarketWindowPlanner.SeriesKey(target.Symbol, target.Window.Period), creationNow);
+                    db.Events.Add(predictionEvent);
+                    events.Add(eventSlug, predictionEvent);
+                }
+
                 var market = Market.Create(predictionEvent.Id, target.MarketSlug, copy.En, rules,
                     MarketTemplate.PriceDirection, target.Window.MarketOpensAt, target.Window.ObservationEnd, creationNow,
                     target.Window.TradingClosesAt);

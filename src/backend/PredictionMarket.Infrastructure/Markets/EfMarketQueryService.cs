@@ -60,6 +60,29 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
         return ids.Count == 1 ? (await BuildAsync(ids, cancellationToken)).SingleOrDefault() : null;
     }
 
+    public async Task<EventSummaryDto?> GetEventAsync(Guid eventId, CancellationToken cancellationToken = default)
+    {
+        var predictionEvent = await db.Events.AsNoTracking()
+            .Where(x => x.Id == eventId)
+            .Select(x => new
+            {
+                x.Id, x.CategoryId, x.Slug, x.Title, x.Description, x.ImageUrl, x.StartsAt, x.Grouping, x.SeriesKey
+            })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (predictionEvent is null) return null;
+
+        // Ordered by the market window and then by slug so a grouped event lists its variants the same way every time.
+        var marketIds = await db.Markets.AsNoTracking()
+            .Where(x => x.EventId == eventId && x.Status != MarketStatus.Draft)
+            .OrderBy(x => x.ClosesAt).ThenBy(x => x.Slug)
+            .Select(x => x.Id)
+            .ToListAsync(cancellationToken);
+        var markets = await BuildAsync(marketIds, cancellationToken);
+        return new EventSummaryDto(predictionEvent.Id, predictionEvent.CategoryId, predictionEvent.Slug,
+            predictionEvent.Title, predictionEvent.Description, predictionEvent.ImageUrl, predictionEvent.StartsAt,
+            predictionEvent.Grouping, predictionEvent.SeriesKey, markets);
+    }
+
     private async Task<IReadOnlyList<MarketSummaryDto>> BuildAsync(IReadOnlyCollection<Guid> marketIds, CancellationToken cancellationToken)
     {
         if (marketIds.Count == 0) return [];
@@ -103,6 +126,15 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                 (x.Status == MarketDisputeStatus.PendingReview || x.Status == MarketDisputeStatus.Accepted))
             .Select(x => new { x.MarketId, x.Status })
             .ToListAsync(cancellationToken);
+        var economicReleases = markets.Any(x => x.Template == MarketTemplate.EconomicRelease)
+            ? await (from link in db.EconomicReleaseMarkets.AsNoTracking()
+                     join release in db.EconomicReleases.AsNoTracking() on link.ReleaseId equals release.Id
+                     where ids.Contains(link.MarketId)
+                     select new EconomicReleaseProjection(link.MarketId, link.Variant, release.Country, release.EventName,
+                         release.EventType, release.PublishTime, release.ForecastValueRaw, release.PreviousValueRaw,
+                         release.ActualValueRaw, release.Result, release.EpsilonUsed))
+                .ToDictionaryAsync(x => x.MarketId, cancellationToken)
+            : [];
         var order = marketIds.Select((id, index) => (id, index)).ToDictionary(x => x.id, x => x.index);
 
         return markets.OrderBy(x => order[x.Id]).Select(market =>
@@ -117,7 +149,8 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                 var last = marketFills.FirstOrDefault(x => x.OutcomeId == outcome.Id);
                 var directBestAsk = outcomeOrders.Where(x => x.Side == OrderSide.Sell).Select(x => (int?)x.LimitPriceAtoms).Min();
                 int? impliedBestAsk = null;
-                if (market.Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection && marketOutcomes.Length == 2)
+                if (market.Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection or MarketTemplate.EconomicRelease &&
+                    marketOutcomes.Length == 2)
                 {
                     var oppositeBestParticipantBid = marketOrders
                         .Where(x => x.OutcomeId != outcome.Id && x.Side == OrderSide.Buy && x.Source != OrderSource.MarketMaker)
@@ -166,9 +199,30 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                 disputeStatus,
                 correction?.CompensationAtoms ?? 0,
                 correction?.CompensatedAt);
+            var economicRelease = economicReleases.TryGetValue(market.Id, out var projection) &&
+                                  projection.ForecastValueRaw is not null && projection.PreviousValueRaw is not null &&
+                                  projection.Epsilon is { } frozenEpsilon
+                ? new EconomicReleaseMarketDto(projection.Variant, projection.Country, projection.EventName,
+                    projection.EventType, projection.PublishTime, projection.ForecastValueRaw, projection.PreviousValueRaw,
+                    projection.ActualValueRaw, projection.Result, frozenEpsilon)
+                : null;
             return new MarketSummaryDto(market.Id, market.EventId, market.Slug, market.Title, market.Rules, market.Template,
                 market.Status, market.OpensAt, market.ClosesAt, market.TradingClosesAt, market.ExpectedResolutionAt, market.SourceProvider,
-                market.SourceSymbol, market.SourceInterval, market.StrikePrice, market.BookVersion, books, volume, traders, liquidity, recent, publicResolution);
+                market.SourceSymbol, market.SourceInterval, market.StrikePrice, market.BookVersion, books, volume, traders, liquidity, recent,
+                publicResolution, economicRelease);
         }).ToArray();
     }
+
+    private sealed record EconomicReleaseProjection(
+        Guid MarketId,
+        EconomicReleaseVariant Variant,
+        EconomicReleaseCountry Country,
+        string EventName,
+        EconomicReleaseEventType EventType,
+        DateTimeOffset PublishTime,
+        string? ForecastValueRaw,
+        string? PreviousValueRaw,
+        string? ActualValueRaw,
+        EconomicReleaseDirection? Result,
+        decimal? Epsilon);
 }

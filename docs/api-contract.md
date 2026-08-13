@@ -21,9 +21,19 @@ VUSD is a virtual balance with no cash value: it cannot be purchased, withdrawn,
 
 Public market details contain authored rules, template and lifecycle status, open/close/trading-close/resolution timestamps, source metadata, the frozen `strikePrice` for automated price-direction markets, outcomes, best bid/ask/last price, volume/trader/liquidity aggregates, recent fills, and public resolution evidence. Draft markets are never public. The web application uses the GUID route as its canonical trading URL.
 
+`template` is one of `ManualBinary`, `PriceDirection`, `MutuallyExclusive` or `EconomicRelease`. An `EconomicRelease` market is one automated economic-calendar variant: `sourceProvider` is `forexfactory` or `mock`, `sourceSymbol` is the provider's release identifier, `sourceInterval` is `release`, `closesAt` is five minutes before publication, and `expectedResolutionAt` is the publication instant. One release publishes three such markets (`Increase`, `Decrease`, `Unchanged`) under one event; the variant is carried by the market slug suffix and by its authored title and rules. `strikePrice` stays null for them, because their frozen basis is the previous published value rather than a price.
+
 The public event catalog includes up to 500 events that own a scheduled, active, or resolution-pending market plus the 100 newest events. This keeps long-lived day/month/year markets discoverable even after newer event rows are created.
 
-For a binary `ManualBinary` or `PriceDirection` market, outcome `bestAsk` includes executable implied liquidity from the best opposite participant bid: `10_000 − oppositeBid` atoms. This does not make Qanta the seller; the matching engine can mint one fully backed complete set from the two participant BUY orders.
+An event is one question occurrence, and it owns one or more markets. Every automated occurrence has its own event: one per hourly crypto symbol and window, one per Forex/CFD instrument, period and window, and one per economic release. Each catalog entry reports `grouping`, `seriesKey` and `marketCount`.
+
+`grouping` is `None`, `Independent` or `MutuallyExclusive`. `None` is a plain container whose markets are surfaced individually; this covers every automated single-question event and the retained legacy container events. `Independent` groups unrelated questions of one topic. `MutuallyExclusive` groups answers where exactly one market resolves `yes`, which is what an economic release publishes. A client renders a grouped card only when `grouping` is not `None` **and** more than one market is visible, so a grouped event with one remaining market still reads as that market.
+
+`seriesKey` names the recurring family the occurrence belongs to — `crypto-hourly:BTC-USDT`, `automatic:1h:EUR-USD`, `econ:forexfactory:US:cpi-y-y`. Because every occurrence owns its own event, this key is the only way to relate one window or release to the previous ones.
+
+`GET /api/events/{eventId}` returns one event with `id`, `categoryId`, `slug`, `title`, `description`, `imageUrl`, `startsAt`, `grouping`, `seriesKey` and `markets`. Each entry of `markets` is the same market object the `/api/markets` routes return, so a client has one market shape everywhere. Draft markets are excluded, markets are ordered by close time and then slug, and an unknown event is `404`.
+
+For a binary `ManualBinary`, `PriceDirection` or `EconomicRelease` market, outcome `bestAsk` includes executable implied liquidity from the best opposite participant bid: `10_000 − oppositeBid` atoms. This does not make Qanta the seller; the matching engine can mint one fully backed complete set from the two participant BUY orders.
 
 `GET /book` is the reconnect/event recovery snapshot and sends `Cache-Control: no-store`. It returns:
 
@@ -100,13 +110,17 @@ The current list contract is intentionally bounded, not paginated: orders, fills
 - Direct BUY/SELL matching uses price-time priority and executes at the resting order's price.
 - Self-trade prevention applies before execution and its result is stable on idempotent replay.
 
-For binary `ManualBinary` and `PriceDirection` markets, a participant BUY can match either a direct SELL on the same outcome or a participant BUY on the opposite outcome. A complementary match is eligible when both BUY limits sum to at least `10_000` atoms. The resting buyer pays its authored price, the later taker pays the complement, and any excess in the submitted limit is released to the taker. Both positions, collateral, supply, balanced journals and linked fill legs are committed together.
+For binary `ManualBinary`, `PriceDirection` and `EconomicRelease` markets, a participant BUY can match either a direct SELL on the same outcome or a participant BUY on the opposite outcome. A complementary match is eligible when both BUY limits sum to at least `10_000` atoms. The resting buyer pays its authored price, the later taker pays the complement, and any excess in the submitted limit is released to the taker. Both positions, collateral, supply, balanced journals and linked fill legs are committed together.
 
 `DELETE /api/orders/{orderId}` cancels an owned open/partially-filled order and releases only its remaining hold. Market-close automation and admin close use the same hold-release accounting path but record the terminal status as `Expired`; explicit user cancellation remains `Cancelled`.
 
 ## Automation, resolution and settlement
 
 The hourly worker owns the exact BTC/USDT and ETH/USDT UTC-window lifecycle. A market is created during a short grace after the current hour starts. The strike is the opening price of the in-progress one-hour Binance Spot kline, stored as `strikePrice`. `closesAt` is the observation end; `tradingClosesAt` is the 70% betting cutoff. The market remains `Open` (and therefore on home discovery) until observation end. A separate generic lifecycle cycle handles non-hourly scheduled markets: it opens due markets, transitions due markets through closing, expires open order remainders, releases holds, and closes only after no active orders remain. It is bounded and isolates a failed market from the rest of the cycle.
+
+The economic-calendar worker owns automated `EconomicRelease` markets, and is disabled by default through `EconomicCalendar:Enabled`. It reads a self-hosted ForexFactoryScrapper instance one calendar day at a time, keeps only high-impact releases whose currency maps to `US`, `EU`, `JP`, `GB`, `CN`, `CA`, `AU` or `CH`, and stores each release with both the raw provider string and the normalised number for forecast, previous and actual. A release without a numeric forecast and previous is stored and never receives markets. For an eligible release it publishes one event with three binary variant markets, assigns the initial probability of each variant once from the classified event type and the sign of `forecast − previous`, and freezes the previous value. `closesAt` is `publishTime − 5 minutes`; `expectedResolutionAt` is `publishTime`. The full behavior contract is `docs/economic-calendar-contract.md`.
+
+Economic-release resolution accepts an actual value only from two confirmations that agree on release identity, publish time, actual and previous. The direction compares the actual with the previous value frozen at market creation, never with the forecast, and a difference smaller than the configured epsilon resolves to `Unchanged`. Exactly one variant market resolves `yes` and the other two resolve `no`. Resolution method is `EconomicRelease`, or `MockEconomicRelease` for an explicitly mock market. A missing, non-numeric or disagreeing actual keeps the release on retry indefinitely and never becomes an automatic void; past `publishTime + 10 minutes` it is additionally reported as stalled.
 
 Hourly resolution accepts only two matching final Binance Spot candles for the exact configured window and provider identity. Period-start capture accepts two klines whose window identity and `open` match, even if the still-forming `close` differs. The winner is `UP` when the candle close is strictly above the captured strike, and `NOT_UP` when the close is lower or equal. Provider failure or mismatch remains retryable and never causes an automatic void.
 
@@ -152,14 +166,19 @@ All routes below require the `Admin` role. Mutations also require CSRF.
 - Reconciliation: `GET /api/admin/markets/{marketId}/reconciliation`
 - Platform safe-stop: `GET /api/admin/platform-safety`, `POST /api/admin/platform-safety/recover`
 - Future market maker controls: eligible accounts, per-market config, state and kill switch under `/api/admin/market-maker` and `/api/admin/markets/{marketId}/market-maker`
-- Read models: `/api/admin/dashboard`, `/events`, `/markets/{marketId}/monitor`, `/resolutions/pending`, `/users`, `/jobs`, `/audit`
+- Read models: `/api/admin/dashboard`, `/events`, `/markets/{marketId}/monitor`, `/resolutions/pending`, `/users`, `/jobs`, `/audit`, `/economic-calendar`
+- Admin event read models additionally report `grouping` and `seriesKey` per event
 - User access: `POST /api/admin/users/{userId}/block|unblock`
+
+Manual resolution is refused for an `EconomicRelease` market: both the preview and the confirmation return `409 economic_release_group_resolution_required`, because a release resolves its three variant markets in one transaction so exactly one of them pays out.
 
 Manual lifecycle and user block/unblock mutations require a JSON body such as:
 
 ```json
 { "reason": "Источник проверен оператором" }
 ```
+
+`GET /api/admin/economic-calendar?status={ReleaseStatus}&limit={1..500}` returns the calendar automation state: one `sync` entry per provider with the completed weekly epoch and last error, and `releases` ordered by publication time descending. Each release carries provider identity, event name, country, currency, classified event type, publish time, the raw and normalised forecast/previous/actual, the separately recorded observed previous value, status (`Discovered`, `MarketsCreated`, `AwaitingActual`, `Stalled`, `Resolved`), the realised `result` (`Up`, `Down`, `Unchanged`), the applied epsilon, the skip reason when it never received markets, `providerDriftNote` when the source later disagreed with the frozen basis, retry accounting, both confirmation URLs, and its three variant markets. An unknown status returns `400 unknown_release_status`.
 
 The reason must be meaningful and 5–500 characters. Their audit records contain authenticated actor, entity, action, reason, before/after and timestamp. Audit/jobs/dashboard distinguish `pending`, `retrying`, `success` and `dead_letter` delivery states. This is not yet a complete WORM audit contract for every admin command.
 

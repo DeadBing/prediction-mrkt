@@ -106,6 +106,20 @@ public static class AutomatedMarketWindowPlanner
         DateTimeOffset observationStart) =>
         $"{HourlyWindowPlanner.NormalizeProductId(productId).ToLowerInvariant()}-{PeriodToken(period)}-{observationStart.ToUniversalTime():yyyyMMdd-HHmmss}-live-v1";
 
+    /// <summary>
+    /// One event per question occurrence: an instrument, a period and one exact window. The previous shape put every
+    /// automated market under a single container event, which made the catalogue impossible to browse as events.
+    /// </summary>
+    public static string EventSlug(
+        string productId,
+        AutomatedMarketPeriod period,
+        DateTimeOffset observationStart) =>
+        $"automatic-{PeriodToken(period)}-{HourlyWindowPlanner.NormalizeProductId(productId).ToLowerInvariant()}-{observationStart.ToUniversalTime():yyyyMMdd-HHmmss}";
+
+    /// <summary>The recurring family of one instrument and period, used to find sibling windows.</summary>
+    public static string SeriesKey(string productId, AutomatedMarketPeriod period) =>
+        $"automatic:{PeriodToken(period)}:{HourlyWindowPlanner.NormalizeProductId(productId)}";
+
     public static LocalizedMarketText PeriodLabel(AutomatedMarketPeriod period) => period switch
     {
         AutomatedMarketPeriod.Hour => new("1 час", "1 hour"),

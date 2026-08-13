@@ -1095,3 +1095,33 @@ h1, h2, h3, p { margin-top: 0; }
   .header-session-loading { animation: none; }
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
 }
+
+/* Grouped events: one card for an event that owns several markets, plus its dedicated page. */
+.event-card-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted-bright); font-size: 10px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+.event-card-hint { margin: 0 0 12px; color: var(--muted-bright); font-size: 11px; line-height: 1.5; }
+.event-card .outcome-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.event-card .outcome-buy strong { margin-right: 6px; color: var(--text); }
+
+.event-page { display: grid; gap: 24px; padding-top: 28px; padding-bottom: 56px; }
+.event-page-header { display: grid; gap: 12px; padding: 25px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.event-page-header h1 { margin: 0; font-size: 28px; font-weight: 680; line-height: 1.25; }
+.event-page-description { margin: 0; color: var(--muted-bright); font-size: 13px; line-height: 1.6; }
+.event-page-meta { display: flex; flex-wrap: wrap; gap: 18px; color: var(--muted-bright); font-size: 11px; }
+.event-page-meta span { display: inline-flex; align-items: center; gap: 6px; }
+.event-page-rule { margin: 0; padding-top: 12px; border-top: 1px solid var(--line-soft); color: var(--lime-text); font-size: 11px; line-height: 1.6; }
+
+.event-market-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.event-market-row { display: grid; grid-template-columns: minmax(0, 1fr) 160px auto; align-items: center; gap: 18px; padding: 18px 25px; border-top: 1px solid var(--line-soft); }
+.event-market-row:first-child { border-top: none; }
+.event-market-main { display: grid; gap: 5px; min-width: 0; }
+.event-market-main h2 { margin: 0; font-size: 15px; font-weight: 620; line-height: 1.4; }
+.event-market-status { color: var(--muted-bright); font-size: 10px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; }
+.event-market-prices { display: grid; gap: 6px; justify-items: end; }
+.event-market-prices strong { font-size: 15px; font-weight: 700; }
+.event-market-actions { display: flex; align-items: center; gap: 8px; }
+.event-market-actions .button { padding: 8px 14px; font-size: 12px; }
+
+@media (max-width: 760px) {
+  .event-market-row { grid-template-columns: minmax(0, 1fr); }
+  .event-market-prices { justify-items: start; }
+}

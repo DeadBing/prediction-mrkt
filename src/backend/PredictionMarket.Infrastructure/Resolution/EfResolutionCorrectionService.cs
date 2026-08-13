@@ -2,6 +2,7 @@ using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Integration;
@@ -31,6 +32,7 @@ public sealed class EfResolutionCorrectionService(
         await MarketTransactionLock.AcquireAsync(db, command.MarketId, cancellationToken);
         var market = await MarketTransactionLock.LoadMarketAsync(db, command.MarketId, cancellationToken)
             ?? throw new DomainException("Market was not found.");
+        await EnsureNotAnEconomicReleaseVariantAsync(market.Id, cancellationToken);
         EnsureCorrectableStatus(market.Status);
 
         var baseline = await db.Set<MarketResolution>().Include(x => x.Payouts)
@@ -131,6 +133,7 @@ public sealed class EfResolutionCorrectionService(
             .Where(x => x.Id == correctionId).Select(x => (Guid?)x.MarketId)
             .SingleOrDefaultAsync(cancellationToken)
             ?? throw new DomainException("Resolution correction was not found.");
+        await EnsureNotAnEconomicReleaseVariantAsync(marketId, cancellationToken);
 
         await using var transaction = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
@@ -556,6 +559,19 @@ public sealed class EfResolutionCorrectionService(
         if (status is not (MarketStatus.Resolving or MarketStatus.Settling or
             MarketStatus.Settled or MarketStatus.Cancelled))
             throw new DomainException("Market is not in a correctable resolution state.");
+    }
+
+    /// <summary>
+    /// An economic release resolves its three variant markets together so exactly one of them pays out. Correcting
+    /// one variant on its own would leave the group inconsistent, with two payout vectors from the original decision
+    /// and one from the correction.
+    /// </summary>
+    private async Task EnsureNotAnEconomicReleaseVariantAsync(Guid marketId, CancellationToken cancellationToken)
+    {
+        if (await db.Set<EconomicReleaseMarket>().AsNoTracking()
+                .AnyAsync(link => link.MarketId == marketId, cancellationToken))
+            throw new DomainException(
+                "An economic-release market is corrected only as a whole group of three variants.");
     }
 
     private static void RequireId(Guid value, string label)

@@ -104,7 +104,37 @@ function twelveDataTitle(instrument: string, period: Period, year: number | null
     : `Вырастет ли ${instrument} в течение следующего ${phrase[0]}?`;
 }
 
+const RU_SHORT_MONTHS = ["\u044f\u043d\u0432", "\u0444\u0435\u0432", "\u043c\u0430\u0440", "\u0430\u043f\u0440", "\u043c\u0430\u0439", "\u0438\u044e\u043d", "\u0438\u044e\u043b", "\u0430\u0432\u0433", "\u0441\u0435\u043d", "\u043e\u043a\u0442", "\u043d\u043e\u044f", "\u0434\u0435\u043a"];
+const EN_SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** Renders an authored economic-release date in English, or null when the month is not a known Russian short name. */
+function englishReleaseDate(day: string, russianMonth: string, year: string): string | null {
+  const index = RU_SHORT_MONTHS.indexOf(russianMonth);
+  return index < 0 ? null : `${day} ${EN_SHORT_MONTHS[index]} ${year}`;
+}
+
+/**
+ * The economic-calendar automation authors titles in one fixed Russian shape, so the English rendering is
+ * reconstructed from its parts rather than translated word by word.
+ */
+function englishEconomicReleaseTitle(title: string): string | null {
+  const match = /^(.+), (\d{1,2}) ([\u0430-\u044f]{3}) (\d{4}): \u043f\u043e\u043a\u0430\u0437\u0430\u0442\u0435\u043b\u044c (\u0432\u044b\u0440\u0430\u0441\u0442\u0435\u0442|\u0441\u043d\u0438\u0437\u0438\u0442\u0441\u044f|\u043d\u0435 \u0438\u0437\u043c\u0435\u043d\u0438\u0442\u0441\u044f) \u043e\u0442\u043d\u043e\u0441\u0438\u0442\u0435\u043b\u044c\u043d\u043e (.+)\?$/.exec(title.trim());
+  if (!match) return null;
+  const [, label, day, month, year, movement, previous] = match;
+  const date = englishReleaseDate(day, month, year);
+  if (!date) return null;
+  const phrase = movement === "\u0432\u044b\u0440\u0430\u0441\u0442\u0435\u0442"
+    ? "rise above"
+    : movement === "\u0441\u043d\u0438\u0437\u0438\u0442\u0441\u044f"
+      ? "fall below"
+      : "stay equal to";
+  return `${label}, ${date}: will the reading ${phrase} ${previous}?`;
+}
+
 export function localizedMarketTitle(market: MarketLabelSource, locale: AdminLocale): string {
+  if (market.template === "EconomicRelease") {
+    return locale === "en" ? englishEconomicReleaseTitle(market.title) ?? market.title : market.title;
+  }
   const symbol = formatSourceSymbol(market.sourceSymbol)
     ?? formatSourceSymbol(/\b[A-Z0-9]{2,12}[/-][A-Z0-9]{2,12}\b/i.exec(market.title)?.[0] ?? null);
   const period = marketPeriod(market);
@@ -170,6 +200,13 @@ export function localizedMarketRules(market: MarketLabelSource, locale: AdminLoc
 }
 
 export function localizedEventTitle(event: EventLabelSource, locale: AdminLocale): string {
+  if (event.markets?.some((market) => market.template === "EconomicRelease")) {
+    if (locale === "ru") return event.title;
+    const match = /^(.+) \u2014 \u043f\u0443\u0431\u043b\u0438\u043a\u0430\u0446\u0438\u044f (\d{1,2}) ([\u0430-\u044f]{3}) (\d{4})$/.exec(event.title.trim());
+    if (!match) return event.title;
+    const date = englishReleaseDate(match[2], match[3], match[4]);
+    return date ? `${match[1]} \u2014 released ${date}` : event.title;
+  }
   const automaticMarkets = event.markets?.filter((market) => market.template === "PriceDirection") ?? [];
   if (!automaticMarkets.length) return event.title;
   const instruments = [...new Set(automaticMarkets
@@ -187,6 +224,7 @@ export function localizedCategoryTitle(title: string, slug: string | null | unde
   if (slug === "forex") return locale === "en" ? "Forex & CFDs" : "Forex и CFD";
   if (locale === "ru") return title;
   if (slug === "crypto") return "Cryptocurrency";
+  if (slug === "economy") return "Economy";
   if (slug?.includes("crypto") && slug?.includes("hour")) return "Crypto · 1 hour";
   return title;
 }

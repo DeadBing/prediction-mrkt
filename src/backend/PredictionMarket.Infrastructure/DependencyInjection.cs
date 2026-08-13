@@ -20,6 +20,8 @@ public static class DependencyInjection
     private const string BinancePrimaryClientName = "BinancePrimary";
     private const string BinanceVerificationClientName = "BinanceVerification";
     private const string TwelveDataRestClientName = "TwelveDataRest";
+    private const string EconomicCalendarPrimaryClientName = "EconomicCalendarPrimary";
+    private const string EconomicCalendarVerificationClientName = "EconomicCalendarVerification";
 
     public static IServiceCollection AddPredictionMarketInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
@@ -126,6 +128,31 @@ public static class DependencyInjection
             provider.GetRequiredService<ReferencePriceProviderRouter>());
         services.AddScoped<IHourlyMarketAutomationService, EfHourlyMarketAutomationService>();
         services.AddScoped<IMarketLifecycleAutomationService, EfMarketLifecycleAutomationService>();
+        // The economic calendar is served by a self-hosted ForexFactoryScrapper. Both confirmations may point at the
+        // same instance, in which case the guarantee is two independent reads rather than two independent hosts.
+        services.AddHttpClient(EconomicCalendarPrimaryClientName, (provider, client) => ConfigureCalendarClient(
+            provider.GetRequiredService<IConfiguration>(), client, "EconomicCalendar:PrimaryBaseUrl"));
+        services.AddHttpClient(EconomicCalendarVerificationClientName, (provider, client) => ConfigureCalendarClient(
+            provider.GetRequiredService<IConfiguration>(), client, "EconomicCalendar:VerificationBaseUrl"));
+        services.AddTransient<ForexFactoryCalendarProvider>(provider =>
+        {
+            var factory = provider.GetRequiredService<IHttpClientFactory>();
+            return new ForexFactoryCalendarProvider(
+                factory.CreateClient(EconomicCalendarPrimaryClientName),
+                factory.CreateClient(EconomicCalendarVerificationClientName));
+        });
+        services.AddTransient<MockEconomicCalendarProvider>(provider =>
+            new MockEconomicCalendarProvider(provider.GetRequiredService<TimeProvider>()));
+        services.AddTransient<IEconomicCalendarProvider>(provider =>
+        {
+            var mode = provider.GetRequiredService<IConfiguration>()["EconomicCalendar:Mode"] ?? "ForexFactory";
+            return mode.Equals("Mock", StringComparison.OrdinalIgnoreCase)
+                ? provider.GetRequiredService<MockEconomicCalendarProvider>()
+                : mode.Equals("ForexFactory", StringComparison.OrdinalIgnoreCase)
+                    ? provider.GetRequiredService<ForexFactoryCalendarProvider>()
+                    : throw new InvalidOperationException("EconomicCalendar:Mode must be Mock or ForexFactory.");
+        });
+        services.AddScoped<IEconomicCalendarAutomationService, EfEconomicCalendarAutomationService>();
         return services;
     }
 
@@ -149,6 +176,22 @@ public static class DependencyInjection
         client.BaseAddress = baseUri;
         client.Timeout = TimeSpan.FromSeconds(Math.Clamp(settings.GetValue("PriceProvider:TimeoutSeconds", 10), 2, 30));
         client.MaxResponseContentBufferSize = 1_000_000;
+        client.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
+        client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+    }
+
+    private static void ConfigureCalendarClient(IConfiguration settings, HttpClient client, string settingName)
+    {
+        var baseUrl = settings[settingName] ?? settings["EconomicCalendar:PrimaryBaseUrl"] ?? "http://economic-calendar:5000";
+        if (!Uri.TryCreate(baseUrl.TrimEnd('/') + "/", UriKind.Absolute, out var baseUri) || baseUri.Scheme is not ("http" or "https") ||
+            !string.IsNullOrEmpty(baseUri.UserInfo) || !string.IsNullOrEmpty(baseUri.Query) || !string.IsNullOrEmpty(baseUri.Fragment))
+            throw new InvalidOperationException($"{settingName} must be an absolute HTTP(S) base URL without credentials, query or fragment.");
+        var userAgent = settings["EconomicCalendar:UserAgent"] ?? "PredictionMarket/1.0";
+        if (userAgent.Length is < 3 or > 100 || userAgent.Any(character => !(char.IsAsciiLetterOrDigit(character) || character is '-' or '.' or '_' or '/')))
+            throw new InvalidOperationException("EconomicCalendar:UserAgent contains unsafe characters.");
+        client.BaseAddress = baseUri;
+        client.Timeout = TimeSpan.FromSeconds(Math.Clamp(settings.GetValue("EconomicCalendar:TimeoutSeconds", 15), 2, 60));
+        client.MaxResponseContentBufferSize = 4_000_000;
         client.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
         client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
     }

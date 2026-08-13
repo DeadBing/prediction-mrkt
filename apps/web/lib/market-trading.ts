@@ -17,3 +17,12 @@ export function marketAcceptsOrders(
     && nowMilliseconds >= opensAtMilliseconds
     && nowMilliseconds < closesAtMilliseconds;
 }
+
+/**
+ * The outcome a market page should open on. A link that quotes one side must open that side's ticket; an unknown or
+ * missing request falls back to the first outcome rather than to whatever was asked for.
+ */
+export function initialOutcomeId(outcomeIds: readonly string[], requested: string | undefined): string | undefined {
+  if (outcomeIds.length === 0) return undefined;
+  return requested !== undefined && outcomeIds.includes(requested) ? requested : outcomeIds[0];
+}

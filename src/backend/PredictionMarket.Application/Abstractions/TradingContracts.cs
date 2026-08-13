@@ -52,6 +52,38 @@ public sealed record MarketResolutionDto(
     MarketDisputeStatus? DisputeStatus,
     long CompensationAtoms,
     DateTimeOffset? CompensatedAt);
+/// <summary>
+/// One event with every market it owns. A client renders it as a grouped event only when
+/// <see cref="Grouping"/> is not <see cref="MarketGrouping.None"/> and more than one market exists; otherwise the
+/// markets are surfaced individually, which is what every automated single-question event does.
+/// </summary>
+public sealed record EventSummaryDto(
+    Guid Id,
+    Guid CategoryId,
+    string Slug,
+    string Title,
+    string? Description,
+    string? ImageUrl,
+    DateTimeOffset? StartsAt,
+    MarketGrouping Grouping,
+    string? SeriesKey,
+    IReadOnlyList<MarketSummaryDto> Markets);
+
+/// <summary>
+/// Structured facts behind one economic-release variant market. Clients localise their own copy from these
+/// fields instead of parsing the authored title, and `previousValueRaw` is the frozen basis the market resolves on.
+/// </summary>
+public sealed record EconomicReleaseMarketDto(
+    EconomicReleaseVariant Variant,
+    EconomicReleaseCountry Country,
+    string EventName,
+    EconomicReleaseEventType EventType,
+    DateTimeOffset PublishTime,
+    string ForecastValueRaw,
+    string PreviousValueRaw,
+    string? ActualValueRaw,
+    EconomicReleaseDirection? Result,
+    decimal Epsilon);
 public sealed record MarketSummaryDto(
     Guid Id,
     Guid EventId,
@@ -74,13 +106,17 @@ public sealed record MarketSummaryDto(
     int TraderCount,
     long LiquidityAtoms,
     IReadOnlyList<RecentTradeDto> RecentTrades,
-    MarketResolutionDto? Resolution);
+    MarketResolutionDto? Resolution,
+    EconomicReleaseMarketDto? EconomicRelease = null);
 
 public interface IMarketQueryService
 {
     Task<IReadOnlyList<MarketSummaryDto>> GetMarketsAsync(CancellationToken cancellationToken = default);
     Task<MarketSummaryDto?> GetMarketAsync(Guid marketId, CancellationToken cancellationToken = default);
     Task<MarketSummaryDto?> GetMarketBySlugAsync(string slug, CancellationToken cancellationToken = default);
+
+    /// <summary>The event and every non-draft market it owns, ordered so the grouped view is stable.</summary>
+    Task<EventSummaryDto?> GetEventAsync(Guid eventId, CancellationToken cancellationToken = default);
 }
 
 public sealed record SettlementExecutionResult(Guid MarketId, MarketStatus Status, bool AlreadyTerminal, long PaidAtoms, int PositionsBurned);

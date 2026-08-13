@@ -38,8 +38,22 @@ public static class PublicCatalogEndpoints
                 .Take(100)
                 .ToListAsync(ct);
             var eventIds = activeEventIds.Concat(recentEventIds).Distinct().ToArray();
+            // marketCount travels with the grouping so a client can decide between an event card and a market card
+            // without a second request. A grouped event with a single market is still shown as that market.
             return Results.Ok(await query.Where(x => eventIds.Contains(x.Id)).OrderByDescending(x => x.CreatedAt)
-                .Select(x => new { x.Id, x.CategoryId, x.Slug, x.Title, x.Description, x.ImageUrl, x.StartsAt }).ToListAsync(ct));
+                .Select(x => new
+                {
+                    x.Id,
+                    x.CategoryId,
+                    x.Slug,
+                    x.Title,
+                    x.Description,
+                    x.ImageUrl,
+                    x.StartsAt,
+                    x.Grouping,
+                    x.SeriesKey,
+                    MarketCount = db.Markets.Count(market => market.EventId == x.Id && market.Status != MarketStatus.Draft)
+                }).ToListAsync(ct));
         });
         endpoints.MapGet("/api/home", async (PredictionMarketDbContext db, CancellationToken ct) =>
         {

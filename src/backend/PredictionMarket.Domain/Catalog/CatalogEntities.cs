@@ -46,10 +46,32 @@ public sealed class PredictionEvent
     public string? Description { get; private set; }
     public string? ImageUrl { get; private set; }
     public DateTimeOffset? StartsAt { get; private set; }
+
+    /// <summary>How this event's markets relate to each other. See <see cref="MarketGrouping"/>.</summary>
+    public MarketGrouping Grouping { get; private set; } = MarketGrouping.None;
+
+    /// <summary>
+    /// The recurring family this event belongs to, such as one hourly symbol or one economic indicator. It is the
+    /// only way to find sibling occurrences once every occurrence owns its own event.
+    /// </summary>
+    public string? SeriesKey { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
     public List<Market> Markets { get; private set; } = [];
     public static PredictionEvent Create(Guid categoryId, string slug, string title, string? description, DateTimeOffset now) => new(categoryId, slug, title, description, now);
+
+    /// <summary>
+    /// Declares how the event's markets relate and which recurring family it belongs to. Kept separate from
+    /// <see cref="Update"/> so editing presentation fields cannot silently reset the grouping semantics.
+    /// </summary>
+    public void ConfigureGrouping(MarketGrouping grouping, string? seriesKey, DateTimeOffset now)
+    {
+        var key = seriesKey?.Trim();
+        if (key?.Length > 200) throw new DomainException("Event series key is too long.");
+        Grouping = grouping;
+        SeriesKey = string.IsNullOrEmpty(key) ? null : key;
+        UpdatedAt = now;
+    }
     public void Update(string title, string? description, string? imageUrl, DateTimeOffset? startsAt, DateTimeOffset now)
     {
         Title = Category.Required(title, 200); Description = string.IsNullOrWhiteSpace(description) ? null : description.Trim();
@@ -125,6 +147,21 @@ public sealed class Market
     public void ConfigureTwelveData(string symbol, string interval, DateTimeOffset? expectedResolutionAt = null, decimal? strikePrice = null)
     {
         ConfigureHourlyPriceSource("twelvedata", symbol, interval, expectedResolutionAt, strikePrice);
+    }
+
+    public void ConfigureEconomicRelease(string provider, string externalId, DateTimeOffset expectedResolutionAt)
+    {
+        if (Template != MarketTemplate.EconomicRelease || Status != MarketStatus.Draft)
+            throw new DomainException("An economic-release source can only be configured for a draft economic-release market.");
+        var normalizedProvider = Category.Required(provider, 40).ToLowerInvariant();
+        if (normalizedProvider is not ("forexfactory" or "mock"))
+            throw new DomainException("Economic-release source is not supported.");
+        var normalizedExternalId = Category.Required(externalId, 32);
+        if (expectedResolutionAt < ClosesAt) throw new DomainException("Expected resolution must be at or after market close.");
+        SourceProvider = normalizedProvider;
+        SourceSymbol = normalizedExternalId;
+        SourceInterval = "release";
+        ExpectedResolutionAt = expectedResolutionAt;
     }
 
     private void ConfigureHourlyPriceSource(string provider, string symbol, string interval, DateTimeOffset? expectedResolutionAt, decimal? strikePrice)
@@ -204,8 +241,9 @@ public sealed class Market
     {
         if (Outcomes.Count is < MarketConstants.MinOutcomes or > MarketConstants.MaxOutcomes) throw new DomainException("A market must have between 2 and 10 outcomes.");
         if (Outcomes.Sum(x => x.InitialProbabilityBps) != MarketConstants.ProbabilityBasisPoints) throw new DomainException("Initial probabilities must sum to 10,000 basis points.");
-        if (Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection && Outcomes.Count != 2) throw new DomainException("Binary templates require exactly two outcomes.");
+        if (Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection or MarketTemplate.EconomicRelease && Outcomes.Count != 2) throw new DomainException("Binary templates require exactly two outcomes.");
         if (Template == MarketTemplate.PriceDirection && (SourceProvider is null || SourceSymbol is null || SourceInterval is null)) throw new DomainException("Price-direction market requires a source definition.");
+        if (Template == MarketTemplate.EconomicRelease && (SourceProvider is null || SourceSymbol is null || ExpectedResolutionAt is null)) throw new DomainException("Economic-release market requires a source definition and a resolution boundary.");
     }
 }
 

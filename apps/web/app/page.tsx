@@ -87,7 +87,7 @@ export default async function HomePage() {
       </section>
 
       <div className="shell home-layout">
-        <HomeDiscovery categories={data.categories} markets={data.markets} />
+        <HomeDiscovery categories={data.categories} markets={data.markets} events={data.events} />
 
         <aside className="home-sidebar" aria-label={pick(locale, "Сводка сообщества", "Community summary")}>
           <section className="sidebar-panel stats-panel">

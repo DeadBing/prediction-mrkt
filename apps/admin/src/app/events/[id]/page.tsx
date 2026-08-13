@@ -14,6 +14,7 @@ import {
   localizedMarketTitle,
 } from "@/lib/catalog-localization";
 import { formatNumber, formatVusdFromAtoms, translatedEventStatus, translatedMarketStatus } from "@/lib/format";
+import type { MarketGrouping } from "@/lib/admin-types";
 
 export const dynamic = "force-dynamic";
 
@@ -48,6 +49,12 @@ export default async function EventDetailPage({ params }: { params: Promise<{ id
         <Stat label={t("Открытые ордера")} value={formatNumber(openOrders, locale)} hint={t("в текущем снимке")} tone="info" />
         <Stat label={t("Сделки")} value={formatNumber(fills, locale)} hint={t("за всё время")} tone="positive" />
         <Stat label={t("Объём")} value={formatVusdFromAtoms(event.volumeAtoms, true, locale)} hint={t("за всё время")} />
+        <Stat
+          label={t("Группировка")}
+          value={groupingLabel(event.grouping, t)}
+          hint={event.seriesKey ? `${t("Серия")} · ${event.seriesKey}` : t("без серии")}
+          tone="info"
+        />
       </div>
 
       <section className="panel panel--flush">
@@ -93,4 +100,12 @@ export default async function EventDetailPage({ params }: { params: Promise<{ id
       </section>
     </div>
   );
+}
+
+function groupingLabel(grouping: MarketGrouping | undefined, t: (message: string) => string): string {
+  switch (grouping) {
+    case "MutuallyExclusive": return t("Ровно один вариант");
+    case "Independent": return t("Независимые рынки");
+    default: return t("Один вопрос");
+  }
 }

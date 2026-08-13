@@ -74,7 +74,11 @@ New live-window identity is versioned:
 ```text
 AutomationKey = hourly:live-v2:{SYMBOL}:{yyyyMMddTHHmmssZ}
 MarketSlug    = {symbol}-{yyyyMMdd-HHmm}-live-v2
+EventSlug     = crypto-hourly-{symbol}-{yyyyMMdd-HHmm}
+SeriesKey     = crypto-hourly:{SYMBOL}
 ```
+
+Each window owns its own `PredictionEvent` with `Grouping = None`, so an event always means one question and its market is surfaced directly. The retained daily container `crypto-hourly-{yyyyMMdd}` is no longer created; existing rows keep it and keep reading as individual markets.
 
 Provisioning is idempotent through database checks, unique job/market relationships, transactions, and advisory locks. The provisioning and maintenance loops use independent v2 locks while both take the shared v1 compatibility lock; an old worker's exclusive v1 lock therefore cannot overlap them during rolling deployment. If either worker loop dies unexpectedly, supervision stops the sibling and surfaces the failure instead of leaving a silent half-worker.
 

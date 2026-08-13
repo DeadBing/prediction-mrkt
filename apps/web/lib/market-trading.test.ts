@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { marketAcceptsOrders } from "./market-trading";
+import { initialOutcomeId, marketAcceptsOrders } from "./market-trading";
 
 const opensAt = "2026-08-12T12:00:00.000Z";
 const tradingClosesAt = "2026-08-12T12:42:00.000Z";
@@ -12,5 +12,12 @@ assert.equal(marketAcceptsOrders("open", opensAt, closesAt, tradingClosesAt, Dat
 assert.equal(marketAcceptsOrders("closed", opensAt, closesAt, tradingClosesAt, Date.parse(opensAt)), false);
 assert.equal(marketAcceptsOrders("open", opensAt, closesAt, null, Date.parse(closesAt) - 1), true);
 assert.equal(marketAcceptsOrders("open", "invalid", closesAt, tradingClosesAt, Date.parse(opensAt)), false);
+
+// A link that quotes one side must open that side's ticket, never the opposite contract.
+assert.equal(initialOutcomeId(["yes", "no"], "no"), "no");
+assert.equal(initialOutcomeId(["yes", "no"], "yes"), "yes");
+assert.equal(initialOutcomeId(["yes", "no"], undefined), "yes");
+assert.equal(initialOutcomeId(["yes", "no"], "unknown"), "yes");
+assert.equal(initialOutcomeId([], "no"), undefined);
 
 console.log("market-trading tests passed");

@@ -9,7 +9,11 @@ import { MarketWorkspace } from "./market-workspace";
 import { MarketTradingStatus } from "./market-trading-status";
 import { DisputeWorkflow } from "./dispute-workflow";
 
-export async function MarketPageContent({ market, liveMode }: { market: MarketDetail; liveMode: boolean }) {
+export async function MarketPageContent({ market, liveMode, initialOutcomeId }: {
+  market: MarketDetail;
+  liveMode: boolean;
+  initialOutcomeId?: string;
+}) {
   const locale = await getServerLocale();
   const marketStatusLabels: Record<MarketStatus, string> = {
     draft: pick(locale, "Черновик", "Draft"),
@@ -78,7 +82,7 @@ export async function MarketPageContent({ market, liveMode }: { market: MarketDe
         <div><CircleDollarSign size={19} /><span>{pick(locale, "Что такое VUSD", "What is VUSD?")}<strong>{pick(locale, "Виртуальный баланс · без денежной стоимости", "Virtual balance · No cash value")}</strong><small>{pick(locale, "VUSD нельзя купить, вывести, обменять или конвертировать в деньги.", "VUSD cannot be bought, withdrawn, exchanged, or converted into money.")}</small></span></div>
       </section>
 
-      <MarketWorkspace key={market.id} market={market} liveMode={liveMode} />
+      <MarketWorkspace key={market.id} market={market} liveMode={liveMode} initialOutcomeId={initialOutcomeId} />
 
       <div className="market-info-grid">
         <section className="rules-panel">
