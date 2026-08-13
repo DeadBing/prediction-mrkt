@@ -220,6 +220,25 @@ public sealed class EconomicCalendarAutomationTests
     }
 
     [Fact]
+    public async Task One_entry_the_domain_refuses_does_not_cost_the_sync_its_other_releases()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var provider = new StubCalendarProvider([
+            HighImpact(new string('9', 40), "CPI y/y", "USD", "2.6%", "2.4%"),
+            HighImpact("151505", "PPI m/m", "USD", "0.2%", "-0.4%")
+        ]);
+
+        var result = await CreateService(db, provider, new MutableClock(BeforePublish)).RunSyncCycleAsync();
+
+        Assert.Equal(1, result.ReleasesDiscovered);
+        Assert.Equal(1, result.MarketGroupsCreated);
+        Assert.Equal(1, result.Skipped);
+        Assert.Equal(0, result.Failed);
+        Assert.Equal("151505", (await db.EconomicReleases.AsNoTracking().SingleAsync()).ExternalId);
+    }
+
+    [Fact]
     public async Task Platform_safe_stop_blocks_new_market_creation()
     {
         await using var db = CreateDb();

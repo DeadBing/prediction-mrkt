@@ -12,6 +12,7 @@ using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Markets;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Resolution;
 using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Infrastructure.Tests;
@@ -214,6 +215,26 @@ public sealed class EventGroupingProvisioningTests
         Assert.Equal(3, lifecycle.MarketsClosed);
         Assert.Equal(0, lifecycle.Failed);
         Assert.All(await db.Markets.AsNoTracking().ToListAsync(), market => Assert.Equal(MarketStatus.Closed, market.Status));
+    }
+
+    [Fact]
+    public async Task A_single_variant_market_cannot_be_corrected_on_its_own()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(Publish.AddHours(-3));
+        var calendar = new StubCalendar([
+            new EconomicCalendarEntry("151505", "CPI y/y", "USD", "high", Publish, "2.6%", "2.4%", null)
+        ]);
+        await CreateCalendarService(db, calendar, clock).RunSyncCycleAsync();
+        var marketId = (await db.EconomicReleaseMarkets.AsNoTracking().FirstAsync()).MarketId;
+
+        // Correcting one variant would leave two payout vectors from the original decision and one from the fix.
+        var failure = await Assert.ThrowsAsync<DomainException>(() => new EfResolutionCorrectionService(db, clock)
+            .ProposeAsync(new ProposeResolutionCorrectionCommand(marketId, null, Guid.NewGuid(), null, false,
+                "Проверено оператором", "{}", null), CancellationToken.None));
+
+        Assert.Contains("whole group", failure.Message, StringComparison.Ordinal);
     }
 
     [Fact]

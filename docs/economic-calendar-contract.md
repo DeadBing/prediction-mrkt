@@ -80,7 +80,7 @@ The comparison tolerance is frozen together with the previous value when the mar
 
 A release is only ever observed and resolved by the provider that created it, because mock evidence must not settle a live market. Switching `EconomicCalendar:Mode` therefore strands releases created by the previous provider; the monitor reports them on every pass so the condition is visible.
 
-An `EconomicRelease` market cannot be resolved through the manual admin flow. `POST /api/admin/markets/{id}/resolution-preview` and `POST /api/admin/resolutions/{id}/confirm` return `409 economic_release_group_resolution_required`, because resolving one variant by hand would settle it while its siblings stay closed.
+An `EconomicRelease` market cannot be resolved or corrected one variant at a time. The resolution-correction workflow refuses it for the same reason. `POST /api/admin/markets/{id}/resolution-preview` and `POST /api/admin/resolutions/{id}/confirm` return `409 economic_release_group_resolution_required`, because resolving one variant by hand would settle it while its siblings stay closed.
 
 The three markets live under one `PredictionEvent` whose `Grouping` is `MutuallyExclusive` and whose `SeriesKey` is `econ:{provider}:{country}:{indicator}`. That declaration is what makes the release browsable as one grouped event; the series key is what relates this occurrence to earlier readings of the same indicator, because the provider's release id is unique per occurrence.
 

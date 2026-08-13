@@ -40,8 +40,8 @@ export function EventPageContent({ event }: { event: EventDetail }) {
         <p className="event-page-rule">
           {mutuallyExclusive
             ? t(
-                `Ровно один из ${event.markets.length} вариантов получает «Да». Текущие оценки трёх независимых книг: ${Math.round(yesTotal)}% в сумме.`,
-                `Exactly one of the ${event.markets.length} options settles as Yes. The three independent books currently price ${Math.round(yesTotal)}% in total.`,
+                `Ровно один из ${event.markets.length} вариантов получает «Да». Независимые книги сейчас оценивают их в ${Math.round(yesTotal)}% суммарно.`,
+                `Exactly one of the ${event.markets.length} options settles as Yes. The independent books currently price them at ${Math.round(yesTotal)}% in total.`,
               )
             : t("Каждый рынок этого события рассчитывается независимо.", "Every market of this event settles independently.")}
         </p>

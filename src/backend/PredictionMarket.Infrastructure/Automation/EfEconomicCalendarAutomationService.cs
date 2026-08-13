@@ -210,8 +210,20 @@ internal sealed class EfEconomicCalendarAutomationService(
 
             if (!existing.TryGetValue(entry.ExternalId, out var release))
             {
-                release = EconomicRelease.Create(calendar.Name, entry.ExternalId, entry.EventName, country,
-                    entry.Currency, eventType, entry.PublishTime, now);
+                try
+                {
+                    release = EconomicRelease.Create(calendar.Name, entry.ExternalId, entry.EventName, country,
+                        entry.Currency, eventType, entry.PublishTime, now);
+                }
+                catch (DomainException exception)
+                {
+                    // One entry the domain refuses must not cost the whole weekly sync its other releases.
+                    skipped++;
+                    logger.LogWarning("Calendar entry {ExternalId} was rejected and stored no release: {Reason}",
+                        entry.ExternalId, exception.Message);
+                    continue;
+                }
+
                 db.EconomicReleases.Add(release);
                 existing[entry.ExternalId] = release;
                 discovered++;
