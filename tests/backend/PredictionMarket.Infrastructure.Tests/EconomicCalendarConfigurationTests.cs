@@ -11,6 +11,8 @@ public sealed class EconomicCalendarConfigurationTests
 {
     private const string MigrationId = "20260813154321_EconomicCalendarMarkets";
     private const string GroupingMigrationId = "20260813154951_EventMarketGrouping";
+    private const string ReferenceHealthMigrationId = "20260813191535_ReferenceSubscriptionHealth";
+    private const string ResolvedEvidenceMigrationId = "20260813214041_EconomicReleaseResolvedEvidenceInvariant";
 
     [Fact]
     public void One_provider_release_can_only_exist_once()
@@ -91,12 +93,14 @@ public sealed class EconomicCalendarConfigurationTests
     [Fact]
     public void The_database_refuses_a_resolved_release_without_its_evidence()
     {
-        var constraints = Model<EconomicRelease>().GetCheckConstraints().Select(constraint => constraint.Name).ToArray();
+        var constraints = Model<EconomicRelease>().GetCheckConstraints().ToArray();
+        var resolved = constraints.Single(constraint => constraint.Name == "ck_economic_releases_resolved");
 
-        Assert.Contains("ck_economic_releases_resolved", constraints);
-        Assert.Contains("ck_economic_releases_status", constraints);
-        Assert.Contains("ck_economic_releases_market_group", constraints);
-        Assert.Contains("ck_economic_releases_actual", constraints);
+        Assert.Contains("\"ActualObservedAt\" IS NOT NULL", resolved.Sql, StringComparison.Ordinal);
+        Assert.Contains("\"EvidenceJson\" IS NOT NULL", resolved.Sql, StringComparison.Ordinal);
+        Assert.Contains(constraints, constraint => constraint.Name == "ck_economic_releases_status");
+        Assert.Contains(constraints, constraint => constraint.Name == "ck_economic_releases_market_group");
+        Assert.Contains(constraints, constraint => constraint.Name == "ck_economic_releases_actual");
     }
 
     [Fact]
@@ -105,6 +109,28 @@ public sealed class EconomicCalendarConfigurationTests
         using var db = CreateModelOnlyContext();
 
         Assert.Contains(MigrationId, db.Database.GetMigrations());
+        Assert.Contains(ResolvedEvidenceMigrationId, db.Database.GetMigrations());
+    }
+
+    [Fact]
+    public void The_resolved_evidence_migration_adopts_only_matching_complete_history_and_is_rolling_compatible()
+    {
+        using var db = CreateModelOnlyContext();
+
+        var upgrade = db.GetService<IMigrator>().GenerateScript(ReferenceHealthMigrationId, ResolvedEvidenceMigrationId);
+        var rollback = db.GetService<IMigrator>().GenerateScript(ResolvedEvidenceMigrationId, ReferenceHealthMigrationId);
+
+        Assert.Contains("LOCK TABLE economic_releases IN EXCLUSIVE MODE", upgrade, StringComparison.Ordinal);
+        Assert.Contains("COUNT(*) = 3", upgrade, StringComparison.Ordinal);
+        Assert.Contains("COUNT(DISTINCT mr.\"EvidenceJson\"::text) = 1", upgrade, StringComparison.Ordinal);
+        Assert.Contains("SET \"EvidenceJson\" = linked.\"EvidenceJson\"", upgrade, StringComparison.Ordinal);
+        Assert.Contains("Cannot enforce resolved economic-release evidence", upgrade, StringComparison.Ordinal);
+        Assert.Contains("\"ActualObservedAt\" IS NOT NULL", upgrade, StringComparison.Ordinal);
+        Assert.Contains("\"EvidenceJson\" IS NOT NULL", upgrade, StringComparison.Ordinal);
+
+        Assert.Contains("DROP CONSTRAINT ck_economic_releases_resolved", rollback, StringComparison.Ordinal);
+        Assert.DoesNotContain("DROP COLUMN", rollback, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("DELETE FROM economic_", rollback, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

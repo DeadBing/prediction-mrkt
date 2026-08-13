@@ -182,7 +182,7 @@ public sealed class EventGroupingProvisioningTests
 
         // Past the betting cutoff both services see a closable market; only the owning automation may act.
         clock.Set(Publish);
-        var lifecycle = await CreateLifecycleService(db, clock, calendarEnabled: true).RunCycleAsync(100, CancellationToken.None);
+        var lifecycle = await CreateLifecycleService(db, clock).RunCycleAsync(100, CancellationToken.None);
 
         Assert.Equal(0, lifecycle.MarketsClosed);
         Assert.Equal(0, lifecycle.OrdersCancelled);
@@ -198,7 +198,7 @@ public sealed class EventGroupingProvisioningTests
     }
 
     [Fact]
-    public async Task A_disabled_calendar_hands_its_markets_back_so_their_close_is_never_stranded()
+    public async Task A_disabled_calendar_keeps_group_close_available_without_generic_per_market_ownership()
     {
         await using var db = CreateDb();
         await SeedPlatformAsync(db);
@@ -210,10 +210,17 @@ public sealed class EventGroupingProvisioningTests
 
         // The automation is switched off after its markets exist. Closing releases risk, so it must still happen.
         clock.Set(Publish);
-        var lifecycle = await CreateLifecycleService(db, clock, calendarEnabled: false).RunCycleAsync(100, CancellationToken.None);
+        var lifecycle = await CreateLifecycleService(db, clock).RunCycleAsync(100, CancellationToken.None);
 
-        Assert.Equal(3, lifecycle.MarketsClosed);
+        Assert.Equal(0, lifecycle.Scanned);
+        Assert.Equal(0, lifecycle.MarketsClosed);
         Assert.Equal(0, lifecycle.Failed);
+        Assert.All(await db.Markets.AsNoTracking().ToListAsync(), market => Assert.Equal(MarketStatus.Open, market.Status));
+
+        var monitor = await CreateCalendarService(db, calendar, clock, enabled: false).RunMonitorCycleAsync();
+
+        Assert.False(monitor.Enabled);
+        Assert.Equal(3, monitor.MarketsClosed);
         Assert.All(await db.Markets.AsNoTracking().ToListAsync(), market => Assert.Equal(MarketStatus.Closed, market.Status));
     }
 
@@ -275,12 +282,8 @@ public sealed class EventGroupingProvisioningTests
     }
 
     private static EfMarketLifecycleAutomationService CreateLifecycleService(
-        PredictionMarketDbContext db, TimeProvider clock, bool calendarEnabled) =>
+        PredictionMarketDbContext db, TimeProvider clock) =>
         new(db, new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build()), clock,
-            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["EconomicCalendar:Enabled"] = calendarEnabled ? "true" : "false"
-            }).Build(),
             NullLogger<EfMarketLifecycleAutomationService>.Instance);
 
     private static EfHourlyMarketAutomationService CreateHourlyService(
@@ -290,12 +293,12 @@ public sealed class EventGroupingProvisioningTests
             NullLogger<EfHourlyMarketAutomationService>.Instance);
 
     private static EfEconomicCalendarAutomationService CreateCalendarService(
-        PredictionMarketDbContext db, IEconomicCalendarProvider calendar, TimeProvider clock) =>
+        PredictionMarketDbContext db, IEconomicCalendarProvider calendar, TimeProvider clock, bool enabled = true) =>
         new(db, new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build()),
             calendar,
             new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["EconomicCalendar:Enabled"] = "true",
+                ["EconomicCalendar:Enabled"] = enabled ? "true" : "false",
                 ["EconomicCalendar:Mode"] = "Mock",
                 ["EconomicCalendar:SyncHorizonDays"] = "1"
             }).Build(),

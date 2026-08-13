@@ -12,6 +12,7 @@ using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Persistence;
 using PredictionMarket.Infrastructure.Safety;
+using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Infrastructure.Settlement;
 
@@ -34,8 +35,10 @@ internal sealed class EfMarketSettlementService(
         EnsureExpectedResolutionTimeReached(initial, eligibilityCheckedAt);
 
         var initialResolution = await LoadActiveResolutionAsync(marketId, false, cancellationToken);
+        var initialScopeMarketIds = await EconomicReleaseMarketTransactionLock.LoadScopeMarketIdsAsync(
+            db, marketId, cancellationToken);
         await EnsureResolutionWorkflowAllowsSettlementAsync(
-            marketId, initialResolution, eligibilityCheckedAt, cancellationToken);
+            initialScopeMarketIds, initialResolution, eligibilityCheckedAt, cancellationToken);
 
         var openOrders = await db.Orders.AsNoTracking()
             .Where(x => x.MarketId == marketId && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
@@ -45,8 +48,9 @@ internal sealed class EfMarketSettlementService(
 
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await PlatformSafetyGate.AcquireSharedAndEnsureOperationalAsync(db, cancellationToken);
-        var market = await db.Markets.FromSqlInterpolated($"SELECT * FROM markets WHERE \"Id\" = {marketId} FOR UPDATE")
-            .SingleAsync(cancellationToken);
+        var lockScope = await EconomicReleaseMarketTransactionLock.AcquireAndLoadAsync(db, marketId, cancellationToken)
+            ?? throw new DomainException("Market was not found.");
+        var market = lockScope.TargetMarket;
         if (market.Status is MarketStatus.Settled or MarketStatus.Cancelled)
         {
             await transaction.CommitAsync(cancellationToken);
@@ -60,7 +64,7 @@ internal sealed class EfMarketSettlementService(
 
         var resolution = await LoadActiveResolutionAsync(marketId, true, cancellationToken);
         await EnsureResolutionWorkflowAllowsSettlementAsync(
-            marketId, resolution, lockedEligibilityCheckedAt, cancellationToken);
+            lockScope.MarketIds, resolution, lockedEligibilityCheckedAt, cancellationToken);
         var payoutVector = resolution.Payouts;
 
         var collateral = await db.MarketCollaterals.FromSqlInterpolated(
@@ -159,12 +163,31 @@ internal sealed class EfMarketSettlementService(
                 where (market.Status == MarketStatus.Resolving || market.Status == MarketStatus.Settling) &&
                       resolution.Status == ResolutionStatus.Confirmed &&
                       (!market.ExpectedResolutionAt.HasValue || market.ExpectedResolutionAt.Value <= now) &&
-                      !db.Set<MarketDispute>().AsNoTracking().Any(x => x.MarketId == market.Id &&
-                          (x.Status == MarketDisputeStatus.PendingReview || x.Status == MarketDisputeStatus.Accepted)) &&
-                      !db.Set<ResolutionIncident>().AsNoTracking().Any(x => x.MarketId == market.Id &&
-                          x.Status == ResolutionIncidentStatus.Open) &&
-                      !db.Set<ResolutionCorrection>().AsNoTracking().Any(x => x.MarketId == market.Id &&
-                          x.Status == ResolutionCorrectionStatus.Proposed) &&
+                      !db.Set<MarketDispute>().AsNoTracking().Any(dispute =>
+                          (dispute.Status == MarketDisputeStatus.PendingReview ||
+                           dispute.Status == MarketDisputeStatus.Accepted) &&
+                          (dispute.MarketId == market.Id ||
+                           db.EconomicReleaseMarkets.AsNoTracking().Any(targetLink =>
+                               targetLink.MarketId == market.Id &&
+                               db.EconomicReleaseMarkets.AsNoTracking().Any(disputeLink =>
+                                   disputeLink.ReleaseId == targetLink.ReleaseId &&
+                                   disputeLink.MarketId == dispute.MarketId)))) &&
+                      !db.Set<ResolutionIncident>().AsNoTracking().Any(incident =>
+                          incident.Status == ResolutionIncidentStatus.Open &&
+                          (incident.MarketId == market.Id ||
+                           db.EconomicReleaseMarkets.AsNoTracking().Any(targetLink =>
+                               targetLink.MarketId == market.Id &&
+                               db.EconomicReleaseMarkets.AsNoTracking().Any(incidentLink =>
+                                   incidentLink.ReleaseId == targetLink.ReleaseId &&
+                                   incidentLink.MarketId == incident.MarketId)))) &&
+                      !db.Set<ResolutionCorrection>().AsNoTracking().Any(correction =>
+                          correction.Status == ResolutionCorrectionStatus.Proposed &&
+                          (correction.MarketId == market.Id ||
+                           db.EconomicReleaseMarkets.AsNoTracking().Any(targetLink =>
+                               targetLink.MarketId == market.Id &&
+                               db.EconomicReleaseMarkets.AsNoTracking().Any(correctionLink =>
+                                   correctionLink.ReleaseId == targetLink.ReleaseId &&
+                                   correctionLink.MarketId == correction.MarketId)))) &&
                       (latestCorrectionAt.HasValue
                           ? latestCorrectionAt.Value <= challengeCutoff
                           : resolution.ProposedAt <= challengeCutoff &&
@@ -265,20 +288,20 @@ internal sealed class EfMarketSettlementService(
     }
 
     private async Task EnsureResolutionWorkflowAllowsSettlementAsync(
-        Guid marketId,
+        IReadOnlyCollection<Guid> settlementScopeMarketIds,
         ActiveSettlementResolution resolution,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
         if (now < resolution.SettlementEligibleAt)
             throw new DomainException("Resolution challenge window is still open.");
-        if (await db.Set<MarketDispute>().AsNoTracking().AnyAsync(x => x.MarketId == marketId &&
+        if (await db.Set<MarketDispute>().AsNoTracking().AnyAsync(x => settlementScopeMarketIds.Contains(x.MarketId) &&
                 (x.Status == MarketDisputeStatus.PendingReview || x.Status == MarketDisputeStatus.Accepted), cancellationToken))
             throw new DomainException("Settlement is blocked by an unresolved dispute.");
-        if (await db.Set<ResolutionIncident>().AsNoTracking().AnyAsync(x => x.MarketId == marketId &&
+        if (await db.Set<ResolutionIncident>().AsNoTracking().AnyAsync(x => settlementScopeMarketIds.Contains(x.MarketId) &&
                 x.Status == ResolutionIncidentStatus.Open, cancellationToken))
             throw new DomainException("Settlement is blocked by an open resolution incident.");
-        if (await db.Set<ResolutionCorrection>().AsNoTracking().AnyAsync(x => x.MarketId == marketId &&
+        if (await db.Set<ResolutionCorrection>().AsNoTracking().AnyAsync(x => settlementScopeMarketIds.Contains(x.MarketId) &&
                 x.Status == ResolutionCorrectionStatus.Proposed, cancellationToken))
             throw new DomainException("Settlement is blocked by a proposed resolution correction.");
     }

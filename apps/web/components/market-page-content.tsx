@@ -3,6 +3,7 @@ import { ArrowLeft, CalendarClock, ChevronRight, CircleDollarSign, Clock3, Shiel
 import { formatCompactPoints, formatContractPrice } from "@/lib/format";
 import { localeTag, pick } from "@/lib/locale";
 import { getServerLocale } from "@/lib/server-locale";
+import { economicReleaseActualEvidence } from "@/lib/economic-release-copy";
 import type { MarketDetail, MarketStatus } from "@/lib/types";
 import { LocalDateInterval, LocalDateTime } from "./local-date-time";
 import { MarketWorkspace } from "./market-workspace";
@@ -39,6 +40,9 @@ export async function MarketPageContent({ market, liveMode, initialOutcomeId }: 
   const evidenceOpen = evidenceValue("Open", "open");
   const evidenceClose = evidenceValue("Close", "close");
   const evidenceDecision = evidenceValue("Decision", "decision");
+  const economicActualEvidence = market.economicRelease
+    ? economicReleaseActualEvidence(market.economicRelease, locale)
+    : null;
   const observationKnown = market.observationStartsAt !== null && market.observationEndsAt !== null;
   const terminal = market.status === "settled" || market.status === "cancelled";
   const revisionLabel = resolution?.correctionKind === "Reaffirmation"
@@ -62,7 +66,7 @@ export async function MarketPageContent({ market, liveMode, initialOutcomeId }: 
             <span className={`market-status ${market.status}`}><i />{market.status === "open"
               ? <MarketTradingStatus market={market} />
               : marketStatusLabels[market.status]}</span>
-            {market.kind === "price_direction" && <span className="auto-market-label">{pick(locale, "Автоматическое разрешение", "Automatic resolution")}</span>}
+            {(market.kind === "price_direction" || market.kind === "economic_release") && <span className="auto-market-label">{pick(locale, "Автоматическое разрешение", "Automatic resolution")}</span>}
           </div>
           <h1>{market.title}</h1>
           <p>{market.description}</p>
@@ -99,7 +103,8 @@ export async function MarketPageContent({ market, liveMode, initialOutcomeId }: 
             {resolution.disputeStatus && <span className="resolution-dispute-badge">{pick(locale, "Спор рассматривается — выплата приостановлена", "Dispute under review — payout paused")}</span>}
             <h2>{winningOutcome ? pick(locale, `Победил исход «${winningOutcome.label}»`, `${winningOutcome.label} won`) : pick(locale, "Нейтральный расчёт рынка", "Neutral market settlement")}</h2>
             <p>{resolution.method === "Void" ? pick(locale, "Результат нельзя было надёжно определить: полный 1 VUSD делится между исходами по опубликованному правилу.", "The outcome could not be determined reliably: the full 1 VUSD is split between outcomes according to the published rule.") : pick(locale, `Решение получено из ${market.sourceLabel} и сохранено вместе с доказательствами.`, `The result was obtained from ${market.sourceLabel} and stored with its evidence.`)}</p>
-            {(evidenceOpen || evidenceClose || evidenceDecision) && <dl className="resolution-evidence">
+            {(economicActualEvidence || evidenceOpen || evidenceClose || evidenceDecision) && <dl className="resolution-evidence">
+              {economicActualEvidence && <div><dt>{economicActualEvidence.label}</dt><dd>{economicActualEvidence.value}</dd></div>}
               {evidenceOpen && <div><dt>{pick(locale, "Открытие", "Open")}</dt><dd>{evidenceOpen}</dd></div>}
               {evidenceClose && <div><dt>{pick(locale, "Закрытие", "Close")}</dt><dd>{evidenceClose}</dd></div>}
               {evidenceDecision && <div><dt>{pick(locale, "Правило", "Rule")}</dt><dd>{evidenceDecision}</dd></div>}

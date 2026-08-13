@@ -3,6 +3,7 @@
 import { Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import { buildDiscoveryCards } from "@/lib/discovery-grouping";
+import { homeDiscoveryCopy } from "@/lib/home-discovery-copy";
 import type { Category, DiscoveryEvent, MarketSummary } from "@/lib/types";
 import { useI18n } from "./i18n-provider";
 import { EventCard } from "./event-card";
@@ -17,7 +18,8 @@ export function HomeDiscovery({
   markets: MarketSummary[];
   events: DiscoveryEvent[];
 }) {
-  const { localeTag, t } = useI18n();
+  const { locale, localeTag, t } = useI18n();
+  const heading = homeDiscoveryCopy(locale);
   const [category, setCategory] = useState("all");
   const [query, setQuery] = useState("");
 
@@ -37,8 +39,8 @@ export function HomeDiscovery({
     <section className="discovery-section" aria-labelledby="discovery-title">
       <div className="section-heading discovery-heading">
         <div>
-          <span className="section-kicker">{t("Часовые контракты", "Hourly contracts")}</span>
-          <h2 id="discovery-title">{t("Ближайшие рынки BTC и ETH", "Upcoming BTC and ETH markets")}</h2>
+          <span className="section-kicker">{heading.kicker}</span>
+          <h2 id="discovery-title">{heading.title}</h2>
         </div>
         <label className="market-search">
           <Search size={18} aria-hidden="true" />

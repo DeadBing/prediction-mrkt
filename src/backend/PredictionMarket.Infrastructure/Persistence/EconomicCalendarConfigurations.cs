@@ -23,7 +23,9 @@ internal sealed class EconomicReleaseConfiguration : IEntityTypeConfiguration<Ec
             t.HasCheckConstraint("ck_economic_releases_status",
                 "(\"Status\" = 'Discovered' AND \"PredictionEventId\" IS NULL) OR (\"Status\" <> 'Discovered' AND \"PredictionEventId\" IS NOT NULL)");
             t.HasCheckConstraint("ck_economic_releases_resolved",
-                "(\"Status\" <> 'Resolved') OR (\"Result\" IS NOT NULL AND \"ActualValueNum\" IS NOT NULL AND \"EpsilonUsed\" IS NOT NULL AND \"ResolvedAt\" IS NOT NULL)");
+                "(\"Status\" <> 'Resolved') OR (\"Result\" IS NOT NULL AND \"ActualValueNum\" IS NOT NULL " +
+                "AND \"EpsilonUsed\" IS NOT NULL AND \"ActualObservedAt\" IS NOT NULL " +
+                "AND \"EvidenceJson\" IS NOT NULL AND \"ResolvedAt\" IS NOT NULL)");
             t.HasCheckConstraint("ck_economic_releases_actual",
                 "(\"ActualValueRaw\" IS NULL) = (\"ActualValueNum\" IS NULL)");
         });

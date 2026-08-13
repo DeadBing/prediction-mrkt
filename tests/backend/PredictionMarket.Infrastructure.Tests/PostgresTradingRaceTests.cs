@@ -1,15 +1,20 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Application.Trading;
+using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Identity;
+using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Domain.Safety;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Resolution;
+using PredictionMarket.Infrastructure.Settlement;
 using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Infrastructure.Tests;
@@ -194,6 +199,120 @@ public sealed class PostgresTradingRaceTests
         await AssertBalancedJournalsAsync(verify);
     }
 
+    [Fact]
+    public async Task Economic_release_dispute_first_serializes_with_sibling_settlement()
+    {
+        await using var database = await RaceDatabase.TryCreateAsync();
+        if (database is null) return;
+        var seeded = await database.SeedEconomicReleaseRaceAsync();
+        await using (var triggerDb = database.CreateDbContext())
+        {
+            await triggerDb.Database.ExecuteSqlRawAsync("""
+                CREATE FUNCTION test_delay_market_dispute_insert() RETURNS trigger
+                LANGUAGE plpgsql AS $$
+                BEGIN
+                    PERFORM pg_sleep(3);
+                    RETURN NEW;
+                END;
+                $$;
+                CREATE TRIGGER test_delay_market_dispute_insert
+                BEFORE INSERT ON market_disputes
+                FOR EACH ROW EXECUTE FUNCTION test_delay_market_dispute_insert();
+                """);
+        }
+
+        var submitTask = SubmitEconomicDisputeAsync(database, seeded);
+        Assert.True(await WaitForDatabaseWaitAsync(
+            database.ConnectionString, "economic-dispute-submit", "Timeout", "PgSleep"),
+            "The dispute submission never reached its post-lock insert delay.");
+
+        var settleTask = SettleEconomicSiblingAsync(database, seeded);
+        Assert.True(await WaitForDatabaseWaitAsync(
+            database.ConnectionString, "economic-sibling-settlement", "Lock", null),
+            "Sibling settlement never waited for the economic-release transaction scope.");
+
+        var dispute = await submitTask;
+        var settlementError = await Assert.ThrowsAsync<DomainException>(async () => await settleTask);
+
+        Assert.Equal(MarketDisputeStatus.PendingReview, dispute.Status);
+        Assert.Contains("unresolved dispute", settlementError.Message, StringComparison.OrdinalIgnoreCase);
+        await using var verify = database.CreateDbContext();
+        Assert.Equal(MarketStatus.Resolving,
+            (await verify.Markets.SingleAsync(market => market.Id == seeded.SettlementMarketId)).Status);
+        Assert.Single(await verify.Set<MarketDispute>().Where(x => x.MarketId == seeded.DisputeMarketId).ToListAsync());
+        Assert.DoesNotContain(seeded.SettlementMarketId,
+            await EfMarketSettlementService.LoadEligibleMarketIdsAsync(
+                verify, seeded.ChallengeEndsAt, 10, CancellationToken.None));
+        Assert.False(await verify.LedgerJournals.AnyAsync(
+            journal => journal.IdempotencyKey == $"settlement:{seeded.SettlementMarketId}"));
+    }
+
+    [Fact]
+    public async Task Economic_release_settlement_first_rejects_later_sibling_dispute_without_bond_mutation()
+    {
+        await using var database = await RaceDatabase.TryCreateAsync();
+        if (database is null) return;
+        var seeded = await database.SeedEconomicReleaseRaceAsync();
+        await using (var triggerDb = database.CreateDbContext())
+        {
+            await triggerDb.Database.ExecuteSqlRawAsync("""
+                CREATE FUNCTION test_delay_settled_market_update() RETURNS trigger
+                LANGUAGE plpgsql AS $$
+                BEGIN
+                    PERFORM pg_sleep(3);
+                    RETURN NEW;
+                END;
+                $$;
+                CREATE TRIGGER test_delay_settled_market_update
+                BEFORE UPDATE OF "Status" ON markets
+                FOR EACH ROW WHEN (NEW."Status" = 'Settled')
+                EXECUTE FUNCTION test_delay_settled_market_update();
+                """);
+        }
+
+        var settleTask = SettleEconomicSiblingAsync(database, seeded);
+        Assert.True(await WaitForDatabaseWaitAsync(
+            database.ConnectionString, "economic-sibling-settlement", "Timeout", "PgSleep"),
+            "Sibling settlement never reached its post-group-lock status update delay.");
+
+        var submitTask = SubmitEconomicDisputeAsync(database, seeded);
+        Assert.True(await WaitForDatabaseWaitAsync(
+            database.ConnectionString, "economic-dispute-submit", "Lock", null),
+            "The dispute submission never waited for the economic-release transaction scope.");
+
+        var settlement = await settleTask;
+        var disputeError = await Assert.ThrowsAsync<DisputeWorkflowException>(async () => await submitTask);
+
+        Assert.Equal(MarketStatus.Settled, settlement.Status);
+        Assert.Equal(DisputeWorkflowErrors.MarketNotResolving, disputeError.Code);
+        Assert.Contains("economic-release group", disputeError.Message, StringComparison.OrdinalIgnoreCase);
+
+        await using var verify = database.CreateDbContext();
+        var statuses = await verify.Markets
+            .Where(market => market.EventId == seeded.EventId)
+            .ToDictionaryAsync(market => market.Id, market => market.Status);
+        Assert.Equal(MarketStatus.Settled, statuses[seeded.SettlementMarketId]);
+        Assert.Equal(MarketStatus.Resolving, statuses[seeded.DisputeMarketId]);
+        Assert.Empty(await verify.Set<MarketDispute>().ToListAsync());
+        var eligibility = await new EfDisputeWorkflowService(
+            verify, new FixedTimeProvider(seeded.ChallengeEndsAt.AddTicks(-1)))
+            .GetEligibilityAsync(seeded.UserId, seeded.DisputeMarketId);
+        Assert.False(eligibility.IsEligible);
+        Assert.Equal(DisputeWorkflowErrors.MarketNotResolving, eligibility.IneligibilityReason);
+
+        var disputeWallet = await verify.WalletAccounts.SingleAsync(x => x.Id == seeded.DisputeWalletId);
+        Assert.Equal(100_000, disputeWallet.AvailableAtoms);
+        Assert.Equal(0, disputeWallet.ReservedAtoms);
+        var settlementWallet = await verify.WalletAccounts.SingleAsync(x => x.Id == seeded.SettlementWalletId);
+        Assert.Equal(MarketConstants.PayoutAtoms, settlementWallet.AvailableAtoms);
+        Assert.Equal(0, settlementWallet.ReservedAtoms);
+        Assert.False(await verify.LedgerJournals.AnyAsync(
+            journal => journal.Type == LedgerJournalType.DisputeBondReserve));
+        Assert.Single(await verify.LedgerJournals.Where(
+            journal => journal.IdempotencyKey == $"settlement:{seeded.SettlementMarketId}").ToListAsync());
+        await AssertBalancedJournalsAsync(verify);
+    }
+
     private static TaskCompletionSource NewStartSignal() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -216,6 +335,62 @@ public sealed class PostgresTradingRaceTests
         await start;
         await using var db = database.CreateDbContext();
         return await Service(db).CancelAsync(accountId, orderId);
+    }
+
+    private static async Task<MarketDisputeResult> SubmitEconomicDisputeAsync(
+        RaceDatabase database,
+        SeededEconomicReleaseRace seeded)
+    {
+        await using var db = database.CreateDbContext("economic-dispute-submit");
+        var service = new EfDisputeWorkflowService(
+            db, new FixedTimeProvider(seeded.ChallengeEndsAt.AddTicks(-1)));
+        return await service.SubmitAsync(new SubmitMarketDisputeCommand(
+            seeded.UserId,
+            seeded.DisputeMarketId,
+            seeded.DisputeResolutionId,
+            Guid.NewGuid(),
+            "The economic release evidence does not match the official source"));
+    }
+
+    private static async Task<SettlementExecutionResult> SettleEconomicSiblingAsync(
+        RaceDatabase database,
+        SeededEconomicReleaseRace seeded)
+    {
+        await using var db = database.CreateDbContext("economic-sibling-settlement");
+        var service = new EfMarketSettlementService(
+            db,
+            new EmptyOrderCommandService(),
+            new FixedTimeProvider(seeded.ChallengeEndsAt),
+            NullLogger<EfMarketSettlementService>.Instance);
+        return await service.SettleAsync(seeded.SettlementMarketId);
+    }
+
+    private static async Task<bool> WaitForDatabaseWaitAsync(
+        string connectionString,
+        string applicationName,
+        string waitEventType,
+        string? waitEvent)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("""
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_stat_activity
+                WHERE datname = current_database()
+                  AND application_name = @application_name
+                  AND wait_event_type = @wait_event_type
+                  AND (@wait_event::text IS NULL OR wait_event = @wait_event::text))
+            """, connection);
+        command.Parameters.AddWithValue("application_name", applicationName);
+        command.Parameters.AddWithValue("wait_event_type", waitEventType);
+        command.Parameters.AddWithValue("wait_event", (object?)waitEvent ?? DBNull.Value);
+        for (var attempt = 0; attempt < 200; attempt++)
+        {
+            if ((bool)(await command.ExecuteScalarAsync())!) return true;
+            await Task.Delay(25);
+        }
+        return false;
     }
 
     private static EfOrderCommandService Service(PredictionMarketDbContext db) =>
@@ -267,8 +442,17 @@ public sealed class PostgresTradingRaceTests
             return result;
         }
 
-        public PredictionMarketDbContext CreateDbContext() => new(
-            new DbContextOptionsBuilder<PredictionMarketDbContext>().UseNpgsql(ConnectionString).Options);
+        public PredictionMarketDbContext CreateDbContext(string? applicationName = null)
+        {
+            var connectionString = ConnectionString;
+            if (!string.IsNullOrWhiteSpace(applicationName))
+                connectionString = new NpgsqlConnectionStringBuilder(ConnectionString)
+                {
+                    ApplicationName = applicationName
+                }.ConnectionString;
+            return new PredictionMarketDbContext(
+                new DbContextOptionsBuilder<PredictionMarketDbContext>().UseNpgsql(connectionString).Options);
+        }
 
         public async Task<SeededMarket> SeedMarketAsync()
         {
@@ -288,6 +472,95 @@ public sealed class PostgresTradingRaceTests
                 MarketCollateral.Create(market.Id, collateralWallet.Id));
             await db.SaveChangesAsync();
             return new SeededMarket(market.Id, yes.Id, no.Id, firstWallet.Id, secondWallet.Id);
+        }
+
+        public async Task<SeededEconomicReleaseRace> SeedEconomicReleaseRaceAsync()
+        {
+            await using var db = CreateDbContext();
+            var confirmedAt = Now;
+            var publishAt = confirmedAt.AddHours(-1);
+            var category = Category.Create($"economic-race-{Guid.NewGuid():N}", "Economic race tests");
+            var predictionEvent = PredictionEvent.Create(
+                category.Id, $"economic-race-{Guid.NewGuid():N}", "Economic release race", null,
+                confirmedAt.AddHours(-4));
+            var externalId = Guid.NewGuid().ToString("N");
+            var release = EconomicRelease.Create(
+                "forexfactory", externalId, "CPI y/y", EconomicReleaseCountry.US, "USD",
+                EconomicReleaseEventType.InflationCpiYoY, publishAt, confirmedAt.AddHours(-4));
+            release.ApplyCalendarReading(
+                "CPI y/y", EconomicReleaseEventType.InflationCpiYoY, publishAt,
+                "2.8%", 2.8m, "2.7%", 2.7m, confirmedAt.AddHours(-4));
+            release.AttachMarketGroup(predictionEvent.Id, 0.01m, confirmedAt.AddHours(-4));
+
+            var admin = User.RegisterExternal(
+                $"economic-admin-{Guid.NewGuid():N}@example.test", "economic-admin", confirmedAt.AddHours(-4));
+            admin.PromoteToAdmin(confirmedAt.AddHours(-3));
+            var user = User.RegisterExternal(
+                $"economic-user-{Guid.NewGuid():N}@example.test", "economic-user", confirmedAt.AddHours(-4));
+            var userWallet = WalletAccount.CreateUser(user.Id, confirmedAt.AddHours(-4));
+            userWallet.Credit(100_000, confirmedAt.AddHours(-3));
+            var settlementUser = User.RegisterExternal(
+                $"economic-settlement-user-{Guid.NewGuid():N}@example.test", "economic-settlement-user",
+                confirmedAt.AddHours(-4));
+            var settlementWallet = WalletAccount.CreateUser(settlementUser.Id, confirmedAt.AddHours(-4));
+            db.AddRange(category, predictionEvent, release, admin, user, userWallet, settlementUser, settlementWallet);
+
+            Guid disputeMarketId = default;
+            Guid disputeResolutionId = default;
+            Guid settlementMarketId = default;
+            foreach (var variant in Enum.GetValues<EconomicReleaseVariant>())
+            {
+                var market = Market.Create(
+                    predictionEvent.Id, $"economic-race-{variant.ToString().ToLowerInvariant()}-{Guid.NewGuid():N}",
+                    $"Economic race {variant}", "Frozen economic-release rules", MarketTemplate.EconomicRelease,
+                    confirmedAt.AddHours(-3), publishAt.AddMinutes(-5), confirmedAt.AddHours(-4));
+                market.ConfigureEconomicRelease("forexfactory", externalId, publishAt);
+                var yes = market.AddOutcome("yes", "Yes", 5_000, 0);
+                var no = market.AddOutcome("no", "No", 5_000, 1);
+                market.Open(confirmedAt.AddHours(-3));
+                market.BeginClosing(publishAt.AddMinutes(-5));
+                market.CompleteClosing(publishAt.AddMinutes(-5));
+                var resolution = MarketResolution.Propose(
+                    market.Id, ResolutionMethod.EconomicRelease, yes.Id, admin.Id,
+                    "{\"source\":\"forexfactory\"}", "https://example.test/economic-release",
+                    confirmedAt.AddMinutes(-2));
+                resolution.AddPayout(yes.Id, MarketConstants.PayoutAtoms);
+                resolution.AddPayout(no.Id, 0);
+                resolution.Confirm(confirmedAt);
+                market.BeginResolving(confirmedAt);
+                var link = EconomicReleaseMarket.Create(release.Id, market.Id, variant, confirmedAt.AddHours(-4));
+                link.MarkResolved(resolution.Id, confirmedAt);
+                var collateralWallet = WalletAccount.CreateSystem(
+                    WalletAccountKind.MarketCollateral, $"Economic {variant} collateral", confirmedAt.AddHours(-4));
+                var collateral = MarketCollateral.Create(market.Id, collateralWallet.Id);
+                db.AddRange(market, resolution, link, collateralWallet, collateral);
+
+                if (variant == EconomicReleaseVariant.Increase)
+                {
+                    disputeMarketId = market.Id;
+                    disputeResolutionId = resolution.Id;
+                    var position = Position.Create(userWallet.Id, yes.Id);
+                    position.Acquire(1, 5_000);
+                    db.Positions.Add(position);
+                }
+                else if (variant == EconomicReleaseVariant.Decrease)
+                {
+                    settlementMarketId = market.Id;
+                    collateral.Split(1);
+                    collateralWallet.Credit(MarketConstants.PayoutAtoms, confirmedAt.AddHours(-3));
+                    var settlementYesPosition = Position.Create(settlementWallet.Id, yes.Id);
+                    settlementYesPosition.Acquire(1, 5_000);
+                    var settlementNoPosition = Position.Create(settlementWallet.Id, no.Id);
+                    settlementNoPosition.Acquire(1, 5_000);
+                    db.Positions.AddRange(settlementYesPosition, settlementNoPosition);
+                }
+            }
+
+            await db.SaveChangesAsync();
+            return new SeededEconomicReleaseRace(
+                predictionEvent.Id, user.Id, userWallet.Id, settlementWallet.Id,
+                disputeMarketId, disputeResolutionId, settlementMarketId,
+                confirmedAt.Add(MarketResolution.SettlementChallengeWindow));
         }
 
         public async ValueTask DisposeAsync()
@@ -321,6 +594,33 @@ public sealed class PostgresTradingRaceTests
         Guid NoOutcomeId,
         Guid FirstWalletId,
         Guid SecondWalletId);
+
+    private sealed record SeededEconomicReleaseRace(
+        Guid EventId,
+        Guid UserId,
+        Guid DisputeWalletId,
+        Guid SettlementWalletId,
+        Guid DisputeMarketId,
+        Guid DisputeResolutionId,
+        Guid SettlementMarketId,
+        DateTimeOffset ChallengeEndsAt);
+
+    private sealed class EmptyOrderCommandService : IOrderCommandService
+    {
+        public Task<PlaceOrderResult> PlaceAsync(
+            PlaceOrderCommand command,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<CancelOrderResult?> CancelAsync(
+            Guid accountId,
+            Guid orderId,
+            CancellationToken cancellationToken = default) => Task.FromResult<CancelOrderResult?>(null);
+
+        public Task<CancelOrderResult?> ExpireAsync(
+            Guid accountId,
+            Guid orderId,
+            CancellationToken cancellationToken = default) => Task.FromResult<CancelOrderResult?>(null);
+    }
 
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
     {

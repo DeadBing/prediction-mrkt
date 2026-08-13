@@ -102,6 +102,59 @@ public sealed class EconomicCalendarProviderTests
     }
 
     [Fact]
+    public void Rows_outside_the_requested_new_york_day_are_dropped_at_both_local_boundaries()
+    {
+        var result = ForexFactoryCalendarProvider.ParseDay("""
+        {"results":[
+          {"ID":"previous","Time":"12/08/2026 23:59","Currency":"USD","Event":"Previous day","Impact":"high"},
+          {"ID":"start","Time":"13/08/2026 00:00","Currency":"USD","Event":"Start boundary","Impact":"high"},
+          {"ID":"end","Time":"13/08/2026 23:59","Currency":"USD","Event":"End boundary","Impact":"high"},
+          {"ID":"next","Time":"14/08/2026 00:00","Currency":"USD","Event":"Next day","Impact":"high"}
+        ]}
+        """, CalendarDate);
+
+        Assert.True(result.IsAvailable);
+        var entries = result.Entries!;
+        Assert.Equal(["start", "end"], entries.Select(entry => entry.ExternalId));
+        Assert.Equal(2, result.UnreadableRows);
+        Assert.Equal(new DateTimeOffset(2026, 8, 13, 4, 0, 0, TimeSpan.Zero), entries[0].PublishTime);
+        // The final New York minute belongs to the requested day even though its UTC date is already August 14.
+        Assert.Equal(new DateTimeOffset(2026, 8, 14, 3, 59, 0, TimeSpan.Zero), entries[1].PublishTime);
+    }
+
+    [Fact]
+    public async Task A_daily_fetch_never_returns_a_row_from_a_neighbouring_provider_day()
+    {
+        const string payload = """
+        {"results":[
+          {"ID":"spill","Time":"14/08/2026 00:00","Currency":"USD","Event":"Spillover","Impact":"high"},
+          {"ID":"today","Time":"13/08/2026 23:59","Currency":"USD","Event":"Today","Impact":"high"}
+        ]}
+        """;
+        var provider = CreateProvider(HttpStatusCode.OK, payload, HttpStatusCode.OK, payload);
+
+        var result = await provider.FetchDayAsync(CalendarDate);
+
+        Assert.True(result.IsAvailable);
+        Assert.Equal(["today"], result.Entries!.Select(entry => entry.ExternalId));
+        Assert.Equal(1, result.UnreadableRows);
+    }
+
+    [Fact]
+    public void An_out_of_day_duplicate_cannot_mask_the_valid_row_for_the_requested_day()
+    {
+        var result = ForexFactoryCalendarProvider.ParseDay("""
+        {"results":[
+          {"ID":"same","Time":"14/08/2026 00:00","Currency":"USD","Event":"Wrong day","Impact":"high"},
+          {"ID":"same","Time":"13/08/2026 08:30","Currency":"USD","Event":"Right day","Impact":"high"}
+        ]}
+        """, CalendarDate);
+
+        Assert.Single(result.Entries!);
+        Assert.Equal("Right day", result.Entries![0].EventName);
+    }
+
+    [Fact]
     public void A_duplicated_id_inside_one_payload_is_only_read_once()
     {
         var result = ForexFactoryCalendarProvider.ParseDay("""

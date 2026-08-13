@@ -18,10 +18,22 @@ using Xunit.Abstractions;
 
 namespace PredictionMarket.Infrastructure.Tests;
 
+internal sealed class LiveEconomicCalendarFactAttribute : FactAttribute
+{
+    public LiveEconomicCalendarFactAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ECONOMIC_CALENDAR_E2E_BASE_URL")) ||
+            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ConnectionStrings__Postgres")))
+        {
+            Skip = "Set ECONOMIC_CALENDAR_E2E_BASE_URL and ConnectionStrings__Postgres to run the live end-to-end path.";
+        }
+    }
+}
+
 /// <summary>
 /// End-to-end run of the economic-calendar automation against a real ForexFactoryScrapper instance and a real
 /// PostgreSQL database. It is opt-in: without both <c>ConnectionStrings__Postgres</c> and
-/// <c>ECONOMIC_CALENDAR_E2E_BASE_URL</c> every test returns without asserting anything, so CI is unaffected.
+/// <c>ECONOMIC_CALENDAR_E2E_BASE_URL</c> the test is reported as skipped, never as a false green live check.
 /// <para>
 /// Run it with:
 /// <c>ECONOMIC_CALENDAR_E2E_BASE_URL=http://127.0.0.1:5055 ConnectionStrings__Postgres='...' dotnet test --filter FullyQualifiedName~LiveEconomicCalendar</c>
@@ -32,16 +44,11 @@ public sealed class LiveEconomicCalendarEndToEndTests(ITestOutputHelper output)
     /// <summary>How many past provider days to try before giving up on finding an eligible high-impact release.</summary>
     private const int MaximumCandidateDays = 8;
 
-    [Fact]
+    [LiveEconomicCalendarFact]
     public async Task Live_calendar_creates_variant_markets_and_resolves_them_from_the_published_actual()
     {
-        var baseUrl = Environment.GetEnvironmentVariable("ECONOMIC_CALENDAR_E2E_BASE_URL");
-        var postgres = Environment.GetEnvironmentVariable("ConnectionStrings__Postgres");
-        if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(postgres))
-        {
-            output.WriteLine("Skipped: set ECONOMIC_CALENDAR_E2E_BASE_URL and ConnectionStrings__Postgres to run the live end-to-end path.");
-            return;
-        }
+        var baseUrl = Environment.GetEnvironmentVariable("ECONOMIC_CALENDAR_E2E_BASE_URL")!;
+        var postgres = Environment.GetEnvironmentVariable("ConnectionStrings__Postgres")!;
 
         await using var database = await LiveDatabase.CreateAsync(postgres);
         await using var db = database.CreateDbContext();

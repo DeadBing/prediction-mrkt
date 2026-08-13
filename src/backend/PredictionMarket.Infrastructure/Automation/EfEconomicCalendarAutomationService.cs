@@ -37,6 +37,17 @@ internal sealed class EfEconomicCalendarAutomationService(
     {
         var settings = EconomicCalendarSettings.Read(configuration);
         if (!settings.Enabled) return new EconomicCalendarSyncResult(false, false, false, 0, 0, 0, 0, 0, 0);
+
+        var fetchStartedAt = clock.GetUtcNow().ToUniversalTime();
+        var epoch = EconomicCalendarSyncSchedule.CurrentEpoch(fetchStartedAt);
+        var initialState = await db.EconomicCalendarSyncStates.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Provider == calendar.Name, cancellationToken);
+        if (initialState is not null && !ShouldRunSync(initialState, epoch, fetchStartedAt, settings.RetryDelay))
+            return new EconomicCalendarSyncResult(true, false, false, 0, 0, 0, 0, 0, 0);
+
+        // Provider I/O deliberately precedes the cross-worker advisory lock. Multiple workers may fetch the same
+        // immutable calendar horizon, but only one can persist it; the winner rechecks epoch/backoff under the lock.
+        var snapshot = await FetchSyncSnapshotAsync(settings, fetchStartedAt, epoch, cancellationToken);
         if (!await CycleAdvisoryLock.TryAcquireAsync(db, SyncAdvisoryLockName, cancellationToken))
         {
             await CloseCycleConnectionAsync();
@@ -45,7 +56,7 @@ internal sealed class EfEconomicCalendarAutomationService(
 
         try
         {
-            return await RunSyncAsync(settings, cancellationToken);
+            return await PersistSyncSnapshotAsync(settings, snapshot, cancellationToken);
         }
         finally
         {
@@ -56,41 +67,63 @@ internal sealed class EfEconomicCalendarAutomationService(
 
     public async Task<EconomicCalendarMonitorResult> RunMonitorCycleAsync(CancellationToken cancellationToken = default)
     {
-        var settings = EconomicCalendarSettings.Read(configuration);
-        if (!settings.Enabled) return new EconomicCalendarMonitorResult(false, false, 0, 0, 0, 0, 0, 0);
+        // The provider-facing settings are intentionally parsed only after the provider-free close pass. A malformed
+        // disabled configuration must not strand existing exposure in Open/Closing.
+        var enabled = configuration.GetValue("EconomicCalendar:Enabled", false);
         if (!await CycleAdvisoryLock.TryAcquireAsync(db, MonitorAdvisoryLockName, cancellationToken))
         {
             await CloseCycleConnectionAsync();
-            return new EconomicCalendarMonitorResult(true, false, 0, 0, 0, 0, 0, 0);
+            return new EconomicCalendarMonitorResult(enabled, false, 0, 0, 0, 0, 0, 0);
         }
 
+        ClosePassResult close;
         try
         {
-            var closed = await CloseDueMarketsAsync(settings, cancellationToken);
-            var observation = await ObserveActualValuesAsync(settings, cancellationToken);
-            var resolved = await ResolveDueReleasesAsync(settings, cancellationToken);
-            return new EconomicCalendarMonitorResult(true, true, closed, observation.Observed, resolved.Resolved,
-                observation.Stalled, observation.Retried + resolved.Retried, observation.Failed + resolved.Failed);
+            close = await CloseDueMarketsAsync(cancellationToken);
         }
         finally
         {
             await CycleAdvisoryLock.ReleaseAsync(db, MonitorAdvisoryLockName);
             await CloseCycleConnectionAsync();
         }
+
+        // Disabling discovery/observation/resolution must never strand existing exposure. The calendar monitor
+        // retains ownership of the group-aware close pass, but performs no provider I/O while disabled.
+        if (!enabled)
+            return new EconomicCalendarMonitorResult(false, true, close.Closed, 0, 0, 0, 0, close.Failed);
+
+        // The cycle coordinator is intentionally released before any provider call. Overlapping workers can observe
+        // the same day, while per-release and per-market transaction locks make every persisted effect idempotent.
+        var settings = EconomicCalendarSettings.Read(configuration);
+        var observation = await ObserveActualValuesAsync(settings, cancellationToken);
+        var resolved = await ResolveDueReleasesAsync(settings, cancellationToken);
+        return new EconomicCalendarMonitorResult(true, true, close.Closed, observation.Observed, resolved.Resolved,
+            observation.Stalled, observation.Retried + resolved.Retried,
+            close.Failed + observation.Failed + resolved.Failed);
     }
 
     // ---------------------------------------------------------------- synchronisation
 
-    private async Task<EconomicCalendarSyncResult> RunSyncAsync(EconomicCalendarSettings settings, CancellationToken cancellationToken)
-    {
-        var now = clock.GetUtcNow().ToUniversalTime();
-        var epoch = EconomicCalendarSyncSchedule.CurrentEpoch(now);
-        var state = await LoadSyncStateAsync(now, cancellationToken);
-        if (state.IsEpochComplete(epoch)) return new EconomicCalendarSyncResult(true, true, false, 0, 0, 0, 0, 0, 0);
-        if (state.LastRunAt is { } lastRunAt && state.Attempts > 0 && now < lastRunAt.Add(settings.RetryDelay))
-            return new EconomicCalendarSyncResult(true, true, false, 0, 0, 0, 0, 0, 0);
+    private sealed record SyncSnapshot(
+        DateTimeOffset Epoch,
+        IReadOnlyList<EconomicCalendarEntry> Readings,
+        int DaysFetched,
+        IReadOnlyList<string> Failures);
 
-        // Provider I/O happens before any transaction or row lock, exactly like the hourly reference provider.
+    private static bool ShouldRunSync(
+        EconomicCalendarSyncState state,
+        DateTimeOffset epoch,
+        DateTimeOffset now,
+        TimeSpan retryDelay) =>
+        !state.IsEpochComplete(epoch) &&
+        !(state.LastRunAt is { } lastRunAt && state.Attempts > 0 && now < lastRunAt.Add(retryDelay));
+
+    private async Task<SyncSnapshot> FetchSyncSnapshotAsync(
+        EconomicCalendarSettings settings,
+        DateTimeOffset now,
+        DateTimeOffset epoch,
+        CancellationToken cancellationToken)
+    {
         var dates = EconomicCalendarSyncSchedule.HorizonDates(now, settings.SyncHorizonDays);
         var readings = new List<EconomicCalendarEntry>();
         var fetched = 0;
@@ -118,7 +151,28 @@ internal sealed class EfEconomicCalendarAutomationService(
             readings.AddRange(fetch.Entries!);
         }
 
-        var eligible = readings.Where(entry => EconomicCalendarFilter.IsHighImpact(entry.Impact)
+        // HTTP 200 with `results: []` is also how a miswired or semantically broken scraper can fail. Across the
+        // complete configured horizon, not one readable row means we have no proof that discovery is operating, so
+        // keep the epoch open and retry instead of reporting a healthy zero-market sync.
+        if (readings.Count == 0)
+            failures.Add(
+                $"calendar horizon {dates[0]:yyyy-MM-dd}..{dates[^1]:yyyy-MM-dd} returned zero readable rows across {fetched} available day(s)");
+
+        return new SyncSnapshot(epoch, readings, fetched, failures);
+    }
+
+    private async Task<EconomicCalendarSyncResult> PersistSyncSnapshotAsync(
+        EconomicCalendarSettings settings,
+        SyncSnapshot snapshot,
+        CancellationToken cancellationToken)
+    {
+        var persistenceStartedAt = clock.GetUtcNow().ToUniversalTime();
+        var state = await LoadSyncStateAsync(persistenceStartedAt, cancellationToken);
+        if (!ShouldRunSync(state, snapshot.Epoch, persistenceStartedAt, settings.RetryDelay))
+            return new EconomicCalendarSyncResult(true, true, false, 0, 0, 0, 0, 0, 0);
+
+        var failures = snapshot.Failures.ToList();
+        var eligible = snapshot.Readings.Where(entry => EconomicCalendarFilter.IsHighImpact(entry.Impact)
                                                && EconomicCalendarFilter.IsEnglishEventName(entry.EventName)
                                                && EconomicCalendarFilter.TryMapCurrency(entry.Currency, out _))
             .GroupBy(entry => entry.ExternalId, StringComparer.Ordinal)
@@ -141,8 +195,8 @@ internal sealed class EfEconomicCalendarAutomationService(
             }
         }
 
-        await RecordSyncOutcomeAsync(epoch, failures, cancellationToken);
-        return new EconomicCalendarSyncResult(true, true, true, fetched, persisted.Discovered, persisted.Updated,
+        await RecordSyncOutcomeAsync(snapshot.Epoch, failures, cancellationToken);
+        return new EconomicCalendarSyncResult(true, true, true, snapshot.DaysFetched, persisted.Discovered, persisted.Updated,
             created, persisted.Skipped, failures.Count);
     }
 
@@ -394,87 +448,160 @@ internal sealed class EfEconomicCalendarAutomationService(
 
     // ---------------------------------------------------------------- staged close
 
-    private async Task<int> CloseDueMarketsAsync(EconomicCalendarSettings settings, CancellationToken cancellationToken)
+    private sealed record ClosePassResult(int Closed, int Failed);
+
+    private async Task<ClosePassResult> CloseDueMarketsAsync(CancellationToken cancellationToken)
     {
         var now = clock.GetUtcNow().ToUniversalTime();
-        var due = await (from link in db.EconomicReleaseMarkets.AsNoTracking()
-                         join market in db.Markets.AsNoTracking() on link.MarketId equals market.Id
-                         where market.Template == MarketTemplate.EconomicRelease
-                               && market.ClosesAt <= now
-                               && (market.Status == MarketStatus.Open || market.Status == MarketStatus.Suspended ||
-                                   market.Status == MarketStatus.Closing)
-                         orderby market.ClosesAt
-                         select market.Id).Take(MaximumMonitoredReleasesPerCycle * 3).ToListAsync(cancellationToken);
-        if (due.Count == 0) return 0;
+        var due = await db.EconomicReleases.AsNoTracking()
+            .Where(release => db.EconomicReleaseMarkets.Any(link => link.ReleaseId == release.Id &&
+                db.Markets.Any(market => market.Id == link.MarketId &&
+                    market.Template == MarketTemplate.EconomicRelease && market.ClosesAt <= now &&
+                    (market.Status == MarketStatus.Open || market.Status == MarketStatus.Suspended ||
+                     market.Status == MarketStatus.Closing))))
+            .OrderBy(release => release.PublishTime)
+            .ThenBy(release => release.Id)
+            .Select(release => release.Id)
+            .Take(MaximumMonitoredReleasesPerCycle)
+            .ToListAsync(cancellationToken);
+        if (due.Count == 0) return new ClosePassResult(0, 0);
 
         var closed = 0;
-        foreach (var marketId in due)
+        var failed = 0;
+        foreach (var releaseId in due)
         {
             try
             {
-                if (await CloseTradeableMarketAsync(marketId, now, cancellationToken)) closed++;
+                closed += await CloseMarketGroupAsync(releaseId, now, cancellationToken);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                logger.LogError(exception, "Economic-calendar close failed for market {MarketId}", marketId);
+                failed++;
+                db.ChangeTracker.Clear();
+                logger.LogError(exception, "Economic-calendar staged close failed for release {ReleaseId}; all eligible variants remain Closing and will retry",
+                    releaseId);
             }
         }
 
-        return closed;
+        return new ClosePassResult(closed, failed);
     }
 
-    private async Task<bool> CloseTradeableMarketAsync(Guid marketId, DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task<int> CloseMarketGroupAsync(
+        Guid releaseId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
     {
         db.ChangeTracker.Clear();
-        await using var transaction = db.Database.IsRelational()
-            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
-            : null;
-        await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
-        var market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken)
-            ?? throw new DomainException("Market was not found.");
-        if (market.Status is MarketStatus.Open or MarketStatus.Suspended)
+        var marketIds = await db.EconomicReleaseMarkets.AsNoTracking()
+            .Where(link => link.ReleaseId == releaseId)
+            .OrderBy(link => link.MarketId)
+            .Select(link => link.MarketId)
+            .ToListAsync(cancellationToken);
+        if (marketIds.Count != EconomicReleasePlanner.Variants.Count)
+            throw new DomainException("An economic release must own exactly one market per variant before closing.");
+
+        // First stop order acceptance for every sibling in one transaction. The ascending market-id order is shared
+        // with group resolution and prevents two calendar passes from taking the same locks in reverse order.
+        await using (var transition = db.Database.IsRelational()
+                         ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+                         : null)
         {
-            market.BeginClosing(now);
-            await db.SaveChangesAsync(cancellationToken);
+            try
+            {
+                var markets = await LockMarketGroupAsync(marketIds, cancellationToken);
+                if (markets.Any(market => market.Template != MarketTemplate.EconomicRelease || now < market.ClosesAt))
+                    throw new DomainException("Every economic-release variant must be due before its group can close.");
+                if (markets.Any(market => market.Status is not
+                        (MarketStatus.Open or MarketStatus.Suspended or MarketStatus.Closing or MarketStatus.Closed)))
+                    throw new DomainException(
+                        $"An economic-release group cannot close from statuses: {string.Join(", ", markets.Select(market => market.Status))}.");
+                if (markets.All(market => market.Status == MarketStatus.Closed))
+                {
+                    if (transition is not null) await transition.CommitAsync(cancellationToken);
+                    return 0;
+                }
+
+                foreach (var market in markets.Where(market => market.Status is MarketStatus.Open or MarketStatus.Suspended))
+                    market.BeginClosing(now);
+                await db.SaveChangesAsync(cancellationToken);
+                if (transition is not null) await transition.CommitAsync(cancellationToken);
+            }
+            catch
+            {
+                if (transition is not null) await transition.RollbackAsync(CancellationToken.None);
+                db.ChangeTracker.Clear();
+                throw;
+            }
         }
 
+        // Expiration takes its own short command transactions after the group locks have been released. A command
+        // failure cannot close only the healthy siblings: all three stay non-tradeable in Closing until the retry.
+        db.ChangeTracker.Clear();
         var orders = await db.Orders.AsNoTracking()
-            .Where(x => x.MarketId == marketId && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
-            .Select(x => new { x.Id, x.AccountId }).ToListAsync(cancellationToken);
-        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+            .Where(order => marketIds.Contains(order.MarketId) &&
+                (order.Status == OrderStatus.Open || order.Status == OrderStatus.PartiallyFilled))
+            .OrderBy(order => order.MarketId)
+            .ThenBy(order => order.BookSequence)
+            .ThenBy(order => order.Id)
+            .Select(order => new { order.Id, order.AccountId })
+            .ToListAsync(cancellationToken);
 
         foreach (var order in orders) await orderCommands.ExpireAsync(order.AccountId, order.Id, cancellationToken);
 
+        // Complete all siblings together only after the active-order predicate has been rechecked while every market
+        // is locked. This is also the retry path after a previous expiration failure.
         db.ChangeTracker.Clear();
         await using var closeTransaction = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
             : null;
-        await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
-        market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken)
-            ?? throw new DomainException("Market was not found.");
-        if (market.Status != MarketStatus.Closing)
+        try
         {
+            var markets = await LockMarketGroupAsync(marketIds, cancellationToken);
+            if (markets.Any(market => market.Status is not (MarketStatus.Closing or MarketStatus.Closed)))
+                throw new DomainException(
+                    $"Every economic-release variant must be Closing before completion; current statuses: {string.Join(", ", markets.Select(market => market.Status))}.");
+
+            if (await db.Orders.AsNoTracking().AnyAsync(order => marketIds.Contains(order.MarketId) &&
+                    (order.Status == OrderStatus.Open || order.Status == OrderStatus.PartiallyFilled), cancellationToken))
+                throw new DomainException("Active orders remain after economic-release group expiration.");
+
+            var completing = markets.Where(market => market.Status == MarketStatus.Closing).ToList();
+            foreach (var market in completing)
+            {
+                market.CompleteClosing(now);
+                db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.lifecycle-changed", market.Id,
+                    RealtimePayloadJson.Serialize(new
+                    {
+                        MarketId = market.Id, Status = market.Status.ToString(), Action = "close", Automated = true
+                    }), now));
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
             if (closeTransaction is not null) await closeTransaction.CommitAsync(cancellationToken);
-            return market.Status == MarketStatus.Closed;
+            db.ChangeTracker.Clear();
+            return completing.Count;
+        }
+        catch
+        {
+            if (closeTransaction is not null) await closeTransaction.RollbackAsync(CancellationToken.None);
+            db.ChangeTracker.Clear();
+            throw;
+        }
+    }
+
+    private async Task<List<Market>> LockMarketGroupAsync(
+        IReadOnlyList<Guid> marketIds,
+        CancellationToken cancellationToken)
+    {
+        var markets = new List<Market>(marketIds.Count);
+        foreach (var marketId in marketIds)
+        {
+            await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+            markets.Add(await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken)
+                ?? throw new DomainException("An economic-release market was not found."));
         }
 
-        // Re-check under the market lock that automation actually drained the book before closing it.
-        if (await db.Orders.AsNoTracking().AnyAsync(x => x.MarketId == marketId &&
-                (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled), cancellationToken))
-        {
-            if (closeTransaction is not null) await closeTransaction.CommitAsync(cancellationToken);
-            return false;
-        }
-
-        market.CompleteClosing(now);
-        db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.lifecycle-changed", market.Id, RealtimePayloadJson.Serialize(new
-        {
-            MarketId = market.Id, Status = market.Status.ToString(), Action = "close", Automated = true
-        }), now));
-        await db.SaveChangesAsync(cancellationToken);
-        if (closeTransaction is not null) await closeTransaction.CommitAsync(cancellationToken);
-        db.ChangeTracker.Clear();
-        return true;
+        return markets;
     }
 
     // ---------------------------------------------------------------- actual observation
@@ -493,7 +620,10 @@ internal sealed class EfEconomicCalendarAutomationService(
                         && x.Status != EconomicReleaseStatus.Resolved
                         && x.PublishTime <= monitorFrom
                         && (x.NextAttemptAt == null || x.NextAttemptAt <= now))
-            .OrderBy(x => x.PublishTime)
+            .OrderBy(x => x.LastAttemptAt.HasValue)
+            .ThenBy(x => x.LastAttemptAt)
+            .ThenBy(x => x.PublishTime)
+            .ThenBy(x => x.Id)
             .Take(MaximumMonitoredReleasesPerCycle)
             .Select(x => new { x.Id, x.ExternalId, x.PublishTime, x.PreviousValueNum })
             .ToListAsync(cancellationToken);
@@ -537,9 +667,10 @@ internal sealed class EfEconomicCalendarAutomationService(
                     }
 
                     if (error is null) { observed++; continue; }
-                    var outcome = await ScheduleObservationRetryAsync(release.Id, error, settings, cancellationToken);
-                    retried++;
-                    if (outcome) stalled++;
+                    var retry = await ScheduleObservationRetryAsync(
+                        release.Id, error, settings, cancellationToken, skipIfActualAvailable: true);
+                    if (retry.Scheduled) retried++;
+                    if (retry.Stalled) stalled++;
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
@@ -611,33 +742,57 @@ internal sealed class EfEconomicCalendarAutomationService(
         }
     }
 
-    /// <summary>Records a retry and returns true when the release crossed the stall boundary on this pass.</summary>
-    private async Task<bool> ScheduleObservationRetryAsync(
+    private sealed record RetryScheduleResult(bool Scheduled, bool Stalled);
+
+    /// <summary>Records at most one retry for a release/backoff window under its row lock.</summary>
+    private async Task<RetryScheduleResult> ScheduleObservationRetryAsync(
         Guid releaseId,
         string error,
         EconomicCalendarSettings settings,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool skipIfActualAvailable = false)
     {
         db.ChangeTracker.Clear();
-        var release = await db.EconomicReleases.SingleOrDefaultAsync(x => x.Id == releaseId, cancellationToken);
-        if (release is null || release.Status == EconomicReleaseStatus.Resolved) return false;
-        var now = clock.GetUtcNow().ToUniversalTime();
-        release.MarkAwaitingActual(now);
-        release.ScheduleRetry(error, now.Add(settings.RetryDelay), now);
-        var stalled = false;
-        if (now >= EconomicReleasePlanner.StallsAt(release.PublishTime, settings.StallAfter) &&
-            release.Status != EconomicReleaseStatus.Stalled)
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        try
         {
-            release.MarkStalled(now);
-            stalled = true;
-            logger.LogWarning(
-                "Economic release {ReleaseId} ({EventName}) has no actual value after the stall boundary; it stays on retry and is never voided automatically.",
-                release.Id, release.EventName);
-        }
+            var release = await LoadReleaseForUpdateAsync(releaseId, cancellationToken);
+            var now = clock.GetUtcNow().ToUniversalTime();
+            if (release is null || release.Status == EconomicReleaseStatus.Resolved ||
+                (skipIfActualAvailable && release.ActualValueNum is not null) ||
+                release.NextAttemptAt is { } nextAttemptAt && nextAttemptAt > now)
+            {
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                db.ChangeTracker.Clear();
+                return new RetryScheduleResult(false, false);
+            }
 
-        await db.SaveChangesAsync(cancellationToken);
-        db.ChangeTracker.Clear();
-        return stalled;
+            release.MarkAwaitingActual(now);
+            release.ScheduleRetry(error, now.Add(settings.RetryDelay), now);
+            var stalled = false;
+            if (now >= EconomicReleasePlanner.StallsAt(release.PublishTime, settings.StallAfter) &&
+                release.Status != EconomicReleaseStatus.Stalled)
+            {
+                release.MarkStalled(now);
+                stalled = true;
+                logger.LogWarning(
+                    "Economic release {ReleaseId} ({EventName}) has no actual value after the stall boundary; it stays on retry and is never voided automatically.",
+                    release.Id, release.EventName);
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+            db.ChangeTracker.Clear();
+            return new RetryScheduleResult(true, stalled);
+        }
+        catch
+        {
+            if (transaction is not null) await transaction.RollbackAsync(CancellationToken.None);
+            db.ChangeTracker.Clear();
+            throw;
+        }
     }
 
     // ---------------------------------------------------------------- resolution
@@ -652,8 +807,12 @@ internal sealed class EfEconomicCalendarAutomationService(
                         && x.PredictionEventId != null
                         && x.ActualValueNum != null
                         && x.Status != EconomicReleaseStatus.Resolved
-                        && x.PublishTime <= now)
-            .OrderBy(x => x.PublishTime)
+                        && x.PublishTime <= now
+                        && (x.NextAttemptAt == null || x.NextAttemptAt <= now))
+            .OrderBy(x => x.LastAttemptAt.HasValue)
+            .ThenBy(x => x.LastAttemptAt)
+            .ThenBy(x => x.PublishTime)
+            .ThenBy(x => x.Id)
             .Take(MaximumMonitoredReleasesPerCycle)
             .Select(x => x.Id)
             .ToListAsync(cancellationToken);
@@ -670,9 +829,9 @@ internal sealed class EfEconomicCalendarAutomationService(
             {
                 if (!adminId.HasValue)
                 {
-                    await ScheduleObservationRetryAsync(releaseId,
+                    var retry = await ScheduleObservationRetryAsync(releaseId,
                         "A seeded, active admin actor is required for automated resolution.", settings, cancellationToken);
-                    retried++;
+                    if (retry.Scheduled) retried++;
                     failed++;
                     continue;
                 }
@@ -684,9 +843,9 @@ internal sealed class EfEconomicCalendarAutomationService(
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 failed++;
-                retried++;
                 logger.LogError(exception, "Economic-calendar resolution failed for release {ReleaseId}", releaseId);
-                await ScheduleObservationRetryAsync(releaseId, exception.Message, settings, cancellationToken);
+                var retry = await ScheduleObservationRetryAsync(releaseId, exception.Message, settings, cancellationToken);
+                if (retry.Scheduled) retried++;
             }
         }
 
@@ -719,6 +878,14 @@ internal sealed class EfEconomicCalendarAutomationService(
             }
 
             var now = clock.GetUtcNow().ToUniversalTime();
+            // The candidate query is only a snapshot. A concurrent monitor may have scheduled the retry while this
+            // transaction waited for the release lock, so recheck the backoff before incrementing Attempts again.
+            if (release.NextAttemptAt is { } nextAttemptAt && nextAttemptAt > now)
+            {
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return ResolutionOutcome.AlreadyDone;
+            }
+
             if (now < release.PublishTime)
             {
                 if (transaction is not null) await transaction.CommitAsync(cancellationToken);

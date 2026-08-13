@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using PredictionMarket.Domain.Common;
 
 namespace PredictionMarket.Application.Automation;
@@ -302,6 +304,8 @@ public sealed record EconomicReleaseWindow(DateTimeOffset OpensAt, DateTimeOffse
 
 public static class EconomicReleasePlanner
 {
+    private const int MaximumSeriesKeyLength = 200;
+    private const int SeriesKeyHashCharacters = 16;
     public static readonly TimeSpan DefaultBettingCutoff = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan DefaultStallAfter = TimeSpan.FromMinutes(10);
     public static readonly TimeSpan DefaultMinimumLead = TimeSpan.FromMinutes(15);
@@ -344,14 +348,23 @@ public static class EconomicReleasePlanner
     /// </summary>
     public static string SeriesKey(string provider, EconomicReleaseCountry country, string eventName)
     {
-        var indicator = new System.Text.StringBuilder();
+        var indicator = new StringBuilder();
         foreach (var character in (eventName ?? string.Empty).Trim().ToLowerInvariant())
             indicator.Append(char.IsAsciiLetterOrDigit(character) ? character : '-');
         var normalized = indicator.ToString().Trim('-');
         while (normalized.Contains("--", StringComparison.Ordinal))
             normalized = normalized.Replace("--", "-", StringComparison.Ordinal);
         if (normalized.Length == 0) throw new DomainException("Economic release name cannot produce a series key.");
-        return $"econ:{Normalize(provider)}:{country}:{normalized}";
+        var canonical = $"econ:{Normalize(provider)}:{country}:{normalized}";
+        if (canonical.Length <= MaximumSeriesKeyLength) return canonical;
+
+        // Keep short, already-published identities byte-for-byte stable. Only an overlong canonical identity is
+        // shortened, and its suffix is derived from the complete value with an explicit, version-stable algorithm.
+        // This prevents two 200-character indicator names with the same visible prefix from becoming one series.
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)))
+            .ToLowerInvariant()[..SeriesKeyHashCharacters];
+        var suffix = $"-sha256-{hash}";
+        return canonical[..(MaximumSeriesKeyLength - suffix.Length)].TrimEnd('-') + suffix;
     }
 
     public static string VariantSlug(EconomicReleaseVariant variant) => variant switch

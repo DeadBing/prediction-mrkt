@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Application.Automation;
 using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Resolution;
@@ -789,6 +790,7 @@ public static class AdminReadEndpoints
         var markets = await (from market in db.Markets.AsNoTracking()
                              join predictionEvent in db.Events.AsNoTracking() on market.EventId equals predictionEvent.Id
                              where market.Status == MarketStatus.Closed &&
+                                   !db.EconomicReleaseMarkets.Any(link => link.MarketId == market.Id) &&
                                    (!market.ExpectedResolutionAt.HasValue || market.ExpectedResolutionAt.Value <= now)
                              orderby market.ClosesAt
                              select new { market, predictionEvent }).Take(take).ToListAsync(ct);
@@ -872,6 +874,21 @@ public static class AdminReadEndpoints
             x => x.PredictionEventId != null && x.Status != EconomicReleaseStatus.Resolved, ct);
         var calendarStalled = await db.EconomicReleases.CountAsync(x => x.Status == EconomicReleaseStatus.Stalled, ct);
         var lastCalendar = await db.EconomicReleases.MaxAsync(x => (DateTimeOffset?)x.UpdatedAt, ct);
+        var calendarEnabled = configuration.GetValue("EconomicCalendar:Enabled", false);
+        var calendarMode = configuration["EconomicCalendar:Mode"]?.Trim() ?? "ForexFactory";
+        var calendarProvider = calendarMode.Equals("Mock", StringComparison.OrdinalIgnoreCase)
+            ? "mock"
+            : "forexfactory";
+        var calendarSync = await db.EconomicCalendarSyncStates.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Provider == calendarProvider, ct);
+        var calendarSyncWarning = calendarSync is null ||
+                                  !calendarSync.IsEpochComplete(EconomicCalendarSyncSchedule.CurrentEpoch(now)) ||
+                                  calendarSync.Attempts > 0 ||
+                                  !string.IsNullOrWhiteSpace(calendarSync.LastError);
+        var calendarStatus = !calendarEnabled
+            ? "paused"
+            : calendarSyncWarning || calendarStalled > 0 ? "warning" : "healthy";
+        var calendarFailures = calendarStalled + (calendarSync?.Attempts ?? 0);
         var quotes = await LoadReferenceSubscriptionAlertAsync(db, configuration, now, ct);
         return
         [
@@ -883,8 +900,8 @@ public static class AdminReadEndpoints
             Job("hourly-markets", "BTC/ETH: создание и разрешение", "Lifecycle", hourlyErrors > 0 ? "warning" : "healthy",
                 "worker cycle", lastHourly ?? now, now.AddSeconds(10), hourlyPending, hourlyErrors),
             Job("economic-calendar", "Экономический календарь: создание и разрешение", "Lifecycle",
-                calendarStalled > 0 ? "warning" : "healthy", "worker cycle", lastCalendar ?? now, now.AddSeconds(60),
-                calendarPending, calendarStalled),
+                calendarStatus, "worker cycle", calendarSync?.UpdatedAt ?? lastCalendar ?? now, now.AddSeconds(60),
+                calendarPending, calendarFailures),
             Job("reference-quotes", "Котировки Twelve Data: поток и запасной REST", "Lifecycle", quotes.Status,
                 "worker session", quotes.LastRunAt ?? now, now.AddSeconds(60), quotes.ActiveCount, quotes.FallbackCount)
         ];

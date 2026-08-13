@@ -228,7 +228,7 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_economic_releases_market_group", "\"PredictionEventId\" IS NULL OR (\"ForecastValueNum\" IS NOT NULL AND \"PreviousValueNum\" IS NOT NULL AND \"EpsilonUsed\" IS NOT NULL)");
 
-                            t.HasCheckConstraint("ck_economic_releases_resolved", "(\"Status\" <> 'Resolved') OR (\"Result\" IS NOT NULL AND \"ActualValueNum\" IS NOT NULL AND \"EpsilonUsed\" IS NOT NULL AND \"ResolvedAt\" IS NOT NULL)");
+                            t.HasCheckConstraint("ck_economic_releases_resolved", "(\"Status\" <> 'Resolved') OR (\"Result\" IS NOT NULL AND \"ActualValueNum\" IS NOT NULL AND \"EpsilonUsed\" IS NOT NULL AND \"ActualObservedAt\" IS NOT NULL AND \"EvidenceJson\" IS NOT NULL AND \"ResolvedAt\" IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_economic_releases_retry", "\"NextAttemptAt\" IS NULL OR \"LastAttemptAt\" IS NOT NULL");
 

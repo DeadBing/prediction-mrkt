@@ -43,7 +43,8 @@ public sealed class ForexFactoryCalendarProvider(HttpClient primaryClient, HttpC
         }
 
         var agreed = Intersect(primary.Entries!, verification.Entries!);
-        return EconomicCalendarFetchResult.Available(agreed, primary.SourceUrl, verification.SourceUrl);
+        return EconomicCalendarFetchResult.Available(agreed, primary.SourceUrl, verification.SourceUrl,
+            primary.UnreadableRows + verification.UnreadableRows);
     }
 
     /// <summary>
@@ -87,7 +88,8 @@ public sealed class ForexFactoryCalendarProvider(HttpClient primaryClient, HttpC
                 return EconomicCalendarFetchResult.Retryable($"Calendar {confirmationName} response exceeded the safety limit.");
             var entries = ParseDay(json, calendarDate);
             return entries.RetryableError is null
-                ? EconomicCalendarFetchResult.Available(entries.Entries!, sourceUrl)
+                ? EconomicCalendarFetchResult.Available(entries.Entries!, sourceUrl,
+                    unreadableRows: entries.UnreadableRows)
                 : EconomicCalendarFetchResult.Retryable($"Calendar {confirmationName}: {entries.RetryableError}");
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -146,7 +148,6 @@ public sealed class ForexFactoryCalendarProvider(HttpClient primaryClient, HttpC
                 continue;
             }
 
-            if (!seen.Add(externalId)) continue;
             if (!TryParsePublishTime(time, out var publishTime))
             {
                 // A row whose instant is missing, malformed, or inside a daylight-saving transition cannot be placed
@@ -154,6 +155,17 @@ public sealed class ForexFactoryCalendarProvider(HttpClient primaryClient, HttpC
                 unreadableRows++;
                 continue;
             }
+
+            // The scraper occasionally leaks a neighbouring row into a requested page. Page identity is the New
+            // York calendar date, not the UTC date (late New York rows are legitimately on the next UTC day).
+            if (EconomicCalendarClock.ToProviderDate(publishTime) != calendarDate)
+            {
+                unreadableRows++;
+                continue;
+            }
+
+            // Do this after validating the row so an out-of-day or malformed duplicate cannot mask the valid row.
+            if (!seen.Add(externalId)) continue;
 
             entries.Add(new EconomicCalendarEntry(
                 externalId,

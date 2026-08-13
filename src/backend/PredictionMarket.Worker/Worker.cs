@@ -9,13 +9,14 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var loopsCancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        // The calendar sync walks up to four weeks of provider days one request at a time. It runs in its own loop so
-        // a slow or unreachable calendar can never delay safety reconciliation, lifecycle or settlement.
+        // Calendar discovery walks up to four weeks of provider days one request at a time. Discovery and monitoring
+        // are separate loops so a slow provider horizon can never delay the close/observation/resolution pass.
         var loops = new[]
         {
             RunProvisioningLoopAsync(loopsCancellation.Token),
             RunMaintenanceLoopAsync(loopsCancellation.Token),
-            RunEconomicCalendarLoopAsync(loopsCancellation.Token)
+            RunEconomicCalendarSyncLoopAsync(loopsCancellation.Token),
+            RunEconomicCalendarMonitorLoopAsync(loopsCancellation.Token)
         };
         var firstCompleted = await Task.WhenAny(loops);
 
@@ -38,12 +39,13 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
     }
 
-    private async Task RunEconomicCalendarLoopAsync(CancellationToken stoppingToken)
+    internal async Task RunEconomicCalendarSyncLoopAsync(CancellationToken stoppingToken)
     {
-        var cycleSeconds = Math.Clamp(configuration.GetValue("EconomicCalendar:MonitorCycleSeconds", 60), 5, 3_600);
+        var cycleSeconds = Math.Clamp(configuration.GetValue("EconomicCalendar:SyncCycleSeconds", 60), 5, 3_600);
         var cycleDeadline = TimeSpan.FromSeconds(
-            Math.Clamp(configuration.GetValue("EconomicCalendar:CycleDeadlineSeconds", 300), 30, 3_600));
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(cycleSeconds));
+            Math.Clamp(configuration.GetValue("EconomicCalendar:SyncCycleDeadlineSeconds",
+                configuration.GetValue("EconomicCalendar:CycleDeadlineSeconds", 300)), 30, 3_600));
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(cycleSeconds), clock);
         var runImmediately = true;
         while (!stoppingToken.IsCancellationRequested &&
                (runImmediately || await timer.WaitForNextTickAsync(stoppingToken)))
@@ -64,7 +66,36 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
                         "Economic-calendar sync: {Days} days fetched, {Discovered} discovered, {Updated} updated, {Created} market groups, {Skipped} skipped, {Failed} failed",
                         sync.DaysFetched, sync.ReleasesDiscovered, sync.ReleasesUpdated, sync.MarketGroupsCreated,
                         sync.Skipped, sync.Failed);
-                var monitor = await calendar.RunMonitorCycleAsync(attemptCancellation.Token);
+            }
+            catch (OperationCanceledException) when (deadlineCancellation.IsCancellationRequested &&
+                                                     !stoppingToken.IsCancellationRequested)
+            {
+                logger.LogWarning("Economic-calendar sync reached its {Seconds}s deadline and will retry", cycleDeadline.TotalSeconds);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
+            catch (Exception exception) { logger.LogError(exception, "Economic-calendar sync iteration failed"); }
+        }
+    }
+
+    internal async Task RunEconomicCalendarMonitorLoopAsync(CancellationToken stoppingToken)
+    {
+        var cycleSeconds = Math.Clamp(configuration.GetValue("EconomicCalendar:MonitorCycleSeconds", 60), 5, 3_600);
+        var cycleDeadline = TimeSpan.FromSeconds(
+            Math.Clamp(configuration.GetValue("EconomicCalendar:MonitorCycleDeadlineSeconds", 30), 5, 3_600));
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(cycleSeconds), clock);
+        var runImmediately = true;
+        while (!stoppingToken.IsCancellationRequested &&
+               (runImmediately || await timer.WaitForNextTickAsync(stoppingToken)))
+        {
+            runImmediately = false;
+            using var deadlineCancellation = new CancellationTokenSource(cycleDeadline, clock);
+            using var attemptCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+                stoppingToken, deadlineCancellation.Token);
+            try
+            {
+                await using var scope = scopes.CreateAsyncScope();
+                var monitor = await scope.ServiceProvider.GetRequiredService<IEconomicCalendarAutomationService>()
+                    .RunMonitorCycleAsync(attemptCancellation.Token);
                 if (monitor.MarketsClosed > 0 || monitor.ActualsObserved > 0 || monitor.ReleasesResolved > 0 ||
                     monitor.ReleasesStalled > 0 || monitor.Retried > 0 || monitor.Failed > 0)
                     logger.LogInformation(
@@ -75,10 +106,10 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
             catch (OperationCanceledException) when (deadlineCancellation.IsCancellationRequested &&
                                                      !stoppingToken.IsCancellationRequested)
             {
-                logger.LogWarning("Economic-calendar cycle reached its {Seconds}s deadline and will retry", cycleDeadline.TotalSeconds);
+                logger.LogWarning("Economic-calendar monitor reached its {Seconds}s deadline and will retry", cycleDeadline.TotalSeconds);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
-            catch (Exception exception) { logger.LogError(exception, "Economic-calendar iteration failed"); }
+            catch (Exception exception) { logger.LogError(exception, "Economic-calendar monitor iteration failed"); }
         }
     }
 

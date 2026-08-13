@@ -8,12 +8,20 @@ The source requirement document is «ТЗ — Экономический кал�
 
 The only calendar provider is a reachable [ForexFactoryScrapper](https://github.com/AtaCanYmc/ForexFactoryScrapper) instance. No paid third-party API is used.
 
+Production use also requires separate written permission or a data licence from Forex Factory. The scraper's
+open-source licence covers its code, not the right to copy or republish the calendar feed. Keep the automation
+disabled until that permission has been obtained and reviewed; technical availability of the scraper is not an
+activation approval.
+
 - One request per calendar day against `GET /api/forex/daily?day&month&year`. `/api/bundle` is deliberately not used: it swallows per-day failures and returns `HTTP 200` with a silently shortened list, which would be indistinguishable from "no events that day".
 - The `day`/`month`/`year` parameters address a ForexFactory page, whose calendar day and clock are `America/New_York`. The provider therefore iterates New York calendar dates and converts each `Time` field from `dd/MM/yyyy HH:mm` in `America/New_York` to UTC.
+- A parsed row must belong to the requested New York calendar date. Rows leaked from the previous or next page are dropped and counted; the comparison is against the provider date, not the UTC date, so `23:59` New York remains valid even when it is already the next UTC day.
 - An entry whose local time is invalid (spring-forward gap) or ambiguous (fall-back overlap) is not convertible to a single UTC instant and is rejected as unparsable.
 - `Mock` mode exists for development and tests and is valid only when the configured provider mode and the stored release provider are both `mock`.
 
 Provider timeout, transport failure, malformed payload, identity mismatch, or disagreement between the two confirmations is retryable. It never selects a direction and never becomes an automatic void.
+
+A discovery run is not successful merely because every daily request returned HTTP 200. If the complete configured horizon contains zero readable rows, the sync records a failure, leaves the weekly epoch incomplete and retries after backoff. This distinguishes a genuinely working calendar from a scraper that answers `results: []` for every date; rows that are readable but later fail the impact/country/name product filters still prove the provider shape is working. Before production activation, operators must additionally call a fixed historical date known to contain events as a semantic canary for the deployed scraper.
 
 A single row whose instant cannot be placed on a timeline is different: it is dropped from that day's reading and counted, so no market is ever created from it. Dropping it cannot select a winner, and failing the whole day instead would let one permanently malformed row block every other release on it. During observation the same row is simply absent from both confirmations, which is already retryable and eventually stalls. Dropped rows are logged per day.
 
@@ -62,6 +70,12 @@ Boundary semantics are half-open: order acceptance is allowed before `ClosesAt` 
 
 Defaults: `BettingCutoff` 5 minutes, `StallAfter` 10 minutes, `MinimumLead` 15 minutes, `SyncHorizonDays` 28, weekly sync at Monday 05:00 UTC.
 
+Observation and resolution each process at most 100 releases per monitor cycle. Both queues include only releases whose
+`NextAttemptAt` is absent or due, select never-attempted work first, and then select the oldest `LastAttemptAt`, with
+`PublishTime` and release id as stable tie-breakers. The same backoff is rechecked under the release lock before a
+resolution retry mutates `Attempts`, so an overlapping monitor cannot count the same retry twice and an old stalled
+release cannot permanently starve a newer occurrence.
+
 ## Market group shape
 
 One economic release produces one `PredictionEvent` containing exactly **three binary `EconomicRelease` markets**, one per variant:
@@ -76,13 +90,41 @@ One economic release produces one `PredictionEvent` containing exactly **three b
 
 The three markets are created, closed and resolved as one unit. A release is never left with some variants resolved and others not.
 
+Closing is a two-transaction group operation. The monitor locks all three markets in ascending market-id order and
+atomically moves every `Open`/`Suspended` sibling to `Closing`; only then does it expire active remainders through
+`IOrderCommandService`, outside the group locks. A second transaction takes the same locks, rechecks the active-order
+predicate across the whole group and moves all three siblings to `Closed` together. If one expiration or final check
+fails, no sibling is completed: the group stays non-tradeable in `Closing`, the monitor counts and logs one failed
+release, and the next pass retries the entire group.
+
 The comparison tolerance is frozen together with the previous value when the market group is created, and resolution uses only the frozen value. Re-reading it from configuration would let an operator change the published rules of a market that is already trading.
 
 A release is only ever observed and resolved by the provider that created it, because mock evidence must not settle a live market. Switching `EconomicCalendar:Mode` therefore strands releases created by the previous provider; the monitor reports them on every pass so the condition is visible.
 
 An `EconomicRelease` market cannot be resolved or corrected one variant at a time. The resolution-correction workflow refuses it for the same reason. `POST /api/admin/markets/{id}/resolution-preview` and `POST /api/admin/resolutions/{id}/confirm` return `409 economic_release_group_resolution_required`, because resolving one variant by hand would settle it while its siblings stay closed.
+The manual pending-resolution read model excludes all three variants, so the admin workspace never presents a single-market action that the group contract forbids.
 
-The three markets live under one `PredictionEvent` whose `Grouping` is `MutuallyExclusive` and whose `SeriesKey` is `econ:{provider}:{country}:{indicator}`. That declaration is what makes the release browsable as one grouped event; the series key is what relates this occurrence to earlier readings of the same indicator, because the provider's release id is unique per occurrence.
+The per-market admin lifecycle route refuses `schedule`, `open`, `suspend`, `resume` and `close` with
+`409 economic_release_group_lifecycle_required`. Every one of those actions changes order acceptance or lifecycle
+state and would split the release if applied to one variant. This guard is fail-closed containment only: production
+activation remains blocked until operators have an atomic three-market lifecycle command, including group suspension
+for provider schedule drift.
+
+The generic admin market-creation route refuses the `EconomicRelease` template with
+`409 economic_release_automation_only`. Only calendar automation may create it together with the release, event, all
+three variants and their links; a manually created orphan template market is invalid.
+
+Dispute handling is currently a fail-closed containment, not a complete group-correction workflow. A pending or accepted
+dispute, open resolution incident, or proposed correction attached to any one variant blocks both batch eligibility and
+direct settlement for all three variants. Dispute submission/decision and settlement lock the release row, its variant
+links, and then every sibling through the established market lock in ascending market-id order, so a sibling payout
+cannot commit concurrently with a dispute. After acquiring that scope, dispute submission rechecks that every sibling is
+still `Resolving`; if a sibling payout won the lock and committed first, the later dispute is rejected without reserving a
+bond or persisting a dispute. This prevents partial-payout/disputable-sibling state but cannot restore an accepted release
+as one unit: production activation remains blocked until atomic three-market correction/reaffirmation can resolve the
+group and its disputes/incidents together.
+
+The three markets live under one `PredictionEvent` whose `Grouping` is `MutuallyExclusive` and whose `SeriesKey` is `econ:{provider}:{country}:{indicator}`. That declaration is what makes the release browsable as one grouped event; the series key is what relates this occurrence to earlier readings of the same indicator, because the provider's release id is unique per occurrence. A canonical key over the event's 200-character persistence limit is shortened to fit and receives a 16-hex-character SHA-256 suffix computed from the complete canonical key. Existing shorter identities are unchanged, and long indicators with the same visible prefix remain distinct.
 
 ## Frozen previous value
 
@@ -142,7 +184,8 @@ Payouts per variant market:
 
 Exactly one variant market resolves `yes`. The winning outcome receives `10_000` atoms and the loser `0`.
 
-Accepted evidence is persisted immutably on each resolution: provider, external id, publish time, raw and normalised forecast/previous/actual, frozen versus observed previous, epsilon, direction, and both confirmation URLs.
+Accepted evidence is persisted immutably on each resolution: provider, external id, publish time, raw and normalised forecast/previous/actual, frozen versus observed previous, epsilon, direction, and both confirmation URLs. A `Resolved` release is database-valid only when its actual-observation timestamp and release-level evidence JSON are present in addition to the result, numeric actual, frozen epsilon and resolution timestamp. The hardening migration copies missing release-level evidence only from three identical linked market resolutions and fails closed if existing history cannot be validated; it never invents evidence.
+Public clients derive bilingual event descriptions from these structured release facts rather than displaying the authored mixed-language audit description. Once the actual is available, the resolved market view shows the published actual, its direction and the frozen previous value together.
 
 ## Normal state flow
 
@@ -153,7 +196,26 @@ Market (x3):     Open -> Closing -> Closed -> Resolving -> Settling -> Settled
 
 `Stalled` is entered from `AwaitingActual` when the actual has not arrived by `PublishTime + StallAfter`, and is left again for `Resolved` once a valid actual is confirmed. `Discovered` is terminal for a release that never qualified for markets.
 
-While `EconomicCalendar:Enabled` is true, the calendar monitor is the only pass that closes these markets; the generic scheduled lifecycle cycle skips them so the boundary is not worked twice. When the flag is switched off while markets already exist, the generic cycle takes them back and still performs the staged close, because closing releases risk and must stay available even with the owning automation disabled. Observation and resolution remain the calendar's own responsibility and simply wait.
+The calendar monitor is always the only pass that closes these markets; the generic scheduled lifecycle cycle excludes
+them even when `EconomicCalendar:Enabled` is false, because its per-market close path would split the three-market
+unit. Switching the flag off disables discovery, provider observation and resolution, but the monitor still performs
+the provider-free group close for existing releases. Closing releases risk and must remain available while owning
+automation is disabled; observation and resolution simply wait until it is enabled again.
+
+Calendar discovery and calendar monitoring run in independent Worker loops and dependency-injection scopes. The
+weekly discovery epoch is polled every `SyncCycleSeconds` (default 60 seconds) with its own
+`SyncCycleDeadlineSeconds` (default 300 seconds); the close/observation/resolution monitor runs immediately and every
+`MonitorCycleSeconds` (default 60 seconds) with its own `MonitorCycleDeadlineSeconds` (default 30 seconds). Therefore
+a slow or unreachable 28-day discovery horizon cannot postpone an already-created release's betting cutoff or actual
+observation. An unexpected completion of either loop is fatal to the Worker so the container supervisor restarts it.
+
+No provider request runs while a PostgreSQL advisory, row or transaction lock is held. Discovery performs a read-only
+due check and fetches the complete horizon first; only then does it take the session advisory lock, recheck the weekly
+epoch and retry backoff, and persist. Two Worker instances may therefore fetch the same immutable horizon, but exactly
+one persists it and the other observes the completed epoch or fails the non-blocking lock attempt. Monitoring uses its
+cycle advisory lock only for the provider-free group-close pass and releases the connection before confirmed provider
+reads. Actual recording, retry scheduling and resolution then revalidate each release under its row lock, so overlapping
+monitors cannot duplicate a stored actual, retry attempt or resolution.
 
 `Resolved` is the terminal automation state. The markets reach `Settled` through the ordinary `IMarketSettlementService` batch, which enforces the challenge window, dispute and incident gates, and platform safe-stop.
 
@@ -194,14 +256,19 @@ At minimum, preserve these suites when changing this contract:
 - release entity invariants, frozen previous, status machine, retry accounting: `EconomicReleaseEntityTests`;
 - provider parsing, timezone conversion, dual confirmation, retryable failures: `ForexFactoryCalendarProviderTests`;
 - sync filtering, idempotency, market-group creation, safe-stop, minimum lead: `EconomicCalendarSyncTests`;
-- betting cutoff, order expiry, staged close: `EconomicCalendarLifecycleTests`;
+- betting cutoff, group transition, partial order-expiry failure and staged-close retry: `EconomicCalendarAutomationTests`;
+- independent discovery/monitor loops and scopes: `EconomicCalendarWorkerLoopTests`;
 - actual observation, frozen-previous resolution, three-market atomicity, equality and epsilon, stall handling: `EconomicCalendarResolutionTests`;
 - schema shape, migration registration, fail-closed rollback: `EconomicCalendarConfigurationTests`;
 - HTTP contract and admin surface: `PublicMarketContractTests`, `AdminReadContractTests`;
 - schema shape on real PostgreSQL, upgrade from the previous schema with existing market rows, and fail-closed rollback: `PostgresEconomicCalendarSchemaTests` with `ConnectionStrings__Postgres` set;
+- provider-I/O lock ordering and concurrent sync/monitor idempotency on real PostgreSQL: `PostgresEconomicCalendarSchemaTests` with `ConnectionStrings__Postgres` set;
 - migration chain application on real PostgreSQL: `PostgresTradingRaceTests` with `ConnectionStrings__Postgres` set.
+- sibling dispute/incident/correction settlement containment: `SettlementChallengeWindowTests`; both lock-order outcomes
+  of concurrent sibling dispute submission versus settlement on real PostgreSQL: `PostgresTradingRaceTests` with
+  `ConnectionStrings__Postgres` set.
 
-`LiveEconomicCalendarEndToEndTests` runs the whole pipeline against a real ForexFactoryScrapper instance and a real PostgreSQL database. It is opt-in through `ECONOMIC_CALENDAR_E2E_BASE_URL` and is not part of CI, because it depends on live third-party data. Run it after any change to the provider, the filters or the resolution path:
+`LiveEconomicCalendarEndToEndTests` runs the whole pipeline against a real ForexFactoryScrapper instance and a real PostgreSQL database. It is opt-in through `ECONOMIC_CALENDAR_E2E_BASE_URL` and is reported as skipped—not passed—when that URL or the PostgreSQL connection is absent. It is not live CI coverage because it depends on third-party data. Run it after any change to the provider, the filters or the resolution path:
 
 ```sh
 ECONOMIC_CALENDAR_E2E_BASE_URL=http://127.0.0.1:5055 \

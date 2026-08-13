@@ -257,6 +257,65 @@ public sealed class EconomicCalendarAutomationTests
     }
 
     [Fact]
+    public async Task An_all_empty_horizon_is_a_retryable_sync_failure_and_never_completes_the_epoch()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([]);
+        var service = CreateService(db, provider, clock);
+
+        var result = await service.RunSyncCycleAsync();
+        var immediateRetry = await service.RunSyncCycleAsync();
+
+        Assert.True(result.SyncRan);
+        Assert.Equal(1, result.DaysFetched);
+        Assert.Equal(1, result.Failed);
+        Assert.False(immediateRetry.SyncRan);
+        Assert.Equal(1, provider.DayFetches);
+        Assert.Empty(await db.EconomicReleases.AsNoTracking().ToListAsync());
+        var sync = await db.EconomicCalendarSyncStates.AsNoTracking().SingleAsync();
+        Assert.Null(sync.CompletedEpoch);
+        Assert.Equal(1, sync.Attempts);
+        Assert.Contains("zero readable rows", sync.LastError, StringComparison.Ordinal);
+
+        clock.Advance(TimeSpan.FromSeconds(60));
+        var retryAfterBackoff = await service.RunSyncCycleAsync();
+
+        Assert.True(retryAfterBackoff.SyncRan);
+        Assert.Equal(1, retryAfterBackoff.Failed);
+        Assert.Equal(2, provider.DayFetches);
+        sync = await db.EconomicCalendarSyncStates.AsNoTracking().SingleAsync();
+        Assert.Null(sync.CompletedEpoch);
+        Assert.Equal(2, sync.Attempts);
+    }
+
+    [Fact]
+    public async Task A_readable_horizon_filtered_out_by_product_rules_still_completes_the_epoch()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([
+            new EconomicCalendarEntry("10", "PPI m/m", "USD", "low", Publish, "0.2%", "-0.4%", null),
+            new EconomicCalendarEntry("11", "PPI m/m", "NZD", "high", Publish, "0.2%", "-0.4%", null),
+            new EconomicCalendarEntry("12", "Индекс цен", "USD", "high", Publish, "0.2%", "-0.4%", null)
+        ]);
+
+        var result = await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        Assert.True(result.SyncRan);
+        Assert.Equal(1, result.DaysFetched);
+        Assert.Equal(0, result.ReleasesDiscovered);
+        Assert.Equal(0, result.Failed);
+        Assert.Empty(await db.EconomicReleases.AsNoTracking().ToListAsync());
+        var sync = await db.EconomicCalendarSyncStates.AsNoTracking().SingleAsync();
+        Assert.Equal(EconomicCalendarSyncSchedule.CurrentEpoch(BeforePublish), sync.CompletedEpoch);
+        Assert.Equal(0, sync.Attempts);
+        Assert.Null(sync.LastError);
+    }
+
+    [Fact]
     public async Task An_unattached_event_slug_keeps_the_weekly_epoch_open()
     {
         await using var db = CreateDb();
@@ -359,6 +418,65 @@ public sealed class EconomicCalendarAutomationTests
         Assert.True(reservedBefore > 0);
         Assert.Equal(0, (await db.WalletAccounts.AsNoTracking().SingleAsync(x => x.Id == trader)).ReservedAtoms);
         Assert.Equal(OrderStatus.Expired, (await db.Orders.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task Flag_off_group_close_failure_leaves_every_variant_closing_and_retry_closes_all_together()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+        await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        var realOrders = RealOrders(db, clock);
+        var trader = await CreateFundedUserAsync(db, "partial-close@qanta.test");
+        var markets = await db.Markets.AsNoTracking().Include(market => market.Outcomes)
+            .OrderBy(market => market.Id).Take(2).ToListAsync();
+        foreach (var market in markets)
+        {
+            await realOrders.PlaceAsync(new PlaceOrderCommand(trader, market.Id,
+                market.Outcomes.Single(outcome => outcome.Slug == "yes").Id, OrderSide.Buy,
+                OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 3_000, 4, Guid.NewGuid()));
+        }
+
+        clock.Set(Publish.AddMinutes(-5));
+        var generic = new EfMarketLifecycleAutomationService(db, realOrders, clock,
+            NullLogger<EfMarketLifecycleAutomationService>.Instance);
+        Assert.Equal(0, (await generic.RunCycleAsync(10)).Scanned);
+
+        var failSecondExpiration = new FailOnceExpirationOrderService(realOrders, failureAt: 2);
+        var disabledConfiguration = Configuration(false, new Dictionary<string, string?>
+        {
+            // Provider-facing settings are irrelevant while disabled and cannot be allowed to strand close risk.
+            ["EconomicCalendar:Epsilon"] = "invalid-disabled-value"
+        });
+        var failed = await new EfEconomicCalendarAutomationService(db, failSecondExpiration, provider,
+            disabledConfiguration, clock, NullLogger<EfEconomicCalendarAutomationService>.Instance)
+            .RunMonitorCycleAsync();
+
+        Assert.False(failed.Enabled);
+        Assert.True(failed.LockAcquired);
+        Assert.Equal(0, failed.MarketsClosed);
+        Assert.Equal(1, failed.Failed);
+        Assert.All(await db.Markets.AsNoTracking().ToListAsync(),
+            market => Assert.Equal(MarketStatus.Closing, market.Status));
+        var afterFailure = await db.Orders.AsNoTracking().OrderBy(order => order.Id).ToListAsync();
+        Assert.Single(afterFailure, order => order.Status == OrderStatus.Expired);
+        Assert.Single(afterFailure, order => order.Status == OrderStatus.Open);
+
+        var retried = await new EfEconomicCalendarAutomationService(db, realOrders, provider,
+            disabledConfiguration, clock, NullLogger<EfEconomicCalendarAutomationService>.Instance)
+            .RunMonitorCycleAsync();
+
+        Assert.False(retried.Enabled);
+        Assert.Equal(3, retried.MarketsClosed);
+        Assert.Equal(0, retried.Failed);
+        Assert.All(await db.Markets.AsNoTracking().ToListAsync(),
+            market => Assert.Equal(MarketStatus.Closed, market.Status));
+        Assert.All(await db.Orders.AsNoTracking().ToListAsync(),
+            order => Assert.Equal(OrderStatus.Expired, order.Status));
+        Assert.Equal(0, provider.ConfirmedFetches);
     }
 
     [Theory]
@@ -541,6 +659,91 @@ public sealed class EconomicCalendarAutomationTests
     }
 
     [Fact]
+    public async Task Observation_backlog_prioritizes_new_work_over_one_hundred_older_due_retries()
+    {
+        await using var db = CreateDb();
+        var now = Publish.AddMinutes(1);
+        for (var index = 0; index < 100; index++)
+        {
+            db.EconomicReleases.Add(BacklogRelease(
+                $"obs-old-{index:D3}", Publish.AddHours(-2).AddSeconds(index), now,
+                hasActual: false, lastAttemptAt: now.AddMinutes(-3).AddSeconds(index)));
+        }
+
+        db.EconomicReleases.Add(BacklogRelease(
+            "obs-fresh", Publish, now, hasActual: false, lastAttemptAt: null));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var provider = new StubCalendarProvider([
+            HighImpact("obs-fresh", "PPI m/m", "USD", "0.2%", "-0.4%", "0.1%")
+        ]);
+        var clock = new MutableClock(now);
+
+        await CreateService(db, provider, clock).RunMonitorCycleAsync();
+
+        var fresh = await db.EconomicReleases.AsNoTracking().SingleAsync(release => release.ExternalId == "obs-fresh");
+        Assert.Equal(0.1m, fresh.ActualValueNum);
+        // With no admin actor, the resolution pass schedules exactly one retry for the newly observed release.
+        Assert.Equal(1, fresh.Attempts);
+        var oldAttempts = await db.EconomicReleases.AsNoTracking()
+            .Where(release => release.ExternalId.StartsWith("obs-old-"))
+            .Select(release => release.Attempts)
+            .ToListAsync();
+        Assert.Equal(99, oldAttempts.Count(attempts => attempts == 2));
+        Assert.Single(oldAttempts, attempts => attempts == 1);
+
+        var retryAt = fresh.LastAttemptAt;
+        var second = await CreateService(db, provider, clock).RunMonitorCycleAsync();
+
+        Assert.Equal(1, second.Retried);
+        fresh = await db.EconomicReleases.AsNoTracking().SingleAsync(release => release.ExternalId == "obs-fresh");
+        Assert.Equal(1, fresh.Attempts);
+        Assert.Equal(retryAt, fresh.LastAttemptAt);
+    }
+
+    [Fact]
+    public async Task Resolution_backlog_prioritizes_new_work_over_one_hundred_older_due_retries()
+    {
+        await using var db = CreateDb();
+        var now = Publish.AddMinutes(1);
+        for (var index = 0; index < 100; index++)
+        {
+            db.EconomicReleases.Add(BacklogRelease(
+                $"resolve-old-{index:D3}", Publish.AddHours(-2).AddSeconds(index), now,
+                hasActual: true, lastAttemptAt: now.AddMinutes(-3).AddSeconds(index)));
+        }
+
+        db.EconomicReleases.Add(BacklogRelease(
+            "resolve-fresh", Publish, now, hasActual: true, lastAttemptAt: null));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var provider = new StubCalendarProvider([]);
+        var clock = new MutableClock(now);
+
+        var first = await CreateService(db, provider, clock).RunMonitorCycleAsync();
+
+        Assert.Equal(100, first.Retried);
+        var fresh = await db.EconomicReleases.AsNoTracking()
+            .SingleAsync(release => release.ExternalId == "resolve-fresh");
+        Assert.Equal(1, fresh.Attempts);
+        var oldAttempts = await db.EconomicReleases.AsNoTracking()
+            .Where(release => release.ExternalId.StartsWith("resolve-old-"))
+            .Select(release => release.Attempts)
+            .ToListAsync();
+        Assert.Equal(99, oldAttempts.Count(attempts => attempts == 2));
+        Assert.Single(oldAttempts, attempts => attempts == 1);
+
+        var retryAt = fresh.LastAttemptAt;
+        var second = await CreateService(db, provider, clock).RunMonitorCycleAsync();
+
+        Assert.Equal(1, second.Retried);
+        fresh = await db.EconomicReleases.AsNoTracking()
+            .SingleAsync(release => release.ExternalId == "resolve-fresh");
+        Assert.Equal(1, fresh.Attempts);
+        Assert.Equal(retryAt, fresh.LastAttemptAt);
+    }
+
+    [Fact]
     public async Task A_non_numeric_actual_value_does_not_resolve_anything()
     {
         await using var db = CreateDb();
@@ -601,6 +804,13 @@ public sealed class EconomicCalendarAutomationTests
         Assert.Equal(EfEconomicCalendarAutomationService.ResolutionOutcome.Retry, outcome);
         Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
         Assert.Contains("must be closed", (await db.EconomicReleases.AsNoTracking().SingleAsync()).LastError, StringComparison.Ordinal);
+
+        var deferred = await CreateService(db, provider, clock)
+            .PersistResolutionAsync(release.Id, (await db.Users.AsNoTracking().FirstAsync(x => x.Role == UserRole.Admin)).Id,
+                EconomicCalendarSettings.Read(Configuration(true)), CancellationToken.None);
+
+        Assert.Equal(EfEconomicCalendarAutomationService.ResolutionOutcome.AlreadyDone, deferred);
+        Assert.Equal(1, (await db.EconomicReleases.AsNoTracking().SingleAsync()).Attempts);
     }
 
     [Fact]
@@ -632,6 +842,28 @@ public sealed class EconomicCalendarAutomationTests
     private static EconomicCalendarEntry HighImpact(string externalId, string name, string currency,
         string forecast, string previous, string? actual = null) =>
         new(externalId, name, currency, "high", Publish, forecast, previous, actual);
+
+    private static EconomicRelease BacklogRelease(
+        string externalId,
+        DateTimeOffset publishTime,
+        DateTimeOffset now,
+        bool hasActual,
+        DateTimeOffset? lastAttemptAt)
+    {
+        var createdAt = publishTime.AddHours(-6);
+        var release = EconomicRelease.Create("mock", externalId, "PPI m/m", EconomicReleaseCountry.US, "USD",
+            EconomicReleaseEventType.Other, publishTime, createdAt);
+        release.ApplyCalendarReading("PPI m/m", EconomicReleaseEventType.Other, publishTime,
+            "0.2%", 0.2m, "-0.4%", -0.4m, createdAt);
+        release.AttachMarketGroup(Guid.NewGuid(), 0.000000001m, createdAt);
+        release.MarkAwaitingActual(createdAt);
+        if (hasActual)
+            release.RecordActual("0.1%", 0.1m, "-0.4%", -0.4m,
+                "mock://primary", "mock://verification", now.AddSeconds(-1));
+        if (lastAttemptAt is { } attemptedAt)
+            release.ScheduleRetry("Existing due retry.", attemptedAt.AddMinutes(1), attemptedAt);
+        return release;
+    }
 
     private static IConfiguration Configuration(bool enabled, IDictionary<string, string?>? extra = null)
     {
@@ -729,5 +961,28 @@ public sealed class EconomicCalendarAutomationTests
 
         private IReadOnlyList<EconomicCalendarEntry> ForDate(DateOnly calendarDate) =>
             Entries.Where(entry => EconomicCalendarClock.ToProviderDate(entry.PublishTime) == calendarDate).ToArray();
+    }
+
+    private sealed class FailOnceExpirationOrderService(IOrderCommandService inner, int failureAt) : IOrderCommandService
+    {
+        private int _expirationCalls;
+
+        public Task<PlaceOrderResult> PlaceAsync(PlaceOrderCommand command, CancellationToken cancellationToken = default) =>
+            inner.PlaceAsync(command, cancellationToken);
+
+        public Task<CancelOrderResult?> CancelAsync(
+            Guid accountId,
+            Guid orderId,
+            CancellationToken cancellationToken = default) => inner.CancelAsync(accountId, orderId, cancellationToken);
+
+        public Task<CancelOrderResult?> ExpireAsync(
+            Guid accountId,
+            Guid orderId,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _expirationCalls) == failureAt)
+                throw new InvalidOperationException("Injected group expiration failure.");
+            return inner.ExpireAsync(accountId, orderId, cancellationToken);
+        }
     }
 }

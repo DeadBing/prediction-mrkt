@@ -2,9 +2,11 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using PredictionMarket.Application.Automation;
 using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Trading;
 using PredictionMarket.Infrastructure.Persistence;
 
 namespace PredictionMarket.Api.Tests;
@@ -140,6 +142,87 @@ public sealed class EconomicCalendarAdminContractTests
         Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
     }
 
+    [Theory]
+    [InlineData("schedule")]
+    [InlineData("open")]
+    [InlineData("suspend")]
+    [InlineData("resume")]
+    [InlineData("close")]
+    public async Task Per_market_lifecycle_actions_are_rejected_before_mutating_an_economic_release_group(
+        string action)
+    {
+        await using var db = CreateDb();
+        var seeded = await SeedResolvedReleaseAsync(db);
+        var link = await db.EconomicReleaseMarkets.AsNoTracking()
+            .FirstAsync(candidate => candidate.ReleaseId == seeded.ReleaseId);
+        var market = await db.Markets.AsNoTracking().Include(candidate => candidate.Outcomes)
+            .SingleAsync(candidate => candidate.Id == link.MarketId);
+        var order = Order.Create(Guid.NewGuid(), market.Id, market.Outcomes[0].Id, OrderSide.Buy,
+            OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_000, 2, Guid.NewGuid(), 1, Now.AddMinutes(1));
+        db.Orders.Add(order);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var beforeStatuses = await db.Markets.AsNoTracking().OrderBy(candidate => candidate.Id)
+            .Select(candidate => new { candidate.Id, candidate.Status }).ToListAsync();
+        var beforeOutboxCount = await db.OutboxMessages.CountAsync();
+
+        var result = await AdminEndpoints.GuardEconomicReleaseLifecycleAsync(
+            market.Id, action, db, CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal(StatusCodes.Status409Conflict,
+            Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(ConflictValue(result)));
+        Assert.Equal("economic_release_group_lifecycle_required",
+            json.RootElement.GetProperty("error").GetString());
+        db.ChangeTracker.Clear();
+        Assert.Equal(beforeStatuses, await db.Markets.AsNoTracking().OrderBy(candidate => candidate.Id)
+            .Select(candidate => new { candidate.Id, candidate.Status }).ToListAsync());
+        Assert.Equal(OrderStatus.Open, (await db.Orders.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal(beforeOutboxCount, await db.OutboxMessages.CountAsync());
+    }
+
+    [Fact]
+    public async Task Generic_admin_market_creation_cannot_create_an_orphan_economic_release_template()
+    {
+        await using var db = CreateDb();
+        var category = Category.Create("economy", "Экономика");
+        var predictionEvent = PredictionEvent.Create(
+            category.Id, "manual-economic-release", "Manual economic release", null, Now);
+        db.AddRange(category, predictionEvent);
+        await db.SaveChangesAsync();
+        var beforeEvents = await db.Events.CountAsync();
+        var beforeOutbox = await db.OutboxMessages.CountAsync();
+
+        var result = AdminEndpoints.GuardEconomicReleaseCreation(MarketTemplate.EconomicRelease);
+
+        Assert.NotNull(result);
+        Assert.Equal(StatusCodes.Status409Conflict,
+            Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(ConflictValue(result)));
+        Assert.Equal("economic_release_automation_only", json.RootElement.GetProperty("error").GetString());
+        Assert.Empty(await db.Markets.AsNoTracking().ToListAsync());
+        Assert.Empty(await db.EconomicReleases.AsNoTracking().ToListAsync());
+        Assert.Empty(await db.EconomicReleaseMarkets.AsNoTracking().ToListAsync());
+        Assert.Equal(beforeEvents, await db.Events.CountAsync());
+        Assert.Equal(beforeOutbox, await db.OutboxMessages.CountAsync());
+    }
+
+    [Fact]
+    public async Task Economic_release_variants_do_not_enter_the_manual_resolution_queue()
+    {
+        await using var db = CreateDb();
+        var seeded = await SeedResolvedReleaseAsync(db);
+        var link = await db.EconomicReleaseMarkets.AsNoTracking().FirstAsync(x => x.ReleaseId == seeded.ReleaseId);
+        await CloseAsync(db, link.MarketId);
+
+        var candidates = await AdminReadEndpoints.LoadResolutionCandidatesAsync(
+            db, Publish.AddMinutes(1), 100, CancellationToken.None);
+
+        Assert.DoesNotContain(candidates, candidate =>
+            candidate.GetType().GetProperty("MarketId")?.GetValue(candidate)?.ToString() == link.MarketId.ToString());
+    }
+
     private static async Task CloseAsync(PredictionMarketDbContext db, Guid marketId)
     {
         var market = await db.Markets.Include(x => x.Outcomes).SingleAsync(x => x.Id == marketId);
@@ -167,9 +250,12 @@ public sealed class EconomicCalendarAdminContractTests
         stalled.MarkAwaitingActual(Publish);
         stalled.MarkStalled(Publish.AddMinutes(11));
         db.EconomicReleases.Add(stalled);
+        var sync = EconomicCalendarSyncState.Create("forexfactory", Now);
+        sync.RecordSuccess(EconomicCalendarSyncSchedule.CurrentEpoch(Now), Now);
+        db.EconomicCalendarSyncStates.Add(sync);
         await db.SaveChangesAsync();
 
-        var jobs = await AdminReadEndpoints.LoadJobsAsync(db, Now, new ConfigurationBuilder().Build(), CancellationToken.None);
+        var jobs = await AdminReadEndpoints.LoadJobsAsync(db, Now, CalendarEnabled(), CancellationToken.None);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(jobs));
         var calendar = json.RootElement.EnumerateArray()
             .Single(job => job.GetProperty("Id").GetString() == "economic-calendar");
@@ -180,6 +266,58 @@ public sealed class EconomicCalendarAdminContractTests
         Assert.Equal(1, calendar.GetProperty("Processed").GetInt32());
         Assert.Equal(1, calendar.GetProperty("Failed").GetInt32());
     }
+
+    [Fact]
+    public async Task The_calendar_job_distinguishes_paused_missing_stale_current_and_failed_sync()
+    {
+        await using var db = CreateDb();
+
+        Assert.Equal("paused", JobStatus(await AdminReadEndpoints.LoadJobsAsync(
+            db, Now, new ConfigurationBuilder().Build(), CancellationToken.None)));
+        Assert.Equal("warning", JobStatus(await AdminReadEndpoints.LoadJobsAsync(
+            db, Now, CalendarEnabled(), CancellationToken.None)));
+
+        var currentEpoch = EconomicCalendarSyncSchedule.CurrentEpoch(Now);
+        var sync = EconomicCalendarSyncState.Create("forexfactory", Now.AddDays(-8));
+        sync.RecordSuccess(currentEpoch.AddDays(-7), Now.AddDays(-7));
+        db.EconomicCalendarSyncStates.Add(sync);
+        await db.SaveChangesAsync();
+        Assert.Equal("warning", JobStatus(await AdminReadEndpoints.LoadJobsAsync(
+            db, Now, CalendarEnabled(), CancellationToken.None)));
+
+        sync.RecordSuccess(currentEpoch, Now);
+        await db.SaveChangesAsync();
+        Assert.Equal("healthy", JobStatus(await AdminReadEndpoints.LoadJobsAsync(
+            db, Now, CalendarEnabled(), CancellationToken.None)));
+
+        sync.RecordFailure("scraper unavailable", Now.AddMinutes(1));
+        await db.SaveChangesAsync();
+        var failedJobs = await AdminReadEndpoints.LoadJobsAsync(
+            db, Now.AddMinutes(1), CalendarEnabled(), CancellationToken.None);
+        Assert.Equal("warning", JobStatus(failedJobs));
+        Assert.Equal(1, JobInt(failedJobs, "Failed"));
+        Assert.Equal(Now.AddMinutes(1), JobDate(failedJobs, "LastRunAt"));
+    }
+
+    private static IConfiguration CalendarEnabled() => new ConfigurationBuilder()
+        .AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["EconomicCalendar:Enabled"] = "true",
+            ["EconomicCalendar:Mode"] = "ForexFactory"
+        })
+        .Build();
+
+    private static object CalendarJob(IReadOnlyList<object> jobs) => Assert.Single(jobs,
+        job => job.GetType().GetProperty("Id")?.GetValue(job) as string == "economic-calendar");
+
+    private static string JobStatus(IReadOnlyList<object> jobs) =>
+        Assert.IsType<string>(CalendarJob(jobs).GetType().GetProperty("Status")!.GetValue(CalendarJob(jobs)));
+
+    private static int JobInt(IReadOnlyList<object> jobs, string property) =>
+        Assert.IsType<int>(CalendarJob(jobs).GetType().GetProperty(property)!.GetValue(CalendarJob(jobs)));
+
+    private static DateTimeOffset JobDate(IReadOnlyList<object> jobs, string property) =>
+        Assert.IsType<DateTimeOffset>(CalendarJob(jobs).GetType().GetProperty(property)!.GetValue(CalendarJob(jobs)));
 
     private static async Task<(Guid ReleaseId, Guid PredictionEventId)> SeedResolvedReleaseAsync(PredictionMarketDbContext db)
     {

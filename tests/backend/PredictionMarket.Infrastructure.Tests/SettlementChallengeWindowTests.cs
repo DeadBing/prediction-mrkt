@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Resolution;
@@ -171,6 +172,70 @@ public sealed class SettlementChallengeWindowTests
         });
     }
 
+    [Theory]
+    [InlineData("pending-dispute")]
+    [InlineData("accepted-dispute")]
+    [InlineData("open-incident")]
+    [InlineData("proposed-correction")]
+    public async Task Economic_release_sibling_gate_blocks_direct_and_batch_settlement(string gate)
+    {
+        await using var db = CreateDb();
+        var confirmedAt = new DateTimeOffset(2026, 8, 11, 14, 32, 0, TimeSpan.Zero);
+        var group = await AddResolvingEconomicGroupAsync(db, confirmedAt);
+        var target = group.Markets[0];
+        var sibling = group.Markets[1];
+        var siblingResolution = group.Resolutions.Single(resolution => resolution.MarketId == sibling.Id);
+        var siblingOutcomes = await db.Outcomes.Where(outcome => outcome.MarketId == sibling.Id)
+            .OrderBy(outcome => outcome.SortOrder).ToArrayAsync();
+
+        if (gate is "pending-dispute" or "accepted-dispute")
+        {
+            var dispute = MarketDispute.Submit(
+                sibling.EventId, sibling.Id, siblingResolution.Id, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+                "The published evidence does not match the official source", 1, MarketConstants.PayoutAtoms,
+                "{\"quantity\":1}", confirmedAt.AddMinutes(1), siblingResolution.GetSettlementEligibleAt());
+            db.Set<MarketDispute>().Add(dispute);
+            if (gate == "accepted-dispute")
+                db.Set<DisputeDecision>().Add(dispute.Accept(
+                    Guid.NewGuid(), "The operator confirmed the evidence mismatch", confirmedAt.AddMinutes(2)));
+        }
+        else
+        {
+            var incident = ResolutionIncident.OpenManually(
+                sibling.Id, siblingResolution.Id, Guid.NewGuid(),
+                "Economic release requires group evidence review", confirmedAt.AddMinutes(1));
+            db.Set<ResolutionIncident>().Add(incident);
+            if (gate == "proposed-correction")
+            {
+                var correction = ResolutionCorrection.Propose(
+                    sibling.Id, siblingResolution.Id, null, incident.Id, 2,
+                    ResolutionCorrectionKind.Correction, ResolutionMethod.Manual, siblingOutcomes[1].Id,
+                    Guid.NewGuid(), "Official evidence changed the economic release result",
+                    "{\"source\":\"official\"}", "https://example.test/economic-release",
+                    confirmedAt.AddMinutes(2));
+                correction.AddPayout(siblingOutcomes[0].Id, 0);
+                correction.AddPayout(siblingOutcomes[1].Id, MarketConstants.PayoutAtoms);
+                db.Set<ResolutionCorrection>().Add(correction);
+            }
+        }
+        await db.SaveChangesAsync();
+
+        var now = siblingResolution.GetSettlementEligibleAt();
+        var eligible = await EfMarketSettlementService.LoadEligibleMarketIdsAsync(
+            db, now, 10, CancellationToken.None);
+        var service = new EfMarketSettlementService(
+            db, new RecordingOrderCommandService(), new FixedTimeProvider(now),
+            NullLogger<EfMarketSettlementService>.Instance);
+
+        var error = await Assert.ThrowsAsync<DomainException>(() => service.SettleAsync(target.Id));
+
+        Assert.Contains("blocked", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.All(group.Markets, market => Assert.DoesNotContain(market.Id, eligible));
+        var groupIds = group.Markets.Select(market => market.Id).ToArray();
+        Assert.All(await db.Markets.Where(market => groupIds.Contains(market.Id)).ToListAsync(),
+            market => Assert.Equal(MarketStatus.Resolving, market.Status));
+    }
+
     [Fact]
     public async Task Confirmed_correction_restarts_the_challenge_window_and_is_eligible_at_the_exact_boundary()
     {
@@ -273,6 +338,57 @@ public sealed class SettlementChallengeWindowTests
         return market;
     }
 
+    private static async Task<EconomicGroup> AddResolvingEconomicGroupAsync(
+        PredictionMarketDbContext db,
+        DateTimeOffset confirmedAt)
+    {
+        var createdAt = confirmedAt.AddHours(-4);
+        var publishAt = confirmedAt.AddHours(-1);
+        var predictionEvent = PredictionEvent.Create(
+            Guid.NewGuid(), $"economic-event-{Guid.NewGuid():N}", "Economic release", null, createdAt);
+        var externalId = Guid.NewGuid().ToString("N");
+        var release = EconomicRelease.Create(
+            "forexfactory", externalId, "CPI y/y", EconomicReleaseCountry.US, "USD",
+            EconomicReleaseEventType.InflationCpiYoY, publishAt, createdAt);
+        release.ApplyCalendarReading(
+            "CPI y/y", EconomicReleaseEventType.InflationCpiYoY, publishAt,
+            "2.8%", 2.8m, "2.7%", 2.7m, createdAt);
+        release.AttachMarketGroup(predictionEvent.Id, 0.01m, createdAt);
+
+        var markets = new List<Market>();
+        var resolutions = new List<MarketResolution>();
+        foreach (var variant in Enum.GetValues<EconomicReleaseVariant>())
+        {
+            var market = Market.Create(
+                predictionEvent.Id, $"economic-{variant.ToString().ToLowerInvariant()}-{Guid.NewGuid():N}",
+                $"Economic {variant}", "Frozen economic release rules", MarketTemplate.EconomicRelease,
+                createdAt.AddHours(1), publishAt.AddMinutes(-5), createdAt);
+            market.ConfigureEconomicRelease("forexfactory", externalId, publishAt);
+            var yes = market.AddOutcome("yes", "Yes", 5_000, 0);
+            var no = market.AddOutcome("no", "No", 5_000, 1);
+            market.Open(createdAt.AddHours(1));
+            market.BeginClosing(publishAt.AddMinutes(-5));
+            market.CompleteClosing(publishAt.AddMinutes(-5));
+            var resolution = MarketResolution.Propose(
+                market.Id, ResolutionMethod.EconomicRelease, yes.Id, Guid.NewGuid(),
+                "{\"source\":\"forexfactory\"}", "https://example.test/economic-release",
+                confirmedAt.AddMinutes(-2));
+            resolution.AddPayout(yes.Id, MarketConstants.PayoutAtoms);
+            resolution.AddPayout(no.Id, 0);
+            resolution.Confirm(confirmedAt);
+            market.BeginResolving(confirmedAt);
+            markets.Add(market);
+            resolutions.Add(resolution);
+            db.EconomicReleaseMarkets.Add(EconomicReleaseMarket.Create(release.Id, market.Id, variant, createdAt));
+        }
+
+        db.AddRange(predictionEvent, release);
+        db.Markets.AddRange(markets);
+        db.MarketResolutions.AddRange(resolutions);
+        await db.SaveChangesAsync();
+        return new EconomicGroup(markets, resolutions);
+    }
+
     private static async Task AssertGateBlocksAsync(
         DateTimeOffset confirmedAt,
         DateTimeOffset now,
@@ -295,6 +411,10 @@ public sealed class SettlementChallengeWindowTests
     {
         public override DateTimeOffset GetUtcNow() => utcNow;
     }
+
+    private sealed record EconomicGroup(
+        IReadOnlyList<Market> Markets,
+        IReadOnlyList<MarketResolution> Resolutions);
 
     private sealed class RecordingOrderCommandService : IOrderCommandService
     {

@@ -45,6 +45,8 @@ public static class AdminEndpoints
         admin.MapPost("/markets", async (MarketRequest request, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct) =>
         {
             if (!await db.Events.AnyAsync(x => x.Id == request.EventId, ct)) return Results.BadRequest(new { error = "event_not_found" });
+            var economicReleaseGuard = GuardEconomicReleaseCreation(request.Template);
+            if (economicReleaseGuard is not null) return economicReleaseGuard;
             var now = clock.GetUtcNow();
             var market = Market.Create(request.EventId, request.Slug, request.Title, request.Rules, request.Template, request.OpensAt, request.ClosesAt, now);
             foreach (var outcome in request.Outcomes.OrderBy(x => x.SortOrder)) market.AddOutcome(outcome.Slug, outcome.Title, outcome.InitialProbabilityBps, outcome.SortOrder);
@@ -69,6 +71,8 @@ public static class AdminEndpoints
             if (initialMarket is null) return Results.NotFound();
             var beforeStatus = initialMarket.Status;
             var actorId = principal.GetUserId();
+            var economicReleaseGuard = await GuardEconomicReleaseLifecycleAsync(id, actionKey, db, ct);
+            if (economicReleaseGuard is not null) return economicReleaseGuard;
             if (actionKey is "schedule" or "open")
             {
                 var publication = actionKey == "schedule"
@@ -190,6 +194,35 @@ public static class AdminEndpoints
             return Results.Ok(await service.RefreshMarketAsync(id, ct));
         }).RequireAntiforgery();
         return endpoints;
+    }
+
+    internal static IResult? GuardEconomicReleaseCreation(MarketTemplate template) =>
+        template == MarketTemplate.EconomicRelease
+            ? Results.Conflict(new
+            {
+                error = "economic_release_automation_only",
+                detail = "Рынки экономического релиза создаются только автоматикой как целая группа из трёх вариантов."
+            })
+            : null;
+
+    internal static async Task<IResult?> GuardEconomicReleaseLifecycleAsync(
+        Guid marketId,
+        string action,
+        PredictionMarketDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var actionKey = action.Trim().ToLowerInvariant();
+        if (actionKey is not ("schedule" or "open" or "suspend" or "resume" or "close")) return null;
+        if (!await db.EconomicReleaseMarkets.AsNoTracking()
+                .AnyAsync(link => link.MarketId == marketId, cancellationToken)) return null;
+
+        // Every one of these actions changes order acceptance or lifecycle state. Applying one to a single variant
+        // would split the three-market release, so fail closed until an atomic group lifecycle command exists.
+        return Results.Conflict(new
+        {
+            error = "economic_release_group_lifecycle_required",
+            detail = "Рынками экономического релиза можно управлять только целой группой из трёх вариантов."
+        });
     }
 
     internal static async Task<IResult> PreviewResolutionAsync(

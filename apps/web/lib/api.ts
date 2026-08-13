@@ -17,6 +17,7 @@ import {
 import { marketAcceptsOrders } from "./market-trading";
 import {
   economicReleaseDescription,
+  localizedEconomicReleaseEventDescription,
   economicReleaseEventTitle,
   economicReleaseEyebrow,
   economicReleaseRules,
@@ -647,14 +648,19 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       events: new Map(events.map((event) => [event.id, event])),
       categories: new Map(categories.map((category) => [category.id, category])),
     };
+    const markets = raw.markets.map((market) => mapMarketSummary(market, context, locale));
     return {
       id: raw.id,
       slug: raw.slug,
       title: raw.title,
-      description: raw.description,
+      description: localizedEconomicReleaseEventDescription(
+        markets[0]?.economicRelease,
+        raw.description,
+        locale,
+      ),
       grouping: mapMarketGrouping(raw.grouping),
       seriesKey: raw.seriesKey,
-      markets: raw.markets.map((market) => mapMarketSummary(market, context, locale)),
+      markets,
     };
   }
 
@@ -1012,6 +1018,7 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
   }
 
   async getEvent(eventId: string): Promise<EventDetail | null> {
+    const locale = await this.locale();
     const snapshot = await this.getHome();
     const event = snapshot.events.find((item) => item.id === eventId);
     if (!event) return null;
@@ -1021,7 +1028,11 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
       id: event.id,
       slug: event.id,
       title: event.title,
-      description: null,
+      description: localizedEconomicReleaseEventDescription(
+        markets[0]?.economicRelease,
+        null,
+        locale,
+      ),
       grouping: event.grouping,
       seriesKey: event.seriesKey,
       markets,

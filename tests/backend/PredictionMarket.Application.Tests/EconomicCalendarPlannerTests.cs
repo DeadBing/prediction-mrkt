@@ -1,4 +1,5 @@
 using PredictionMarket.Application.Automation;
+using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
 
 namespace PredictionMarket.Application.Tests;
@@ -290,6 +291,27 @@ public sealed class EconomicCalendarPlannerTests
         Assert.NotEqual(august, EconomicReleasePlanner.SeriesKey("forexfactory", EconomicReleaseCountry.US, "CPI m/m"));
         Assert.Equal("econ:forexfactory:US:non-farm-employment-change",
             EconomicReleasePlanner.SeriesKey("forexfactory", EconomicReleaseCountry.US, "Non-Farm Employment Change"));
+    }
+
+    [Fact]
+    public void An_maximum_length_indicator_produces_a_bounded_stable_collision_resistant_series_key()
+    {
+        var provider = new string('p', 40);
+        var firstName = new string('A', 200);
+        var secondName = new string('A', 199) + "B";
+
+        var first = EconomicReleasePlanner.SeriesKey(provider, EconomicReleaseCountry.US, firstName);
+        var repeated = EconomicReleasePlanner.SeriesKey(provider, EconomicReleaseCountry.US, firstName);
+        var second = EconomicReleasePlanner.SeriesKey(provider, EconomicReleaseCountry.US, secondName);
+
+        Assert.Equal(200, first.Length);
+        Assert.Equal(first, repeated);
+        Assert.EndsWith("-sha256-3983c9cc1ef2c12b", first, StringComparison.Ordinal);
+        Assert.NotEqual(first, second);
+
+        var predictionEvent = PredictionEvent.Create(Guid.NewGuid(), "bounded-series-key", "Bounded series key", null, Publish);
+        predictionEvent.ConfigureGrouping(MarketGrouping.MutuallyExclusive, first, Publish);
+        Assert.Equal(first, predictionEvent.SeriesKey);
     }
 
     [Fact]

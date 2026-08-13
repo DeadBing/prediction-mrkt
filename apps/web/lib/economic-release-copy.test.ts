@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  economicReleaseActualEvidence,
   economicReleaseActualLabel,
   economicReleaseDescription,
   economicReleaseEventTitle,
@@ -10,6 +11,7 @@ import {
   economicReleaseVariantLabel,
   formatEconomicReleaseDate,
   formatEconomicReleaseDateTime,
+  localizedEconomicReleaseEventDescription,
   type EconomicReleaseFacts,
 } from "./economic-release-copy";
 
@@ -110,8 +112,20 @@ for (const locale of ["ru", "en"] as const) {
   );
 }
 
+// Event detail copy comes from structured facts, never from the backend's authored mixed-language description.
+assert.equal(
+  localizedEconomicReleaseEventDescription(facts(), "Will US PPI be higher? Служебный текст.", "ru"),
+  economicReleaseDescription(facts(), "ru"),
+);
+assert.equal(
+  localizedEconomicReleaseEventDescription(facts(), "Служебный текст", "en"),
+  economicReleaseDescription(facts(), "en"),
+);
+assert.equal(localizedEconomicReleaseEventDescription(null, "Manual event copy", "en"), "Manual event copy");
+
 // Before publication there is nothing to report; afterwards the direction is stated explicitly.
 assert.equal(economicReleaseActualLabel(facts(), "ru"), null);
+assert.equal(economicReleaseActualLabel(facts({ actualValueRaw: "0.0%", result: null }), "ru"), null);
 assert.equal(
   economicReleaseActualLabel(facts({ actualValueRaw: "0.0%", result: "Up" }), "ru"),
   "Факт 0.0% — выше предыдущего -0.4%",
@@ -124,5 +138,20 @@ assert.equal(
   economicReleaseActualLabel(facts({ actualValueRaw: "-0.4%", result: "Unchanged" }), "en"),
   "Actual -0.4% — equal to the previous -0.4%",
 );
+assert.deepEqual(
+  economicReleaseActualEvidence(facts({ actualValueRaw: "0.0%", result: "Up" }), "ru"),
+  {
+    label: "Опубликованное значение",
+    value: "Факт 0.0% — выше предыдущего -0.4%",
+  },
+);
+assert.deepEqual(
+  economicReleaseActualEvidence(facts({ actualValueRaw: "-0.5%", result: "Down" }), "en"),
+  {
+    label: "Published reading",
+    value: "Actual -0.5% — lower than the previous -0.4%",
+  },
+);
+assert.equal(economicReleaseActualEvidence(facts(), "ru"), null);
 
 console.log("economic-release-copy tests passed");

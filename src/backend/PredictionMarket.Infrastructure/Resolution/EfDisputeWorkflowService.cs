@@ -64,10 +64,28 @@ public sealed class EfDisputeWorkflowService(
 
         var market = await db.Set<Market>().AsNoTracking()
             .Where(x => x.Id == marketId)
-            .Select(x => new MarketSnapshot(x.Id, x.EventId, x.Status, x.TradingEndedAt))
+            .Select(x => new MarketSnapshot(x.Id, x.EventId, x.Template, x.Status, x.TradingEndedAt))
             .SingleOrDefaultAsync(cancellationToken);
         if (market is null)
             return Ineligible(marketId, DisputeWorkflowErrors.MarketNotFound);
+
+        var economicGroupIsResolving = true;
+        if (market.Template == MarketTemplate.EconomicRelease)
+        {
+            try
+            {
+                var scopeMarketIds = await EconomicReleaseMarketTransactionLock.LoadScopeMarketIdsAsync(
+                    db, marketId, cancellationToken);
+                economicGroupIsResolving = scopeMarketIds.Count == Enum.GetValues<EconomicReleaseVariant>().Length &&
+                    await db.Set<Market>().AsNoTracking().CountAsync(
+                        x => scopeMarketIds.Contains(x.Id) && x.Status == MarketStatus.Resolving,
+                        cancellationToken) == scopeMarketIds.Count;
+            }
+            catch (DomainException)
+            {
+                economicGroupIsResolving = false;
+            }
+        }
 
         var resolution = await LoadActiveConfirmedResolutionAsync(marketId, false, cancellationToken);
         if (resolution is null)
@@ -95,7 +113,8 @@ public sealed class EfDisputeWorkflowService(
         var availableAtoms = account?.AvailableAtoms ?? 0;
 
         string? reason = null;
-        if (market.Status != MarketStatus.Resolving) reason = DisputeWorkflowErrors.MarketNotResolving;
+        if (market.Status != MarketStatus.Resolving || !economicGroupIsResolving)
+            reason = DisputeWorkflowErrors.MarketNotResolving;
         else if (market.TradingEndedAt is null) reason = DisputeWorkflowErrors.MarketCloseSnapshotUnavailable;
         else if (clock.GetUtcNow() >= challengeEndsAt) reason = DisputeWorkflowErrors.ChallengeWindowClosed;
         else if (user is null) reason = DisputeWorkflowErrors.UserNotFound;
@@ -132,8 +151,8 @@ public sealed class EfDisputeWorkflowService(
         await using var transaction = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
             : null;
-        await MarketTransactionLock.AcquireAsync(db, command.MarketId, cancellationToken);
-        var market = await MarketTransactionLock.LoadMarketAsync(db, command.MarketId, cancellationToken)
+        var marketScope = await AcquireMarketScopeAsync(command.MarketId, cancellationToken);
+        var market = marketScope?.TargetMarket
             ?? throw Error(DisputeWorkflowErrors.MarketNotFound, "Market was not found.");
 
         var replay = await db.Set<MarketDispute>().SingleOrDefaultAsync(
@@ -148,6 +167,11 @@ public sealed class EfDisputeWorkflowService(
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
             return ToResult(replay);
         }
+
+        if (marketScope.IsEconomicRelease &&
+            marketScope.Markets.Any(sibling => sibling.Status != MarketStatus.Resolving))
+            throw Error(DisputeWorkflowErrors.MarketNotResolving,
+                "Every market in the economic-release group must remain resolving to submit a dispute.");
 
         if (market.Status != MarketStatus.Resolving)
             throw Error(DisputeWorkflowErrors.MarketNotResolving, "Only a resolving market can be disputed.");
@@ -289,11 +313,14 @@ public sealed class EfDisputeWorkflowService(
             .Select(x => (Guid?)x.MarketId)
             .SingleOrDefaultAsync(cancellationToken)
             ?? throw Error(DisputeWorkflowErrors.DisputeNotFound, "Dispute was not found.");
-        await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
-        _ = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken)
+        var marketScope = await AcquireMarketScopeAsync(marketId, cancellationToken);
+        _ = marketScope?.TargetMarket
             ?? throw Error(DisputeWorkflowErrors.MarketNotFound, "Market was not found.");
         var dispute = await LockDisputeAsync(command.DisputeId, cancellationToken)
             ?? throw Error(DisputeWorkflowErrors.DisputeNotFound, "Dispute was not found.");
+        if (dispute.MarketId != marketId || dispute.EventId != marketScope.EventId)
+            throw Error(DisputeWorkflowErrors.InvalidRequest,
+                "The dispute no longer belongs to the locked market event.");
 
         var existingDecision = await db.Set<DisputeDecision>().AsNoTracking()
             .SingleOrDefaultAsync(x => x.DisputeId == dispute.Id, cancellationToken);
@@ -396,7 +423,7 @@ public sealed class EfDisputeWorkflowService(
         }
 
         var anotherBlockingDispute = await db.Set<MarketDispute>().AsNoTracking().AnyAsync(
-            x => x.Id != dispute.Id && x.MarketId == dispute.MarketId &&
+            x => x.Id != dispute.Id && marketScope.MarketIds.Contains(x.MarketId) &&
                  (x.Status == MarketDisputeStatus.PendingReview || x.Status == MarketDisputeStatus.Accepted),
             cancellationToken);
         db.Set<DisputeDecision>().Add(decision);
@@ -406,6 +433,21 @@ public sealed class EfDisputeWorkflowService(
         await db.SaveChangesAsync(cancellationToken);
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         return ToResult(dispute);
+    }
+
+    private async Task<EconomicReleaseMarketLockScope?> AcquireMarketScopeAsync(
+        Guid marketId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await EconomicReleaseMarketTransactionLock.AcquireAndLoadAsync(
+                db, marketId, cancellationToken);
+        }
+        catch (DomainException exception)
+        {
+            throw Error(DisputeWorkflowErrors.InvalidRequest, exception.Message, exception);
+        }
     }
 
     private async Task<ResolutionWindow?> LoadActiveConfirmedResolutionAsync(
@@ -736,6 +778,7 @@ public sealed class EfDisputeWorkflowService(
     private sealed record MarketSnapshot(
         Guid Id,
         Guid EventId,
+        MarketTemplate Template,
         MarketStatus Status,
         DateTimeOffset? TradingEndedAt);
 

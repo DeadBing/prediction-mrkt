@@ -96,6 +96,15 @@ export function economicReleaseDescription(facts: EconomicReleaseFacts, locale: 
     : `${label} публикуется ${formatEconomicReleaseDateTime(facts.publishTime, locale)}. Прогноз ${facts.forecastValueRaw}, предыдущее значение ${facts.previousValueRaw}. Каждый вариант рассчитывается сравнением факта с предыдущим значением.`;
 }
 
+/** Uses structured release facts instead of the authored mixed-language event description. */
+export function localizedEconomicReleaseEventDescription(
+  facts: EconomicReleaseFacts | null | undefined,
+  authoredDescription: string | null,
+  locale: EconomicReleaseLocale,
+): string | null {
+  return facts ? economicReleaseDescription(facts, locale) : authoredDescription;
+}
+
 /**
  * Rules shown on the market page. The decisive sentence is always that the actual reading is compared with the
  * frozen previous value and never with the forecast.
@@ -142,7 +151,7 @@ export function economicReleaseRules(
 
 /** The published reading, once the source has confirmed it. */
 export function economicReleaseActualLabel(facts: EconomicReleaseFacts, locale: EconomicReleaseLocale): string | null {
-  if (!facts.actualValueRaw) return null;
+  if (!facts.actualValueRaw || !facts.result) return null;
   const direction = facts.result;
   const movement = direction === "Up"
     ? locale === "en" ? "higher than" : "выше"
@@ -152,4 +161,16 @@ export function economicReleaseActualLabel(facts: EconomicReleaseFacts, locale: 
   return locale === "en"
     ? `Actual ${facts.actualValueRaw} — ${movement} the previous ${facts.previousValueRaw}`
     : `Факт ${facts.actualValueRaw} — ${movement} предыдущего ${facts.previousValueRaw}`;
+}
+
+/** One testable row for the resolved-market evidence panel. */
+export function economicReleaseActualEvidence(
+  facts: EconomicReleaseFacts,
+  locale: EconomicReleaseLocale,
+): { label: string; value: string } | null {
+  const value = economicReleaseActualLabel(facts, locale);
+  return value ? {
+    label: locale === "en" ? "Published reading" : "Опубликованное значение",
+    value,
+  } : null;
 }
