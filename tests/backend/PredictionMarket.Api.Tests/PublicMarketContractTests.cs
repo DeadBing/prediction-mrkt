@@ -3,10 +3,15 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
+using PredictionMarket.Infrastructure.Persistence;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -29,10 +34,73 @@ public sealed class PublicMarketContractTests : IClassFixture<WebApplicationFact
         Assert.Contains("/api/markets/by-slug/{slug}", patterns);
         Assert.Contains("/api/markets/{marketId:guid}", patterns);
         Assert.Contains("/api/markets/{marketId:guid}/history", patterns);
+        Assert.Contains("/api/markets/{marketId:guid}/reference-history", patterns);
         Assert.Contains("/api/markets/{marketId:guid}/book", patterns);
         Assert.Contains("/api/admin/market-maker/accounts", patterns);
         var history = Assert.Single(routeEndpoints, endpoint => endpoint.RoutePattern.RawText == "/api/markets/{marketId:guid}/history");
         Assert.Equal(AuthPolicies.HistoryRateLimit, history.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName);
+        var referenceHistory = Assert.Single(routeEndpoints,
+            endpoint => endpoint.RoutePattern.RawText == "/api/markets/{marketId:guid}/reference-history");
+        Assert.Equal(AuthPolicies.HistoryRateLimit,
+            referenceHistory.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName);
+    }
+
+    [Fact]
+    public async Task Reference_history_route_rejects_non_whitelisted_intervals_and_non_utc_ranges()
+    {
+        using var client = _factory.CreateClient();
+        var marketId = Guid.NewGuid();
+
+        var interval = await client.GetAsync(
+            $"/api/markets/{marketId}/reference-history?interval=1y&from=2026-08-13T00:00:00Z&to=2026-08-14T00:00:00Z");
+        var range = await client.GetAsync(
+            $"/api/markets/{marketId}/reference-history?interval=15m&from=2026-08-13T00:00:00%2B04:00&to=2026-08-14T00:00:00%2B04:00");
+
+        Assert.Equal(HttpStatusCode.BadRequest, interval.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, range.StatusCode);
+        Assert.True(interval.Headers.CacheControl?.NoStore);
+        Assert.True(range.Headers.CacheControl?.NoStore);
+    }
+
+    [Fact]
+    public async Task Catalog_keeps_an_old_event_while_it_owns_a_discoverable_long_lived_market()
+    {
+        var databaseName = $"public-catalog-{Guid.NewGuid():N}";
+        using var factory = _factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<PredictionMarketDbContext>();
+            services.RemoveAll<DbContextOptions<PredictionMarketDbContext>>();
+            services.RemoveAll<IDbContextOptionsConfiguration<PredictionMarketDbContext>>();
+            services.AddDbContext<PredictionMarketDbContext>(options => options
+                .UseInMemoryDatabase(databaseName)
+                .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
+        }));
+        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        Guid longLivedEventId;
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+            var category = Category.Create("forex", "Forex and CFDs");
+            var longLived = PredictionEvent.Create(category.Id, "forex-automatic", "Forex", null, start);
+            longLivedEventId = longLived.Id;
+            var market = Market.Create(longLived.Id, "eur-usd-year", "EUR/USD year", "Rules",
+                MarketTemplate.ManualBinary, start, start.AddYears(1), start);
+            market.AddOutcome("yes", "YES", 5_000, 0);
+            market.AddOutcome("no", "NO", 5_000, 1);
+            market.Open(start);
+            db.AddRange(category, longLived, market);
+            for (var index = 0; index < 101; index++)
+                db.Events.Add(PredictionEvent.Create(category.Id, $"newer-{index}", $"Newer {index}", null,
+                    start.AddDays(index + 1)));
+            await db.SaveChangesAsync();
+        }
+
+        using var client = factory.CreateClient();
+        var events = await client.GetFromJsonAsync<CatalogEventResponse[]>("/api/catalog/events");
+
+        Assert.NotNull(events);
+        Assert.Contains(events!, predictionEvent => predictionEvent.Id == longLivedEventId);
+        Assert.Equal(101, events!.Length);
     }
 
     [Fact]
@@ -144,6 +212,7 @@ public sealed class PublicMarketContractTests : IClassFixture<WebApplicationFact
     }
 
     private sealed record InvalidRangeResponse(string Error, string[] Allowed);
+    private sealed record CatalogEventResponse(Guid Id);
 
     private sealed class StaticMarketQueryService(MarketSummaryDto market) : IMarketQueryService
     {

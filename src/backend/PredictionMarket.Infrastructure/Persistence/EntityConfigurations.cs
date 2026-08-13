@@ -110,11 +110,13 @@ internal sealed class HourlyMarketJobConfiguration : IEntityTypeConfiguration<Ho
     {
         b.ToTable("hourly_market_jobs", t =>
         {
-            t.HasCheckConstraint("ck_hourly_jobs_window", "\"ObservationEnd\" = \"ObservationStart\" + interval '1 hour'");
+            t.HasCheckConstraint("ck_hourly_jobs_period", "\"Period\" IN ('1h', '1d', '1mo', '1y')");
+            t.HasCheckConstraint("ck_hourly_jobs_window", "(\"Period\" = '1h' AND \"ObservationStart\" = (date_trunc('hour', \"ObservationStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"ObservationEnd\" = \"ObservationStart\" + interval '1 hour') OR (\"Period\" = '1d' AND \"ObservationStart\" = (date_trunc('day', \"ObservationStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"ObservationEnd\" = \"ObservationStart\" + interval '1 day') OR (\"Period\" = '1mo' AND \"ObservationStart\" = (date_trunc('month', \"ObservationStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"ObservationEnd\" = \"ObservationStart\" + interval '1 month') OR (\"Period\" = '1y' AND \"ObservationStart\" = (date_trunc('year', \"ObservationStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"ObservationEnd\" = \"ObservationStart\" + interval '1 year')");
             t.HasCheckConstraint("ck_hourly_jobs_attempts", "\"Attempts\" >= 0");
             t.HasCheckConstraint("ck_hourly_jobs_retry", "\"NextAttemptAt\" IS NULL OR \"LastAttemptAt\" IS NOT NULL");
         });
         b.HasKey(x => x.Id); b.Property(x => x.AutomationKey).HasMaxLength(200).IsRequired(); b.Property(x => x.Symbol).HasMaxLength(32).IsRequired();
+        b.Property(x => x.Period).HasMaxLength(10).HasDefaultValue("1h").IsRequired();
         b.Property(x => x.Status).HasConversion<string>().HasMaxLength(30); b.Property(x => x.LastError).HasMaxLength(2_000);
         b.HasIndex(x => x.AutomationKey).IsUnique(); b.HasIndex(x => x.MarketId).IsUnique();
         b.HasIndex(x => new { x.Status, x.NextAttemptAt }); b.HasIndex(x => new { x.Symbol, x.ObservationStart });
@@ -131,16 +133,69 @@ internal sealed class ReferenceCandleConfiguration : IEntityTypeConfiguration<Re
     {
         b.ToTable("reference_candles", t =>
         {
-            t.HasCheckConstraint("ck_reference_candles_window", "\"WindowEnd\" = \"WindowStart\" + interval '1 hour'");
+            t.HasCheckConstraint("ck_reference_candles_interval", "\"Interval\" IN ('1h', '1d', '1mo', '1y')");
+            t.HasCheckConstraint("ck_reference_candles_window", "(\"Interval\" = '1h' AND \"WindowStart\" = (date_trunc('hour', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 hour') OR (\"Interval\" = '1d' AND \"WindowStart\" = (date_trunc('day', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 day') OR (\"Interval\" = '1mo' AND \"WindowStart\" = (date_trunc('month', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 month') OR (\"Interval\" = '1y' AND \"WindowStart\" = (date_trunc('year', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 year')");
             t.HasCheckConstraint("ck_reference_candles_values", "\"Open\" > 0 AND \"Close\" > 0 AND \"Low\" > 0 AND \"High\" >= \"Low\" AND \"High\" >= GREATEST(\"Open\", \"Close\") AND \"Low\" <= LEAST(\"Open\", \"Close\") AND \"Volume\" >= 0");
         });
         b.HasKey(x => x.Id); b.Property(x => x.Provider).HasMaxLength(40).IsRequired(); b.Property(x => x.Symbol).HasMaxLength(32).IsRequired();
+        b.Property(x => x.Interval).HasMaxLength(10).HasDefaultValue("1h").IsRequired();
         b.Property(x => x.Low).HasPrecision(38, 18); b.Property(x => x.High).HasPrecision(38, 18); b.Property(x => x.Open).HasPrecision(38, 18);
         b.Property(x => x.Close).HasPrecision(38, 18); b.Property(x => x.Volume).HasPrecision(38, 18);
         b.Property(x => x.EvidenceJson).HasColumnType("jsonb"); b.Property(x => x.SourceUrl).HasMaxLength(2_048);
         b.HasIndex(x => x.JobId).IsUnique(); b.HasIndex(x => x.MarketId).IsUnique(); b.HasIndex(x => new { x.Provider, x.Symbol, x.WindowStart });
         b.HasOne<HourlyMarketJob>().WithOne().HasForeignKey<ReferenceCandle>(x => x.JobId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<Market>().WithOne().HasForeignKey<ReferenceCandle>(x => x.MarketId).OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
+internal sealed class QuoteCandleConfiguration : IEntityTypeConfiguration<QuoteCandle>
+{
+    public void Configure(EntityTypeBuilder<QuoteCandle> b)
+    {
+        b.ToTable("quote_candles", t =>
+        {
+            t.HasCheckConstraint("ck_quote_candles_interval", "\"Interval\" IN ('15m', '1h', '4h', '1d', '1mo')");
+            t.HasCheckConstraint("ck_quote_candles_window", "(\"Interval\" = '15m' AND EXTRACT(SECOND FROM \"WindowStart\" AT TIME ZONE 'UTC') = 0 AND MOD(EXTRACT(MINUTE FROM \"WindowStart\" AT TIME ZONE 'UTC')::int, 15) = 0 AND \"WindowEnd\" = \"WindowStart\" + interval '15 minutes') OR (\"Interval\" = '1h' AND \"WindowStart\" = (date_trunc('hour', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 hour') OR (\"Interval\" = '4h' AND \"WindowStart\" = (date_trunc('hour', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND MOD(EXTRACT(HOUR FROM \"WindowStart\" AT TIME ZONE 'UTC')::int, 4) = 0 AND \"WindowEnd\" = \"WindowStart\" + interval '4 hours') OR (\"Interval\" = '1d' AND \"WindowStart\" = (date_trunc('day', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 day') OR (\"Interval\" = '1mo' AND \"WindowStart\" = (date_trunc('month', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 month')");
+            t.HasCheckConstraint("ck_quote_candles_values", "\"Open\" > 0 AND \"Close\" > 0 AND \"Low\" > 0 AND \"High\" >= \"Low\" AND \"High\" >= GREATEST(\"Open\", \"Close\") AND \"Low\" <= LEAST(\"Open\", \"Close\") AND (\"Volume\" IS NULL OR \"Volume\" >= 0)");
+        });
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Provider).HasMaxLength(40).IsRequired();
+        b.Property(x => x.Symbol).HasMaxLength(32).IsRequired();
+        b.Property(x => x.Interval).HasMaxLength(10).IsRequired();
+        b.Property(x => x.Open).HasPrecision(38, 18);
+        b.Property(x => x.High).HasPrecision(38, 18);
+        b.Property(x => x.Low).HasPrecision(38, 18);
+        b.Property(x => x.Close).HasPrecision(38, 18);
+        b.Property(x => x.Volume).HasPrecision(38, 18);
+        b.Property(x => x.Source).HasMaxLength(40).IsRequired();
+        b.HasIndex(x => new { x.Provider, x.Symbol, x.Interval, x.WindowStart }).IsUnique();
+        b.HasIndex(x => new { x.Symbol, x.Interval, x.WindowStart });
+    }
+}
+
+internal sealed class TwelveDataDailyCreditUsageConfiguration : IEntityTypeConfiguration<TwelveDataDailyCreditUsage>
+{
+    public void Configure(EntityTypeBuilder<TwelveDataDailyCreditUsage> b)
+    {
+        b.ToTable("twelve_data_daily_credit_usage", t =>
+            t.HasCheckConstraint("ck_twelve_data_daily_credit_usage_positive", "\"CreditsUsed\" > 0"));
+        b.HasKey(x => x.UtcDay);
+        b.Property(x => x.UtcDay).ValueGeneratedNever();
+    }
+}
+
+internal sealed class TwelveDataMinuteCreditUsageConfiguration : IEntityTypeConfiguration<TwelveDataMinuteCreditUsage>
+{
+    public void Configure(EntityTypeBuilder<TwelveDataMinuteCreditUsage> b)
+    {
+        b.ToTable("twelve_data_minute_credit_usage", t =>
+        {
+            t.HasCheckConstraint("ck_twelve_data_minute_credit_usage_positive", "\"CreditsUsed\" > 0");
+            t.HasCheckConstraint("ck_twelve_data_minute_credit_usage_aligned",
+                "\"MinuteStart\" = date_trunc('minute', \"MinuteStart\")");
+        });
+        b.HasKey(x => x.MinuteStart);
+        b.Property(x => x.MinuteStart).ValueGeneratedNever();
     }
 }
 

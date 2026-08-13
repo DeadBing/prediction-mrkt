@@ -402,7 +402,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
                 <label className="field"><span>{t("Основной источник")}</span><input value={sourceName} maxLength={200} onChange={(event) => setSourceName(event.target.value)} /></label>
                 <label className="field"><span>{t("URL источника")}</span><input type="url" value={sourceUrl} maxLength={500} onChange={(event) => setSourceUrl(event.target.value)} /></label>
               </div>
-              <div className="policy-box"><Icon name="shield" width={19} height={19} /><div><strong>{t("Нейтральный расчёт")}</strong><p>{t("Только для заранее предусмотренного неопределимого события 1 VUSD делится поровну между исходами. Временная недоступность Binance не запускает отмену.")}</p></div><Badge tone="warning">1 VUSD / N</Badge></div>
+              <div className="policy-box"><Icon name="shield" width={19} height={19} /><div><strong>{t("Нейтральный расчёт")}</strong><p>{t("Только для заранее предусмотренного неопределимого события 1 VUSD делится поровну между исходами. Временная недоступность источника не запускает отмену.")}</p></div><Badge tone="warning">1 VUSD / N</Badge></div>
             </div>
           ) : null}
 

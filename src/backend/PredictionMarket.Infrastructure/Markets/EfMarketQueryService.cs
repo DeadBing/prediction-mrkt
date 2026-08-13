@@ -10,8 +10,38 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
 {
     public async Task<IReadOnlyList<MarketSummaryDto>> GetMarketsAsync(CancellationToken cancellationToken = default)
     {
-        var ids = await db.Markets.AsNoTracking().Where(x => x.Status != MarketStatus.Draft)
-            .OrderByDescending(x => x.CreatedAt).Select(x => x.Id).Take(100).ToListAsync(cancellationToken);
+        var discoverableStatuses = new[]
+        {
+            MarketStatus.Scheduled,
+            MarketStatus.Open,
+            MarketStatus.Suspended,
+            MarketStatus.Closing
+        };
+        // Automatic Forex markets overlap for a day, month, and year. Keep every non-terminal
+        // market discoverable even after newer hourly rows push it past the recent-page limit.
+        var activeIds = await db.Markets.AsNoTracking()
+            .Where(x => discoverableStatuses.Contains(x.Status))
+            .OrderBy(x => x.ClosesAt)
+            .ThenByDescending(x => x.CreatedAt)
+            .Select(x => x.Id)
+            .Take(500)
+            .ToListAsync(cancellationToken);
+        var pendingCapacity = Math.Max(0, 500 - activeIds.Count);
+        var pendingIds = await db.Markets.AsNoTracking()
+            .Where(x => x.Status == MarketStatus.Closed || x.Status == MarketStatus.Resolving ||
+                        x.Status == MarketStatus.Settling)
+            .OrderByDescending(x => x.ClosesAt)
+            .ThenByDescending(x => x.CreatedAt)
+            .Select(x => x.Id)
+            .Take(pendingCapacity)
+            .ToListAsync(cancellationToken);
+        var terminalIds = await db.Markets.AsNoTracking()
+            .Where(x => x.Status == MarketStatus.Settled || x.Status == MarketStatus.Cancelled)
+            .OrderByDescending(x => x.CreatedAt)
+            .Select(x => x.Id)
+            .Take(100)
+            .ToListAsync(cancellationToken);
+        var ids = activeIds.Concat(pendingIds).Concat(terminalIds).Distinct().ToArray();
         return await BuildAsync(ids, cancellationToken);
     }
 

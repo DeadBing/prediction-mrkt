@@ -64,6 +64,13 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("ObservationStart")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("Period")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasDefaultValue("1h");
+
                     b.Property<Guid?>("ResolutionId")
                         .HasColumnType("uuid");
 
@@ -102,9 +109,83 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("ck_hourly_jobs_attempts", "\"Attempts\" >= 0");
 
+                            t.HasCheckConstraint("ck_hourly_jobs_period", "\"Period\" IN ('1h', '1d', '1mo', '1y')");
+
                             t.HasCheckConstraint("ck_hourly_jobs_retry", "\"NextAttemptAt\" IS NULL OR \"LastAttemptAt\" IS NOT NULL");
 
-                            t.HasCheckConstraint("ck_hourly_jobs_window", "\"ObservationEnd\" = \"ObservationStart\" + interval '1 hour'");
+                            t.HasCheckConstraint("ck_hourly_jobs_window", "(\"Period\" = '1h' AND \"ObservationStart\" = (date_trunc('hour', \"ObservationStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"ObservationEnd\" = \"ObservationStart\" + interval '1 hour') OR (\"Period\" = '1d' AND \"ObservationStart\" = (date_trunc('day', \"ObservationStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"ObservationEnd\" = \"ObservationStart\" + interval '1 day') OR (\"Period\" = '1mo' AND \"ObservationStart\" = (date_trunc('month', \"ObservationStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"ObservationEnd\" = \"ObservationStart\" + interval '1 month') OR (\"Period\" = '1y' AND \"ObservationStart\" = (date_trunc('year', \"ObservationStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"ObservationEnd\" = \"ObservationStart\" + interval '1 year')");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.QuoteCandle", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Close")
+                        .HasPrecision(38, 18)
+                        .HasColumnType("numeric(38,18)");
+
+                    b.Property<decimal>("High")
+                        .HasPrecision(38, 18)
+                        .HasColumnType("numeric(38,18)");
+
+                    b.Property<string>("Interval")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<decimal>("Low")
+                        .HasPrecision(38, 18)
+                        .HasColumnType("numeric(38,18)");
+
+                    b.Property<decimal>("Open")
+                        .HasPrecision(38, 18)
+                        .HasColumnType("numeric(38,18)");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTimeOffset>("RetrievedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<decimal?>("Volume")
+                        .HasPrecision(38, 18)
+                        .HasColumnType("numeric(38,18)");
+
+                    b.Property<DateTimeOffset>("WindowEnd")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("WindowStart")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Symbol", "Interval", "WindowStart");
+
+                    b.HasIndex("Provider", "Symbol", "Interval", "WindowStart")
+                        .IsUnique();
+
+                    b.ToTable("quote_candles", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_quote_candles_interval", "\"Interval\" IN ('15m', '1h', '4h', '1d', '1mo')");
+
+                            t.HasCheckConstraint("ck_quote_candles_values", "\"Open\" > 0 AND \"Close\" > 0 AND \"Low\" > 0 AND \"High\" >= \"Low\" AND \"High\" >= GREATEST(\"Open\", \"Close\") AND \"Low\" <= LEAST(\"Open\", \"Close\") AND (\"Volume\" IS NULL OR \"Volume\" >= 0)");
+
+                            t.HasCheckConstraint("ck_quote_candles_window", "(\"Interval\" = '15m' AND EXTRACT(SECOND FROM \"WindowStart\" AT TIME ZONE 'UTC') = 0 AND MOD(EXTRACT(MINUTE FROM \"WindowStart\" AT TIME ZONE 'UTC')::int, 15) = 0 AND \"WindowEnd\" = \"WindowStart\" + interval '15 minutes') OR (\"Interval\" = '1h' AND \"WindowStart\" = (date_trunc('hour', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 hour') OR (\"Interval\" = '4h' AND \"WindowStart\" = (date_trunc('hour', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND MOD(EXTRACT(HOUR FROM \"WindowStart\" AT TIME ZONE 'UTC')::int, 4) = 0 AND \"WindowEnd\" = \"WindowStart\" + interval '4 hours') OR (\"Interval\" = '1d' AND \"WindowStart\" = (date_trunc('day', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 day') OR (\"Interval\" = '1mo' AND \"WindowStart\" = (date_trunc('month', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 month')");
                         });
                 });
 
@@ -125,6 +206,13 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.Property<decimal>("High")
                         .HasPrecision(38, 18)
                         .HasColumnType("numeric(38,18)");
+
+                    b.Property<string>("Interval")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasDefaultValue("1h");
 
                     b.Property<Guid>("JobId")
                         .HasColumnType("uuid");
@@ -179,9 +267,51 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
 
                     b.ToTable("reference_candles", null, t =>
                         {
+                            t.HasCheckConstraint("ck_reference_candles_interval", "\"Interval\" IN ('1h', '1d', '1mo', '1y')");
+
                             t.HasCheckConstraint("ck_reference_candles_values", "\"Open\" > 0 AND \"Close\" > 0 AND \"Low\" > 0 AND \"High\" >= \"Low\" AND \"High\" >= GREATEST(\"Open\", \"Close\") AND \"Low\" <= LEAST(\"Open\", \"Close\") AND \"Volume\" >= 0");
 
-                            t.HasCheckConstraint("ck_reference_candles_window", "\"WindowEnd\" = \"WindowStart\" + interval '1 hour'");
+                            t.HasCheckConstraint("ck_reference_candles_window", "(\"Interval\" = '1h' AND \"WindowStart\" = (date_trunc('hour', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 hour') OR (\"Interval\" = '1d' AND \"WindowStart\" = (date_trunc('day', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 day') OR (\"Interval\" = '1mo' AND \"WindowStart\" = (date_trunc('month', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 month') OR (\"Interval\" = '1y' AND \"WindowStart\" = (date_trunc('year', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 year')");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.TwelveDataDailyCreditUsage", b =>
+                {
+                    b.Property<DateOnly>("UtcDay")
+                        .HasColumnType("date");
+
+                    b.Property<int>("CreditsUsed")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("UtcDay");
+
+                    b.ToTable("twelve_data_daily_credit_usage", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_twelve_data_daily_credit_usage_positive", "\"CreditsUsed\" > 0");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.TwelveDataMinuteCreditUsage", b =>
+                {
+                    b.Property<DateTimeOffset>("MinuteStart")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("CreditsUsed")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("MinuteStart");
+
+                    b.ToTable("twelve_data_minute_credit_usage", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_twelve_data_minute_credit_usage_aligned", "\"MinuteStart\" = date_trunc('minute', \"MinuteStart\")");
+
+                            t.HasCheckConstraint("ck_twelve_data_minute_credit_usage_positive", "\"CreditsUsed\" > 0");
                         });
                 });
 

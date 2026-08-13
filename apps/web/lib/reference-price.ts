@@ -1,3 +1,5 @@
+import { browserApiPath } from "./browser-api";
+
 const BINANCE_REST_URL = "https://data-api.binance.vision/api/v3/klines";
 const BINANCE_STREAM_URL = "wss://data-stream.binance.vision:443/ws";
 
@@ -10,12 +12,27 @@ export interface ReferencePricePoint {
 }
 
 export interface ReferencePriceSnapshot {
-  symbol: ReferencePriceSymbol;
+  symbol: string;
   range: ReferencePriceRange;
   endTime: number | null;
   intervalSeconds: number;
   asOf: string;
   points: ReferencePricePoint[];
+}
+
+export function shouldPollBackendReferenceHistory(observationEnd: number | null, asOf: string | null): boolean {
+  if (observationEnd === null || asOf === null) return true;
+  const asOfTime = Date.parse(asOf);
+  return !Number.isFinite(asOfTime) || asOfTime < observationEnd;
+}
+
+interface BackendReferencePricePoint {
+  at: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number | null;
 }
 
 export class ReferencePriceError extends Error {
@@ -38,6 +55,13 @@ const RANGE_CONFIG: Record<ReferencePriceRange, { interval: string; intervalSeco
   "1h": { interval: "1m", intervalSeconds: 60, limit: 61 },
   "4h": { interval: "1m", intervalSeconds: 60, limit: 241 },
   "1d": { interval: "5m", intervalSeconds: 300, limit: 289 },
+};
+
+const RANGE_DURATION_MS: Record<ReferencePriceRange, number> = {
+  "15m": 15 * 60 * 1_000,
+  "1h": 60 * 60 * 1_000,
+  "4h": 4 * 60 * 60 * 1_000,
+  "1d": 24 * 60 * 60 * 1_000,
 };
 
 function apiSymbol(symbol: ReferencePriceSymbol): string {
@@ -154,6 +178,115 @@ export async function fetchReferencePriceHistory(
     intervalSeconds: config.intervalSeconds,
     asOf: points[points.length - 1].at,
     points,
+  };
+}
+
+function backendUtc(value: unknown, field: string): { text: string; milliseconds: number } {
+  if (typeof value !== "string" || !/(?:Z|\+00:00)$/.test(value)) throw new ReferencePriceError(`Invalid backend reference time: ${field}.`);
+  const milliseconds = Date.parse(value);
+  if (!Number.isFinite(milliseconds)) throw new ReferencePriceError(`Invalid backend reference time: ${field}.`);
+  return { text: new Date(milliseconds).toISOString(), milliseconds };
+}
+
+function backendDecimal(value: unknown, field: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    throw new ReferencePriceError(`Invalid backend reference price: ${field}.`);
+  }
+  return value;
+}
+
+function parseBackendPoint(value: unknown, index: number): BackendReferencePricePoint {
+  const point = record(value, `Invalid backend reference candle: ${index}.`);
+  const at = backendUtc(point.at, `points[${index}].at`).text;
+  const open = backendDecimal(point.open, `points[${index}].open`);
+  const high = backendDecimal(point.high, `points[${index}].high`);
+  const low = backendDecimal(point.low, `points[${index}].low`);
+  const close = backendDecimal(point.close, `points[${index}].close`);
+  if (low > Math.min(open, close) || high < Math.max(open, close) || low > high) {
+    throw new ReferencePriceError(`Invalid backend OHLC range: ${index}.`);
+  }
+  if (point.volume !== null && (typeof point.volume !== "number" || !Number.isFinite(point.volume) || point.volume < 0)) {
+    throw new ReferencePriceError(`Invalid backend reference volume: ${index}.`);
+  }
+  return { at, open, high, low, close, volume: point.volume as number | null };
+}
+
+export function backendReferencePriceHistoryUrl(
+  marketId: string,
+  range: ReferencePriceRange,
+  toTime: number = Date.now(),
+): string {
+  if (!marketId.trim()) throw new ReferencePriceError("Market id is required for backend reference history.");
+  if (!Number.isSafeInteger(toTime) || toTime < 0 || !Number.isFinite(new Date(toTime).getTime())) {
+    throw new ReferencePriceError("Invalid backend reference history boundary.");
+  }
+  const duration = (RANGE_DURATION_MS as Record<string, number | undefined>)[range];
+  if (!duration) throw new ReferencePriceError("Unsupported backend reference history range.");
+  const fromTime = Math.floor(toTime / (15 * 60 * 1_000)) * (15 * 60 * 1_000) - duration;
+  const query = new URLSearchParams({
+    interval: "15m",
+    from: new Date(fromTime).toISOString(),
+    to: new Date(toTime).toISOString(),
+  });
+  return browserApiPath(`/markets/${encodeURIComponent(marketId)}/reference-history?${query.toString()}`);
+}
+
+export async function fetchBackendReferencePriceHistory(
+  marketId: string,
+  symbol: string,
+  range: ReferencePriceRange,
+  signal: AbortSignal,
+  toTime?: number,
+): Promise<ReferencePriceSnapshot> {
+  const effectiveTo = toTime ?? Date.now();
+  const duration = (RANGE_DURATION_MS as Record<string, number | undefined>)[range];
+  if (!duration) throw new ReferencePriceError("Unsupported backend reference history range.");
+  const fromTime = Math.floor(effectiveTo / (15 * 60 * 1_000)) * (15 * 60 * 1_000) - duration;
+  const response = await fetch(backendReferencePriceHistoryUrl(marketId, range, effectiveTo), {
+    credentials: "include",
+    cache: "no-store",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) throw new ReferencePriceError(`Reference history backend returned HTTP ${response.status}.`, response.status);
+
+  let payload: unknown;
+  try {
+    payload = await response.json() as unknown;
+  } catch {
+    throw new ReferencePriceError("Reference history backend returned invalid JSON.", response.status);
+  }
+  const snapshot = record(payload, "Reference history backend returned an invalid response.");
+  if (typeof snapshot.marketId !== "string" || snapshot.marketId.toLocaleLowerCase("en") !== marketId.toLocaleLowerCase("en")) {
+    throw new ReferencePriceError("Reference history backend returned a different market.");
+  }
+  if (typeof snapshot.provider !== "string" || snapshot.provider.toLocaleLowerCase("en") !== "twelvedata") {
+    throw new ReferencePriceError("Reference history backend returned a different provider.");
+  }
+  if (typeof snapshot.symbol !== "string" || snapshot.symbol.toLocaleUpperCase("en") !== symbol.toLocaleUpperCase("en")) {
+    throw new ReferencePriceError("Reference history backend returned a different symbol.");
+  }
+  if (snapshot.interval !== "15m" || !Array.isArray(snapshot.points)) {
+    throw new ReferencePriceError("Reference history backend returned an invalid interval or point list.");
+  }
+  const asOf = backendUtc(snapshot.asOf, "asOf");
+  const candles = snapshot.points.map(parseBackendPoint);
+  let previousAt: number | undefined;
+  for (const [index, candle] of candles.entries()) {
+    const at = backendUtc(candle.at, `points[${index}].at`).milliseconds;
+    if (at < fromTime || at >= effectiveTo || at % (15 * 60 * 1_000) !== 0 || (previousAt !== undefined && at <= previousAt)) {
+      throw new ReferencePriceError("Reference history backend returned out-of-range or unordered candles.");
+    }
+    previousAt = at;
+  }
+
+  return {
+    symbol,
+    range,
+    endTime: toTime ?? null,
+    intervalSeconds: 15 * 60,
+    asOf: asOf.text,
+    points: candles.map((point) => ({ at: point.at, price: point.close })),
   };
 }
 
