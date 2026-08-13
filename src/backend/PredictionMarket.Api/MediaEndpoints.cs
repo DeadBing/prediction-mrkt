@@ -140,7 +140,7 @@ public static class MediaEndpoints
         if (!MediaFileValidator.TryDetect(content, out var format))
             return (null, Results.Problem(
                 statusCode: StatusCodes.Status415UnsupportedMediaType,
-                title: "Only JPEG, PNG and WebP images are supported."));
+                title: "Only JPEG, PNG, WebP and GIF images are supported."));
 
         return (new ValidatedUpload(content, format), null);
     }

@@ -573,7 +573,7 @@ export function ProbabilityChart({
               {model.coordinates.length === 1 && <circle cx={model.coordinates[0].x} cy={model.coordinates[0].y} r="5" fill={outcome.color} />}
               {hovered && <>
                 <line x1={hovered.x} x2={hovered.x} y1="0" y2={CHART_HEIGHT} className="chart-crosshair" />
-                <circle cx={hovered.x} cy={hovered.y} r="5" fill={outcome.color} stroke="#0a0d0f" strokeWidth="2" />
+                <circle cx={hovered.x} cy={hovered.y} r="5" fill={outcome.color} className="chart-hover-point" />
               </>}
             </svg>
             {hovered && (

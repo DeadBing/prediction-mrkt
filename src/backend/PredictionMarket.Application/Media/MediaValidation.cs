@@ -33,6 +33,12 @@ public static class MediaFileValidator
             return true;
         }
 
+        if (content.StartsWith("GIF87a"u8) || content.StartsWith("GIF89a"u8))
+        {
+            format = new MediaFileFormat("gif", "image/gif");
+            return true;
+        }
+
         return false;
     }
 
@@ -43,6 +49,7 @@ public static class MediaFileValidator
             "jpg" => new MediaFileFormat("jpg", "image/jpeg"),
             "png" => new MediaFileFormat("png", "image/png"),
             "webp" => new MediaFileFormat("webp", "image/webp"),
+            "gif" => new MediaFileFormat("gif", "image/gif"),
             _ => default
         };
         return !string.IsNullOrEmpty(format.Extension);

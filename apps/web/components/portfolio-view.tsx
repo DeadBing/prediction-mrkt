@@ -13,7 +13,7 @@ import { useI18n } from "./i18n-provider";
 import { MiniLine } from "./mini-line";
 import { UserAvatar } from "./user-avatar";
 
-const allowedAvatarTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
+const allowedAvatarTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 const maxAvatarBytes = 5 * 1024 * 1024;
 type PortfolioTab = "positions" | "orders" | "trades" | "balance";
 const portfolioTabOrder: PortfolioTab[] = ["positions", "orders", "trades", "balance"];
@@ -93,7 +93,7 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
 
     if (!allowedAvatarTypes.has(file.type)) {
       setAvatarFeedbackTone("error");
-      setAvatarFeedback(t("Выберите изображение JPEG, PNG или WebP.", "Choose a JPEG, PNG, or WebP image."));
+      setAvatarFeedback(t("Выберите изображение JPEG, PNG, WebP или GIF.", "Choose a JPEG, PNG, WebP, or GIF image."));
       return;
     }
     if (file.size > maxAvatarBytes) {
@@ -335,12 +335,12 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
               <input
                 className="sr-only"
                 type="file"
-                accept="image/jpeg,image/png,image/webp"
+                accept="image/jpeg,image/png,image/webp,image/gif"
                 disabled={avatarPending}
                 onChange={(event) => void selectAvatar(event)}
               />
             </label>
-            <small>{t("JPEG, PNG или WebP · до 5 МБ", "JPEG, PNG, or WebP · up to 5 MB")}</small>
+            <small>{t("JPEG, PNG, WebP или GIF · до 5 МБ", "JPEG, PNG, WebP, or GIF · up to 5 MB")}</small>
             <span className={`account-avatar-feedback ${avatarFeedbackTone}`} role="status" aria-live="polite">{avatarFeedback}</span>
           </div>
           <div><span className="section-kicker">{t("Публичный профиль", "Public profile")}</span><h2 id="account-profile-title">{t("Настройте, как вас видит рынок", "Choose how the market sees you")}</h2><p>{t("Никнейм", "Handle")} <strong>@{portfolio.handle}</strong> {t("закреплён за аккаунтом. Фото будет видно в профиле и рейтинге.", "is tied to your account. Your photo is visible in your profile and the leaderboard.")}</p></div>

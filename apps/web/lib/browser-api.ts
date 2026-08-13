@@ -108,6 +108,7 @@ function localizedServerDetail(detail: string | undefined, locale: Locale): stri
     "Order notional exceeds the pilot limit.": ["Сумма заявки превышает лимит пилота.", "The order value exceeds the pilot limit."],
     "Image exceeds the 5 MiB limit.": ["Изображение превышает лимит 5 МиБ.", "The image exceeds the 5 MiB limit."],
     "Only JPEG, PNG and WebP images are supported.": ["Поддерживаются только изображения JPEG, PNG и WebP.", "Only JPEG, PNG, and WebP images are supported."],
+    "Only JPEG, PNG, WebP and GIF images are supported.": ["Поддерживаются только изображения JPEG, PNG, WebP и GIF.", "Only JPEG, PNG, WebP, and GIF images are supported."],
     "Welcome grant treasury is not funded.": ["Регистрация временно недоступна: резерв приветственного начисления не пополнен.", "Registration is temporarily unavailable because the welcome-grant treasury is not funded."],
   };
   const translation = translations[detail];

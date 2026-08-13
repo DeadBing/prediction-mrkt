@@ -4,6 +4,7 @@ import { cookies } from "next/headers";
 import { activeSeason, homeSnapshot, leaderboardEntries, marketDetails, portfolio, profiles } from "./mock-data";
 import { localeTag, pick, type Locale } from "./locale";
 import { getServerLocale } from "./server-locale";
+import { displayOutcomeTitle } from "./outcome-copy";
 import { localizedPriceDirectionTitle, priceDirectionRules } from "./price-direction-copy";
 import { marketAcceptsOrders } from "./market-trading";
 import type {
@@ -320,9 +321,7 @@ function mapMarketKind(template: string | undefined): MarketKind {
 }
 
 function localizeKnownOutcomeTitle(title: string, locale: Locale): string {
-  if (/NOT[_\s-]?UP/i.test(title)) return pick(locale, "Нет / NOT_UP", "No / NOT_UP");
-  if (/(?:^|[^A-Z_])UP(?:$|[^A-Z_])/i.test(title)) return pick(locale, "Да / UP", "Yes / UP");
-  return title;
+  return displayOutcomeTitle(title, locale);
 }
 
 function mapOutcome(outcome: BackendOutcome, index: number, locale: Locale, automatic: boolean): Outcome {
@@ -371,7 +370,7 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, 
   return {
     id: market.id,
     slug: market.slug,
-    eyebrow: [localizedCategoryTitle(category, locale), template === "PriceDirection" ? pick(locale, "авто-маркет", "automated market") : predictionEvent?.title].filter(Boolean).join(" · "),
+    eyebrow: [localizedCategoryTitle(category, locale), template === "PriceDirection" ? pick(locale, "1 час", "1 hour") : predictionEvent?.title].filter(Boolean).join(" · "),
     title: localizedAutomaticTitle(market, locale),
     category: category?.slug ?? "other",
     kind: mapMarketKind(template),
@@ -815,8 +814,8 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
       title: localizedPriceDirectionTitle({ title: market.title, template: "PriceDirection", slug: market.slug }, locale),
       outcomes: market.outcomes.map((outcome) => ({
         ...outcome,
-        label: outcome.id.includes("not-up") ? "No / NOT_UP" : "Yes / UP",
-        shortLabel: outcome.id.includes("not-up") ? "No / NOT_UP" : "Yes / UP",
+        label: outcome.id.includes("not-up") ? "No" : "Yes",
+        shortLabel: outcome.id.includes("not-up") ? "No" : "Yes",
       })),
     };
   }

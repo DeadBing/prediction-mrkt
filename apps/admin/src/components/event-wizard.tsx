@@ -52,7 +52,7 @@ type ImageState =
   | { status: "error"; message: string };
 
 const waitForMock = () => new Promise((resolve) => window.setTimeout(resolve, 450));
-const allowedImageTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
+const allowedImageTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 const maxImageBytes = 5 * 1024 * 1024;
 const isHttpUrl = (value: string) => {
   try {
@@ -164,7 +164,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
     if (!allowedImageTypes.has(file.type)) {
       setImageFile(null);
       setImagePreviewUrl(null);
-      setImageState({ status: "error", message: t("Поддерживаются только JPEG, PNG и WebP.") });
+      setImageState({ status: "error", message: t("Поддерживаются только JPEG, PNG, WebP и GIF.") });
       if (imageInputRef.current) imageInputRef.current.value = "";
       return;
     }
@@ -414,13 +414,13 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
                 <div className="event-image-upload__preview">{imagePreviewUrl ? <Image src={imagePreviewUrl} alt={t("Предпросмотр обложки события")} width={240} height={120} unoptimized /> : <Icon name="archive" width={24} height={24} />}</div>
                 <div className="event-image-upload__copy">
                   <div><strong>{t("Обложка события")}</strong><Badge tone={imageState.status === "success" ? "positive" : imageState.status === "error" ? "danger" : imageState.status === "pending" ? "info" : "neutral"}>{t(imageState.status === "success" ? mockMode ? "Локальный preview" : "Загружено" : imageState.status === "pending" ? "Загрузка…" : imageState.status === "error" ? "Ошибка" : imageState.status === "skipped" ? "Пропущено" : "Опционально")}</Badge></div>
-                  <small>{t("JPEG, PNG или WebP · не более 5 МиБ. Без файла этап будет пропущен.")}</small>
+                  <small>{t("JPEG, PNG, WebP или GIF · не более 5 МиБ. Без файла этап будет пропущен.")}</small>
                   {imageFile ? <em>{imageFile.name} · {(imageFile.size / 1024 / 1024).toLocaleString(localeTag(locale), { maximumFractionDigits: 2 })} {t("МиБ")}</em> : null}
                   {imageState.status === "error" ? <span role="alert">{imageState.message}</span> : null}
                   {imageState.status === "success" && mockMode ? <span>{t("Файл остаётся только в браузере и не отправляется в API.")}</span> : null}
                 </div>
                 <div className="event-image-upload__actions">
-                  <input ref={imageInputRef} className="event-image-input" type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => selectImage(event.target.files?.[0] ?? null)} disabled={publish.status === "pending" || imageStageComplete || publish.status === "success"} aria-label={t("Выбрать обложку события")} />
+                  <input ref={imageInputRef} className="event-image-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={(event) => selectImage(event.target.files?.[0] ?? null)} disabled={publish.status === "pending" || imageStageComplete || publish.status === "success"} aria-label={t("Выбрать обложку события")} />
                   {(imageFile || imageState.status === "error") && !imageStageComplete && publish.status !== "pending" && publish.status !== "success" ? <button className="button button--ghost" type="button" onClick={removeImage}>{t("Пропустить")}</button> : null}
                 </div>
               </div>
