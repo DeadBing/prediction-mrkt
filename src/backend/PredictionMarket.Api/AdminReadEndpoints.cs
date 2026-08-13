@@ -26,6 +26,7 @@ public static class AdminReadEndpoints
         admin.MapGet("/resolutions/pending", GetPendingResolutionsAsync);
         admin.MapGet("/users", GetUsersAsync);
         admin.MapGet("/jobs", GetJobsAsync);
+        admin.MapGet("/economic-calendar", GetEconomicCalendarAsync);
         admin.MapGet("/audit", GetAuditAsync);
 
         admin.MapPost("/users/{id:guid}/block", async (Guid id, AdminActionRequest request, PredictionMarketDbContext db,
@@ -439,6 +440,145 @@ public static class AdminReadEndpoints
         CancellationToken ct) =>
         Results.Ok(await LoadJobsAsync(db, clock.GetUtcNow(), configuration, ct));
 
+    private static async Task<IResult> GetEconomicCalendarAsync(
+        string? status,
+        int? limit,
+        PredictionMarketDbContext db,
+        CancellationToken ct)
+    {
+        EconomicReleaseStatus? statusFilter = null;
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            if (!Enum.TryParse<EconomicReleaseStatus>(status, ignoreCase: true, out var parsed))
+                return Results.BadRequest(new { error = "unknown_release_status" });
+            statusFilter = parsed;
+        }
+
+        return Results.Ok(await LoadEconomicCalendarAsync(db, statusFilter, Math.Clamp(limit ?? 100, 1, 500), ct));
+    }
+
+    internal static async Task<object> LoadEconomicCalendarAsync(
+        PredictionMarketDbContext db,
+        EconomicReleaseStatus? statusFilter,
+        int take,
+        CancellationToken ct)
+    {
+        var query = db.EconomicReleases.AsNoTracking();
+        if (statusFilter.HasValue) query = query.Where(x => x.Status == statusFilter.Value);
+        var releases = await query.OrderByDescending(x => x.PublishTime).ThenBy(x => x.ExternalId)
+            .Take(take)
+            .Select(x => new
+            {
+                x.Id,
+                Provider = x.Provider,
+                x.ExternalId,
+                x.EventName,
+                Country = x.Country.ToString(),
+                x.Currency,
+                EventType = x.EventType.ToString(),
+                Impact = "High",
+                x.PublishTime,
+                x.ForecastValueRaw,
+                x.ForecastValueNum,
+                x.PreviousValueRaw,
+                x.PreviousValueNum,
+                x.ActualValueRaw,
+                x.ActualValueNum,
+                x.ObservedPreviousValueRaw,
+                x.ObservedPreviousValueNum,
+                Status = x.Status.ToString(),
+                Result = x.Result == null ? null : x.Result.ToString(),
+                x.EpsilonUsed,
+                x.SkipReason,
+                x.PredictionEventId,
+                x.SourceUrl,
+                x.VerificationSourceUrl,
+                x.MarketsCreatedAt,
+                x.ActualObservedAt,
+                x.ResolvedAt,
+                x.Attempts,
+                x.NextAttemptAt,
+                x.LastError,
+                x.CreatedAt,
+                x.UpdatedAt
+            })
+            .ToListAsync(ct);
+
+        var releaseIds = releases.Select(release => release.Id).ToArray();
+        var links = await (from link in db.EconomicReleaseMarkets.AsNoTracking()
+                          join market in db.Markets.AsNoTracking() on link.MarketId equals market.Id
+                          where releaseIds.Contains(link.ReleaseId)
+                          select new
+                          {
+                              link.ReleaseId,
+                              link.MarketId,
+                              Variant = link.Variant.ToString(),
+                              link.ResolutionId,
+                              market.Slug,
+                              market.Title,
+                              Status = market.Status.ToString(),
+                              market.ClosesAt,
+                              market.ExpectedResolutionAt
+                          }).ToListAsync(ct);
+
+        var syncStates = await db.EconomicCalendarSyncStates.AsNoTracking()
+            .Select(x => new { x.Provider, x.CompletedEpoch, x.LastRunAt, x.LastSuccessAt, x.Attempts, x.LastError })
+            .ToListAsync(ct);
+
+        return new
+        {
+            Sync = syncStates,
+            Releases = releases.Select(release => new
+            {
+                release.Id,
+                release.Provider,
+                release.ExternalId,
+                release.EventName,
+                release.Country,
+                release.Currency,
+                release.EventType,
+                release.Impact,
+                release.PublishTime,
+                release.ForecastValueRaw,
+                release.ForecastValueNum,
+                release.PreviousValueRaw,
+                release.PreviousValueNum,
+                release.ActualValueRaw,
+                release.ActualValueNum,
+                release.ObservedPreviousValueRaw,
+                release.ObservedPreviousValueNum,
+                release.Status,
+                release.Result,
+                release.EpsilonUsed,
+                release.SkipReason,
+                release.PredictionEventId,
+                release.SourceUrl,
+                release.VerificationSourceUrl,
+                release.MarketsCreatedAt,
+                release.ActualObservedAt,
+                release.ResolvedAt,
+                release.Attempts,
+                release.NextAttemptAt,
+                release.LastError,
+                release.CreatedAt,
+                release.UpdatedAt,
+                Markets = links.Where(link => link.ReleaseId == release.Id)
+                    .OrderBy(link => link.Variant)
+                    .Select(link => new
+                    {
+                        link.MarketId,
+                        link.Variant,
+                        link.Slug,
+                        link.Title,
+                        link.Status,
+                        link.ClosesAt,
+                        link.ExpectedResolutionAt,
+                        link.ResolutionId
+                    })
+            })
+        };
+    }
+
     private static async Task<IResult> GetAuditAsync(
         PredictionMarketDbContext db,
         IConfiguration configuration,
@@ -693,7 +833,7 @@ public static class AdminReadEndpoints
         }).ToList();
     }
 
-    private static async Task<List<object>> LoadJobsAsync(
+    internal static async Task<List<object>> LoadJobsAsync(
         PredictionMarketDbContext db,
         DateTimeOffset now,
         IConfiguration configuration,
@@ -712,6 +852,10 @@ public static class AdminReadEndpoints
         var hourlyPending = await db.HourlyMarketJobs.CountAsync(x => x.Status != HourlyMarketJobStatus.Completed, ct);
         var hourlyErrors = await db.HourlyMarketJobs.CountAsync(x => x.LastError != null, ct);
         var lastHourly = await db.HourlyMarketJobs.MaxAsync(x => (DateTimeOffset?)x.UpdatedAt, ct);
+        var calendarPending = await db.EconomicReleases.CountAsync(
+            x => x.PredictionEventId != null && x.Status != EconomicReleaseStatus.Resolved, ct);
+        var calendarStalled = await db.EconomicReleases.CountAsync(x => x.Status == EconomicReleaseStatus.Stalled, ct);
+        var lastCalendar = await db.EconomicReleases.MaxAsync(x => (DateTimeOffset?)x.UpdatedAt, ct);
         return
         [
             Job("realtime-outbox", "Доставка realtime событий", "Outbox",
@@ -720,7 +864,10 @@ public static class AdminReadEndpoints
             Job("market-maker", "Системная ликвидность", "Matching", mmErrors > 0 ? "warning" : "healthy", "каждые 5 сек", lastMm ?? now, now.AddSeconds(5), 0, mmErrors),
             Job("settlement", "Пакетный расчёт позиций", "Settlement", "healthy", "каждые 2 сек", now, now.AddSeconds(2), settlement, 0),
             Job("hourly-markets", "BTC/ETH: создание и разрешение", "Lifecycle", hourlyErrors > 0 ? "warning" : "healthy",
-                "worker cycle", lastHourly ?? now, now.AddSeconds(10), hourlyPending, hourlyErrors)
+                "worker cycle", lastHourly ?? now, now.AddSeconds(10), hourlyPending, hourlyErrors),
+            Job("economic-calendar", "Экономический календарь: создание и разрешение", "Lifecycle",
+                calendarStalled > 0 ? "warning" : "healthy", "worker cycle", lastCalendar ?? now, now.AddSeconds(60),
+                calendarPending, calendarStalled)
         ];
     }
 
