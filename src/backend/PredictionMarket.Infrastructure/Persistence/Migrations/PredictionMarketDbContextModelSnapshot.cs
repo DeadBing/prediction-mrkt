@@ -533,6 +533,52 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.ReferenceSubscriptionHealth", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ActiveSymbols")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<bool>("Connected")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("FallbackSymbols")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTimeOffset?>("LastAcknowledgedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LastFailureAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastFailureReason")
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Provider")
+                        .IsUnique();
+
+                    b.ToTable("reference_subscription_health", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_reference_subscription_health_connected", "NOT \"Connected\" OR \"LastAcknowledgedAt\" IS NOT NULL");
+                        });
+                });
+
             modelBuilder.Entity("PredictionMarket.Domain.Automation.TwelveDataDailyCreditUsage", b =>
                 {
                     b.Property<DateOnly>("UtcDay")

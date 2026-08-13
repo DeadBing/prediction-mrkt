@@ -23,6 +23,8 @@ public sealed class PredictionMarketDbContext(DbContextOptions<PredictionMarketD
     public DbSet<EconomicRelease> EconomicReleases => Set<EconomicRelease>();
     public DbSet<EconomicReleaseMarket> EconomicReleaseMarkets => Set<EconomicReleaseMarket>();
     public DbSet<EconomicCalendarSyncState> EconomicCalendarSyncStates => Set<EconomicCalendarSyncState>();
+
+    public DbSet<ReferenceSubscriptionHealth> ReferenceSubscriptionHealth => Set<ReferenceSubscriptionHealth>();
     public DbSet<QuoteCandle> QuoteCandles => Set<QuoteCandle>();
     public DbSet<TwelveDataDailyCreditUsage> TwelveDataDailyCreditUsages => Set<TwelveDataDailyCreditUsage>();
     public DbSet<TwelveDataMinuteCreditUsage> TwelveDataMinuteCreditUsages => Set<TwelveDataMinuteCreditUsage>();

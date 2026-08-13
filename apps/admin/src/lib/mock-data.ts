@@ -296,6 +296,18 @@ export const resolutionRows: ResolutionCandidate[] = [
 
 export const jobRows: JobSummary[] = [
   {
+    id: "reference-quotes",
+    name: "Котировки Twelve Data: поток и запасной REST",
+    group: "Lifecycle",
+    status: "warning",
+    cadence: "worker session",
+    lastRunAt: "2026-08-10T14:40:12Z",
+    durationMs: 0,
+    nextRunAt: "2026-08-10T14:41:12Z",
+    processed: 1,
+    failed: 1,
+  },
+  {
     id: "economic-calendar",
     name: "Экономический календарь: создание и разрешение",
     group: "Lifecycle",
@@ -724,6 +736,7 @@ export const dashboardData: DashboardData = {
     { label: "Matching p95", value: "42 мс", delta: "−8 мс", tone: "positive", detail: "SLO < 120 мс", points: [52, 48, 51, 46, 49, 44, 47, 43, 45, 42, 41, 42] },
   ],
   queues: [
+    { id: "reference-quotes", title: "Котировки Twelve Data", description: "Провайдер не отдаёт поток по символам: XAU-USD. Эти котировки берутся из REST.", count: 1, sla: "запасной REST", tone: "warning", href: "/jobs" },
     { id: "resolution", title: "Решения", description: "Нужно проверить preview", count: 3, sla: "старейшее · 1 ч 12 мин", tone: "warning", href: "/resolution" },
     { id: "users", title: "Проверка пользователей", description: "Поведенческие сигналы", count: 7, sla: "2 новых за час", tone: "danger", href: "/users" },
     { id: "drafts", title: "Перед публикацией", description: "Черновики с готовыми правилами", count: 5, sla: "2 ждут ревью", tone: "info", href: "/events" },

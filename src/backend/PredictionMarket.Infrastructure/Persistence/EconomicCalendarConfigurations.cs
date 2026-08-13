@@ -88,3 +88,19 @@ internal sealed class EconomicCalendarSyncStateConfiguration : IEntityTypeConfig
         b.HasIndex(x => x.Provider).IsUnique();
     }
 }
+
+internal sealed class ReferenceSubscriptionHealthConfiguration : IEntityTypeConfiguration<ReferenceSubscriptionHealth>
+{
+    public void Configure(EntityTypeBuilder<ReferenceSubscriptionHealth> b)
+    {
+        b.ToTable("reference_subscription_health", t => t.HasCheckConstraint(
+            "ck_reference_subscription_health_connected",
+            "NOT \"Connected\" OR \"LastAcknowledgedAt\" IS NOT NULL"));
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Provider).HasMaxLength(40).IsRequired();
+        b.Property(x => x.ActiveSymbols).HasMaxLength(ReferenceSubscriptionHealth.MaximumSymbolsLength);
+        b.Property(x => x.FallbackSymbols).HasMaxLength(ReferenceSubscriptionHealth.MaximumSymbolsLength);
+        b.Property(x => x.LastFailureReason).HasMaxLength(ReferenceSubscriptionHealth.MaximumReasonLength);
+        b.HasIndex(x => x.Provider).IsUnique();
+    }
+}

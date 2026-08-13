@@ -170,6 +170,8 @@ All routes below require the `Admin` role. Mutations also require CSRF.
 - Admin event read models additionally report `grouping` and `seriesKey` per event
 - User access: `POST /api/admin/users/{userId}/block|unblock`
 
+The admin jobs snapshot carries a `reference-quotes` row and, when the subscription is degraded, the dashboard gains a `reference-quotes` queue. Both are derived from the Worker's mirrored `reference_subscription_health` row: `healthy` when every allowlisted symbol streams, `warning` when some fell back to REST or the Worker has not reported yet, and `failed` when there is no session. Both stay `healthy` while `ForexAutomation:Enabled` is false.
+
 Manual resolution is refused for an `EconomicRelease` market: both the preview and the confirmation return `409 economic_release_group_resolution_required`, because a release resolves its three variant markets in one transaction so exactly one of them pays out.
 
 Manual lifecycle and user block/unblock mutations require a JSON body such as:

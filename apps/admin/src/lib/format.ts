@@ -63,4 +63,8 @@ export const translatedJobGroup = (group: string, t: Translate) =>
   t(jobGroupLabels[group] ?? group);
 
 export const translatedCadence = (cadence: string, t: Translate) =>
-  t(cadence === "worker cycle" ? "цикл обработчика" : cadence);
+  t(cadence === "worker cycle"
+    ? "цикл обработчика"
+    : cadence === "worker session"
+      ? "сессия обработчика"
+      : cadence);

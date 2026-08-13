@@ -52,6 +52,7 @@ public sealed class TwelveDataQuoteWorker(
         var connectionAddress = WithApiKey(baseAddress, configuration["TwelveData:ApiKey"]!);
         var backoff = new TwelveDataReconnectBackoff(reconnectMaximum);
         var recovery = RunRecoveryLoopAsync(stoppingToken);
+        string? sessionFailure = null;
 
         try
         {
@@ -67,6 +68,7 @@ public sealed class TwelveDataQuoteWorker(
                 }
                 catch (Exception exception)
                 {
+                    sessionFailure = $"{exception.GetType().Name}: {exception.Message}";
                     logger.LogWarning("Twelve Data WebSocket session ended ({FailureType}); reconnecting",
                         exception.GetType().Name);
                 }
@@ -74,6 +76,8 @@ public sealed class TwelveDataQuoteWorker(
                 {
                     aggregator.EndSession(clock.GetUtcNow().ToUniversalTime());
                     subscriptions.MarkDisconnected();
+                    await RecordSubscriptionHealthAsync(sessionFailure, stoppingToken);
+                    sessionFailure = null;
                 }
 
                 await Task.Delay(backoff.NextDelay(), clock, stoppingToken);
@@ -156,6 +160,7 @@ public sealed class TwelveDataQuoteWorker(
                         logger.LogInformation(
                             "Twelve Data subscription result: {Active} active, {Failed} REST fallback",
                             status.Successes.Count, subscriptions.Snapshot().FailedSymbols.Count);
+                        await RecordSubscriptionHealthAsync(null, cancellationToken);
                         break;
                     case TwelveDataHeartbeatEvent:
                         break;
@@ -170,6 +175,43 @@ public sealed class TwelveDataQuoteWorker(
         finally
         {
             ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    /// <summary>
+    /// Mirrors the in-memory subscription state into the database. The subscription lives in this process, so without
+    /// the mirror a provider that cannot stream a symbol would degrade it to REST invisibly to operators. A failure to
+    /// write is logged and dropped: observability must never take the quote stream down.
+    /// </summary>
+    private async Task RecordSubscriptionHealthAsync(string? failureReason, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested) return;
+        var snapshot = subscriptions.Snapshot();
+        var now = clock.GetUtcNow().ToUniversalTime();
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+            var health = await db.ReferenceSubscriptionHealth
+                .SingleOrDefaultAsync(x => x.Provider == ReferenceSubscriptionProviders.TwelveData, cancellationToken);
+            if (health is null)
+            {
+                health = ReferenceSubscriptionHealth.Create(ReferenceSubscriptionProviders.TwelveData, now);
+                db.ReferenceSubscriptionHealth.Add(health);
+            }
+
+            if (snapshot.Connected)
+                health.RecordAcknowledgement(snapshot.ActiveSymbols,
+                    snapshot.FailedSymbols.Concat(snapshot.PendingSymbols), now);
+            else
+                health.RecordDisconnected(failureReason, now);
+
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            logger.LogWarning(exception, "Could not record the Twelve Data subscription health");
         }
     }
 
