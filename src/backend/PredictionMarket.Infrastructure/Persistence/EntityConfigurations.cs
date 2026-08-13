@@ -66,7 +66,10 @@ internal sealed class EventConfiguration : IEntityTypeConfiguration<PredictionEv
     {
         b.ToTable("events"); b.HasKey(x => x.Id); b.Property(x => x.Slug).HasMaxLength(100).IsRequired();
         b.Property(x => x.Title).HasMaxLength(200).IsRequired(); b.Property(x => x.Description).HasMaxLength(10_000); b.Property(x => x.ImageUrl).HasMaxLength(2048);
-        b.HasIndex(x => new { x.CategoryId, x.Slug }).IsUnique(); b.HasOne<Category>().WithMany().HasForeignKey(x => x.CategoryId).OnDelete(DeleteBehavior.Restrict);
+        b.Property(x => x.Grouping).HasConversion<string>().HasMaxLength(30).IsRequired();
+        b.Property(x => x.SeriesKey).HasMaxLength(200);
+        b.HasIndex(x => new { x.CategoryId, x.Slug }).IsUnique(); b.HasIndex(x => new { x.SeriesKey, x.CreatedAt });
+        b.HasOne<Category>().WithMany().HasForeignKey(x => x.CategoryId).OnDelete(DeleteBehavior.Restrict);
         b.HasMany(x => x.Markets).WithOne().HasForeignKey(x => x.EventId).OnDelete(DeleteBehavior.Cascade);
     }
 }

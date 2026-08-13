@@ -46,10 +46,32 @@ public sealed class PredictionEvent
     public string? Description { get; private set; }
     public string? ImageUrl { get; private set; }
     public DateTimeOffset? StartsAt { get; private set; }
+
+    /// <summary>How this event's markets relate to each other. See <see cref="MarketGrouping"/>.</summary>
+    public MarketGrouping Grouping { get; private set; } = MarketGrouping.None;
+
+    /// <summary>
+    /// The recurring family this event belongs to, such as one hourly symbol or one economic indicator. It is the
+    /// only way to find sibling occurrences once every occurrence owns its own event.
+    /// </summary>
+    public string? SeriesKey { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
     public List<Market> Markets { get; private set; } = [];
     public static PredictionEvent Create(Guid categoryId, string slug, string title, string? description, DateTimeOffset now) => new(categoryId, slug, title, description, now);
+
+    /// <summary>
+    /// Declares how the event's markets relate and which recurring family it belongs to. Kept separate from
+    /// <see cref="Update"/> so editing presentation fields cannot silently reset the grouping semantics.
+    /// </summary>
+    public void ConfigureGrouping(MarketGrouping grouping, string? seriesKey, DateTimeOffset now)
+    {
+        var key = seriesKey?.Trim();
+        if (key?.Length > 200) throw new DomainException("Event series key is too long.");
+        Grouping = grouping;
+        SeriesKey = string.IsNullOrEmpty(key) ? null : key;
+        UpdatedAt = now;
+    }
     public void Update(string title, string? description, string? imageUrl, DateTimeOffset? startsAt, DateTimeOffset now)
     {
         Title = Category.Required(title, 200); Description = string.IsNullOrWhiteSpace(description) ? null : description.Trim();

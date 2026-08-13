@@ -10,6 +10,14 @@ public enum LedgerJournalType
 }
 public enum MarketTemplate { ManualBinary, PriceDirection, MutuallyExclusive, EconomicRelease }
 public enum MarketStatus { Draft, Scheduled, Open, Suspended, Closing, Closed, Resolving, Settling, Settled, Cancelled }
+
+/// <summary>
+/// How the markets of one event relate to each other, and therefore whether the event is browsable as a unit.
+/// <para><c>None</c> is a plain container: its markets are surfaced individually, never as an event.</para>
+/// <para><c>Independent</c> groups unrelated questions that belong to one topic.</para>
+/// <para><c>MutuallyExclusive</c> groups answers where exactly one market resolves yes.</para>
+/// </summary>
+public enum MarketGrouping { None, Independent, MutuallyExclusive }
 public enum OrderSide { Buy, Sell }
 public enum OrderTimeInForce { GoodTillCancelled, ImmediateOrCancel }
 public enum OrderSource { Limit, Quick, MarketMaker }

@@ -60,6 +60,29 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
         return ids.Count == 1 ? (await BuildAsync(ids, cancellationToken)).SingleOrDefault() : null;
     }
 
+    public async Task<EventSummaryDto?> GetEventAsync(Guid eventId, CancellationToken cancellationToken = default)
+    {
+        var predictionEvent = await db.Events.AsNoTracking()
+            .Where(x => x.Id == eventId)
+            .Select(x => new
+            {
+                x.Id, x.CategoryId, x.Slug, x.Title, x.Description, x.ImageUrl, x.StartsAt, x.Grouping, x.SeriesKey
+            })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (predictionEvent is null) return null;
+
+        // Ordered by the market window and then by slug so a grouped event lists its variants the same way every time.
+        var marketIds = await db.Markets.AsNoTracking()
+            .Where(x => x.EventId == eventId && x.Status != MarketStatus.Draft)
+            .OrderBy(x => x.ClosesAt).ThenBy(x => x.Slug)
+            .Select(x => x.Id)
+            .ToListAsync(cancellationToken);
+        var markets = await BuildAsync(marketIds, cancellationToken);
+        return new EventSummaryDto(predictionEvent.Id, predictionEvent.CategoryId, predictionEvent.Slug,
+            predictionEvent.Title, predictionEvent.Description, predictionEvent.ImageUrl, predictionEvent.StartsAt,
+            predictionEvent.Grouping, predictionEvent.SeriesKey, markets);
+    }
+
     private async Task<IReadOnlyList<MarketSummaryDto>> BuildAsync(IReadOnlyCollection<Guid> marketIds, CancellationToken cancellationToken)
     {
         if (marketIds.Count == 0) return [];

@@ -832,9 +832,18 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .HasMaxLength(10000)
                         .HasColumnType("character varying(10000)");
 
+                    b.Property<string>("Grouping")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
                     b.Property<string>("ImageUrl")
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
+
+                    b.Property<string>("SeriesKey")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
 
                     b.Property<string>("Slug")
                         .IsRequired()
@@ -856,6 +865,8 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("CategoryId", "Slug")
                         .IsUnique();
+
+                    b.HasIndex("SeriesKey", "CreatedAt");
 
                     b.ToTable("events", (string)null);
                 });

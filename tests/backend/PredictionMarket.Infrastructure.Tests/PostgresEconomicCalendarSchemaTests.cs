@@ -27,7 +27,9 @@ public sealed class PostgresEconomicCalendarSchemaTests
         await using var db = database.CreateDbContext();
 
         await db.Database.MigrateAsync(PreviousMigration);
-        var legacy = await SeedLegacyMarketAsync(db);
+        // Seeded with raw SQL on purpose: the EF model already knows columns the old schema does not have, so an
+        // ORM insert would test the new schema instead of the upgrade path.
+        var legacy = await SeedLegacyMarketWithSqlAsync(database);
 
         await db.Database.MigrateAsync();
 
@@ -38,6 +40,11 @@ public sealed class PostgresEconomicCalendarSchemaTests
         Assert.Equal(2, preserved.Outcomes.Count);
         Assert.Equal(legacy.EventId, preserved.EventId);
         Assert.Empty(await db.EconomicReleases.AsNoTracking().ToListAsync());
+
+        // The added grouping column must read back as a usable enum value on rows that predate it.
+        var upgradedEvent = await db.Events.AsNoTracking().SingleAsync(x => x.Id == legacy.EventId);
+        Assert.Equal(MarketGrouping.None, upgradedEvent.Grouping);
+        Assert.Null(upgradedEvent.SeriesKey);
     }
 
     [Fact]
@@ -155,6 +162,51 @@ public sealed class PostgresEconomicCalendarSchemaTests
             EconomicReleaseEventType.Other, Publish, Now);
         release.ApplyCalendarReading("PPI m/m", EconomicReleaseEventType.Other, Publish, "-0.3%", -0.3m, "-0.4%", -0.4m, Now);
         return release;
+    }
+
+    /// <summary>
+    /// Inserts a category, event, market and two outcomes using only columns that exist before the new migrations,
+    /// so the upgrade runs against realistic pre-existing rows.
+    /// </summary>
+    private static async Task<(Guid CategoryId, Guid EventId, Guid MarketId)> SeedLegacyMarketWithSqlAsync(
+        EconomicCalendarDatabase database)
+    {
+        var categoryId = Guid.NewGuid();
+        var eventId = Guid.NewGuid();
+        var marketId = Guid.NewGuid();
+        await using var connection = database.OpenAdminConnection();
+        await connection.OpenAsync();
+        await ExecuteAsync(connection,
+            "INSERT INTO categories (\"Id\", \"Slug\", \"Title\", \"IsActive\", \"SortOrder\") VALUES (@id, @slug, @title, true, 0)",
+            ("id", categoryId), ("slug", $"legacy-{categoryId:N}"), ("title", "Legacy"));
+        await ExecuteAsync(connection,
+            "INSERT INTO events (\"Id\", \"CategoryId\", \"Slug\", \"Title\", \"CreatedAt\", \"UpdatedAt\") " +
+            "VALUES (@id, @categoryId, @slug, @title, @now, @now)",
+            ("id", eventId), ("categoryId", categoryId), ("slug", $"legacy-{eventId:N}"), ("title", "Legacy event"), ("now", Now));
+        await ExecuteAsync(connection,
+            "INSERT INTO markets (\"Id\", \"EventId\", \"Slug\", \"Title\", \"Rules\", \"Template\", \"Status\", " +
+            "\"PayoutAtoms\", \"OpensAt\", \"ClosesAt\", \"BookVersion\", \"CreatedAt\", \"UpdatedAt\") " +
+            "VALUES (@id, @eventId, @slug, @title, @rules, 'ManualBinary', 'Open', 10000, @opensAt, @closesAt, 0, @now, @now)",
+            ("id", marketId), ("eventId", eventId), ("slug", $"legacy-{marketId:N}"), ("title", "Legacy market"),
+            ("rules", "Legacy rules"), ("opensAt", Now), ("closesAt", Now.AddDays(1)), ("now", Now));
+        var sortOrder = 0;
+        foreach (var (slug, title) in new[] { ("yes", "Да"), ("no", "Нет") })
+        {
+            await ExecuteAsync(connection,
+                "INSERT INTO outcomes (\"Id\", \"MarketId\", \"Slug\", \"Title\", \"InitialProbabilityBps\", \"SortOrder\") " +
+                "VALUES (@id, @marketId, @slug, @title, 5000, @sortOrder)",
+                ("id", Guid.NewGuid()), ("marketId", marketId), ("slug", slug), ("title", title), ("sortOrder", sortOrder));
+            sortOrder++;
+        }
+
+        return (categoryId, eventId, marketId);
+    }
+
+    private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, params (string Name, object Value)[] parameters)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        foreach (var (name, value) in parameters) command.Parameters.AddWithValue(name, value);
+        await command.ExecuteNonQueryAsync();
     }
 
     private static async Task<(Guid CategoryId, Guid EventId, Guid MarketId)> SeedLegacyMarketAsync(PredictionMarketDbContext db)

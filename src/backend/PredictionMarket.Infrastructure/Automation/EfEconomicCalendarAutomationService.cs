@@ -308,6 +308,9 @@ internal sealed class EfEconomicCalendarAutomationService(
                 EconomicReleaseCopy.EventDescription(release.Country, release.EventName, release.PublishTime,
                     release.ForecastValueRaw, forecast.Value, release.PreviousValueRaw, previous.Value), creationNow);
             predictionEvent.Update(predictionEvent.Title, predictionEvent.Description, null, release.PublishTime, creationNow);
+            // Exactly one of the three variant markets resolves yes, so the event is browsable as one grouped question.
+            predictionEvent.ConfigureGrouping(MarketGrouping.MutuallyExclusive,
+                EconomicReleasePlanner.SeriesKey(release.Provider, release.Country, release.EventName), creationNow);
             db.Events.Add(predictionEvent);
 
             var probabilities = EconomicReleaseProbabilities.Resolve(release.EventType, forecast.Value, previous.Value);

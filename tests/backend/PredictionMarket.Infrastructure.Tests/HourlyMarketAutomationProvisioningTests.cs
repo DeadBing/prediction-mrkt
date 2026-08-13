@@ -158,7 +158,12 @@ public sealed class HourlyMarketAutomationProvisioningTests
         Assert.Equal(HourlyMarketJobStatus.Trading,
             (await db.HourlyMarketJobs.AsNoTracking().SingleAsync(x => x.Id == legacy.Job.Id)).Status);
         var live = await db.Markets.AsNoTracking().SingleAsync(x => x.Id != legacy.Market.Id);
-        Assert.Equal(predictionEvent.Id, live.EventId);
+        // The live window owns its own event now, so the preserved legacy contract keeps the old container event.
+        Assert.NotEqual(predictionEvent.Id, live.EventId);
+        var liveEvent = await db.Events.AsNoTracking().SingleAsync(x => x.Id == live.EventId);
+        Assert.Equal(HourlyWindowPlanner.LiveEventSlug("BTC-USDT", HourStart), liveEvent.Slug);
+        Assert.Equal(MarketGrouping.None, liveEvent.Grouping);
+        Assert.Equal(HourlyWindowPlanner.SeriesKey("BTC-USDT"), liveEvent.SeriesKey);
         Assert.Equal(HourlyWindowPlanner.LiveMarketSlug("BTC-USDT", HourStart), live.Slug);
         Assert.NotEqual(legacyAfter.Slug, live.Slug);
         Assert.Equal(HourlyWindowPlanner.LiveAutomationKey("BTC-USDT", HourStart),

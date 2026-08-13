@@ -308,6 +308,22 @@ public static class EconomicReleasePlanner
     public static string MarketSlug(string provider, string externalId, EconomicReleaseVariant variant) =>
         $"{EventSlug(provider, externalId)}-{VariantSlug(variant)}";
 
+    /// <summary>
+    /// The recurring family of one indicator. The provider's release id is unique per occurrence, so this is the only
+    /// way to relate this month's reading to the previous ones.
+    /// </summary>
+    public static string SeriesKey(string provider, EconomicReleaseCountry country, string eventName)
+    {
+        var indicator = new System.Text.StringBuilder();
+        foreach (var character in (eventName ?? string.Empty).Trim().ToLowerInvariant())
+            indicator.Append(char.IsAsciiLetterOrDigit(character) ? character : '-');
+        var normalized = indicator.ToString().Trim('-');
+        while (normalized.Contains("--", StringComparison.Ordinal))
+            normalized = normalized.Replace("--", "-", StringComparison.Ordinal);
+        if (normalized.Length == 0) throw new DomainException("Economic release name cannot produce a series key.");
+        return $"econ:{Normalize(provider)}:{country}:{normalized}";
+    }
+
     public static string VariantSlug(EconomicReleaseVariant variant) => variant switch
     {
         EconomicReleaseVariant.Increase => "increase",

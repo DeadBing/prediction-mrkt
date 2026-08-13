@@ -69,7 +69,18 @@ public static class HourlyWindowPlanner
     public static string LiveMarketSlug(string productId, DateTimeOffset observationStart) =>
         $"{NormalizeProductId(productId).ToLowerInvariant()}-{observationStart.ToUniversalTime():yyyyMMdd-HHmm}-live-v2";
 
+    /// <summary>
+    /// The container event every hourly market used to share for one calendar day. Retained only so existing rows stay
+    /// readable; new markets get their own event through <see cref="LiveEventSlug"/>.
+    /// </summary>
     public static string DailyEventSlug(DateTimeOffset observationStart) => $"crypto-hourly-{observationStart.ToUniversalTime():yyyyMMdd}";
+
+    /// <summary>One event per symbol and exact window, so an event always means a single question.</summary>
+    public static string LiveEventSlug(string productId, DateTimeOffset observationStart) =>
+        $"crypto-hourly-{NormalizeProductId(productId).ToLowerInvariant()}-{observationStart.ToUniversalTime():yyyyMMdd-HHmm}";
+
+    /// <summary>The recurring family of one hourly symbol, used to find sibling windows.</summary>
+    public static string SeriesKey(string productId) => $"crypto-hourly:{NormalizeProductId(productId)}";
 
     public static string DisplaySymbol(string productId) => NormalizeProductId(productId).Replace('-', '/');
 }

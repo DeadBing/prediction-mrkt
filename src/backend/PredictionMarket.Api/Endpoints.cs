@@ -10,6 +10,10 @@ public static class Endpoints
 {
     public static IEndpointRouteBuilder MapPredictionMarketEndpoints(this IEndpointRouteBuilder endpoints)
     {
+        var events = endpoints.MapGroup("/api/events").WithTags("Events");
+        events.MapGet("/{eventId:guid}", async (Guid eventId, IMarketQueryService queries, CancellationToken ct) =>
+            await queries.GetEventAsync(eventId, ct) is { } predictionEvent ? Results.Ok(predictionEvent) : Results.NotFound());
+
         var markets = endpoints.MapGroup("/api/markets").WithTags("Markets");
         markets.MapGet("/", async (IMarketQueryService queries, CancellationToken ct) => Results.Ok(await queries.GetMarketsAsync(ct)));
         markets.MapGet("/by-slug/{slug}", async (string slug, IMarketQueryService queries, CancellationToken ct) =>

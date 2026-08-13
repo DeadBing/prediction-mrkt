@@ -53,6 +53,23 @@ public sealed record MarketResolutionDto(
     long CompensationAtoms,
     DateTimeOffset? CompensatedAt);
 /// <summary>
+/// One event with every market it owns. A client renders it as a grouped event only when
+/// <see cref="Grouping"/> is not <see cref="MarketGrouping.None"/> and more than one market exists; otherwise the
+/// markets are surfaced individually, which is what every automated single-question event does.
+/// </summary>
+public sealed record EventSummaryDto(
+    Guid Id,
+    Guid CategoryId,
+    string Slug,
+    string Title,
+    string? Description,
+    string? ImageUrl,
+    DateTimeOffset? StartsAt,
+    MarketGrouping Grouping,
+    string? SeriesKey,
+    IReadOnlyList<MarketSummaryDto> Markets);
+
+/// <summary>
 /// Structured facts behind one economic-release variant market. Clients localise their own copy from these
 /// fields instead of parsing the authored title, and `previousValueRaw` is the frozen basis the market resolves on.
 /// </summary>
@@ -96,6 +113,9 @@ public interface IMarketQueryService
     Task<IReadOnlyList<MarketSummaryDto>> GetMarketsAsync(CancellationToken cancellationToken = default);
     Task<MarketSummaryDto?> GetMarketAsync(Guid marketId, CancellationToken cancellationToken = default);
     Task<MarketSummaryDto?> GetMarketBySlugAsync(string slug, CancellationToken cancellationToken = default);
+
+    /// <summary>The event and every non-draft market it owns, ordered so the grouped view is stable.</summary>
+    Task<EventSummaryDto?> GetEventAsync(Guid eventId, CancellationToken cancellationToken = default);
 }
 
 public sealed record SettlementExecutionResult(Guid MarketId, MarketStatus Status, bool AlreadyTerminal, long PaidAtoms, int PositionsBurned);
