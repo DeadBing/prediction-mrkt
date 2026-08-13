@@ -84,6 +84,14 @@ The value reported by the provider alongside the actual is persisted separately 
 
 This mirrors the immutable period-start strike of hourly markets.
 
+Measured provider behavior on 2026-08-13: `USD CB Leading Index m/m` was scheduled for 13:30:00 UTC, its actual appeared in the scrape 28 seconds later, and the same update silently moved `Previous` from `-0.5%` to `-0.4%`. The 12:30 UTC batch revised three more series in place. See `docs/research/forexfactory-scraper-feasibility.md`.
+
+## Frozen publish time
+
+`PublishTime` is equally immutable once the market group exists, because every published boundary derives from it. A later sync that reports a different publish time for a release with markets records the difference on the release and surfaces it to admins; it never moves `ClosesAt` or `ExpectedResolutionAt`.
+
+The residual risk is a release that is rescheduled **earlier** than its frozen boundary: participants could keep trading until the frozen cutoff even though the value is already public. Resolution still cannot happen before the frozen `ExpectedResolutionAt`, so no rule is broken, but the drift is reported so an operator can suspend the markets. High-impact releases are rarely rescheduled and the weekly sync refreshes every release that has no markets yet.
+
 ## Initial probabilities
 
 Probabilities are assigned once, at creation, from the release's classified event type and the sign of `Forecast - Previous`. They are never recomputed from the actual value; afterwards the price moves only through participant trading.
@@ -163,6 +171,8 @@ Existing release rows are economic and audit history and are never deleted to fr
 4. **Resolution uses the frozen previous value.** The requirement compares the actual with `previous_value_num` without stating which reading wins when the provider revises it. Freezing at creation is the only choice that keeps the basis participants traded on. See «Frozen previous value».
 5. **Titles are Russian with the English indicator name preserved.** The requirement specifies an English question template and then asks for translation to Russian. The English question is stored verbatim in the prediction-event description and in each market's rules; the displayed titles are Russian and embed the untranslated English indicator name, because indicator names cannot be machine-translated reliably.
 6. **`/api/forex/daily` per day instead of `/api/bundle`.** See «Source of data».
+7. **Both confirmations may read the same instance.** The requirement names one scrapper. When `EconomicCalendar:VerificationBaseUrl` equals the primary URL, the guarantee is two independent reads of the same host rather than two independent hosts, which is what protects against reading a page mid-revision. Pointing the two URLs at separate scrapper instances strengthens it to independent hosts.
+8. **Market rules are shown in Russian in the admin UI.** Public web copy is fully bilingual because the API reports the release facts as structured fields. The admin catalogue reconstructs titles in English from the authored shape but leaves the authored rules text as-is, exactly as it already does for manual markets.
 
 ## Regression map
 
@@ -176,6 +186,15 @@ At minimum, preserve these suites when changing this contract:
 - actual observation, frozen-previous resolution, three-market atomicity, equality and epsilon, stall handling: `EconomicCalendarResolutionTests`;
 - schema shape, migration registration, fail-closed rollback: `EconomicCalendarConfigurationTests`;
 - HTTP contract and admin surface: `PublicMarketContractTests`, `AdminReadContractTests`;
+- schema shape on real PostgreSQL, upgrade from the previous schema with existing market rows, and fail-closed rollback: `PostgresEconomicCalendarSchemaTests` with `ConnectionStrings__Postgres` set;
 - migration chain application on real PostgreSQL: `PostgresTradingRaceTests` with `ConnectionStrings__Postgres` set.
+
+`LiveEconomicCalendarEndToEndTests` runs the whole pipeline against a real ForexFactoryScrapper instance and a real PostgreSQL database. It is opt-in through `ECONOMIC_CALENDAR_E2E_BASE_URL` and is not part of CI, because it depends on live third-party data. Run it after any change to the provider, the filters or the resolution path:
+
+```sh
+ECONOMIC_CALENDAR_E2E_BASE_URL=http://127.0.0.1:5055 \
+ ConnectionStrings__Postgres='Host=localhost;Port=5432;Database=prediction_market_tests;Username=postgres;Password=postgres' \
+ dotnet test tests/backend/PredictionMarket.Infrastructure.Tests --filter FullyQualifiedName~LiveEconomicCalendar
+```
 
 New time behavior requires tests immediately before, exactly at, and immediately after the boundary.

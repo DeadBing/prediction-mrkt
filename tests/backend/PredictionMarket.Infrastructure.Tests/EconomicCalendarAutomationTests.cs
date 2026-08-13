@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -329,11 +330,14 @@ public sealed class EconomicCalendarAutomationTests
         Assert.Equal(-0.1m, release.ObservedPreviousValueNum);
         Assert.Equal(EconomicReleaseDirection.Up, release.Result);
 
-        var evidence = await db.MarketResolutions.AsNoTracking().Select(x => x.EvidenceJson).FirstAsync();
-        Assert.Contains("\"PreviousRevisedAfterCreation\":true", evidence, StringComparison.Ordinal);
-        Assert.Contains("\"ForecastUsedInResolution\":false", evidence, StringComparison.Ordinal);
-        Assert.Contains("\"FrozenPreviousRaw\":\"-0.4%\"", evidence, StringComparison.Ordinal);
-        Assert.Contains("\"ObservedPreviousRaw\":\"-0.1%\"", evidence, StringComparison.Ordinal);
+        // Evidence is asserted as a document because PostgreSQL stores it as jsonb and normalises the text form.
+        using var evidence = JsonDocument.Parse(
+            await db.MarketResolutions.AsNoTracking().Select(x => x.EvidenceJson).FirstAsync());
+        Assert.True(evidence.RootElement.GetProperty("PreviousRevisedAfterCreation").GetBoolean());
+        Assert.False(evidence.RootElement.GetProperty("ForecastUsedInResolution").GetBoolean());
+        Assert.Equal("-0.4%", evidence.RootElement.GetProperty("FrozenPreviousRaw").GetString());
+        Assert.Equal("-0.1%", evidence.RootElement.GetProperty("ObservedPreviousRaw").GetString());
+        Assert.Equal(-0.4m, evidence.RootElement.GetProperty("FrozenPreviousNum").GetDecimal());
     }
 
     [Fact]
