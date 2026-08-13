@@ -186,6 +186,40 @@ public sealed class EconomicCalendarAutomationTests
     }
 
     [Fact]
+    public async Task A_later_sync_records_provider_drift_without_moving_the_traded_basis()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+        await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        // The provider now reports a revised previous value and a later publish time for the same release.
+        provider.Entries =
+        [
+            new EconomicCalendarEntry("148387", "PPI m/m", "USD", "high", Publish.AddMinutes(60), "0.2%", "-0.1%", null)
+        ];
+        // The weekly epoch marker is cleared so the same horizon is refreshed while the release is still ahead.
+        await ClearSyncStateAsync(db);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var resync = await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        Assert.True(resync.SyncRan);
+        Assert.Equal(0, resync.MarketGroupsCreated);
+        var release = await db.EconomicReleases.AsNoTracking().SingleAsync();
+        Assert.Equal(Publish, release.PublishTime);
+        Assert.Equal(-0.4m, release.PreviousValueNum);
+        Assert.NotNull(release.ProviderDriftNote);
+        Assert.Contains("publish time moved", release.ProviderDriftNote, StringComparison.Ordinal);
+        Assert.Contains("previous value revised", release.ProviderDriftNote, StringComparison.Ordinal);
+        Assert.All(await db.Markets.AsNoTracking().ToListAsync(), market =>
+        {
+            Assert.Equal(Publish.AddMinutes(-5), market.ClosesAt);
+            Assert.Equal(Publish, market.ExpectedResolutionAt);
+        });
+    }
+
+    [Fact]
     public async Task Platform_safe_stop_blocks_new_market_creation()
     {
         await using var db = CreateDb();
@@ -541,6 +575,14 @@ public sealed class EconomicCalendarAutomationTests
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "System MM", BeforePublish));
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.Treasury, "Treasury", BeforePublish));
         if (!await db.PlatformSafetyStates.AnyAsync()) db.PlatformSafetyStates.Add(PlatformSafetyState.CreateOperational(BeforePublish));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+    }
+
+    private static async Task ClearSyncStateAsync(PredictionMarketDbContext db)
+    {
+        db.ChangeTracker.Clear();
+        db.EconomicCalendarSyncStates.RemoveRange(await db.EconomicCalendarSyncStates.ToListAsync());
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
     }

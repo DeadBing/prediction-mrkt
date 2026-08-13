@@ -40,7 +40,7 @@ public sealed class EconomicReleaseEntityTests
         Assert.Equal(Publish.AddMinutes(30), release.PublishTime);
         Assert.Equal(-0.2m, release.ForecastValueNum);
         Assert.Equal(-0.5m, release.PreviousValueNum);
-        Assert.Null(release.LastError);
+        Assert.Null(release.ProviderDriftNote);
     }
 
     [Fact]
@@ -52,9 +52,10 @@ public sealed class EconomicReleaseEntityTests
 
         Assert.Equal(-0.4m, release.PreviousValueNum);
         Assert.Equal("-0.4%", release.PreviousValueRaw);
-        Assert.NotNull(release.LastError);
-        Assert.Contains("previous value revised", release.LastError, StringComparison.Ordinal);
-        Assert.Contains("frozen basis is unchanged", release.LastError, StringComparison.Ordinal);
+        Assert.NotNull(release.ProviderDriftNote);
+        Assert.Contains("previous value revised", release.ProviderDriftNote, StringComparison.Ordinal);
+        Assert.Contains("frozen basis is unchanged", release.ProviderDriftNote, StringComparison.Ordinal);
+        Assert.Null(release.LastError);
     }
 
     [Fact]
@@ -66,7 +67,7 @@ public sealed class EconomicReleaseEntityTests
             "-0.3%", -0.3m, "-0.4%", -0.4m, Now);
 
         Assert.Equal(Publish, release.PublishTime);
-        Assert.Contains("publish time moved", release.LastError, StringComparison.Ordinal);
+        Assert.Contains("publish time moved", release.ProviderDriftNote, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -170,6 +171,24 @@ public sealed class EconomicReleaseEntityTests
         waiting.MarkAwaitingActual(Publish);
         waiting.MarkStalled(Publish.AddMinutes(20));
         Assert.Equal(EconomicReleaseStatus.Stalled, waiting.Status);
+    }
+
+    [Fact]
+    public void A_retry_error_never_overwrites_the_recorded_provider_drift()
+    {
+        var release = WithMarkets();
+        release.ApplyCalendarReading("PPI m/m", EconomicReleaseEventType.Other, Publish, "-0.3%", -0.3m, "-0.1%", -0.1m, Now);
+        var drift = release.ProviderDriftNote;
+
+        release.ScheduleRetry("The confirmed actual value is missing or not numeric.", Publish.AddMinutes(1), Publish);
+
+        Assert.Equal(drift, release.ProviderDriftNote);
+        Assert.Equal("The confirmed actual value is missing or not numeric.", release.LastError);
+
+        release.ClearRetry(Publish.AddMinutes(2));
+
+        Assert.Equal(drift, release.ProviderDriftNote);
+        Assert.Null(release.LastError);
     }
 
     [Fact]

@@ -59,6 +59,11 @@ public sealed class EconomicRelease
     public Guid? PredictionEventId { get; private set; }
     public EconomicReleaseDirection? Result { get; private set; }
     public decimal? EpsilonUsed { get; private set; }
+    /// <summary>
+    /// What the provider now reports that disagrees with the frozen basis. Kept separate from <see cref="LastError"/>
+    /// so a retry message cannot overwrite it, because the provider does revise values and move publish times.
+    /// </summary>
+    public string? ProviderDriftNote { get; private set; }
     public string? EvidenceJson { get; private set; }
     public string? SourceUrl { get; private set; }
     public string? VerificationSourceUrl { get; private set; }
@@ -92,7 +97,7 @@ public sealed class EconomicRelease
         if (HasMarkets)
         {
             var drift = DescribeDrift(publishTime, previousRaw, previousNum);
-            if (drift is not null) LastError = Trim(drift, MaximumErrorLength);
+            if (drift is not null) ProviderDriftNote = Trim(drift, MaximumSkipReasonLength);
             return;
         }
 

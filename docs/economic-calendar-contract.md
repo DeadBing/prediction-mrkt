@@ -88,7 +88,7 @@ Measured provider behavior on 2026-08-13: `USD CB Leading Index m/m` was schedul
 
 ## Frozen publish time
 
-`PublishTime` is equally immutable once the market group exists, because every published boundary derives from it. A later sync that reports a different publish time for a release with markets records the difference on the release and surfaces it to admins; it never moves `ClosesAt` or `ExpectedResolutionAt`.
+`PublishTime` is equally immutable once the market group exists, because every published boundary derives from it. A later sync that reports a different publish time for a release with markets records the difference in `ProviderDriftNote` and surfaces it to admins; it never moves `ClosesAt` or `ExpectedResolutionAt`. Drift has its own column so a retry message cannot overwrite it. Schedule drift is real: on 2026-08-13 `USD Mortgage Delinquencies` moved from `09:30` to `10:30` and then to `10:29` on the page before its actual appeared.
 
 The residual risk is a release that is rescheduled **earlier** than its frozen boundary: participants could keep trading until the frozen cutoff even though the value is already public. Resolution still cannot happen before the frozen `ExpectedResolutionAt`, so no rule is broken, but the drift is reported so an operator can suspend the markets. High-impact releases are rarely rescheduled and the weekly sync refreshes every release that has no markets yet.
 

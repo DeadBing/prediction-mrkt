@@ -82,6 +82,9 @@ public sealed class EconomicCalendarConfigurationTests
         Assert.Equal("character varying(20)", release.FindProperty(nameof(EconomicRelease.Result))!.GetColumnType());
         Assert.Equal("character varying(20)",
             Model<EconomicReleaseMarket>().FindProperty(nameof(EconomicReleaseMarket.Variant))!.GetColumnType());
+
+        // Drift is its own column so a retry message cannot overwrite it.
+        Assert.Equal("character varying(300)", release.FindProperty(nameof(EconomicRelease.ProviderDriftNote))!.GetColumnType());
     }
 
     [Fact]

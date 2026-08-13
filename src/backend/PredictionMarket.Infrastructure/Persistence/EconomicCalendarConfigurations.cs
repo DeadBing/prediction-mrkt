@@ -46,6 +46,7 @@ internal sealed class EconomicReleaseConfiguration : IEntityTypeConfiguration<Ec
         b.Property(x => x.EpsilonUsed).HasPrecision(38, 18);
         b.Property(x => x.SkipReason).HasMaxLength(EconomicRelease.MaximumSkipReasonLength);
         b.Property(x => x.LastError).HasMaxLength(EconomicRelease.MaximumErrorLength);
+        b.Property(x => x.ProviderDriftNote).HasMaxLength(EconomicRelease.MaximumSkipReasonLength);
         b.Property(x => x.EvidenceJson).HasColumnType("jsonb");
         b.Property(x => x.SourceUrl).HasMaxLength(2_048);
         b.Property(x => x.VerificationSourceUrl).HasMaxLength(2_048);

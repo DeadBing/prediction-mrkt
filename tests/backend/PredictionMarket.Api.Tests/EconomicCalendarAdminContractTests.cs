@@ -47,6 +47,7 @@ public sealed class EconomicCalendarAdminContractTests
         Assert.Equal("https://calendar.test/day", release.GetProperty("SourceUrl").GetString());
         Assert.Equal("https://calendar.test/day#verify", release.GetProperty("VerificationSourceUrl").GetString());
         Assert.Equal(seeded.PredictionEventId, release.GetProperty("PredictionEventId").GetGuid());
+        Assert.Contains("previous value revised", release.GetProperty("ProviderDriftNote").GetString()!, StringComparison.Ordinal);
 
         var markets = release.GetProperty("Markets").EnumerateArray().ToArray();
         Assert.Equal(3, markets.Length);
@@ -76,6 +77,7 @@ public sealed class EconomicCalendarAdminContractTests
 
         Assert.Equal("Discovered", stored.GetProperty("Status").GetString());
         Assert.Equal("Forecast value is missing or not numeric.", stored.GetProperty("SkipReason").GetString());
+        Assert.Equal(JsonValueKind.Null, stored.GetProperty("ProviderDriftNote").ValueKind);
         Assert.Equal(JsonValueKind.Null, stored.GetProperty("PredictionEventId").ValueKind);
         Assert.Equal(JsonValueKind.Null, stored.GetProperty("ForecastValueRaw").ValueKind);
         Assert.Empty(stored.GetProperty("Markets").EnumerateArray());
@@ -153,6 +155,8 @@ public sealed class EconomicCalendarAdminContractTests
         release.MarkAwaitingActual(Publish);
         release.RecordActual("0.0%", 0m, "-0.1%", -0.1m, "https://calendar.test/day", "https://calendar.test/day#verify", Publish);
         release.MarkResolved(EconomicReleaseDirection.Up, 0.05m, "{\"direction\":\"Up\"}", Publish.AddMinutes(1));
+        // The provider revised the previous value after creation; the drift is reported, the basis is not changed.
+        release.ApplyCalendarReading("PPI m/m", EconomicReleaseEventType.Other, Publish, "-0.3%", -0.3m, "-0.1%", -0.1m, Publish.AddMinutes(2));
         db.Categories.Add(category);
         db.Events.Add(predictionEvent);
         db.EconomicReleases.Add(release);
