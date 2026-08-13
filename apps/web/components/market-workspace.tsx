@@ -9,6 +9,7 @@ import { useMarketRealtime, type RealtimeConnectionState } from "@/lib/realtime"
 import type { MarketDetail, MarketStatus, OrderBookLevel, OrderSide, OrderTimeInForce, Outcome } from "@/lib/types";
 import { marketAcceptsOrders } from "@/lib/market-trading";
 import { LocalDateTime } from "./local-date-time";
+import { initialOutcomeId as resolveInitialOutcomeId } from "@/lib/market-trading";
 import { useI18n } from "./i18n-provider";
 import { ProbabilityChart } from "./probability-chart";
 import { ReferencePriceChart } from "./reference-price-chart";
@@ -449,9 +450,7 @@ export function MarketWorkspace({ market, liveMode = false, initialOutcomeId }: 
 }) {
   const { t } = useI18n();
   const [outcomeId, setOutcomeId] = useState(
-    market.outcomes.some((outcome) => outcome.id === initialOutcomeId)
-      ? initialOutcomeId!
-      : market.outcomes[0].id);
+    resolveInitialOutcomeId(market.outcomes.map((outcome) => outcome.id), initialOutcomeId) ?? market.outcomes[0].id);
   const referenceProvider = market.reference?.provider.toLocaleLowerCase("en");
   const referenceSymbol = market.kind === "price_direction"
     && market.reference
