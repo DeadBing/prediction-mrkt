@@ -15,6 +15,7 @@ using PredictionMarket.Api.Realtime;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Identity;
 using PredictionMarket.Infrastructure;
+using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Persistence;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -177,6 +178,8 @@ builder.Services.AddRateLimiter(options =>
 });
 builder.Services.AddScoped<DemoDataSeeder>();
 builder.Services.AddHostedService<RealtimeOutboxPublisher>();
+builder.Services.AddSingleton<ILiveReferenceQuoteSink, SignalRLiveReferenceQuoteSink>();
+builder.Services.AddHostedService<PostgresLiveReferenceQuoteListener>();
 
 var app = builder.Build();
 

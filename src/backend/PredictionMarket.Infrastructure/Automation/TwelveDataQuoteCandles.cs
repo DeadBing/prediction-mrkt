@@ -1,6 +1,9 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using NpgsqlTypes;
 using PredictionMarket.Domain.Automation;
 using PredictionMarket.Infrastructure.Persistence;
+using System.Text;
 using System.Text.Json;
 
 namespace PredictionMarket.Infrastructure.Automation;
@@ -58,7 +61,7 @@ public sealed class TwelveDataLiveQuoteStore
 
     public bool TryGetLatest(string symbol, out TwelveDataPriceEvent price)
     {
-        _ = TwelveDataSymbols.ToProvider(symbol);
+        TwelveDataSymbols.RequireSupportedInternalSymbol(symbol);
         lock (sync)
         {
             if (ticks.TryGetValue(symbol, out var symbolTicks) && symbolTicks.Count > 0)
@@ -74,7 +77,7 @@ public sealed class TwelveDataLiveQuoteStore
 
     private static void Validate(string symbol, DateTimeOffset timestamp)
     {
-        _ = TwelveDataSymbols.ToProvider(symbol);
+        TwelveDataSymbols.RequireSupportedInternalSymbol(symbol);
         if (timestamp.Offset != TimeSpan.Zero)
             throw new ArgumentException("Twelve Data live quote timestamps must be UTC.", nameof(timestamp));
     }
@@ -108,7 +111,7 @@ public sealed class TwelveDataSubscriptionState
         var requested = symbols.Distinct(StringComparer.Ordinal).ToArray();
         if (requested.Length == 0)
             throw new ArgumentException("At least one Twelve Data subscription symbol is required.", nameof(symbols));
-        foreach (var symbol in requested) _ = TwelveDataSymbols.ToProvider(symbol);
+        foreach (var symbol in requested) TwelveDataSymbols.RequireSupportedInternalSymbol(symbol);
         lock (sync)
         {
             desired.Clear();
@@ -335,9 +338,12 @@ public static class TwelveDataWebSocketActions
 {
     public static string Subscribe(IEnumerable<string> internalSymbols)
     {
-        var symbols = internalSymbols.Distinct(StringComparer.Ordinal).Select(TwelveDataSymbols.ToProvider).ToArray();
-        if (symbols.Length == 0)
+        var requested = internalSymbols.Distinct(StringComparer.Ordinal).ToArray();
+        if (requested.Length == 0)
             throw new ArgumentException("At least one Twelve Data subscription symbol is required.", nameof(internalSymbols));
+        foreach (var symbol in requested)
+            TwelveDataSymbols.RequireSupportedInternalSymbol(symbol);
+        var symbols = requested.Select(TwelveDataSymbols.ToProvider).ToArray();
         return JsonSerializer.Serialize(new
         {
             action = "subscribe",
@@ -376,7 +382,7 @@ public sealed class TwelveDataCandleAggregator
         var requested = symbols.Distinct(StringComparer.Ordinal).ToArray();
         if (requested.Length == 0)
             throw new ArgumentException("At least one Twelve Data session symbol is required.", nameof(symbols));
-        foreach (var symbol in requested) _ = TwelveDataSymbols.ToProvider(symbol);
+        foreach (var symbol in requested) TwelveDataSymbols.RequireSupportedInternalSymbol(symbol);
 
         lock (sync)
         {
@@ -433,7 +439,7 @@ public sealed class TwelveDataCandleAggregator
     public bool Add(TwelveDataPriceEvent price)
     {
         ArgumentNullException.ThrowIfNull(price);
-        _ = TwelveDataSymbols.ToProvider(price.Symbol);
+        TwelveDataSymbols.RequireSupportedInternalSymbol(price.Symbol);
         if (price.Timestamp.Offset != TimeSpan.Zero || price.Price <= 0)
             throw new ArgumentException("Twelve Data candle ticks must contain a positive price and UTC timestamp.", nameof(price));
 
@@ -445,6 +451,19 @@ public sealed class TwelveDataCandleAggregator
             if (coverageTracking && (!connected || connectionStartedAt > key.Start))
                 candle.MarkIncomplete();
             return candle.Add(price.Timestamp, price.Price);
+        }
+    }
+
+    public void MarkInvalidTick(string symbol, DateTimeOffset receivedAt)
+    {
+        TwelveDataSymbols.RequireSupportedInternalSymbol(symbol);
+        ValidateUtc(receivedAt, nameof(receivedAt));
+        var key = new CandleKey(symbol, Floor(receivedAt));
+        lock (sync)
+        {
+            if (!coverageTracking || finalized.ContainsKey(key)) return;
+            if (!pending.TryGetValue(key, out var candle)) pending[key] = candle = new();
+            candle.MarkIncomplete();
         }
     }
 
@@ -609,6 +628,9 @@ public static class QuoteCandleRollup
 
 public static class QuoteCandlePersistence
 {
+    private const int PostgreSqlBatchSize = 500;
+    private const int ColumnCount = 13;
+
     public static IReadOnlyList<QuoteCandle> FromBars(IEnumerable<TwelveDataBar> bars, DateTimeOffset retrievedAt,
         string source = "rest") => bars.Select(x => QuoteCandle.Create("twelvedata", x.Symbol, "15m", x.Start, x.End,
         x.Open, x.High, x.Low, x.Close, x.Volume, source, retrievedAt)).ToArray();
@@ -624,18 +646,46 @@ public static class QuoteCandlePersistence
         if (db.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL")
         {
             var inserted = 0;
-            foreach (var candle in unique)
+            foreach (var batch in unique.Chunk(PostgreSqlBatchSize))
             {
-                inserted += await db.Database.ExecuteSqlInterpolatedAsync($"""
+                var sql = new StringBuilder("""
                     INSERT INTO quote_candles
                         ("Id", "Provider", "Symbol", "Interval", "WindowStart", "WindowEnd",
                          "Open", "High", "Low", "Close", "Volume", "Source", "RetrievedAt")
                     VALUES
-                        ({candle.Id}, {candle.Provider}, {candle.Symbol}, {candle.Interval},
-                         {candle.WindowStart}, {candle.WindowEnd}, {candle.Open}, {candle.High},
-                         {candle.Low}, {candle.Close}, {candle.Volume}, {candle.Source}, {candle.RetrievedAt})
-                    ON CONFLICT ("Provider", "Symbol", "Interval", "WindowStart") DO NOTHING
-                    """, cancellationToken);
+                    """);
+                var parameters = new object[batch.Length * ColumnCount];
+                for (var row = 0; row < batch.Length; row++)
+                {
+                    if (row > 0) sql.Append(',');
+                    sql.Append('(');
+                    for (var column = 0; column < ColumnCount; column++)
+                    {
+                        if (column > 0) sql.Append(',');
+                        sql.Append('{').Append(row * ColumnCount + column).Append('}');
+                    }
+                    sql.Append(')');
+
+                    var candle = batch[row];
+                    var offset = row * ColumnCount;
+                    parameters[offset] = candle.Id;
+                    parameters[offset + 1] = candle.Provider;
+                    parameters[offset + 2] = candle.Symbol;
+                    parameters[offset + 3] = candle.Interval;
+                    parameters[offset + 4] = candle.WindowStart;
+                    parameters[offset + 5] = candle.WindowEnd;
+                    parameters[offset + 6] = candle.Open;
+                    parameters[offset + 7] = candle.High;
+                    parameters[offset + 8] = candle.Low;
+                    parameters[offset + 9] = candle.Close;
+                    parameters[offset + 10] = candle.Volume is { } volume
+                        ? volume
+                        : new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Numeric, Value = DBNull.Value };
+                    parameters[offset + 11] = candle.Source;
+                    parameters[offset + 12] = candle.RetrievedAt;
+                }
+                sql.Append(" ON CONFLICT (\"Provider\", \"Symbol\", \"Interval\", \"WindowStart\") DO NOTHING");
+                inserted += await db.Database.ExecuteSqlRawAsync(sql.ToString(), parameters, cancellationToken);
             }
             return inserted;
         }

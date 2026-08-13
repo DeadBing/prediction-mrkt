@@ -48,8 +48,8 @@ async function main() {
     assert.equal(snapshot.intervalSeconds, 900);
     assert.equal(snapshot.asOf, "2026-08-13T12:00:00.000Z");
     assert.deepEqual(snapshot.points, [
-      { at: new Date(firstAt).toISOString(), price: 1.167 },
-      { at: new Date(firstAt + 15 * 60_000).toISOString(), price: 1.169 },
+      { at: new Date(firstAt).toISOString(), price: 1.167, open: 1.165, high: 1.168, low: 1.164, close: 1.167 },
+      { at: new Date(firstAt + 15 * 60_000).toISOString(), price: 1.169, open: 1.167, high: 1.17, low: 1.166, close: 1.169 },
     ]);
 
     payload = { ...(payload as Record<string, unknown>), provider: "binance" };

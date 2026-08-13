@@ -15,10 +15,20 @@ public sealed class TwelveDataProtocolTests
     [InlineData("XAG-USD", "XAG/USD")]
     [InlineData("WTI-USD", "WTI/USD")]
     [InlineData("XBR-USD", "XBR/USD")]
-    public void Symbols_map_strictly_in_both_directions(string internalSymbol, string providerSymbol)
+    public void Known_symbols_map_strictly_in_both_directions_for_existing_market_identity(
+        string internalSymbol, string providerSymbol)
     {
         Assert.Equal(providerSymbol, TwelveDataSymbols.ToProvider(internalSymbol));
         Assert.Equal(internalSymbol, TwelveDataSymbols.FromProvider(providerSymbol));
+    }
+
+    [Fact]
+    public void Production_allowlist_contains_only_eur_usd_and_xau_usd()
+    {
+        Assert.Equal(["EUR-USD", "XAU-USD"], TwelveDataSymbols.SupportedInternalSymbols);
+        Assert.True(TwelveDataSymbols.IsSupportedInternalSymbol("EUR-USD"));
+        Assert.True(TwelveDataSymbols.IsSupportedInternalSymbol("XAU-USD"));
+        Assert.False(TwelveDataSymbols.IsSupportedInternalSymbol("GBP-USD"));
     }
 
     [Fact]
@@ -49,15 +59,27 @@ public sealed class TwelveDataProtocolTests
     public void Minute_time_series_uri_requests_only_the_exact_completed_boundary_candle()
     {
         var uri = TwelveDataEndpoints.CreateMinuteTimeSeriesUri(new Uri("https://api.twelvedata.com/"),
-            ["GBP-USD", "AUD-USD"], Start, Start.AddMinutes(1));
+            ["EUR-USD", "XAU-USD"], Start, Start.AddMinutes(1));
 
-        Assert.Contains("symbol=GBP%2FUSD%2CAUD%2FUSD", uri.Query);
+        Assert.Contains("symbol=EUR%2FUSD%2CXAU%2FUSD", uri.Query);
         Assert.Contains("interval=1min", uri.Query);
         Assert.Contains("start_date=2026-08-13%2012%3A00%3A00", uri.Query);
         Assert.Contains("end_date=2026-08-13%2012%3A00%3A00", uri.Query);
         Assert.Contains("timezone=UTC", uri.Query);
         Assert.Contains("outputsize=1", uri.Query);
         Assert.DoesNotContain("key", uri.ToString(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Public_websocket_and_rest_protocols_reject_legacy_symbols()
+    {
+        Assert.Throws<ArgumentException>(() => TwelveDataEndpoints.CreateTimeSeriesUri(
+            new Uri("https://api.twelvedata.com/"), ["GBP-USD"], Start, Start.AddMinutes(15)));
+        Assert.Throws<ArgumentException>(() => TwelveDataTimeSeriesParser.ParseAvailable15Minutes(
+            "{}", ["GBP-USD"], Start, Start.AddMinutes(15)));
+        Assert.Throws<ArgumentException>(() => TwelveDataWebSocketActions.Subscribe(["GBP-USD"]));
+        Assert.False(TwelveDataWebSocketParser.Parse(
+            "{\"event\":\"price\",\"symbol\":\"GBP/USD\",\"timestamp\":1786622400,\"price\":1}").IsSuccess);
     }
 
     [Fact]
@@ -92,16 +114,21 @@ public sealed class TwelveDataProtocolTests
     }
 
     [Theory]
-    [InlineData("{\"event\":\"price\",\"symbol\":\"XAUUSD\",\"timestamp\":1786622400,\"price\":1}")]
-    [InlineData("{\"event\":\"price\",\"symbol\":\"XAU/USD\",\"timestamp\":1.5,\"price\":1}")]
-    [InlineData("{\"event\":\"price\",\"symbol\":\"XAU/USD\",\"timestamp\":1786622400,\"price\":0}")]
-    [InlineData("{\"event\":\"price\",\"symbol\":\"XAU/USD\",\"timestamp\":1786622400,\"price\":1,\"bid\":\"bad\"}")]
-    public void WebSocket_price_rejects_unsupported_or_malformed_data(string json)
+    [InlineData("{\"event\":\"price\",\"symbol\":\"XAUUSD\",\"timestamp\":1786622400,\"price\":1}", null)]
+    [InlineData("{\"event\":\"price\",\"symbol\":\"GBP/USD\",\"timestamp\":1786622400,\"price\":1}", null)]
+    [InlineData("{\"event\":\"price\",\"symbol\":\"XAU/USD\",\"timestamp\":1.5,\"price\":1}", "XAU-USD")]
+    [InlineData("{\"event\":\"price\",\"symbol\":\"XAU/USD\",\"timestamp\":1786622400,\"price\":0}", "XAU-USD")]
+    [InlineData("{\"event\":\"price\",\"symbol\":\"XAU/USD\",\"timestamp\":1786622400,\"price\":1,\"bid\":\"bad\"}", "XAU-USD")]
+    [InlineData("{\"event\":\"price\",\"symbol\":\"XAU/USD\",\"timestamp\":1786622400,\"price\":1,\"exchange\":42}", "XAU-USD")]
+    public void WebSocket_price_rejects_unsupported_or_malformed_data(
+        string json,
+        string? expectedMalformedPriceSymbol)
     {
         var result = TwelveDataWebSocketParser.Parse(json);
 
         Assert.False(result.IsSuccess);
         Assert.NotNull(result.Error);
+        Assert.Equal(expectedMalformedPriceSymbol, result.MalformedPriceSymbol);
     }
 
     [Fact]
@@ -110,13 +137,13 @@ public sealed class TwelveDataProtocolTests
         var result = TwelveDataWebSocketParser.Parse("""
             {"event":"subscribe-status","status":"ok",
              "success":[{"symbol":"EUR/USD","type":"Forex"}],
-             "fails":[{"symbol":"WTI/USD","code":404,"message":"not available on plan"}]}
+             "fails":[{"symbol":"XAU/USD","code":404,"message":"not available on plan"}]}
             """);
 
         var status = Assert.IsType<TwelveDataSubscribeStatusEvent>(result.Message);
         Assert.Equal("EUR-USD", Assert.Single(status.Successes).Symbol);
         var failure = Assert.Single(status.Failures);
-        Assert.Equal("WTI-USD", failure.Symbol);
+        Assert.Equal("XAU-USD", failure.Symbol);
         Assert.Equal("404", failure.Code);
         Assert.Equal("not available on plan", failure.Message);
     }
@@ -125,13 +152,13 @@ public sealed class TwelveDataProtocolTests
     public void WebSocket_subscription_accepts_provider_symbol_only_failures()
     {
         var result = TwelveDataWebSocketParser.Parse("""
-            {"event":"subscribe-status","status":"warning",
-             "success":[{"symbol":"EUR/USD"}],"fails":[{"symbol":"XBR/USD"}]}
+             {"event":"subscribe-status","status":"warning",
+             "success":[{"symbol":"EUR/USD"}],"fails":[{"symbol":"XAU/USD"}]}
             """);
 
         var status = Assert.IsType<TwelveDataSubscribeStatusEvent>(result.Message);
         Assert.Equal("warning", status.Status);
-        Assert.Equal("XBR-USD", Assert.Single(status.Failures).Symbol);
+        Assert.Equal("XAU-USD", Assert.Single(status.Failures).Symbol);
     }
 
     [Fact]
@@ -171,43 +198,43 @@ public sealed class TwelveDataProtocolTests
             {"EUR/USD":{"meta":{"symbol":"EUR/USD","interval":"15min","timezone":"UTC"},"values":[
                {"datetime":"2026-08-13 12:00:00","open":"1","high":"1.2","low":"0.9","close":"1.1","volume":"10"}
              ],"status":"ok"},
-             "WTI/USD":{"status":"error","code":404,"message":"not available on plan"}}
-            """, ["EUR-USD", "WTI-USD"], Start, Start.AddMinutes(15));
+             "XAU/USD":{"status":"error","code":404,"message":"not available on plan"}}
+            """, ["EUR-USD", "XAU-USD"], Start, Start.AddMinutes(15));
 
         Assert.Single(result.Series);
         Assert.Equal(10m, Assert.Single(result.Series["EUR-USD"]).Volume);
-        Assert.Equal("not available on plan", result.Errors["WTI-USD"]);
+        Assert.Equal("not available on plan", result.Errors["XAU-USD"]);
     }
 
     [Fact]
     public void Exact_minute_batch_keeps_valid_boundary_bar_and_per_symbol_error()
     {
         var result = TwelveDataTimeSeriesParser.ParseExactMinutes("""
-            {"GBP/USD":{"meta":{"symbol":"GBP/USD","interval":"1min"},"values":[
+            {"EUR/USD":{"meta":{"symbol":"EUR/USD","interval":"1min"},"values":[
                {"datetime":"2026-08-13 12:00:00","open":"1.31","high":"1.32","low":"1.30","close":"1.315"}
              ],"status":"ok"},
-             "XAG/USD":{"status":"error","code":403,"message":"not available on plan"}}
-            """, ["GBP-USD", "XAG-USD"], Start, Start.AddMinutes(1));
+             "XAU/USD":{"status":"error","code":403,"message":"not available on plan"}}
+            """, ["EUR-USD", "XAU-USD"], Start, Start.AddMinutes(1));
 
-        var bar = Assert.Single(result.Series["GBP-USD"]);
+        var bar = Assert.Single(result.Series["EUR-USD"]);
         Assert.Equal(Start, bar.Start);
         Assert.Equal(Start.AddMinutes(1), bar.End);
         Assert.Equal(1.31m, bar.Open);
         Assert.Null(bar.Volume);
-        Assert.Equal("not available on plan", result.Errors["XAG-USD"]);
+        Assert.Equal("not available on plan", result.Errors["XAU-USD"]);
     }
 
     [Theory]
-    [InlineData("{\"meta\":{\"symbol\":\"GBP/USD\",\"interval\":\"15min\",\"timezone\":\"UTC\"},\"values\":[]}", "metadata")]
-    [InlineData("{\"meta\":{\"symbol\":\"GBP/USD\",\"interval\":\"1min\",\"timezone\":\"UTC\"},\"values\":[]}", "every exact")]
-    [InlineData("{\"meta\":{\"symbol\":\"GBP/USD\",\"interval\":\"1min\",\"timezone\":\"Europe/London\"},\"values\":[]}", "metadata")]
+    [InlineData("{\"meta\":{\"symbol\":\"XAU/USD\",\"interval\":\"15min\",\"timezone\":\"UTC\"},\"values\":[]}", "metadata")]
+    [InlineData("{\"meta\":{\"symbol\":\"XAU/USD\",\"interval\":\"1min\",\"timezone\":\"UTC\"},\"values\":[]}", "every exact")]
+    [InlineData("{\"meta\":{\"symbol\":\"XAU/USD\",\"interval\":\"1min\",\"timezone\":\"Europe/London\"},\"values\":[]}", "metadata")]
     public void Exact_minute_rejects_wrong_metadata_or_incomplete_window(string json, string errorPart)
     {
         var result = TwelveDataTimeSeriesParser.ParseExactMinutes(
-            json, ["GBP-USD"], Start, Start.AddMinutes(1));
+            json, ["XAU-USD"], Start, Start.AddMinutes(1));
 
         Assert.Empty(result.Series);
-        Assert.Contains(errorPart, result.Errors["GBP-USD"], StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(errorPart, result.Errors["XAU-USD"], StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

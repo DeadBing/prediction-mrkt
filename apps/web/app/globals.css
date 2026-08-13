@@ -472,6 +472,12 @@ h1, h2, h3, p { margin-top: 0; }
 .reference-price-chart .main-chart { padding-left: 64px; }
 .reference-price-chart .chart-axis { width: 58px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .reference-price-line { stroke: var(--cyan); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.reference-candle line { stroke-width: 1.5; }
+.reference-candle rect { stroke-width: 1; }
+.reference-candle.up line, .reference-candle.up rect { stroke: var(--lime-text); fill: color-mix(in srgb, var(--lime) 55%, transparent); }
+.reference-candle.down line, .reference-candle.down rect { stroke: var(--red); fill: color-mix(in srgb, var(--red) 55%, transparent); }
+.reference-provisional-line { stroke: var(--cyan); stroke-width: 2; stroke-dasharray: 5 5; opacity: .8; }
+.reference-provisional-point { fill: var(--panel); stroke: var(--cyan); stroke-width: 2.5; filter: drop-shadow(0 0 5px rgb(110 231 255 / 65%)); }
 .reference-live-point { fill: var(--cyan); stroke: var(--bg); stroke-width: 2; filter: drop-shadow(0 0 6px rgb(110 231 255 / 75%)); }
 .reference-hover-point { fill: var(--cyan); stroke: var(--bg); stroke-width: 2; }
 .chart-hover-point { stroke: var(--bg); stroke-width: 2; }

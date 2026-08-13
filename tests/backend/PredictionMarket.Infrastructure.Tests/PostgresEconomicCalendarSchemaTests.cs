@@ -14,8 +14,8 @@ namespace PredictionMarket.Infrastructure.Tests;
 /// </summary>
 public sealed class PostgresEconomicCalendarSchemaTests
 {
-    private const string PreviousMigration = "20260813103520_TwelveDataMinuteCreditBudget";
-    private const string EconomicCalendarMigration = "20260813145055_EconomicCalendarMarkets";
+    private const string PreviousMigration = "20260813142810_TwelveDataRestObservations";
+    private const string EconomicCalendarMigration = "20260813154321_EconomicCalendarMarkets";
     private static readonly DateTimeOffset Now = new(2026, 8, 13, 10, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset Publish = new(2026, 8, 13, 12, 30, 0, TimeSpan.Zero);
 

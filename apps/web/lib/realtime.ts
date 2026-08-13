@@ -7,6 +7,12 @@ import {
   type HubConnection,
 } from "@microsoft/signalr";
 import { useEffect, useRef, useState } from "react";
+import {
+  parseRealtimeReferencePriceEvent,
+  realtimeReferencePriceSymbol,
+  type ReferencePricePoint,
+  type RealtimeReferencePriceSymbol,
+} from "./reference-price";
 import type { MarketDetail, OrderBookLevel, RecentTrade } from "./types";
 
 export type RealtimeConnectionState = "disabled" | "connecting" | "connected" | "reconnecting" | "disconnected";
@@ -162,23 +168,41 @@ function mergeRecentTrades(current: RealtimeRecentTrade[], incoming: RealtimeRec
 export function useMarketRealtime({
   enabled,
   marketId,
+  referencePriceSymbol,
   initialOrderBooks,
   initialRecentTrades,
 }: {
   enabled: boolean;
   marketId: string;
+  referencePriceSymbol?: string | null;
   initialOrderBooks: MarketOrderBooks;
   initialRecentTrades: RecentTrade[];
 }) {
+  const validatedReferenceSymbol = realtimeReferencePriceSymbol(referencePriceSymbol);
   const [orderBooks, setOrderBooks] = useState(initialOrderBooks);
   const [recentTrades, setRecentTrades] = useState<RealtimeRecentTrade[]>(() => mergeRecentTrades([], initialRecentTrades));
+  const [referencePriceUpdate, setReferencePriceUpdate] = useState<{
+    marketId: string;
+    symbol: RealtimeReferencePriceSymbol;
+    point: ReferencePricePoint;
+  } | null>(null);
   const [connectionState, setConnectionState] = useState<RealtimeConnectionState>(enabled ? "connecting" : "disabled");
+  const [referenceConnectionState, setReferenceConnectionState] = useState<RealtimeConnectionState>(
+    enabled && validatedReferenceSymbol ? "connecting" : "disabled",
+  );
   const [lastSequence, setLastSequence] = useState(0);
   const [lastTradeSequence, setLastTradeSequence] = useState(0);
   const [historyRefreshRevision, setHistoryRefreshRevision] = useState(0);
   const lastSequenceRef = useRef(0);
   const lastBookVersionRef = useRef(-1);
   const refreshRequestRef = useRef<((delay?: number) => void) | null>(null);
+  if (referencePriceUpdate !== null && (
+    !enabled
+    || referencePriceUpdate.marketId !== marketId
+    || referencePriceUpdate.symbol !== validatedReferenceSymbol
+  )) {
+    setReferencePriceUpdate(null);
+  }
 
   useEffect(() => {
     if (!enabled) return;
@@ -187,8 +211,10 @@ export function useMarketRealtime({
     let disposed = false;
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let referenceRetryTimer: ReturnType<typeof setTimeout> | undefined;
     let fetchController: AbortController | undefined;
     let retryIndex = 0;
+    let referenceRetryIndex = 0;
 
     const refreshSnapshot = async () => {
       fetchController?.abort();
@@ -240,6 +266,19 @@ export function useMarketRealtime({
       scheduleRefresh();
     };
 
+    const onReferencePriceEvent = (event: unknown) => {
+      if (!validatedReferenceSymbol) return;
+      try {
+        setReferencePriceUpdate({
+          marketId,
+          symbol: validatedReferenceSymbol,
+          point: parseRealtimeReferencePriceEvent(event, validatedReferenceSymbol),
+        });
+      } catch {
+        // Ignore malformed or mismatched public quotes at the client trust boundary.
+      }
+    };
+
     const scheduleReconnect = () => {
       if (disposed || retryTimer) return;
       const delay = reconnectDelays[Math.min(retryIndex, reconnectDelays.length - 1)];
@@ -250,9 +289,33 @@ export function useMarketRealtime({
       }, delay);
     };
 
+    function scheduleReferenceJoin() {
+      if (!validatedReferenceSymbol || disposed || referenceRetryTimer || connection.state !== HubConnectionState.Connected) return;
+      setReferenceConnectionState("reconnecting");
+      const delay = reconnectDelays[Math.min(referenceRetryIndex, reconnectDelays.length - 1)];
+      referenceRetryIndex += 1;
+      referenceRetryTimer = setTimeout(() => {
+        referenceRetryTimer = undefined;
+        void joinReferenceSymbol();
+      }, delay);
+    }
+
+    async function joinReferenceSymbol() {
+      if (!validatedReferenceSymbol || disposed) return;
+      try {
+        await connection.invoke("JoinReferenceSymbol", validatedReferenceSymbol);
+        if (disposed) return;
+        referenceRetryIndex = 0;
+        setReferenceConnectionState("connected");
+      } catch {
+        if (!disposed) scheduleReferenceJoin();
+      }
+    }
+
     const startConnection = async () => {
       if (disposed || connection.state !== HubConnectionState.Disconnected) return;
       setConnectionState("connecting");
+      if (validatedReferenceSymbol) setReferenceConnectionState("connecting");
       try {
         await connection.start();
         if (disposed) {
@@ -260,6 +323,7 @@ export function useMarketRealtime({
           return;
         }
         await connection.invoke("JoinMarket", marketId);
+        await joinReferenceSymbol();
         if (disposed) return;
         setHistoryRefreshRevision((revision) => revision + 1);
         retryIndex = 0;
@@ -275,13 +339,18 @@ export function useMarketRealtime({
     };
 
     connection.on("marketEvent", onMarketEvent);
+    if (validatedReferenceSymbol) connection.on("referencePriceEvent", onReferencePriceEvent);
     connection.onreconnecting(() => {
-      if (!disposed) setConnectionState("reconnecting");
+      if (!disposed) {
+        setConnectionState("reconnecting");
+        if (validatedReferenceSymbol) setReferenceConnectionState("reconnecting");
+      }
     });
     connection.onreconnected(async () => {
       if (disposed) return;
       try {
         await connection.invoke("JoinMarket", marketId);
+        await joinReferenceSymbol();
         if (disposed) return;
         setHistoryRefreshRevision((revision) => revision + 1);
         setConnectionState("connected");
@@ -297,6 +366,7 @@ export function useMarketRealtime({
     connection.onclose(() => {
       if (!disposed) {
         setConnectionState("disconnected");
+        if (validatedReferenceSymbol) setReferenceConnectionState("disconnected");
         scheduleReconnect();
       }
     });
@@ -307,23 +377,34 @@ export function useMarketRealtime({
       disposed = true;
       if (refreshTimer) clearTimeout(refreshTimer);
       if (retryTimer) clearTimeout(retryTimer);
+      if (referenceRetryTimer) clearTimeout(referenceRetryTimer);
       fetchController?.abort();
       refreshRequestRef.current = null;
       connection.off("marketEvent", onMarketEvent);
+      if (validatedReferenceSymbol) connection.off("referencePriceEvent", onReferencePriceEvent);
       const stop = async () => {
         if (connection.state === HubConnectionState.Connected) {
+          if (validatedReferenceSymbol) {
+            try { await connection.invoke("LeaveReferenceSymbol", validatedReferenceSymbol); } catch { /* Connection cleanup continues. */ }
+          }
           try { await connection.invoke("LeaveMarket", marketId); } catch { /* Connection cleanup continues. */ }
         }
         await connection.stop();
       };
       void stop();
     };
-  }, [enabled, marketId]);
+  }, [enabled, marketId, validatedReferenceSymbol]);
 
   return {
     orderBooks,
     recentTrades,
     connectionState,
+    referenceConnectionState: enabled && validatedReferenceSymbol ? referenceConnectionState : "disabled" as RealtimeConnectionState,
+    referencePricePoint: enabled
+      && referencePriceUpdate?.marketId === marketId
+      && referencePriceUpdate.symbol === validatedReferenceSymbol
+      ? referencePriceUpdate.point
+      : null,
     lastSequence,
     lastTradeSequence,
     historyRefreshRevision,

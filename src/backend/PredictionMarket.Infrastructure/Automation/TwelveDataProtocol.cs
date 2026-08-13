@@ -7,6 +7,9 @@ namespace PredictionMarket.Infrastructure.Automation;
 
 public static class TwelveDataSymbols
 {
+    private static readonly IReadOnlyList<string> SupportedSymbols =
+        Array.AsReadOnly(["EUR-USD", "XAU-USD"]);
+
     private static readonly IReadOnlyDictionary<string, string> InternalToProvider =
         new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -23,7 +26,10 @@ public static class TwelveDataSymbols
     private static readonly IReadOnlyDictionary<string, string> ProviderToInternal =
         new ReadOnlyDictionary<string, string>(InternalToProvider.ToDictionary(x => x.Value, x => x.Key, StringComparer.Ordinal));
 
-    public static IEnumerable<string> SupportedInternalSymbols => InternalToProvider.Keys;
+    public static IReadOnlyList<string> SupportedInternalSymbols => SupportedSymbols;
+
+    public static bool IsSupportedInternalSymbol(string? internalSymbol) =>
+        internalSymbol is not null && SupportedSymbols.Contains(internalSymbol, StringComparer.Ordinal);
 
     public static string ToProvider(string internalSymbol) =>
         InternalToProvider.TryGetValue(internalSymbol, out var providerSymbol)
@@ -46,6 +52,13 @@ public static class TwelveDataSymbols
         internalSymbol = string.Empty;
         return false;
     }
+
+    internal static void RequireSupportedInternalSymbol(string internalSymbol)
+    {
+        if (!IsSupportedInternalSymbol(internalSymbol))
+            throw new ArgumentException($"Unsupported Twelve Data production symbol '{internalSymbol}'.",
+                nameof(internalSymbol));
+    }
 }
 
 public static class TwelveDataEndpoints
@@ -63,19 +76,29 @@ public static class TwelveDataEndpoints
     public static Uri CreateTimeSeriesUri(Uri restBaseAddress, IEnumerable<string> internalSymbols,
         DateTimeOffset start, DateTimeOffset end) =>
         CreateTimeSeriesUri(restBaseAddress, internalSymbols, start, end,
-            TwelveDataTimeSeriesParser.Interval, "15min");
+            TwelveDataTimeSeriesParser.Interval, "15min", allowExistingMarketSymbols: false);
+
+    internal static Uri CreateTimeSeriesUriForExistingMarket(Uri restBaseAddress,
+        IEnumerable<string> internalSymbols, DateTimeOffset start, DateTimeOffset end) =>
+        CreateTimeSeriesUri(restBaseAddress, internalSymbols, start, end,
+            TwelveDataTimeSeriesParser.Interval, "15min", allowExistingMarketSymbols: true);
 
     public static Uri CreateMinuteTimeSeriesUri(Uri restBaseAddress, IEnumerable<string> internalSymbols,
         DateTimeOffset start, DateTimeOffset end) =>
         CreateTimeSeriesUri(restBaseAddress, internalSymbols, start, end,
-            TwelveDataTimeSeriesParser.MinuteInterval, "1min");
+            TwelveDataTimeSeriesParser.MinuteInterval, "1min", allowExistingMarketSymbols: false);
 
     private static Uri CreateTimeSeriesUri(Uri restBaseAddress, IEnumerable<string> internalSymbols,
-        DateTimeOffset start, DateTimeOffset end, TimeSpan interval, string providerInterval)
+        DateTimeOffset start, DateTimeOffset end, TimeSpan interval, string providerInterval,
+        bool allowExistingMarketSymbols)
     {
         var baseAddress = ValidateRestBaseAddress(restBaseAddress);
         TwelveDataTimeSeriesParser.ValidateRange(start, end, interval);
-        var providerSymbols = internalSymbols
+        var symbols = internalSymbols.ToArray();
+        if (!allowExistingMarketSymbols)
+            foreach (var symbol in symbols)
+                TwelveDataSymbols.RequireSupportedInternalSymbol(symbol);
+        var providerSymbols = symbols
             .Select(TwelveDataSymbols.ToProvider)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
@@ -139,12 +162,23 @@ public sealed record TwelveDataHeartbeatEvent(string? Status, DateTimeOffset? Ti
 
 public sealed record TwelveDataErrorEvent(string? Code, string Message) : TwelveDataWebSocketEvent;
 
-public sealed record TwelveDataWebSocketParseResult(TwelveDataWebSocketEvent? Message, string? Error)
+public sealed record TwelveDataWebSocketParseResult(
+    TwelveDataWebSocketEvent? Message,
+    string? Error,
+    string? MalformedPriceSymbol = null)
 {
     public bool IsSuccess => Message is not null;
 
-    public static TwelveDataWebSocketParseResult Success(TwelveDataWebSocketEvent message) => new(message, null);
+    public static TwelveDataWebSocketParseResult Success(TwelveDataWebSocketEvent message) =>
+        new(message, null);
+
     public static TwelveDataWebSocketParseResult Invalid(string error) => new(null, error);
+
+    public static TwelveDataWebSocketParseResult InvalidPrice(string error, string symbol)
+    {
+        TwelveDataSymbols.RequireSupportedInternalSymbol(symbol);
+        return new TwelveDataWebSocketParseResult(null, error, symbol);
+    }
 }
 
 public static class TwelveDataWebSocketParser
@@ -190,7 +224,8 @@ public static class TwelveDataWebSocketParser
         foreach (var entry in successEntries)
         {
             if (!TryEntrySymbol(entry, out var providerSymbol) ||
-                !TwelveDataSymbols.TryFromProvider(providerSymbol, out var symbol))
+                !TwelveDataSymbols.TryFromProvider(providerSymbol, out var symbol) ||
+                !TwelveDataSymbols.IsSupportedInternalSymbol(symbol))
                 return TwelveDataWebSocketParseResult.Invalid("Twelve Data subscription success contains an unsupported symbol.");
             successes.Add(new TwelveDataSubscriptionSuccess(symbol, providerSymbol));
         }
@@ -212,19 +247,23 @@ public static class TwelveDataWebSocketParser
     private static TwelveDataWebSocketParseResult ParsePrice(JsonElement root)
     {
         if (!TryRequiredString(root, "symbol", out var providerSymbol) ||
-            !TwelveDataSymbols.TryFromProvider(providerSymbol, out var symbol))
+            !TwelveDataSymbols.TryFromProvider(providerSymbol, out var symbol) ||
+            !TwelveDataSymbols.IsSupportedInternalSymbol(symbol))
             return TwelveDataWebSocketParseResult.Invalid("Twelve Data price event contains an unsupported symbol.");
         if (!TryTimestamp(root, "timestamp", required: true, out var timestamp))
-            return TwelveDataWebSocketParseResult.Invalid("Twelve Data price event contains an invalid Unix timestamp.");
+            return TwelveDataWebSocketParseResult.InvalidPrice(
+                "Twelve Data price event contains an invalid Unix timestamp.", symbol);
         if (!TryRequiredPositiveDecimal(root, "price", out var price) ||
             !TryOptionalDecimal(root, "bid", positive: true, out var bid) ||
             !TryOptionalDecimal(root, "ask", positive: true, out var ask) ||
             !TryOptionalDecimal(root, "day_volume", positive: false, out var dayVolume))
-            return TwelveDataWebSocketParseResult.Invalid("Twelve Data price event contains an invalid price or volume.");
+            return TwelveDataWebSocketParseResult.InvalidPrice(
+                "Twelve Data price event contains an invalid price or volume.", symbol);
         if (!TryOptionalString(root, "exchange", out var exchange) || !TryOptionalString(root, "mic_code", out var micCode) ||
             !TryOptionalString(root, "type", out var instrumentType) || !TryOptionalString(root, "currency", out var currency) ||
             !TryOptionalString(root, "base", out var baseCurrency) || !TryOptionalString(root, "quote", out var quoteCurrency))
-            return TwelveDataWebSocketParseResult.Invalid("Twelve Data price event contains invalid metadata.");
+            return TwelveDataWebSocketParseResult.InvalidPrice(
+                "Twelve Data price event contains invalid metadata.", symbol);
 
         return TwelveDataWebSocketParseResult.Success(new TwelveDataPriceEvent(symbol, providerSymbol, timestamp!.Value,
             price, bid, ask, dayVolume, exchange, micCode, instrumentType, currency, baseCurrency, quoteCurrency));
@@ -260,7 +299,8 @@ public static class TwelveDataWebSocketParser
         string? symbol = null;
         if (providerSymbol is not null)
         {
-            if (!TwelveDataSymbols.TryFromProvider(providerSymbol, out var mappedSymbol))
+            if (!TwelveDataSymbols.TryFromProvider(providerSymbol, out var mappedSymbol) ||
+                !TwelveDataSymbols.IsSupportedInternalSymbol(mappedSymbol))
                 return false;
             symbol = mappedSymbol;
         }
@@ -418,25 +458,38 @@ public static class TwelveDataTimeSeriesParser
 
     public static TwelveDataTimeSeriesResult ParseExact15Minutes(string json, IEnumerable<string> requestedInternalSymbols,
         DateTimeOffset start, DateTimeOffset end) =>
-        Parse(json, requestedInternalSymbols, start, end, Interval, "15min", requireComplete: true);
+        Parse(json, requestedInternalSymbols, start, end, Interval, "15min", requireComplete: true,
+            allowExistingMarketSymbols: false);
 
     public static TwelveDataTimeSeriesResult ParseAvailable15Minutes(string json,
         IEnumerable<string> requestedInternalSymbols, DateTimeOffset start, DateTimeOffset end) =>
-        Parse(json, requestedInternalSymbols, start, end, Interval, "15min", requireComplete: false);
+        Parse(json, requestedInternalSymbols, start, end, Interval, "15min", requireComplete: false,
+            allowExistingMarketSymbols: false);
+
+    internal static TwelveDataTimeSeriesResult ParseAvailable15MinutesForExistingMarket(string json,
+        IEnumerable<string> requestedInternalSymbols, DateTimeOffset start, DateTimeOffset end) =>
+        Parse(json, requestedInternalSymbols, start, end, Interval, "15min", requireComplete: false,
+            allowExistingMarketSymbols: true);
 
     public static TwelveDataTimeSeriesResult ParseExactMinutes(string json, IEnumerable<string> requestedInternalSymbols,
         DateTimeOffset start, DateTimeOffset end) =>
-        Parse(json, requestedInternalSymbols, start, end, MinuteInterval, "1min", requireComplete: true);
+        Parse(json, requestedInternalSymbols, start, end, MinuteInterval, "1min", requireComplete: true,
+            allowExistingMarketSymbols: false);
 
     private static TwelveDataTimeSeriesResult Parse(string json, IEnumerable<string> requestedInternalSymbols,
-        DateTimeOffset start, DateTimeOffset end, TimeSpan interval, string providerInterval, bool requireComplete)
+        DateTimeOffset start, DateTimeOffset end, TimeSpan interval, string providerInterval, bool requireComplete,
+        bool allowExistingMarketSymbols)
     {
         ValidateRange(start, end, interval);
         var requested = requestedInternalSymbols.Distinct(StringComparer.Ordinal).ToArray();
         if (requested.Length == 0)
             throw new ArgumentException("At least one Twelve Data symbol is required.", nameof(requestedInternalSymbols));
         foreach (var symbol in requested)
+        {
+            if (!allowExistingMarketSymbols)
+                TwelveDataSymbols.RequireSupportedInternalSymbol(symbol);
             _ = TwelveDataSymbols.ToProvider(symbol);
+        }
 
         if (string.IsNullOrWhiteSpace(json) || json.Length > MaximumResponseCharacters)
             return FailureForAll(requested, "Twelve Data time_series response is empty or exceeds the safety limit.");

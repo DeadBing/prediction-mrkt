@@ -12,7 +12,7 @@ using PredictionMarket.Infrastructure.Persistence;
 namespace PredictionMarket.Infrastructure.Persistence.Migrations
 {
     [DbContext(typeof(PredictionMarketDbContext))]
-    [Migration("20260813145055_EconomicCalendarMarkets")]
+    [Migration("20260813154321_EconomicCalendarMarkets")]
     partial class EconomicCalendarMarkets
     {
         /// <inheritdoc />
@@ -573,6 +573,80 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_twelve_data_minute_credit_usage_aligned", "\"MinuteStart\" = date_trunc('minute', \"MinuteStart\")");
 
                             t.HasCheckConstraint("ck_twelve_data_minute_credit_usage_positive", "\"CreditsUsed\" > 0");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.TwelveDataRestObservation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("CandleCount")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("Close")
+                        .HasPrecision(38, 18)
+                        .HasColumnType("numeric(38,18)");
+
+                    b.Property<string>("EvidenceSource")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<decimal>("High")
+                        .HasPrecision(38, 18)
+                        .HasColumnType("numeric(38,18)");
+
+                    b.Property<string>("Interval")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<decimal>("Low")
+                        .HasPrecision(38, 18)
+                        .HasColumnType("numeric(38,18)");
+
+                    b.Property<DateTimeOffset>("ObservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal>("Open")
+                        .HasPrecision(38, 18)
+                        .HasColumnType("numeric(38,18)");
+
+                    b.Property<string>("SeriesFingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<decimal>("Volume")
+                        .HasPrecision(38, 18)
+                        .HasColumnType("numeric(38,18)");
+
+                    b.Property<DateTimeOffset>("WindowEnd")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("WindowStart")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Symbol", "Interval", "WindowStart", "WindowEnd", "ObservedAt");
+
+                    b.ToTable("twelve_data_rest_observations", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_twelve_data_rest_observations_fingerprint", "length(\"SeriesFingerprint\") = 64 AND \"SeriesFingerprint\" ~ '^[0-9a-f]{64}$'");
+
+                            t.HasCheckConstraint("ck_twelve_data_rest_observations_interval", "\"Interval\" IN ('1h', '1d', '1mo', '1y')");
+
+                            t.HasCheckConstraint("ck_twelve_data_rest_observations_values", "\"CandleCount\" > 0 AND \"Open\" > 0 AND \"Close\" > 0 AND \"Low\" > 0 AND \"High\" >= \"Low\" AND \"High\" >= GREATEST(\"Open\", \"Close\") AND \"Low\" <= LEAST(\"Open\", \"Close\") AND \"Volume\" >= 0");
+
+                            t.HasCheckConstraint("ck_twelve_data_rest_observations_window", "(\"Interval\" = '1h' AND \"WindowStart\" = (date_trunc('hour', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 hour') OR (\"Interval\" = '1d' AND \"WindowStart\" = (date_trunc('day', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 day') OR (\"Interval\" = '1mo' AND \"WindowStart\" = (date_trunc('month', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 month') OR (\"Interval\" = '1y' AND \"WindowStart\" = (date_trunc('year', \"WindowStart\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AND \"WindowEnd\" = \"WindowStart\" + interval '1 year')");
                         });
                 });
 

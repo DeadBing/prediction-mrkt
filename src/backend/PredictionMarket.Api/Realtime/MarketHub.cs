@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.SignalR;
+using PredictionMarket.Infrastructure.Automation;
 
 namespace PredictionMarket.Api.Realtime;
 
@@ -7,6 +8,12 @@ public sealed class MarketHub : Hub
 {
     public static string MarketGroup(Guid marketId) => $"market:{marketId:N}";
     public static string PrivateUserGroup(Guid userId) => $"user:{userId:N}";
+    public static string ReferenceSymbolGroup(string symbol)
+    {
+        if (!TwelveDataSymbols.IsSupportedInternalSymbol(symbol))
+            throw new HubException("Unsupported live reference symbol.");
+        return $"reference:twelvedata:{symbol}";
+    }
 
     public override async Task OnConnectedAsync()
     {
@@ -23,4 +30,10 @@ public sealed class MarketHub : Hub
 
     public Task JoinMarket(Guid marketId) => Groups.AddToGroupAsync(Context.ConnectionId, MarketGroup(marketId));
     public Task LeaveMarket(Guid marketId) => Groups.RemoveFromGroupAsync(Context.ConnectionId, MarketGroup(marketId));
+
+    public Task JoinReferenceSymbol(string symbol)
+        => Groups.AddToGroupAsync(Context.ConnectionId, ReferenceSymbolGroup(symbol));
+
+    public Task LeaveReferenceSymbol(string symbol)
+        => Groups.RemoveFromGroupAsync(Context.ConnectionId, ReferenceSymbolGroup(symbol));
 }

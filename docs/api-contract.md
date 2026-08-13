@@ -37,7 +37,7 @@ Each recent fill leg includes `kind` (`Trade` or `CompleteSetMint`) and `executi
 
 Price history is derived only from this exchange's immutable fills, never generated or imported from another prediction market. The server chooses a bounded bucket size and returns per-outcome OHLC, traded notional, trade count, a baseline, `asOf`, and a truncation flag. Queries read at most 50,000 source fills and return at most 500 points per outcome. Empty buckets carry the last known price with zero volume/trades so low-liquidity markets remain readable without fabricating executions. This bounded PostgreSQL contract does not require ClickHouse for the current MVP.
 
-Reference history is distinct from contract-price history. For a published Twelve Data market it returns only complete server-persisted underlying OHLC candles for the market's configured symbol. `from` and `to` form a UTC half-open range, at most 400 days; responses contain at most 2,000 points and use `Cache-Control: no-store`. The browser never receives provider credentials and never calls Twelve Data directly.
+Reference history is distinct from contract-price history. For a published Twelve Data market it returns only complete server-persisted underlying OHLC candles for the market's configured symbol. `from` and `to` form a UTC half-open range, at most 400 days; responses contain at most 2,000 points and use `Cache-Control: no-store`. These immutable display/recovery candles may originate from WebSocket aggregation or REST recovery and are not final-resolution confirmations. The browser never receives provider credentials and never calls Twelve Data directly.
 
 ## Authentication and account
 
@@ -116,6 +116,8 @@ Economic-release resolution accepts an actual value only from two confirmations 
 
 Hourly resolution accepts only two matching final Binance Spot candles for the exact configured window and provider identity. Period-start capture accepts two klines whose window identity and `open` match, even if the still-forming `close` differs. The winner is `UP` when the candle close is strictly above the captured strike, and `NOT_UP` when the close is lower or equal. Provider failure or mismatch remains retryable and never causes an automatic void.
 
+Twelve Data resolution separately requires the latest two adjacent non-empty full-window REST observations, retrieved at least `TwelveData:StabilityDelaySeconds` apart, to have the same ordered exact UTC 15-minute timestamp/OHLC fingerprint. The accepted aggregate and final price come from the confirming REST observation, and the bounded pair survives a Worker restart. Persisted WebSocket or REST-recovery quote candles remain immutable chart evidence; their OHLC does not have to equal the final REST observations and a conflict is never rewritten. An empty, missing, malformed, changed, timed-out, or quota-blocked observation remains retryable and cannot select a winner.
+
 Manual resolution is a two-person flow:
 
 1. `POST /api/admin/markets/{marketId}/resolution-preview` creates a proposed winner or equal void payout with evidence/source and records the proposing admin.
@@ -179,11 +181,13 @@ SignalR is exposed at `/hubs/market`.
 
 - `JoinMarket(marketId)` / `LeaveMarket(marketId)` manage public market groups.
 - `marketEvent` carries a sequenced public envelope.
+- `JoinReferenceSymbol(symbol)` / `LeaveReferenceSymbol(symbol)` manage public live-reference groups for the exact `EUR-USD` and `XAU-USD` allowlist.
+- `referencePriceEvent` carries an unsequenced transient `{ provider: "twelvedata", symbol, at, price }` tick. `at` is the provider tick's UTC timestamp and `price` is a positive JSON number. The backend accepts only timestamps from two minutes before through five seconds after receive time and rechecks freshness before broadcast. Clients validate the provider/symbol, accept at most five seconds of future clock skew, reject 30-second-old ticks, and rejoin after reconnect. Persisted reference history is authoritative only for completed chart OHLC candles; final resolution uses the separate delayed REST confirmation contract. A live tick is displayed only as a provisional last-price marker.
 - Authenticated connections are automatically placed in the private group derived from their cookie claim; there is no client-supplied user-group method.
 - `privateEvent` carries user-specific order/portfolio notifications.
 - Non-order public/private payloads use the common web JSON profile and camelCase fields. Trade events preserve fill grouping and execution order.
 
-Delivery is at least once. Clients deduplicate by event `sequence`, use `bookVersion` for book freshness, and reload HTTP snapshots after a gap or reconnect.
+Durable outbox delivery is at least once. Clients deduplicate those events by `sequence`, use `bookVersion` for book freshness, and reload HTTP snapshots after a gap or reconnect. Live-reference delivery is instead best-effort and latest-wins: it is coalesced to at most one tick per second per symbol, has no sequence or replay, and reconnect recovery comes from persisted HTTP history.
 
 The durable outbox retries in sequence. A retryable failure temporarily stops later delivery to preserve order. At `Realtime:OutboxMaxAttempts` (default 5), the row remains unprocessed with `Attempts` and `LastError` as a dead letter, is skipped by later batches, and no longer poisons subsequent events.
 
