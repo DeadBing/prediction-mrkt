@@ -239,6 +239,50 @@ public sealed class EconomicCalendarAutomationTests
     }
 
     [Fact]
+    public async Task An_unusable_reading_does_not_cost_the_sync_its_other_releases()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var provider = new StubCalendarProvider([
+            // A forecast string longer than the stored raw value: the domain refuses it after the release is created.
+            HighImpact("151100", "CPI y/y", "USD", new string('9', 80), "2.4%"),
+            HighImpact("151505", "PPI m/m", "USD", "0.2%", "-0.4%")
+        ]);
+
+        var result = await CreateService(db, provider, new MutableClock(BeforePublish)).RunSyncCycleAsync();
+
+        Assert.Equal(0, result.Failed);
+        Assert.Equal(1, result.MarketGroupsCreated);
+        Assert.Equal("151505", (await db.EconomicReleases.AsNoTracking().SingleAsync()).ExternalId);
+    }
+
+    [Fact]
+    public async Task An_unattached_event_slug_keeps_the_weekly_epoch_open()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+        var category = Category.Create("economy", "Экономика");
+        db.Categories.Add(category);
+        db.Events.Add(PredictionEvent.Create(category.Id,
+            EconomicReleasePlanner.EventSlug("mock", "148387"), "Squatting event", null, BeforePublish));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var result = await CreateService(db, provider, clock).RunSyncCycleAsync();
+
+        // The release needs an operator, so the epoch must stay open and retry rather than silently completing.
+        Assert.Equal(0, result.MarketGroupsCreated);
+        Assert.Equal(1, result.Failed);
+        Assert.Contains("already uses the slug",
+            (await db.EconomicReleases.AsNoTracking().SingleAsync()).SkipReason, StringComparison.Ordinal);
+        var sync = await db.EconomicCalendarSyncStates.AsNoTracking().SingleAsync();
+        Assert.Null(sync.CompletedEpoch);
+        Assert.Equal(1, sync.Attempts);
+    }
+
+    [Fact]
     public async Task Platform_safe_stop_blocks_new_market_creation()
     {
         await using var db = CreateDb();

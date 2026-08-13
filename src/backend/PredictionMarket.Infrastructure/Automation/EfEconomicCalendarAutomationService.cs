@@ -204,43 +204,49 @@ internal sealed class EfEconomicCalendarAutomationService(
         foreach (var entry in entries)
         {
             if (!EconomicCalendarFilter.TryMapCurrency(entry.Currency, out var country)) continue;
-            var eventType = EconomicReleaseClassifier.Classify(entry.EventName);
-            var hasForecast = EconomicValueParser.TryParse(entry.ForecastRaw, out var forecast);
-            var hasPrevious = EconomicValueParser.TryParse(entry.PreviousRaw, out var previous);
 
-            if (!existing.TryGetValue(entry.ExternalId, out var release))
+            // Everything the domain can refuse for one entry is contained here. A single unusable reading must not
+            // cost the whole weekly sync the releases that came with it.
+            try
             {
-                try
+                var eventType = EconomicReleaseClassifier.Classify(entry.EventName);
+                var hasForecast = EconomicValueParser.TryParse(entry.ForecastRaw, out var forecast);
+                var hasPrevious = EconomicValueParser.TryParse(entry.PreviousRaw, out var previous);
+
+                if (!existing.TryGetValue(entry.ExternalId, out var release))
                 {
                     release = EconomicRelease.Create(calendar.Name, entry.ExternalId, entry.EventName, country,
                         entry.Currency, eventType, entry.PublishTime, now);
+                    db.EconomicReleases.Add(release);
+                    existing[entry.ExternalId] = release;
+                    discovered++;
                 }
-                catch (DomainException exception)
+                else
                 {
-                    // One entry the domain refuses must not cost the whole weekly sync its other releases.
-                    skipped++;
-                    logger.LogWarning("Calendar entry {ExternalId} was rejected and stored no release: {Reason}",
-                        entry.ExternalId, exception.Message);
-                    continue;
+                    updated++;
                 }
 
-                db.EconomicReleases.Add(release);
-                existing[entry.ExternalId] = release;
-                discovered++;
+                release.ApplyCalendarReading(entry.EventName, eventType, entry.PublishTime,
+                    entry.ForecastRaw, hasForecast ? forecast : null, entry.PreviousRaw, hasPrevious ? previous : null, now);
+
+                if (release.HasMarkets) continue;
+                var skipReason = DescribeIneligibility(entry, hasForecast, hasPrevious, settings, now);
+                release.RecordSkipReason(skipReason, now);
+                if (skipReason is null) creatable.Add(release.Id);
+                else skipped++;
             }
-            else
+            catch (DomainException exception)
             {
-                updated++;
+                skipped++;
+                logger.LogWarning("Calendar entry {ExternalId} was rejected and stored no usable release: {Reason}",
+                    entry.ExternalId, exception.Message);
+                // A partially mutated tracked entity must not reach SaveChanges alongside the healthy ones.
+                if (existing.TryGetValue(entry.ExternalId, out var rejected))
+                {
+                    db.Entry(rejected).State = EntityState.Detached;
+                    existing.Remove(entry.ExternalId);
+                }
             }
-
-            release.ApplyCalendarReading(entry.EventName, eventType, entry.PublishTime,
-                entry.ForecastRaw, hasForecast ? forecast : null, entry.PreviousRaw, hasPrevious ? previous : null, now);
-
-            if (release.HasMarkets) continue;
-            var skipReason = DescribeIneligibility(entry, hasForecast, hasPrevious, settings, now);
-            release.RecordSkipReason(skipReason, now);
-            if (skipReason is null) creatable.Add(release.Id);
-            else skipped++;
         }
 
         await db.SaveChangesAsync(cancellationToken);
@@ -313,10 +319,13 @@ internal sealed class EfEconomicCalendarAutomationService(
             var eventSlug = EconomicReleasePlanner.EventSlug(release.Provider, release.ExternalId);
             if (await db.Events.AnyAsync(x => x.Slug == eventSlug, cancellationToken))
             {
-                logger.LogWarning("Economic-calendar release {ReleaseId} already has prediction event {Slug}; leaving it untouched.",
-                    release.Id, eventSlug);
+                // An event with this identity exists but is not attached to the release. That needs an operator, so
+                // the reason is recorded and the caller reports a failure rather than completing the weekly epoch.
+                release.RecordSkipReason($"An unattached prediction event already uses the slug {eventSlug}.", creationNow);
+                await db.SaveChangesAsync(cancellationToken);
                 if (transaction is not null) await transaction.CommitAsync(cancellationToken);
-                return false;
+                throw new DomainException(
+                    $"Economic-calendar release {release.Id} cannot create markets because event slug {eventSlug} is already taken.");
             }
 
             var predictionEvent = PredictionEvent.Create(category.Id, eventSlug,
