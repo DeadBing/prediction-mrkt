@@ -23,6 +23,7 @@ public sealed class MediaValidationTests
     {
         Assert.False(MediaFileValidator.TryDetect([], out _));
         Assert.False(MediaFileValidator.TryDetect("not an image"u8, out _));
+        Assert.False(MediaFileValidator.TryDetect("GIF8zz"u8, out _));
         Assert.False(MediaFileValidator.TryDetect(new byte[MediaFileValidator.MaxBytes + 1], out _));
     }
 
@@ -59,6 +60,7 @@ public sealed class MediaValidationTests
         { [0xFF, 0xD8, 0xFF, 0xE0], "jpg", "image/jpeg" },
         { [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], "png", "image/png" },
         { [0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50], "webp", "image/webp" },
+        { [0x47, 0x49, 0x46, 0x38, 0x37, 0x61, 0x00, 0x00], "gif", "image/gif" },
         { [0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x00, 0x00], "gif", "image/gif" }
     };
 }

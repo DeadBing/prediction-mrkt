@@ -48,7 +48,7 @@ Price history is derived only from this exchange's immutable fills, never genera
 - `GET /api/account/fills?take={1..200}`
 - `GET /api/account/ledger?take={1..200}`
 - `PUT /api/account/profile`
-- `POST /api/account/avatar` (`multipart/form-data`, field `file`, JPEG/PNG/WebP, at most 5 MiB)
+- `POST /api/account/avatar` (`multipart/form-data`, field `file`, JPEG/PNG/WebP/GIF, at most 5 MiB)
 
 Google authentication uses the server-side authorization-code flow. The browser starts at `/api/auth/google/start`; Google returns to `/api/auth/google/callback`, and the authentication handler continues through `/api/auth/google/complete`. A provider subject that is already mapped signs in to its existing local account; an unmapped provider subject creates a new local user, wallet and welcome grant, then signs in. Both outcomes issue the same `prediction_market_session` cookie as password login and redirect to the local destination. The `source` value is stored in protected state and selects only whether a safe OAuth error returns to `/login` or `/register`; it never changes account resolution or creation. Missing or unknown source defaults to `login`. The completion request is bound to the protected provider state with a per-flow identifier. `returnUrl` is stored inside that protected state, may only be a local relative path, and defaults to `/portfolio`; absolute, protocol-relative and cross-origin return URLs are never accepted.
 
@@ -139,7 +139,7 @@ Corrections are append-only and confirmation requires an administrator other tha
 All routes below require the `Admin` role. Mutations also require CSRF.
 
 - CRUD commands: `POST|PUT /api/admin/categories`, `POST|PUT /api/admin/events`, `POST /api/admin/markets`
-- Media: `POST /api/admin/events/{eventId}/image`
+- Media: `POST /api/admin/events/{eventId}/image` (`multipart/form-data`, field `file`, JPEG/PNG/WebP/GIF, at most 5 MiB)
 - Lifecycle: `POST /api/admin/markets/{marketId}/lifecycle/{schedule|open|suspend|resume|close}`
 - Resolution: preview and second-admin confirmation described above
 - Reconciliation: `GET /api/admin/markets/{marketId}/reconciliation`

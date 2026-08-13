@@ -33,7 +33,7 @@ public static class MediaFileValidator
             return true;
         }
 
-        if (content.Length >= 6 && content[..4].SequenceEqual("GIF8"u8))
+        if (content.StartsWith("GIF87a"u8) || content.StartsWith("GIF89a"u8))
         {
             format = new MediaFileFormat("gif", "image/gif");
             return true;
