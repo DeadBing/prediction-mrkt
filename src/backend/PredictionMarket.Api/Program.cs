@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -41,6 +42,7 @@ if (validateSeedConfigurationOnly || migrateOnly)
 var googleAuth = GoogleAuthSettings.FromConfiguration(builder.Configuration);
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<DomainExceptionHandler>();
+builder.Services.AddExceptionHandler<MalformedRequestExceptionHandler>();
 builder.Services.AddHealthChecks();
 builder.Services.AddPredictionMarketInfrastructure(builder.Configuration);
 builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
@@ -127,7 +129,15 @@ if (googleAuth.Enabled)
 builder.Services.AddAuthorizationBuilder()
     .AddPolicy(AuthPolicies.User, policy => policy.RequireAuthenticatedUser().RequireRole(nameof(UserRole.User), nameof(UserRole.Admin)))
     .AddPolicy(AuthPolicies.Admin, policy => policy.RequireAuthenticatedUser().RequireRole(nameof(UserRole.Admin)));
-builder.Services.AddAntiforgery(options => { options.HeaderName = "X-CSRF-TOKEN"; options.Cookie.Name = "prediction_market_csrf"; options.Cookie.SameSite = SameSiteMode.Lax; });
+builder.Services.AddAntiforgery(options =>
+{
+    options.HeaderName = "X-CSRF-TOKEN";
+    options.Cookie.Name = "prediction_market_csrf";
+    options.Cookie.SameSite = SameSiteMode.Lax;
+    // Matches the session cookie so the token is Secure behind the gateway's TLS termination
+    // while loopback HTTP development keeps working.
+    options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+});
 var corsEnabled = builder.Configuration.GetValue("Cors:Enabled", true);
 if (corsEnabled)
 {
@@ -238,6 +248,24 @@ namespace PredictionMarket.Api
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
             await Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Command rejected", detail: exception.Message)
                 .ExecuteAsync(context);
+            return true;
+        }
+    }
+
+    public sealed class MalformedRequestExceptionHandler(ILogger<MalformedRequestExceptionHandler> logger) : IExceptionHandler
+    {
+        public async ValueTask<bool> TryHandleAsync(HttpContext context, Exception exception, CancellationToken cancellationToken)
+        {
+            if (exception is not BadHttpRequestException badRequest) return false;
+            // The form parameter binder reports a missing or invalid antiforgery token this way.
+            // Answer exactly as the endpoint filter does so JSON and multipart routes agree.
+            var result = badRequest.InnerException is AntiforgeryValidationException
+                ? AntiforgeryEndpointExtensions.InvalidTokenResult()
+                : Results.Problem(statusCode: badRequest.StatusCode, title: "Malformed request",
+                    detail: "The request could not be read. Check the request body format and field types.");
+            logger.LogWarning(exception, "Malformed request was rejected");
+            context.Response.StatusCode = badRequest.StatusCode;
+            await result.ExecuteAsync(context);
             return true;
         }
     }

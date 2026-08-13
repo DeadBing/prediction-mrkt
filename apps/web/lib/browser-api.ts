@@ -109,6 +109,7 @@ function localizedServerDetail(detail: string | undefined, locale: Locale): stri
     "Image exceeds the 5 MiB limit.": ["Изображение превышает лимит 5 МиБ.", "The image exceeds the 5 MiB limit."],
     "Only JPEG, PNG and WebP images are supported.": ["Поддерживаются только изображения JPEG, PNG и WebP.", "Only JPEG, PNG, and WebP images are supported."],
     "Welcome grant treasury is not funded.": ["Регистрация временно недоступна: резерв приветственного начисления не пополнен.", "Registration is temporarily unavailable because the welcome-grant treasury is not funded."],
+    "The request could not be read. Check the request body format and field types.": ["Сервер не смог прочитать запрос. Обновите страницу и повторите действие.", "The server could not read the request. Refresh the page and try again."],
   };
   const translation = translations[detail];
   return translation ? pick(locale, translation[0], translation[1]) : undefined;
@@ -125,6 +126,7 @@ function localizedServerCode(code: string | undefined, locale: Locale): string |
     user_blocked: ["Заблокированная учётная запись не может подать спор.", "A blocked account cannot submit a dispute."],
     market_not_resolving: ["Сейчас результат этого рынка нельзя оспорить.", "This market result cannot be disputed now."],
     invalid_dispute_reason: ["Укажите содержательное основание спора.", "Provide a meaningful basis for the dispute."],
+    invalid_antiforgery_token: ["Сессия устарела. Обновите страницу и повторите действие.", "Your session is out of date. Refresh the page and try again."],
   };
   const translation = code ? translations[code] : undefined;
   return translation ? pick(locale, translation[0], translation[1]) : undefined;

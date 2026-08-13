@@ -38,6 +38,7 @@ export class AuthRequestError extends Error {
 const authErrorMessages: Record<string, string> = {
   email_already_registered: "Email уже зарегистрирован",
   handle_already_registered: "Имя пользователя уже занято",
+  invalid_antiforgery_token: "Сессия устарела. Обновите страницу и повторите вход",
 };
 
 const authDetailMessages: Record<string, string> = {

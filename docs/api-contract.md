@@ -4,6 +4,15 @@ The running API is rooted at `/api`. JSON uses camelCase, timestamps are ISO-860
 
 VUSD is a virtual balance with no cash value: it cannot be purchased, withdrawn, exchanged, or automatically converted to money or cryptocurrency. Cookie-authenticated mutations require the antiforgery token returned by `GET /api/auth/csrf` in the `X-CSRF-TOKEN` header.
 
+## Error shapes
+
+Errors are RFC 7807 ProblemDetails unless an endpoint is documented otherwise.
+
+- A missing, mismatched, or expired antiforgery token on any mutation is rejected with `400` and the extension member `error: "invalid_antiforgery_token"`, on every verb including `DELETE`, before the handler runs. The token is bound to the current identity, so a client must read `GET /api/auth/csrf` again after signing in or out.
+- A request body that cannot be read — malformed JSON, a wrong field type, an unparsable GUID, or an unknown enum value — is rejected with `400` and the title `Malformed request`. Field-level detail is deliberately omitted.
+- A rejected domain command returns `400` with the title `Command rejected` and the domain message in `detail`.
+- `GET /api/markets/{marketId}/history` is the one exception to ProblemDetails: an unsupported `range` returns `400` with the body `{"error":"invalid_history_range","allowed":["1h","1d","1w","1mo","all"]}`. Range values are matched case-sensitively.
+
 ## Public catalog and market data
 
 - `GET /api/home`

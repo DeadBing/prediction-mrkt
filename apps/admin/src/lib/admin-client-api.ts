@@ -46,6 +46,7 @@ const adminErrorMessages: Record<string, string> = {
   system_account_is_immutable: "Системный аккаунт этой конфигурации изменить нельзя",
   empty_file: "Файл пуст",
   invalid_dispute_reason: "Укажите содержательную причину решения",
+  invalid_antiforgery_token: "Сессия устарела. Обновите страницу и повторите действие",
   dispute_not_found: "Спор не найден",
   dispute_already_decided: "Спор уже рассмотрен другим администратором",
   admin_required: "Для решения спора нужна роль администратора",
