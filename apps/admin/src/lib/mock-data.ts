@@ -292,6 +292,18 @@ export const resolutionRows: ResolutionCandidate[] = [
 
 export const jobRows: JobSummary[] = [
   {
+    id: "economic-calendar",
+    name: "Экономический календарь: создание и разрешение",
+    group: "Lifecycle",
+    status: "healthy",
+    cadence: "worker cycle",
+    lastRunAt: "2026-08-10T14:41:00Z",
+    durationMs: 0,
+    nextRunAt: "2026-08-10T14:42:00Z",
+    processed: 3,
+    failed: 0,
+  },
+  {
     id: "matching-outbox",
     name: "Доставка торговых событий",
     group: "Outbox",

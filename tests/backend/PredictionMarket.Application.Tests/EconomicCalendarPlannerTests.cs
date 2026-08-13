@@ -204,7 +204,7 @@ public sealed class EconomicCalendarPlannerTests
         var winner = EconomicReleaseResolver.WinningVariant(direction);
 
         Assert.Equal(expected, winner);
-        Assert.Single(EconomicReleasePlanner.Variants.Where(variant => variant == winner));
+        Assert.Single(EconomicReleasePlanner.Variants, variant => variant == winner);
     }
 
     [Fact]
@@ -360,6 +360,21 @@ public sealed class EconomicCalendarPlannerTests
 
         Assert.True(eventTitle.Length <= 200);
         Assert.True(marketTitle.Length <= 200);
+    }
+
+    [Fact]
+    public void The_authored_title_keeps_the_exact_shape_the_admin_localisation_parses()
+    {
+        // apps/admin/src/lib/catalog-localization.ts reconstructs the English title from this shape.
+        // Changing the wording here requires updating that parser in the same change.
+        Assert.Equal("US PPI m/m, 13 авг 2026: показатель вырастет относительно -0.4%?",
+            EconomicReleaseCopy.MarketTitle(EconomicReleaseVariant.Increase, EconomicReleaseCountry.US, "PPI m/m", Publish, "-0.4%"));
+        Assert.Equal("US PPI m/m, 13 авг 2026: показатель снизится относительно -0.4%?",
+            EconomicReleaseCopy.MarketTitle(EconomicReleaseVariant.Decrease, EconomicReleaseCountry.US, "PPI m/m", Publish, "-0.4%"));
+        Assert.Equal("US PPI m/m, 13 авг 2026: показатель не изменится относительно -0.4%?",
+            EconomicReleaseCopy.MarketTitle(EconomicReleaseVariant.Unchanged, EconomicReleaseCountry.US, "PPI m/m", Publish, "-0.4%"));
+        Assert.Equal("US PPI m/m — публикация 13 авг 2026",
+            EconomicReleaseCopy.EventTitle(EconomicReleaseCountry.US, "PPI m/m", Publish));
     }
 
     [Fact]

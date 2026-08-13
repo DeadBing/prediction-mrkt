@@ -390,7 +390,7 @@ export interface CreateMarketInput {
   slug: string;
   title: string;
   rules: string;
-  template: "ManualBinary" | "PriceDirection" | "MutuallyExclusive";
+  template: "ManualBinary" | "PriceDirection" | "MutuallyExclusive" | "EconomicRelease";
   opensAt: string;
   closesAt: string;
   outcomes: Array<{

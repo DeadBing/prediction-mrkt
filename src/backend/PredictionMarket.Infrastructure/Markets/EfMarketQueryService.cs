@@ -73,6 +73,15 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                 (x.Status == MarketDisputeStatus.PendingReview || x.Status == MarketDisputeStatus.Accepted))
             .Select(x => new { x.MarketId, x.Status })
             .ToListAsync(cancellationToken);
+        var economicReleases = markets.Any(x => x.Template == MarketTemplate.EconomicRelease)
+            ? await (from link in db.EconomicReleaseMarkets.AsNoTracking()
+                     join release in db.EconomicReleases.AsNoTracking() on link.ReleaseId equals release.Id
+                     where ids.Contains(link.MarketId)
+                     select new EconomicReleaseProjection(link.MarketId, link.Variant, release.Country, release.EventName,
+                         release.EventType, release.PublishTime, release.ForecastValueRaw, release.PreviousValueRaw,
+                         release.ActualValueRaw, release.Result))
+                .ToDictionaryAsync(x => x.MarketId, cancellationToken)
+            : [];
         var order = marketIds.Select((id, index) => (id, index)).ToDictionary(x => x.id, x => x.index);
 
         return markets.OrderBy(x => order[x.Id]).Select(market =>
@@ -137,9 +146,28 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                 disputeStatus,
                 correction?.CompensationAtoms ?? 0,
                 correction?.CompensatedAt);
+            var economicRelease = economicReleases.TryGetValue(market.Id, out var projection) &&
+                                  projection.ForecastValueRaw is not null && projection.PreviousValueRaw is not null
+                ? new EconomicReleaseMarketDto(projection.Variant, projection.Country, projection.EventName,
+                    projection.EventType, projection.PublishTime, projection.ForecastValueRaw, projection.PreviousValueRaw,
+                    projection.ActualValueRaw, projection.Result)
+                : null;
             return new MarketSummaryDto(market.Id, market.EventId, market.Slug, market.Title, market.Rules, market.Template,
                 market.Status, market.OpensAt, market.ClosesAt, market.TradingClosesAt, market.ExpectedResolutionAt, market.SourceProvider,
-                market.SourceSymbol, market.SourceInterval, market.StrikePrice, market.BookVersion, books, volume, traders, liquidity, recent, publicResolution);
+                market.SourceSymbol, market.SourceInterval, market.StrikePrice, market.BookVersion, books, volume, traders, liquidity, recent,
+                publicResolution, economicRelease);
         }).ToArray();
     }
+
+    private sealed record EconomicReleaseProjection(
+        Guid MarketId,
+        EconomicReleaseVariant Variant,
+        EconomicReleaseCountry Country,
+        string EventName,
+        EconomicReleaseEventType EventType,
+        DateTimeOffset PublishTime,
+        string? ForecastValueRaw,
+        string? PreviousValueRaw,
+        string? ActualValueRaw,
+        EconomicReleaseDirection? Result);
 }

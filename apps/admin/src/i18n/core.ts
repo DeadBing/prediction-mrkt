@@ -508,6 +508,7 @@ const english: Record<string, string> = {
   "Сверка ledger и проекций": "Ledger and projection reconciliation",
   "Операционный дайджест": "Operations digest",
   "BTC/ETH: создание и разрешение": "BTC/ETH: creation and resolution",
+  "Экономический календарь: создание и разрешение": "Economic calendar: creation and resolution",
   "каждые 5 сек": "every 5 sec",
   "каждые 2 сек": "every 2 sec",
   "каждые 10 сек": "every 10 sec",

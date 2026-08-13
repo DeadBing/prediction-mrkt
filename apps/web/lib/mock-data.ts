@@ -8,10 +8,19 @@ import type {
   PublicProfile,
   Season,
 } from "./types";
+import {
+  economicReleaseDescription,
+  economicReleaseEventTitle,
+  economicReleaseEyebrow,
+  economicReleaseRules,
+  economicReleaseTitle,
+  type EconomicReleaseFacts,
+} from "./economic-release-copy";
 
 const categories: Category[] = [
-  { id: "all", slug: "all", label: "Все рынки", count: 2 },
+  { id: "all", slug: "all", label: "Все рынки", count: 5 },
   { id: "crypto", slug: "crypto", label: "Крипто · 1 час", count: 2 },
+  { id: "economy", slug: "economy", label: "Экономика", count: 3 },
 ];
 
 const generatedAtMs = Date.now();
@@ -179,10 +188,92 @@ const profiles: Record<string, PublicProfile> = Object.fromEntries(leaderboardEn
   recentCalls: [],
 }]));
 
+// One mock economic release publishes the same three variant markets the automation creates, so mock mode
+// exercises the same public model as the live adapter.
+const economicPublishMs = firstWindowStartMs + 3 * hourMs + 30 * 60 * 1_000;
+const economicClosesMs = economicPublishMs - 5 * 60 * 1_000;
+const economicFactsBase = {
+  country: "US",
+  eventName: "CPI y/y",
+  eventType: "InflationCpiYoY",
+  publishTime: isoAt(economicPublishMs),
+  forecastValueRaw: "2.6%",
+  previousValueRaw: "2.4%",
+  actualValueRaw: null,
+  result: null,
+} satisfies Omit<EconomicReleaseFacts, "variant">;
+
+const economicVariantSeed = [
+  { variant: "Increase" as const, probability: 60, volume: 1_920, traders: 148 },
+  { variant: "Decrease" as const, probability: 20, volume: 1_140, traders: 96 },
+  { variant: "Unchanged" as const, probability: 20, volume: 640, traders: 71 },
+];
+
+const economicStatus = generatedAtMs < economicClosesMs ? "open" as const : "closed" as const;
+
+const economicSummaries: MarketSummary[] = economicVariantSeed.map((seed) => {
+  const facts: EconomicReleaseFacts = { ...economicFactsBase, variant: seed.variant };
+  const id = `m-econ-${seed.variant.toLowerCase()}`;
+  return {
+    id,
+    slug: `econ-mock-cpiyy-${seed.variant.toLowerCase()}`,
+    eyebrow: ["Экономика", economicReleaseEyebrow(facts, "ru")].join(" · "),
+    title: economicReleaseTitle(facts, "ru"),
+    category: "economy",
+    kind: "economic_release",
+    status: economicStatus,
+    opensAt: isoAt(firstWindowStartMs),
+    closesAt: isoAt(economicClosesMs),
+    tradingClosesAt: null,
+    acceptsOrders: economicStatus === "open",
+    outcomes: [
+      { id: `${id}-yes`, label: "Да", shortLabel: "Да", probability: seed.probability, change24h: null, color: "#c9ff65" },
+      { id: `${id}-no`, label: "Нет", shortLabel: "Нет", probability: 100 - seed.probability, change24h: null, color: "#ff7b72" },
+    ],
+    volume: seed.volume,
+    traders: seed.traders,
+    liquidity: 920,
+    sparkline: [],
+    economicRelease: facts,
+  };
+});
+
+const economicDetails: Record<string, MarketDetail> = Object.fromEntries(economicSummaries.map((market) => {
+  const facts = market.economicRelease!;
+  const yes = market.outcomes[0];
+  const no = market.outcomes[1];
+  const detail: MarketDetail = {
+    ...market,
+    eventTitle: economicReleaseEventTitle(facts, "ru"),
+    description: economicReleaseDescription(facts, "ru"),
+    rules: economicReleaseRules(facts, market.closesAt, "ru"),
+    sourceLabel: "ForexFactory · CPI y/y · release",
+    sourceUrlLabel: "Два совпадающих подтверждения календаря",
+    reference: { provider: "forexfactory", symbol: "mock-cpiyy", interval: "release" },
+    observationStartsAt: market.closesAt,
+    observationEndsAt: facts.publishTime,
+    challengeWindowMinutes: 5,
+    resolvedAt: facts.publishTime,
+    resolution: null,
+    priceHistory: {
+      [yes.id]: historyTimes.map((at) => ({ at, value: yes.probability })),
+      [no.id]: historyTimes.map((at) => ({ at, value: no.probability })),
+    },
+    orderBooks: {
+      [yes.id]: market.status === "open" ? createBook(yes.probability) : { bids: [], asks: [] },
+      [no.id]: market.status === "open" ? createBook(no.probability) : { bids: [], asks: [] },
+    },
+    recentTrades: [],
+  };
+  return [market.slug, detail];
+}));
+
+for (const [slug, detail] of Object.entries(economicDetails)) marketDetails[slug] = detail;
+
 export const homeSnapshot: HomeSnapshot = {
   categories,
-  markets: marketSummaries,
-  platformStats: { volume24h: 11_129, openMarkets: 2, tradersOnline: 84 },
+  markets: [...marketSummaries, ...economicSummaries],
+  platformStats: { volume24h: 14_829, openMarkets: 5, tradersOnline: 84 },
   pulse: marketSummaries.slice(0, 2).map((market) => ({
     id: market.id,
     label: market.eyebrow.replace(" · Binance Spot", ""),

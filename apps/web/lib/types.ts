@@ -1,3 +1,5 @@
+import type { EconomicReleaseFacts } from "./economic-release-copy";
+
 export type MarketStatus =
   | "draft"
   | "scheduled"
@@ -9,7 +11,7 @@ export type MarketStatus =
   | "settling"
   | "settled"
   | "cancelled";
-export type MarketKind = "manual" | "price_direction";
+export type MarketKind = "manual" | "price_direction" | "economic_release";
 export type OrderSide = "buy" | "sell";
 export type OrderTimeInForce = "GTC" | "IOC";
 export type LeaderboardPeriod = "week" | "month" | "all";
@@ -95,6 +97,9 @@ export interface MarketResolution {
   compensatedAt: string | null;
 }
 
+/** The structured economic-release facts, shared with the copy module so both languages read the same data. */
+export type EconomicReleaseSummary = EconomicReleaseFacts;
+
 export interface MarketSummary {
   id: string;
   slug: string;
@@ -113,6 +118,7 @@ export interface MarketSummary {
   liquidity: number;
   featured?: boolean;
   sparkline: number[];
+  economicRelease?: EconomicReleaseSummary | null;
 }
 
 export interface MarketDetail extends MarketSummary {

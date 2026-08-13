@@ -7,6 +7,13 @@ import { getServerLocale } from "./server-locale";
 import { displayOutcomeTitle } from "./outcome-copy";
 import { localizedPriceDirectionTitle, priceDirectionRules } from "./price-direction-copy";
 import { marketAcceptsOrders } from "./market-trading";
+import {
+  economicReleaseDescription,
+  economicReleaseEventTitle,
+  economicReleaseEyebrow,
+  economicReleaseRules,
+  economicReleaseTitle,
+} from "./economic-release-copy";
 import type {
   Category,
   AccountOrder,
@@ -57,6 +64,18 @@ interface BackendOutcome {
   lastPriceAtoms: number | null;
 }
 
+interface BackendEconomicRelease {
+  variant: "Increase" | "Decrease" | "Unchanged";
+  country: string;
+  eventName: string;
+  eventType: string;
+  publishTime: string;
+  forecastValueRaw: string;
+  previousValueRaw: string;
+  actualValueRaw: string | null;
+  result: "Up" | "Down" | "Unchanged" | null;
+}
+
 interface BackendMarket {
   id: string;
   eventId: string;
@@ -79,6 +98,7 @@ interface BackendMarket {
   liquidityAtoms: number;
   outcomes: BackendOutcome[];
   recentTrades: BackendRecentTrade[];
+  economicRelease: BackendEconomicRelease | null;
   resolution: {
     id: string;
     revisionNumber: number;
@@ -317,7 +337,14 @@ function mapMarketStatus(status: string): MarketStatus {
 }
 
 function mapMarketKind(template: string | undefined): MarketKind {
-  return template === "PriceDirection" ? "price_direction" : "manual";
+  if (template === "PriceDirection") return "price_direction";
+  if (template === "EconomicRelease") return "economic_release";
+  return "manual";
+}
+
+/** The API only reports these facts once the release has a numeric forecast and previous value. */
+function economicReleaseFacts(market: Pick<BackendMarket, "template" | "economicRelease">): BackendEconomicRelease | null {
+  return market.template === "EconomicRelease" && market.economicRelease ? market.economicRelease : null;
 }
 
 function localizeKnownOutcomeTitle(title: string, locale: Locale): string {
@@ -348,7 +375,9 @@ function localizedCategoryTitle(category: BackendCategory | undefined, locale: L
   return category.title;
 }
 
-function localizedAutomaticTitle(market: Pick<BackendMarket, "template" | "sourceSymbol" | "slug" | "title" | "strikePrice" | "opensAt" | "expectedResolutionAt">, locale: Locale): string {
+function localizedAutomaticTitle(market: Pick<BackendMarket, "template" | "sourceSymbol" | "slug" | "title" | "strikePrice" | "opensAt" | "expectedResolutionAt" | "economicRelease">, locale: Locale): string {
+  const release = economicReleaseFacts(market);
+  if (release) return economicReleaseTitle(release, locale);
   return localizedPriceDirectionTitle(market, locale);
 }
 
@@ -357,6 +386,8 @@ function localizeKnownMarketTitle(title: string, locale: Locale): string {
 }
 
 function automaticRules(market: BackendMarket, locale: Locale): string[] | null {
+  const release = economicReleaseFacts(market);
+  if (release) return economicReleaseRules(release, market.closesAt, locale);
   if (market.template !== "PriceDirection") return null;
   const symbol = displaySymbol(market) ?? market.sourceSymbol ?? "the selected symbol";
   return priceDirectionRules(symbol, market.strikePrice, locale);
@@ -366,11 +397,16 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, 
   const predictionEvent = context.events.get(market.eventId);
   const category = predictionEvent ? context.categories.get(predictionEvent.categoryId) : undefined;
   const template = market.template;
-  const outcomes = market.outcomes.map((outcome, index) => mapOutcome(outcome, index, locale, template === "PriceDirection"));
+  const release = economicReleaseFacts(market);
+  const outcomes = market.outcomes.map((outcome, index) =>
+    mapOutcome(outcome, index, locale, template === "PriceDirection" || release !== null));
+  const eyebrow = release
+    ? [localizedCategoryTitle(category, locale), economicReleaseEyebrow(release, locale)]
+    : [localizedCategoryTitle(category, locale), template === "PriceDirection" ? pick(locale, "1 час", "1 hour") : predictionEvent?.title];
   return {
     id: market.id,
     slug: market.slug,
-    eyebrow: [localizedCategoryTitle(category, locale), template === "PriceDirection" ? pick(locale, "1 час", "1 hour") : predictionEvent?.title].filter(Boolean).join(" · "),
+    eyebrow: eyebrow.filter(Boolean).join(" · "),
     title: localizedAutomaticTitle(market, locale),
     category: category?.slug ?? "other",
     kind: mapMarketKind(template),
@@ -390,6 +426,7 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, 
     liquidity: atomsToVusd(market.liquidityAtoms),
     featured: context.featuredIds?.has(market.id) ?? false,
     sparkline: [],
+    economicRelease: release,
   };
 }
 
@@ -594,12 +631,16 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
 
     return {
       ...summary,
-      eventTitle: summary.kind === "price_direction"
-        ? pick(locale, "Почасовые рынки криптовалют", "Hourly cryptocurrency markets")
-        : predictionEvent?.title ?? localizedCategoryTitle(category, locale) ?? pick(locale, "Рынок прогнозов", "Prediction market"),
-      description: summary.kind === "price_direction"
-        ? pick(locale, "Автоматические рынки BTC/USDT и ETH/USDT: цена фиксируется в момент создания, исход — по итоговой цене Binance Spot.", "Automated BTC/USDT and ETH/USDT markets: the strike is captured at creation and settled against the final Binance Spot price.")
-        : predictionEvent?.description ?? pick(locale, "Описание события не указано.", "No event description was provided."),
+      eventTitle: summary.economicRelease
+        ? economicReleaseEventTitle(summary.economicRelease, locale)
+        : summary.kind === "price_direction"
+          ? pick(locale, "Почасовые рынки криптовалют", "Hourly cryptocurrency markets")
+          : predictionEvent?.title ?? localizedCategoryTitle(category, locale) ?? pick(locale, "Рынок прогнозов", "Prediction market"),
+      description: summary.economicRelease
+        ? economicReleaseDescription(summary.economicRelease, locale)
+        : summary.kind === "price_direction"
+          ? pick(locale, "Автоматические рынки BTC/USDT и ETH/USDT: цена фиксируется в момент создания, исход — по итоговой цене Binance Spot.", "Automated BTC/USDT and ETH/USDT markets: the strike is captured at creation and settled against the final Binance Spot price.")
+          : predictionEvent?.description ?? pick(locale, "Описание события не указано.", "No event description was provided."),
       rules,
       sourceLabel: sourceParts.length > 0 ? sourceParts.join(" · ") : pick(locale, "Источник определяется условиями рынка", "The source is defined by the market rules"),
       sourceUrlLabel: sourceParts.length > 0 ? pick(locale, "Параметры источника зафиксированы", "Source parameters are fixed") : pick(locale, "Источник описан в условиях", "The source is described in the rules"),
@@ -608,10 +649,16 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         symbol: rawMarket.sourceSymbol,
         interval: rawMarket.sourceInterval,
       } : null,
-      observationStartsAt: summary.kind === "price_direction" ? (rawMarket.strikePrice != null ? rawMarket.opensAt : rawMarket.closesAt) : null,
-      observationEndsAt: summary.kind === "price_direction" ? rawMarket.expectedResolutionAt ?? null : null,
+      observationStartsAt: summary.economicRelease
+        ? rawMarket.closesAt
+        : summary.kind === "price_direction" ? (rawMarket.strikePrice != null ? rawMarket.opensAt : rawMarket.closesAt) : null,
+      observationEndsAt: summary.economicRelease
+        ? rawMarket.expectedResolutionAt ?? null
+        : summary.kind === "price_direction" ? rawMarket.expectedResolutionAt ?? null : null,
       challengeWindowMinutes: 5,
-      resolvedAt: summary.kind === "price_direction" ? rawMarket.expectedResolutionAt ?? null : null,
+      resolvedAt: summary.economicRelease
+        ? rawMarket.expectedResolutionAt ?? null
+        : summary.kind === "price_direction" ? rawMarket.expectedResolutionAt ?? null : null,
       resolution: rawMarket.resolution ? {
         id: rawMarket.resolution.id,
         revisionNumber: rawMarket.resolution.revisionNumber,
@@ -806,7 +853,21 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
   private async locale() { return getServerLocale(); }
 
   private localizeMarket<T extends MarketSummary>(market: T, locale: Locale): T {
-    if (locale === "ru" || market.kind !== "price_direction") return market;
+    if (locale === "ru") return market;
+    if (market.economicRelease) {
+      const facts = market.economicRelease;
+      return {
+        ...market,
+        eyebrow: ["Economy", economicReleaseEyebrow(facts, locale)].join(" \u00b7 "),
+        title: economicReleaseTitle(facts, locale),
+        outcomes: market.outcomes.map((outcome) => ({
+          ...outcome,
+          label: outcome.id.endsWith("-no") ? "No" : "Yes",
+          shortLabel: outcome.id.endsWith("-no") ? "No" : "Yes",
+        })),
+      };
+    }
+    if (market.kind !== "price_direction") return market;
     const symbol = /btc/i.test(market.slug) ? "BTC/USDT" : /eth/i.test(market.slug) ? "ETH/USDT" : "Crypto";
     return {
       ...market,
@@ -847,6 +908,15 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
     const locale = await this.locale();
     const localized = this.localizeMarket(market, locale);
     if (locale === "ru") return localized;
+    if (localized.economicRelease) {
+      return {
+        ...localized,
+        eventTitle: economicReleaseEventTitle(localized.economicRelease, locale),
+        description: economicReleaseDescription(localized.economicRelease, locale),
+        rules: economicReleaseRules(localized.economicRelease, localized.closesAt, locale),
+        sourceUrlLabel: "Two agreeing calendar confirmations",
+      };
+    }
     return {
       ...localized,
       eventTitle: `${localized.reference?.symbol.replace("-", "/") ?? "Crypto"} · hourly market`,

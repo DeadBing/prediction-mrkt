@@ -52,6 +52,20 @@ public sealed record MarketResolutionDto(
     MarketDisputeStatus? DisputeStatus,
     long CompensationAtoms,
     DateTimeOffset? CompensatedAt);
+/// <summary>
+/// Structured facts behind one economic-release variant market. Clients localise their own copy from these
+/// fields instead of parsing the authored title, and `previousValueRaw` is the frozen basis the market resolves on.
+/// </summary>
+public sealed record EconomicReleaseMarketDto(
+    EconomicReleaseVariant Variant,
+    EconomicReleaseCountry Country,
+    string EventName,
+    EconomicReleaseEventType EventType,
+    DateTimeOffset PublishTime,
+    string ForecastValueRaw,
+    string PreviousValueRaw,
+    string? ActualValueRaw,
+    EconomicReleaseDirection? Result);
 public sealed record MarketSummaryDto(
     Guid Id,
     Guid EventId,
@@ -74,7 +88,8 @@ public sealed record MarketSummaryDto(
     int TraderCount,
     long LiquidityAtoms,
     IReadOnlyList<RecentTradeDto> RecentTrades,
-    MarketResolutionDto? Resolution);
+    MarketResolutionDto? Resolution,
+    EconomicReleaseMarketDto? EconomicRelease = null);
 
 public interface IMarketQueryService
 {
