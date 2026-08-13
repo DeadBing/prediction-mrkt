@@ -25,6 +25,14 @@ Public market details contain authored rules, template and lifecycle status, ope
 
 The public event catalog includes up to 500 events that own a scheduled, active, or resolution-pending market plus the 100 newest events. This keeps long-lived day/month/year markets discoverable even after newer event rows are created.
 
+An event is one question occurrence, and it owns one or more markets. Every automated occurrence has its own event: one per hourly crypto symbol and window, one per Forex/CFD instrument, period and window, and one per economic release. Each catalog entry reports `grouping`, `seriesKey` and `marketCount`.
+
+`grouping` is `None`, `Independent` or `MutuallyExclusive`. `None` is a plain container whose markets are surfaced individually; this covers every automated single-question event and the retained legacy container events. `Independent` groups unrelated questions of one topic. `MutuallyExclusive` groups answers where exactly one market resolves `yes`, which is what an economic release publishes. A client renders a grouped card only when `grouping` is not `None` **and** more than one market is visible, so a grouped event with one remaining market still reads as that market.
+
+`seriesKey` names the recurring family the occurrence belongs to — `crypto-hourly:BTC-USDT`, `automatic:1h:EUR-USD`, `econ:forexfactory:US:cpi-y-y`. Because every occurrence owns its own event, this key is the only way to relate one window or release to the previous ones.
+
+`GET /api/events/{eventId}` returns one event with `id`, `categoryId`, `slug`, `title`, `description`, `imageUrl`, `startsAt`, `grouping`, `seriesKey` and `markets`. Each entry of `markets` is the same market object the `/api/markets` routes return, so a client has one market shape everywhere. Draft markets are excluded, markets are ordered by close time and then slug, and an unknown event is `404`.
+
 For a binary `ManualBinary`, `PriceDirection` or `EconomicRelease` market, outcome `bestAsk` includes executable implied liquidity from the best opposite participant bid: `10_000 − oppositeBid` atoms. This does not make Qanta the seller; the matching engine can mint one fully backed complete set from the two participant BUY orders.
 
 `GET /book` is the reconnect/event recovery snapshot and sends `Cache-Control: no-store`. It returns:
@@ -159,6 +167,7 @@ All routes below require the `Admin` role. Mutations also require CSRF.
 - Platform safe-stop: `GET /api/admin/platform-safety`, `POST /api/admin/platform-safety/recover`
 - Future market maker controls: eligible accounts, per-market config, state and kill switch under `/api/admin/market-maker` and `/api/admin/markets/{marketId}/market-maker`
 - Read models: `/api/admin/dashboard`, `/events`, `/markets/{marketId}/monitor`, `/resolutions/pending`, `/users`, `/jobs`, `/audit`, `/economic-calendar`
+- Admin event read models additionally report `grouping` and `seriesKey` per event
 - User access: `POST /api/admin/users/{userId}/block|unblock`
 
 Manual lifecycle and user block/unblock mutations require a JSON body such as:

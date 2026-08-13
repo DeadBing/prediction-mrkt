@@ -74,6 +74,8 @@ One economic release produces one `PredictionEvent` containing exactly **three b
 
 The three markets are created, closed and resolved as one unit. A release is never left with some variants resolved and others not.
 
+The three markets live under one `PredictionEvent` whose `Grouping` is `MutuallyExclusive` and whose `SeriesKey` is `econ:{provider}:{country}:{indicator}`. That declaration is what makes the release browsable as one grouped event; the series key is what relates this occurrence to earlier readings of the same indicator, because the provider's release id is unique per occurrence.
+
 ## Frozen previous value
 
 `PreviousValueNum` is captured when the market group is created and is immutable afterwards. Resolution compares the actual against this frozen value.

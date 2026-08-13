@@ -54,6 +54,7 @@ These instructions apply to the entire repository. Keep this file concise and en
 
 ### API, web, admin, and mocks
 
+- An event is one question occurrence and owns one or more markets. Automation must create one event per occurrence and declare `PredictionEvent.Grouping`; a container event that buckets unrelated markets is a defect. Grouped presentation requires `Grouping != None` and more than one visible market.
 - An endpoint field, status, nullability, casing, timestamp, amount unit, or error-code change is a contract change. Update the backend DTO/response, contract tests, `docs/api-contract.md`, TypeScript `Backend*`/public types and mapper, error localization, and both relevant mock paths together.
 - HTTP JSON is camelCase, timestamps are UTC ISO-8601, and enum values are strings. Integer atoms are the canonical economic values. Any derived `...Vusd` field must coexist with or derive exactly from atoms at `10_000 atoms = 1 VUSD`; it is never an independent balance. Convert atoms/VUSD at adapter or formatting boundaries, not ad hoc in components.
 - Live adapters and mock adapters must produce the same frontend model. Keep fixture IDs, references, counts, statuses, volumes, atoms/VUSD, and time windows internally consistent.

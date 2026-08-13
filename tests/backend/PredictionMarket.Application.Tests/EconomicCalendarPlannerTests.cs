@@ -252,6 +252,21 @@ public sealed class EconomicCalendarPlannerTests
     }
 
     [Fact]
+    public void The_series_key_relates_repeated_releases_of_the_same_indicator()
+    {
+        // The provider's release id is unique per occurrence, so only the series key can relate them.
+        var august = EconomicReleasePlanner.SeriesKey("forexfactory", EconomicReleaseCountry.US, "CPI y/y");
+        var september = EconomicReleasePlanner.SeriesKey("ForexFactory", EconomicReleaseCountry.US, "CPI y/y");
+
+        Assert.Equal("econ:forexfactory:US:cpi-y-y", august);
+        Assert.Equal(august, september);
+        Assert.NotEqual(august, EconomicReleasePlanner.SeriesKey("forexfactory", EconomicReleaseCountry.EU, "CPI y/y"));
+        Assert.NotEqual(august, EconomicReleasePlanner.SeriesKey("forexfactory", EconomicReleaseCountry.US, "CPI m/m"));
+        Assert.Equal("econ:forexfactory:US:non-farm-employment-change",
+            EconomicReleasePlanner.SeriesKey("forexfactory", EconomicReleaseCountry.US, "Non-Farm Employment Change"));
+    }
+
+    [Fact]
     public void Every_variant_slug_is_distinct_so_one_release_cannot_collide_with_itself()
     {
         var slugs = EconomicReleasePlanner.Variants
