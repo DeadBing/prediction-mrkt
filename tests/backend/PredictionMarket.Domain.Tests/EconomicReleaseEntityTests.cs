@@ -76,7 +76,7 @@ public sealed class EconomicReleaseEntityTests
         var release = Create();
         release.ApplyCalendarReading("PPI m/m", EconomicReleaseEventType.Other, Publish, "n/a", null, "-0.4%", -0.4m, Now);
 
-        Assert.Throws<DomainException>(() => release.AttachMarketGroup(Guid.NewGuid(), Now));
+        Assert.Throws<DomainException>(() => release.AttachMarketGroup(Guid.NewGuid(), 0.05m, Now));
     }
 
     [Fact]
@@ -84,7 +84,7 @@ public sealed class EconomicReleaseEntityTests
     {
         var release = WithMarkets();
 
-        Assert.Throws<DomainException>(() => release.AttachMarketGroup(Guid.NewGuid(), Now));
+        Assert.Throws<DomainException>(() => release.AttachMarketGroup(Guid.NewGuid(), 0.05m, Now));
     }
 
     [Fact]
@@ -94,7 +94,7 @@ public sealed class EconomicReleaseEntityTests
         release.RecordSkipReason("Forecast value is missing or not numeric.", Now);
         release.ApplyCalendarReading("PPI m/m", EconomicReleaseEventType.Other, Publish, "-0.3%", -0.3m, "-0.4%", -0.4m, Now);
 
-        release.AttachMarketGroup(Guid.NewGuid(), Now);
+        release.AttachMarketGroup(Guid.NewGuid(), 0.05m, Now);
 
         Assert.Null(release.SkipReason);
         Assert.Equal(EconomicReleaseStatus.MarketsCreated, release.Status);
@@ -127,21 +127,49 @@ public sealed class EconomicReleaseEntityTests
     public void Resolution_requires_an_actual_value_and_is_terminal()
     {
         var release = WithMarkets();
-        Assert.Throws<DomainException>(() => release.MarkResolved(EconomicReleaseDirection.Up, 0m, "{}", Publish));
+        Assert.Throws<DomainException>(() => release.MarkResolved(EconomicReleaseDirection.Up, "{}", Publish));
 
         release.MarkAwaitingActual(Publish);
         release.RecordActual("0.0%", 0m, "-0.4%", -0.4m, null, null, Publish);
-        release.MarkResolved(EconomicReleaseDirection.Up, 0.0001m, "{\"direction\":\"Up\"}", Publish);
+        release.MarkResolved(EconomicReleaseDirection.Up, "{\"direction\":\"Up\"}", Publish);
 
         Assert.Equal(EconomicReleaseStatus.Resolved, release.Status);
         Assert.Equal(EconomicReleaseDirection.Up, release.Result);
-        Assert.Equal(0.0001m, release.EpsilonUsed);
+        Assert.Equal(0.05m, release.EpsilonUsed);
         Assert.Equal(Publish, release.ResolvedAt);
 
-        release.MarkResolved(EconomicReleaseDirection.Down, 1m, "{\"direction\":\"Down\"}", Publish.AddHours(1));
+        release.MarkResolved(EconomicReleaseDirection.Down, "{\"direction\":\"Down\"}", Publish.AddHours(1));
 
         Assert.Equal(EconomicReleaseDirection.Up, release.Result);
         Assert.Equal(Publish, release.ResolvedAt);
+    }
+
+    [Fact]
+    public void The_comparison_tolerance_is_frozen_together_with_the_traded_basis()
+    {
+        var release = Create();
+        release.ApplyCalendarReading("PPI m/m", EconomicReleaseEventType.Other, Publish, "-0.3%", -0.3m, "-0.4%", -0.4m, Now);
+
+        release.AttachMarketGroup(Guid.NewGuid(), 0.05m, Now);
+
+        // Reading it from configuration at resolution time would let an operator change the published rules of a
+        // market that is already trading.
+        Assert.Equal(0.05m, release.EpsilonUsed);
+
+        release.MarkAwaitingActual(Publish);
+        release.RecordActual("-0.37%", -0.37m, "-0.4%", -0.4m, null, null, Publish);
+        release.MarkResolved(EconomicReleaseDirection.Unchanged, "{}", Publish);
+
+        Assert.Equal(0.05m, release.EpsilonUsed);
+    }
+
+    [Fact]
+    public void A_negative_frozen_tolerance_is_rejected()
+    {
+        var release = Create();
+        release.ApplyCalendarReading("PPI m/m", EconomicReleaseEventType.Other, Publish, "-0.3%", -0.3m, "-0.4%", -0.4m, Now);
+
+        Assert.Throws<DomainException>(() => release.AttachMarketGroup(Guid.NewGuid(), -0.01m, Now));
     }
 
     [Fact]
@@ -150,7 +178,7 @@ public sealed class EconomicReleaseEntityTests
         var release = WithMarkets();
         release.MarkAwaitingActual(Publish);
         release.RecordActual("0.0%", 0m, "-0.4%", -0.4m, null, null, Publish);
-        release.MarkResolved(EconomicReleaseDirection.Up, 0m, "{}", Publish);
+        release.MarkResolved(EconomicReleaseDirection.Up, "{}", Publish);
 
         release.MarkStalled(Publish.AddMinutes(20));
         release.ScheduleRetry("late", Publish.AddMinutes(30), Publish.AddMinutes(20));
@@ -291,7 +319,7 @@ public sealed class EconomicReleaseEntityTests
     {
         var release = Create();
         release.ApplyCalendarReading("PPI m/m", EconomicReleaseEventType.Other, Publish, "-0.3%", -0.3m, "-0.4%", -0.4m, Now);
-        release.AttachMarketGroup(Guid.NewGuid(), Now);
+        release.AttachMarketGroup(Guid.NewGuid(), 0.05m, Now);
         return release;
     }
 }

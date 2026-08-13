@@ -21,15 +21,18 @@ public sealed record EconomicCalendarFetchResult(
     IReadOnlyList<EconomicCalendarEntry>? Entries,
     string? SourceUrl,
     string? VerificationSourceUrl,
-    string? RetryableError)
+    string? RetryableError,
+    /// <summary>Rows the provider returned that could not be read. They never become markets and are reported.</summary>
+    int UnreadableRows = 0)
 {
     public bool IsAvailable => Entries is not null;
 
     public static EconomicCalendarFetchResult Available(
         IReadOnlyList<EconomicCalendarEntry> entries,
         string? sourceUrl,
-        string? verificationSourceUrl = null) =>
-        new(entries, sourceUrl, verificationSourceUrl, null);
+        string? verificationSourceUrl = null,
+        int unreadableRows = 0) =>
+        new(entries, sourceUrl, verificationSourceUrl, null, unreadableRows);
 
     public static EconomicCalendarFetchResult Retryable(string error) =>
         new(null, null, null, string.IsNullOrWhiteSpace(error) ? "Economic calendar provider is unavailable." : error.Trim());
@@ -96,9 +99,9 @@ public static class EconomicValueParser
             }
         }
 
-        text = text.Replace(",", string.Empty, StringComparison.Ordinal);
         if (text.Length == 0) return false;
         if (text[0] == '+') text = text[1..];
+        if (!TryStripThousandsSeparators(text, out text)) return false;
         if (!IsPlainDecimal(text)) return false;
         if (!decimal.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
                 CultureInfo.InvariantCulture, out var parsed))
@@ -106,6 +109,33 @@ public static class EconomicValueParser
 
         try { value = parsed * multiplier; }
         catch (OverflowException) { return false; }
+        return true;
+    }
+
+    /// <summary>
+    /// Removes thousands separators only when they group the integer part exactly: `1,234` and `12,345.6` are read,
+    /// while `1,2`, `1,,234` and `,123` are rejected. Stripping every comma would silently turn a decimal comma or a
+    /// malformed reading into a different number, and that number could decide a payout.
+    /// </summary>
+    private static bool TryStripThousandsSeparators(string text, out string normalized)
+    {
+        normalized = text;
+        if (!text.Contains(',', StringComparison.Ordinal)) return true;
+
+        var sign = text.StartsWith('-') ? "-" : string.Empty;
+        var body = sign.Length == 0 ? text : text[1..];
+        var separatorIndex = body.IndexOf('.', StringComparison.Ordinal);
+        var integerPart = separatorIndex < 0 ? body : body[..separatorIndex];
+        var fractionPart = separatorIndex < 0 ? string.Empty : body[separatorIndex..];
+        if (fractionPart.Contains(',', StringComparison.Ordinal)) return false;
+
+        var groups = integerPart.Split(',');
+        if (groups.Length < 2) return false;
+        if (groups[0].Length is < 1 or > 3 || !groups[0].All(char.IsAsciiDigit)) return false;
+        foreach (var group in groups.Skip(1))
+            if (group.Length != 3 || !group.All(char.IsAsciiDigit)) return false;
+
+        normalized = sign + string.Concat(groups) + fractionPart;
         return true;
     }
 

@@ -207,6 +207,15 @@ public static class AdminEndpoints
             return Results.Conflict(new { error = "market_must_be_closed" });
         if (ExpectedResolutionIsPending(market, now, out var expectedResolutionAt))
             return Results.Conflict(new { error = "resolution_not_due", expectedResolutionAt });
+        // An economic release resolves its three variant markets in one transaction so exactly one pays out.
+        // Resolving a single variant by hand would settle it while its siblings stay closed, and the automation
+        // would then retry forever against the mixed state.
+        if (await db.EconomicReleaseMarkets.AnyAsync(x => x.MarketId == marketId, cancellationToken))
+            return Results.Conflict(new
+            {
+                error = "economic_release_group_resolution_required",
+                detail = "Рынок экономического релиза разрешается только целой группой из трёх вариантов."
+            });
         if (await db.MarketResolutions.AnyAsync(x => x.MarketId == marketId, cancellationToken))
             return Results.Conflict(new { error = "resolution_already_exists" });
         if (!request.Void && (request.WinningOutcomeId is null || market.Outcomes.All(x => x.Id != request.WinningOutcomeId)))
@@ -249,6 +258,13 @@ public static class AdminEndpoints
         var market = await db.Markets.SingleAsync(x => x.Id == resolution.MarketId, cancellationToken);
         if (ExpectedResolutionIsPending(market, now, out var expectedResolutionAt))
             return Results.Conflict(new { error = "resolution_not_due", expectedResolutionAt });
+        // Guarded here too: a proposal that predates this rule must not be confirmable into a half-resolved group.
+        if (await db.EconomicReleaseMarkets.AnyAsync(x => x.MarketId == market.Id, cancellationToken))
+            return Results.Conflict(new
+            {
+                error = "economic_release_group_resolution_required",
+                detail = "Рынок экономического релиза разрешается только целой группой из трёх вариантов."
+            });
 
         resolution.Confirm(now);
         market.BeginResolving(now);

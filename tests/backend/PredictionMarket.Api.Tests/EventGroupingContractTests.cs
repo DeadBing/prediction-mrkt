@@ -120,7 +120,7 @@ public sealed class EventGroupingContractTests : IClassFixture<WebApplicationFac
             ],
             0, 0, 0, [], null,
             new EconomicReleaseMarketDto(EconomicReleaseVariant.Increase, EconomicReleaseCountry.US, "PPI m/m",
-                EconomicReleaseEventType.Other, Now.AddHours(2).AddMinutes(5), "-0.3%", "-0.4%", null, null));
+                EconomicReleaseEventType.Other, Now.AddHours(2).AddMinutes(5), "-0.3%", "-0.4%", null, null, 0.05m));
     }
 
     private sealed class StaticEventQueryService(EventSummaryDto? predictionEvent) : IMarketQueryService

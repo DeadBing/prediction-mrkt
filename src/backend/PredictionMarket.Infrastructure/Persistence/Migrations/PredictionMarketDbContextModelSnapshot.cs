@@ -118,8 +118,8 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("ExternalId")
                         .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.Property<decimal?>("ForecastValueNum")
                         .HasPrecision(38, 18)
@@ -226,7 +226,7 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_economic_releases_epsilon", "\"EpsilonUsed\" IS NULL OR \"EpsilonUsed\" >= 0");
 
-                            t.HasCheckConstraint("ck_economic_releases_market_group", "\"PredictionEventId\" IS NULL OR (\"ForecastValueNum\" IS NOT NULL AND \"PreviousValueNum\" IS NOT NULL)");
+                            t.HasCheckConstraint("ck_economic_releases_market_group", "\"PredictionEventId\" IS NULL OR (\"ForecastValueNum\" IS NOT NULL AND \"PreviousValueNum\" IS NOT NULL AND \"EpsilonUsed\" IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_economic_releases_resolved", "(\"Status\" <> 'Resolved') OR (\"Result\" IS NOT NULL AND \"ActualValueNum\" IS NOT NULL AND \"EpsilonUsed\" IS NOT NULL AND \"ResolvedAt\" IS NOT NULL)");
 

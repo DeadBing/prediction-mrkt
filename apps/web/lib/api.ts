@@ -101,6 +101,7 @@ interface BackendEconomicRelease {
   previousValueRaw: string;
   actualValueRaw: string | null;
   result: "Up" | "Down" | "Unchanged" | null;
+  epsilon: number;
 }
 
 interface BackendMarket {

@@ -26,6 +26,32 @@ public sealed class EconomicCalendarPlannerTests
     }
 
     [Theory]
+    [InlineData("1,234", 1_234)]
+    [InlineData("12,345.6", 12_345.6)]
+    [InlineData("-1,234,567", -1_234_567)]
+    public void Reads_a_thousands_separator_only_when_it_groups_the_integer_part(string raw, decimal expected)
+    {
+        Assert.True(EconomicValueParser.TryParse(raw, out var value));
+        Assert.Equal(expected, value);
+    }
+
+    [Theory]
+    [InlineData("1,2%")]
+    [InlineData("1,,234")]
+    [InlineData(",123")]
+    [InlineData("1,23")]
+    [InlineData("1,2345")]
+    [InlineData("1234,")]
+    [InlineData("1.234,5")]
+    [InlineData("12,34,567")]
+    public void A_comma_that_is_not_a_thousands_separator_is_rejected_rather_than_deleted(string raw)
+    {
+        // Deleting every comma would turn a decimal comma or a malformed reading into a different number, and that
+        // number could decide a payout.
+        Assert.False(EconomicValueParser.TryParse(raw, out _));
+    }
+
+    [Theory]
     [InlineData("n/a")]
     [InlineData("N/A")]
     [InlineData("")]

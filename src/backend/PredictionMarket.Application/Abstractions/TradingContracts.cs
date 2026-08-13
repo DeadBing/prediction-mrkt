@@ -82,7 +82,8 @@ public sealed record EconomicReleaseMarketDto(
     string ForecastValueRaw,
     string PreviousValueRaw,
     string? ActualValueRaw,
-    EconomicReleaseDirection? Result);
+    EconomicReleaseDirection? Result,
+    decimal Epsilon);
 public sealed record MarketSummaryDto(
     Guid Id,
     Guid EventId,

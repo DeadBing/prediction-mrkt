@@ -17,7 +17,8 @@ internal sealed class EconomicReleaseConfiguration : IEntityTypeConfiguration<Ec
             t.HasCheckConstraint("ck_economic_releases_epsilon", "\"EpsilonUsed\" IS NULL OR \"EpsilonUsed\" >= 0");
             // A market group only exists once both traded values are frozen as numbers.
             t.HasCheckConstraint("ck_economic_releases_market_group",
-                "\"PredictionEventId\" IS NULL OR (\"ForecastValueNum\" IS NOT NULL AND \"PreviousValueNum\" IS NOT NULL)");
+                "\"PredictionEventId\" IS NULL OR (\"ForecastValueNum\" IS NOT NULL AND \"PreviousValueNum\" IS NOT NULL " +
+                "AND \"EpsilonUsed\" IS NOT NULL)");
             // Discovered means "stored but never turned into markets"; every later status requires the group.
             t.HasCheckConstraint("ck_economic_releases_status",
                 "(\"Status\" = 'Discovered' AND \"PredictionEventId\" IS NULL) OR (\"Status\" <> 'Discovered' AND \"PredictionEventId\" IS NOT NULL)");
@@ -28,7 +29,7 @@ internal sealed class EconomicReleaseConfiguration : IEntityTypeConfiguration<Ec
         });
         b.HasKey(x => x.Id);
         b.Property(x => x.Provider).HasMaxLength(40).IsRequired();
-        b.Property(x => x.ExternalId).HasMaxLength(64).IsRequired();
+        b.Property(x => x.ExternalId).HasMaxLength(EconomicRelease.MaximumExternalIdLength).IsRequired();
         b.Property(x => x.EventName).HasMaxLength(EconomicRelease.MaximumEventNameLength).IsRequired();
         b.Property(x => x.Country).HasConversion<string>().HasMaxLength(8).IsRequired();
         b.Property(x => x.Currency).HasMaxLength(8).IsRequired();

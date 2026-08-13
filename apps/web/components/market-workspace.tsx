@@ -441,9 +441,17 @@ function QuantityField({ quantity, setQuantity, maximum }: { quantity: number; s
   );
 }
 
-export function MarketWorkspace({ market, liveMode = false }: { market: MarketDetail; liveMode?: boolean }) {
+export function MarketWorkspace({ market, liveMode = false, initialOutcomeId }: {
+  market: MarketDetail;
+  liveMode?: boolean;
+  /** Preselects the ticket, so a link that quotes one side never opens the opposite contract. */
+  initialOutcomeId?: string;
+}) {
   const { t } = useI18n();
-  const [outcomeId, setOutcomeId] = useState(market.outcomes[0].id);
+  const [outcomeId, setOutcomeId] = useState(
+    market.outcomes.some((outcome) => outcome.id === initialOutcomeId)
+      ? initialOutcomeId!
+      : market.outcomes[0].id);
   const referenceProvider = market.reference?.provider.toLocaleLowerCase("en");
   const referenceSymbol = market.kind === "price_direction"
     && market.reference

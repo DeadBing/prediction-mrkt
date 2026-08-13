@@ -13,7 +13,9 @@ The only calendar provider is a reachable [ForexFactoryScrapper](https://github.
 - An entry whose local time is invalid (spring-forward gap) or ambiguous (fall-back overlap) is not convertible to a single UTC instant and is rejected as unparsable.
 - `Mock` mode exists for development and tests and is valid only when the configured provider mode and the stored release provider are both `mock`.
 
-Provider timeout, transport failure, malformed payload, unparsable time, identity mismatch, or disagreement between the two confirmations is retryable. It never selects a direction and never becomes an automatic void.
+Provider timeout, transport failure, malformed payload, identity mismatch, or disagreement between the two confirmations is retryable. It never selects a direction and never becomes an automatic void.
+
+A single row whose instant cannot be placed on a timeline is different: it is dropped from that day's reading and counted, so no market is ever created from it. Dropping it cannot select a winner, and failing the whole day instead would let one permanently malformed row block every other release on it. During observation the same row is simply absent from both confirmations, which is already retryable and eventually stalls. Dropped rows are logged per day.
 
 ## Filters
 
@@ -73,6 +75,12 @@ One economic release produces one `PredictionEvent` containing exactly **three b
 `Increase` and `Decrease` describe the movement of the economic indicator itself relative to its previously published value. They never describe a currency, a sentiment, or an instrument price.
 
 The three markets are created, closed and resolved as one unit. A release is never left with some variants resolved and others not.
+
+The comparison tolerance is frozen together with the previous value when the market group is created, and resolution uses only the frozen value. Re-reading it from configuration would let an operator change the published rules of a market that is already trading.
+
+A release is only ever observed and resolved by the provider that created it, because mock evidence must not settle a live market. Switching `EconomicCalendar:Mode` therefore strands releases created by the previous provider; the monitor reports them on every pass so the condition is visible.
+
+An `EconomicRelease` market cannot be resolved through the manual admin flow. `POST /api/admin/markets/{id}/resolution-preview` and `POST /api/admin/resolutions/{id}/confirm` return `409 economic_release_group_resolution_required`, because resolving one variant by hand would settle it while its siblings stay closed.
 
 The three markets live under one `PredictionEvent` whose `Grouping` is `MutuallyExclusive` and whose `SeriesKey` is `econ:{provider}:{country}:{indicator}`. That declaration is what makes the release browsable as one grouped event; the series key is what relates this occurrence to earlier readings of the same indicator, because the provider's release id is unique per occurrence.
 

@@ -132,7 +132,7 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                      where ids.Contains(link.MarketId)
                      select new EconomicReleaseProjection(link.MarketId, link.Variant, release.Country, release.EventName,
                          release.EventType, release.PublishTime, release.ForecastValueRaw, release.PreviousValueRaw,
-                         release.ActualValueRaw, release.Result))
+                         release.ActualValueRaw, release.Result, release.EpsilonUsed))
                 .ToDictionaryAsync(x => x.MarketId, cancellationToken)
             : [];
         var order = marketIds.Select((id, index) => (id, index)).ToDictionary(x => x.id, x => x.index);
@@ -200,10 +200,11 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                 correction?.CompensationAtoms ?? 0,
                 correction?.CompensatedAt);
             var economicRelease = economicReleases.TryGetValue(market.Id, out var projection) &&
-                                  projection.ForecastValueRaw is not null && projection.PreviousValueRaw is not null
+                                  projection.ForecastValueRaw is not null && projection.PreviousValueRaw is not null &&
+                                  projection.Epsilon is { } frozenEpsilon
                 ? new EconomicReleaseMarketDto(projection.Variant, projection.Country, projection.EventName,
                     projection.EventType, projection.PublishTime, projection.ForecastValueRaw, projection.PreviousValueRaw,
-                    projection.ActualValueRaw, projection.Result)
+                    projection.ActualValueRaw, projection.Result, frozenEpsilon)
                 : null;
             return new MarketSummaryDto(market.Id, market.EventId, market.Slug, market.Title, market.Rules, market.Template,
                 market.Status, market.OpensAt, market.ClosesAt, market.TradingClosesAt, market.ExpectedResolutionAt, market.SourceProvider,
@@ -222,5 +223,6 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
         string? ForecastValueRaw,
         string? PreviousValueRaw,
         string? ActualValueRaw,
-        EconomicReleaseDirection? Result);
+        EconomicReleaseDirection? Result,
+        decimal? Epsilon);
 }

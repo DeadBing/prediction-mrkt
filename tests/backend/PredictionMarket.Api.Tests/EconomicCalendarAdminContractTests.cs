@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using PredictionMarket.Domain.Automation;
@@ -118,6 +119,42 @@ public sealed class EconomicCalendarAdminContractTests
         Assert.Equal(JsonValueKind.Null, sync.GetProperty("LastError").ValueKind);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_single_variant_market_cannot_be_resolved_by_hand(bool asVoid)
+    {
+        await using var db = CreateDb();
+        var seeded = await SeedResolvedReleaseAsync(db);
+        var link = await db.EconomicReleaseMarkets.AsNoTracking().FirstAsync(x => x.ReleaseId == seeded.ReleaseId);
+        var market = await db.Markets.AsNoTracking().Include(x => x.Outcomes).SingleAsync(x => x.Id == link.MarketId);
+        await CloseAsync(db, market.Id);
+
+        var result = await AdminEndpoints.PreviewResolutionAsync(market.Id,
+            new ResolutionPreviewRequest(asVoid ? null : market.Outcomes[0].Id, asVoid, "{}", null),
+            db, Guid.NewGuid(), Publish.AddMinutes(1), CancellationToken.None);
+
+        // Resolving one variant by hand would settle it while its siblings stay closed.
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(ConflictValue(result)));
+        Assert.Equal("economic_release_group_resolution_required", json.RootElement.GetProperty("error").GetString());
+        Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
+    }
+
+    private static async Task CloseAsync(PredictionMarketDbContext db, Guid marketId)
+    {
+        var market = await db.Markets.Include(x => x.Outcomes).SingleAsync(x => x.Id == marketId);
+        market.BeginClosing(Publish.AddMinutes(-5));
+        market.CompleteClosing(Publish.AddMinutes(-5));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+    }
+
+    private static object ConflictValue(IResult result)
+    {
+        var value = result.GetType().GetProperty("Value")?.GetValue(result);
+        return value ?? throw new InvalidOperationException($"Expected a conflict payload but got {result.GetType().Name}.");
+    }
+
     [Fact]
     public async Task The_jobs_snapshot_reports_the_economic_calendar_automation()
     {
@@ -126,7 +163,7 @@ public sealed class EconomicCalendarAdminContractTests
         var stalled = EconomicRelease.Create("forexfactory", "1000", "CPI y/y", EconomicReleaseCountry.EU, "EUR",
             EconomicReleaseEventType.InflationCpiYoY, Publish, Now);
         stalled.ApplyCalendarReading("CPI y/y", EconomicReleaseEventType.InflationCpiYoY, Publish, "2.6%", 2.6m, "2.4%", 2.4m, Now);
-        stalled.AttachMarketGroup(Guid.NewGuid(), Now);
+        stalled.AttachMarketGroup(Guid.NewGuid(), 0.05m, Now);
         stalled.MarkAwaitingActual(Publish);
         stalled.MarkStalled(Publish.AddMinutes(11));
         db.EconomicReleases.Add(stalled);
@@ -151,10 +188,10 @@ public sealed class EconomicCalendarAdminContractTests
         var release = EconomicRelease.Create("forexfactory", "148387", "PPI m/m", EconomicReleaseCountry.US, "USD",
             EconomicReleaseEventType.Other, Publish, Now);
         release.ApplyCalendarReading("PPI m/m", EconomicReleaseEventType.Other, Publish, "-0.3%", -0.3m, "-0.4%", -0.4m, Now);
-        release.AttachMarketGroup(predictionEvent.Id, Now);
+        release.AttachMarketGroup(predictionEvent.Id, 0.05m, Now);
         release.MarkAwaitingActual(Publish);
         release.RecordActual("0.0%", 0m, "-0.1%", -0.1m, "https://calendar.test/day", "https://calendar.test/day#verify", Publish);
-        release.MarkResolved(EconomicReleaseDirection.Up, 0.05m, "{\"direction\":\"Up\"}", Publish.AddMinutes(1));
+        release.MarkResolved(EconomicReleaseDirection.Up, "{\"direction\":\"Up\"}", Publish.AddMinutes(1));
         // The provider revised the previous value after creation; the drift is reported, the basis is not changed.
         release.ApplyCalendarReading("PPI m/m", EconomicReleaseEventType.Other, Publish, "-0.3%", -0.3m, "-0.1%", -0.1m, Publish.AddMinutes(2));
         db.Categories.Add(category);

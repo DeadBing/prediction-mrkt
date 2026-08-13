@@ -40,8 +40,8 @@ export function EventPageContent({ event }: { event: EventDetail }) {
         <p className="event-page-rule">
           {mutuallyExclusive
             ? t(
-                `Ровно один из ${event.markets.length} вариантов получает «Да». Сумма оценок: ${Math.round(yesTotal)}%.`,
-                `Exactly one of the ${event.markets.length} options settles as Yes. The estimates add up to ${Math.round(yesTotal)}%.`,
+                `Ровно один из ${event.markets.length} вариантов получает «Да». Текущие оценки трёх независимых книг: ${Math.round(yesTotal)}% в сумме.`,
+                `Exactly one of the ${event.markets.length} options settles as Yes. The three independent books currently price ${Math.round(yesTotal)}% in total.`,
               )
             : t("Каждый рынок этого события рассчитывается независимо.", "Every market of this event settles independently.")}
         </p>
@@ -81,11 +81,11 @@ function EventMarketRow({ market }: { market: EventDetail["markets"][number] }) 
       </div>
 
       <div className="event-market-actions">
-        <Link href={`/markets/id/${market.id}`} className="button button-primary">
+        <Link href={`/markets/id/${market.id}?outcome=${encodeURIComponent(yes.id)}`} className="button button-primary">
           {yes.shortLabel} {formatContractPrice(yes.probability / 100, locale)}
         </Link>
         {no ? (
-          <Link href={`/markets/id/${market.id}`} className="button button-ghost">
+          <Link href={`/markets/id/${market.id}?outcome=${encodeURIComponent(no.id)}`} className="button button-ghost">
             {no.shortLabel} {formatContractPrice(no.probability / 100, locale)}
           </Link>
         ) : null}

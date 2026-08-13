@@ -27,6 +27,7 @@ function facts(overrides: Partial<EconomicReleaseFacts> = {}): EconomicReleaseFa
     previousValueRaw: "-0.4%",
     actualValueRaw: null,
     result: null,
+    epsilon: 0.05,
     ...overrides,
   };
 }
@@ -102,6 +103,10 @@ for (const locale of ["ru", "en"] as const) {
   assert.ok(
     rules.some((rule) => rule.includes("12:25 UTC")),
     "the rules state when order acceptance ends",
+  );
+  assert.ok(
+    rules.some((rule) => rule.includes("0.05")),
+    "the rules quote the exact frozen tolerance rather than an abstract one",
   );
 }
 

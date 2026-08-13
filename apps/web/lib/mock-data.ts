@@ -203,6 +203,7 @@ const economicFactsBase = {
   previousValueRaw: "2.4%",
   actualValueRaw: null,
   result: null,
+  epsilon: 0.05,
 } satisfies Omit<EconomicReleaseFacts, "variant">;
 
 const economicEventId = "e-econ-mock-cpiyy";

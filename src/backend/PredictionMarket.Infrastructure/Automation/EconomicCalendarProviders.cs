@@ -131,6 +131,7 @@ public sealed class ForexFactoryCalendarProvider(HttpClient primaryClient, HttpC
 
         var entries = new List<EconomicCalendarEntry>(results.GetArrayLength());
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var unreadableRows = 0;
         foreach (var row in results.EnumerateArray())
         {
             if (row.ValueKind != JsonValueKind.Object) continue;
@@ -139,9 +140,20 @@ public sealed class ForexFactoryCalendarProvider(HttpClient primaryClient, HttpC
             var currency = TryGetProperty(row, "Currency") ?? TryGetProperty(row, "currency");
             var impact = TryGetProperty(row, "Impact") ?? TryGetProperty(row, "impact");
             var time = TryGetProperty(row, "Time") ?? TryGetProperty(row, "time");
-            if (externalId is null || eventName is null || currency is null || impact is null || time is null) continue;
+            if (externalId is null || eventName is null || currency is null || impact is null || time is null)
+            {
+                unreadableRows++;
+                continue;
+            }
+
             if (!seen.Add(externalId)) continue;
-            if (!TryParsePublishTime(time, out var publishTime)) continue;
+            if (!TryParsePublishTime(time, out var publishTime))
+            {
+                // A row whose instant is missing, malformed, or inside a daylight-saving transition cannot be placed
+                // on a timeline. It is dropped rather than guessed, which means no market is ever created from it.
+                unreadableRows++;
+                continue;
+            }
 
             entries.Add(new EconomicCalendarEntry(
                 externalId,
@@ -154,7 +166,7 @@ public sealed class ForexFactoryCalendarProvider(HttpClient primaryClient, HttpC
                 Optional(TryGetProperty(row, "Actual") ?? TryGetProperty(row, "actual"))));
         }
 
-        return EconomicCalendarFetchResult.Available(entries, null);
+        return EconomicCalendarFetchResult.Available(entries, null, null, unreadableRows);
     }
 
     /// <summary>

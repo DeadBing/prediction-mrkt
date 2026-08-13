@@ -9,9 +9,10 @@ export const dynamic = "force-dynamic";
 
 interface MarketByIdPageProps {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ outcome?: string | string[] }>;
 }
 
-export async function generateMetadata({ params }: MarketByIdPageProps): Promise<Metadata> {
+export async function generateMetadata({ params }: Pick<MarketByIdPageProps, "params">): Promise<Metadata> {
   const locale = await getServerLocale();
   const { id } = await params;
   const market = await predictionMarketApi.getMarketById(id);
@@ -21,10 +22,13 @@ export async function generateMetadata({ params }: MarketByIdPageProps): Promise
   };
 }
 
-export default async function MarketByIdPage({ params }: MarketByIdPageProps) {
+export default async function MarketByIdPage({ params, searchParams }: MarketByIdPageProps) {
   const { id } = await params;
+  const { outcome } = await searchParams;
   const market = await predictionMarketApi.getMarketById(id);
   if (!market) notFound();
 
-  return <MarketPageContent market={market} liveMode={isLiveApiConfigured} />;
+  // A link that quotes one side opens that side's ticket. An unknown value falls back to the first outcome.
+  const requested = Array.isArray(outcome) ? outcome[0] : outcome;
+  return <MarketPageContent market={market} liveMode={isLiveApiConfigured} initialOutcomeId={requested} />;
 }

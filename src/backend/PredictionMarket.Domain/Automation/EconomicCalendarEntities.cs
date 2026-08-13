@@ -10,6 +10,12 @@ public sealed class EconomicRelease
 {
     public const int MaximumEventNameLength = 200;
     public const int MaximumRawValueLength = 64;
+
+    /// <summary>
+    /// Bounded by what a market can carry in <c>SourceSymbol</c>. A longer id would be stored here and then fail
+    /// forever at market creation, so it is rejected at ingestion instead.
+    /// </summary>
+    public const int MaximumExternalIdLength = 32;
     public const int MaximumSkipReasonLength = 300;
     public const int MaximumErrorLength = 2_000;
     public const int MaximumEvidenceLength = 20_000;
@@ -58,6 +64,11 @@ public sealed class EconomicRelease
     public string? SkipReason { get; private set; }
     public Guid? PredictionEventId { get; private set; }
     public EconomicReleaseDirection? Result { get; private set; }
+
+    /// <summary>
+    /// The comparison tolerance frozen when the market group was created. Resolution uses only this value, never the
+    /// current configuration, because the published rules quote it and participants trade on it.
+    /// </summary>
     public decimal? EpsilonUsed { get; private set; }
     /// <summary>
     /// What the provider now reports that disagrees with the frozen basis. Kept separate from <see cref="LastError"/>
@@ -118,12 +129,14 @@ public sealed class EconomicRelease
         UpdatedAt = now;
     }
 
-    public void AttachMarketGroup(Guid predictionEventId, DateTimeOffset now)
+    public void AttachMarketGroup(Guid predictionEventId, decimal epsilon, DateTimeOffset now)
     {
         if (HasMarkets) throw new DomainException("The economic release already has a market group.");
         if (Status != EconomicReleaseStatus.Discovered) throw new DomainException("Only a discovered release can receive markets.");
         if (ForecastValueNum is null || PreviousValueNum is null)
             throw new DomainException("A market group requires numeric forecast and previous values.");
+        if (epsilon < 0) throw new DomainException("Epsilon must not be negative.");
+        EpsilonUsed = epsilon;
         PredictionEventId = predictionEventId;
         SkipReason = null;
         Status = EconomicReleaseStatus.MarketsCreated;
@@ -161,15 +174,14 @@ public sealed class EconomicRelease
         UpdatedAt = now;
     }
 
-    public void MarkResolved(EconomicReleaseDirection direction, decimal epsilon, string evidenceJson, DateTimeOffset now)
+    public void MarkResolved(EconomicReleaseDirection direction, string evidenceJson, DateTimeOffset now)
     {
         if (Status == EconomicReleaseStatus.Resolved) return;
         if (ActualValueNum is null) throw new DomainException("A release cannot resolve without a numeric actual value.");
-        if (epsilon < 0) throw new DomainException("Epsilon must not be negative.");
+        if (EpsilonUsed is null) throw new DomainException("A release cannot resolve without the epsilon frozen at creation.");
         if (string.IsNullOrWhiteSpace(evidenceJson) || evidenceJson.Length > MaximumEvidenceLength)
             throw new DomainException("Economic release evidence is invalid.");
         Result = direction;
-        EpsilonUsed = epsilon;
         EvidenceJson = evidenceJson;
         Status = EconomicReleaseStatus.Resolved;
         ResolvedAt ??= now;
@@ -217,7 +229,7 @@ public sealed class EconomicRelease
 
     private static string NormalizeExternalId(string value)
     {
-        var externalId = Text(value, 64, "Economic release external id is invalid.");
+        var externalId = Text(value, MaximumExternalIdLength, "Economic release external id is invalid.");
         if (externalId.Any(character => !char.IsLetterOrDigit(character) && character is not ('-' or '_' or '.')))
             throw new DomainException("Economic release external id contains unsupported characters.");
         return externalId;

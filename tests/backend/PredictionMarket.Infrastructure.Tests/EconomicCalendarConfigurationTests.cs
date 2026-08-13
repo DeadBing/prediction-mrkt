@@ -10,6 +10,7 @@ namespace PredictionMarket.Infrastructure.Tests;
 public sealed class EconomicCalendarConfigurationTests
 {
     private const string MigrationId = "20260813154321_EconomicCalendarMarkets";
+    private const string GroupingMigrationId = "20260813154951_EventMarketGrouping";
 
     [Fact]
     public void One_provider_release_can_only_exist_once()
@@ -116,6 +117,43 @@ public sealed class EconomicCalendarConfigurationTests
         Assert.Contains("Cannot drop the economic-calendar tables", script, StringComparison.Ordinal);
         Assert.Contains("FROM economic_release_markets", script, StringComparison.Ordinal);
         Assert.Contains("RAISE EXCEPTION", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_newest_rollback_step_fails_closed_before_anything_is_dropped()
+    {
+        using var db = CreateModelOnlyContext();
+
+        // Rolling back one step at a time must not remove the grouping columns first and only then hit the guard,
+        // because that leaves a schema the head binary cannot read.
+        var script = db.GetService<IMigrator>().GenerateScript(GroupingMigrationId, MigrationId);
+        var guardIndex = script.IndexOf("Cannot roll back the economic-calendar schema", StringComparison.Ordinal);
+        var dropIndex = script.IndexOf("DROP COLUMN", StringComparison.OrdinalIgnoreCase);
+
+        Assert.True(guardIndex >= 0, "the newest rollback step carries the fail-closed guard");
+        Assert.True(dropIndex >= 0, "the newest rollback step drops the grouping columns");
+        Assert.True(guardIndex < dropIndex, "the guard runs before anything is dropped");
+    }
+
+    [Fact]
+    public void Both_rollback_guards_lock_the_tables_before_checking_them()
+    {
+        using var db = CreateModelOnlyContext();
+
+        var script = db.GetService<IMigrator>().GenerateScript(GroupingMigrationId, "20260813142810_TwelveDataRestObservations");
+
+        // Without the lock a concurrent worker could insert between the check and the drop.
+        Assert.Equal(2, CountOccurrences(script, "LOCK TABLE economic_releases IN ACCESS EXCLUSIVE MODE"));
+        Assert.Equal(2, CountOccurrences(script, "LOCK TABLE economic_release_markets IN ACCESS EXCLUSIVE MODE"));
+    }
+
+    private static int CountOccurrences(string text, string value)
+    {
+        var count = 0;
+        for (var index = text.IndexOf(value, StringComparison.Ordinal); index >= 0;
+             index = text.IndexOf(value, index + value.Length, StringComparison.Ordinal))
+            count++;
+        return count;
     }
 
     [Fact]

@@ -170,6 +170,8 @@ All routes below require the `Admin` role. Mutations also require CSRF.
 - Admin event read models additionally report `grouping` and `seriesKey` per event
 - User access: `POST /api/admin/users/{userId}/block|unblock`
 
+Manual resolution is refused for an `EconomicRelease` market: both the preview and the confirmation return `409 economic_release_group_resolution_required`, because a release resolves its three variant markets in one transaction so exactly one of them pays out.
+
 Manual lifecycle and user block/unblock mutations require a JSON body such as:
 
 ```json

@@ -17,7 +17,15 @@ export type EconomicReleaseFacts = {
   previousValueRaw: string;
   actualValueRaw: string | null;
   result: EconomicReleaseDirection | null;
+  /** The comparison tolerance frozen when the market was created; the rules quote this exact value. */
+  epsilon: number;
 };
+
+/** Prints the tolerance the way the backend authored it, without exponent notation. */
+function formatEpsilon(epsilon: number): string {
+  if (!Number.isFinite(epsilon)) return String(epsilon);
+  return epsilon.toFixed(28).replace(/0+$/, "").replace(/\.$/, "") || "0";
+}
 
 const RU_SHORT_MONTHS = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 const EN_SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -109,7 +117,7 @@ export function economicReleaseRules(
       `Yes wins when the actual reading is ${movement} the frozen previous value ${facts.previousValueRaw}. Otherwise No wins.`,
       `The outcome compares the actual reading with the previous value ${facts.previousValueRaw}. The forecast ${facts.forecastValueRaw} is context only and is never used.`,
       "The previous value is frozen when the market is created and does not change even if the source revises it after publication.",
-      "A difference smaller than the configured tolerance counts as no change, and the unchanged variant wins.",
+        `A difference smaller than ${formatEpsilon(facts.epsilon)} counts as no change, and the unchanged variant wins.`,
       `Order acceptance ends ${formatEconomicReleaseDateTime(closesAt, locale)}, five minutes before publication.`,
       "Exactly one of the three variants (increase, decrease, unchanged) settles as Yes.",
       "Source: the ForexFactory economic calendar, read through two agreeing confirmations.",
@@ -125,7 +133,7 @@ export function economicReleaseRules(
     `«Да» побеждает, если фактическое значение ${movement} зафиксированного предыдущего значения ${facts.previousValueRaw}. Иначе побеждает «Нет».`,
     `Результат определяется сравнением факта с предыдущим значением ${facts.previousValueRaw}. Прогноз ${facts.forecastValueRaw} приведён только как контекст и в расчёте не участвует.`,
     "Предыдущее значение зафиксировано при создании рынка и не меняется, даже если источник пересмотрит его после публикации.",
-    "Разница меньше настроенного допуска считается отсутствием изменения: в этом случае побеждает вариант «без изменений».",
+    `Разница меньше ${formatEpsilon(facts.epsilon)} считается отсутствием изменения: в этом случае побеждает вариант «без изменений».`,
     `Приём заявок прекращается ${formatEconomicReleaseDateTime(closesAt, locale)}, за пять минут до публикации.`,
     "Ровно один из трёх вариантов (рост, снижение, без изменений) получает «Да».",
     "Источник: экономический календарь ForexFactory, прочитанный двумя совпавшими подтверждениями.",

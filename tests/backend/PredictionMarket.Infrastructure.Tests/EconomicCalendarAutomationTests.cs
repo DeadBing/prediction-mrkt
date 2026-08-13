@@ -375,6 +375,38 @@ public sealed class EconomicCalendarAutomationTests
     }
 
     [Fact]
+    public async Task Resolution_uses_the_tolerance_frozen_at_creation_not_the_current_configuration()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("55", "CPI y/y", "USD", "2.6%", "2.4%")]);
+        var atCreation = Configuration(true, new Dictionary<string, string?>
+        {
+            ["EconomicCalendar:EpsilonOverrides:InflationCpiYoY"] = "0.001"
+        });
+        await new EfEconomicCalendarAutomationService(db, RealOrders(db, clock), provider, atCreation, clock,
+            NullLogger<EfEconomicCalendarAutomationService>.Instance).RunSyncCycleAsync();
+
+        Assert.Equal(0.001m, (await db.EconomicReleases.AsNoTracking().SingleAsync()).EpsilonUsed);
+
+        // The operator widens the tolerance after the market is trading. The published rules quote 0.001, so 2.43%
+        // against 2.4% must still resolve Up rather than Unchanged.
+        var afterRestart = Configuration(true, new Dictionary<string, string?>
+        {
+            ["EconomicCalendar:EpsilonOverrides:InflationCpiYoY"] = "0.1"
+        });
+        provider.Entries = [HighImpact("55", "CPI y/y", "USD", "2.6%", "2.4%", "2.43%")];
+        clock.Set(Publish.AddMinutes(1));
+        await new EfEconomicCalendarAutomationService(db, RealOrders(db, clock), provider, afterRestart, clock,
+            NullLogger<EfEconomicCalendarAutomationService>.Instance).RunMonitorCycleAsync();
+
+        var release = await db.EconomicReleases.AsNoTracking().SingleAsync();
+        Assert.Equal(EconomicReleaseDirection.Up, release.Result);
+        Assert.Equal(0.001m, release.EpsilonUsed);
+    }
+
+    [Fact]
     public async Task Nothing_resolves_before_the_publication_boundary()
     {
         await using var db = CreateDb();

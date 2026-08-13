@@ -111,6 +111,10 @@ internal sealed class EfEconomicCalendarAutomationService(
             }
 
             fetched++;
+            if (fetch.UnreadableRows > 0)
+                logger.LogWarning(
+                    "Calendar day {Date} returned {Count} row(s) that could not be read; no market is created from them.",
+                    date, fetch.UnreadableRows);
             readings.AddRange(fetch.Entries!);
         }
 
@@ -352,7 +356,7 @@ internal sealed class EfEconomicCalendarAutomationService(
                 }), creationNow));
             }
 
-            release.AttachMarketGroup(predictionEvent.Id, creationNow);
+            release.AttachMarketGroup(predictionEvent.Id, epsilon, creationNow);
             release.ClearRetry(creationNow);
             await db.SaveChangesAsync(cancellationToken);
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
@@ -459,6 +463,7 @@ internal sealed class EfEconomicCalendarAutomationService(
     private async Task<ObservationPassResult> ObserveActualValuesAsync(EconomicCalendarSettings settings, CancellationToken cancellationToken)
     {
         var now = clock.GetUtcNow().ToUniversalTime();
+        await WarnAboutForeignProviderReleasesAsync(cancellationToken);
         var monitorFrom = now + settings.BettingCutoff;
         var pending = await db.EconomicReleases.AsNoTracking()
             .Where(x => x.Provider == calendar.Name
@@ -524,6 +529,25 @@ internal sealed class EfEconomicCalendarAutomationService(
         }
 
         return new ObservationPassResult(observed, stalled, retried, failed);
+    }
+
+    /// <summary>
+    /// Releases created by a different provider are never observed or resolved by this one, because mock evidence
+    /// must not settle a live market and vice versa. Switching providers therefore strands them, so the condition is
+    /// reported rather than left silent.
+    /// </summary>
+    private async Task WarnAboutForeignProviderReleasesAsync(CancellationToken cancellationToken)
+    {
+        var stranded = await db.EconomicReleases.AsNoTracking()
+            .Where(x => x.Provider != calendar.Name && x.PredictionEventId != null &&
+                        x.Status != EconomicReleaseStatus.Resolved)
+            .GroupBy(x => x.Provider)
+            .Select(group => new { Provider = group.Key, Count = group.Count() })
+            .ToListAsync(cancellationToken);
+        foreach (var group in stranded)
+            logger.LogWarning(
+                "{Count} economic release(s) created by provider {StrandedProvider} cannot be observed by the configured provider {ConfiguredProvider}; their markets will not resolve until that provider is configured again.",
+                group.Count, group.Provider, calendar.Name);
     }
 
     private async Task<bool> TryRecordActualAsync(
@@ -729,7 +753,17 @@ internal sealed class EfEconomicCalendarAutomationService(
                 return ResolutionOutcome.Retry;
             }
 
-            var epsilon = settings.EpsilonFor(release.EventType);
+            // The tolerance frozen at creation decides, never the current configuration: the published rules quote it
+            // and participants traded on it.
+            if (release.EpsilonUsed is not { } epsilon)
+            {
+                release.ScheduleRetry("The release has no frozen epsilon and cannot be resolved.",
+                    now.Add(settings.RetryDelay), now);
+                await db.SaveChangesAsync(cancellationToken);
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return ResolutionOutcome.Retry;
+            }
+
             var direction = EconomicReleaseResolver.Decide(actual, previous, epsilon);
             var winningVariant = EconomicReleaseResolver.WinningVariant(direction);
             var method = ValidateResolutionProviderIdentity(markets[0].SourceProvider, calendar.Name);
@@ -800,7 +834,7 @@ internal sealed class EfEconomicCalendarAutomationService(
                 }), now));
             }
 
-            release.MarkResolved(direction, epsilon, evidenceJson, now);
+            release.MarkResolved(direction, evidenceJson, now);
             await db.SaveChangesAsync(cancellationToken);
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
             db.ChangeTracker.Clear();

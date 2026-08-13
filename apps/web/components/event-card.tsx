@@ -46,7 +46,7 @@ export function EventCard({
 
       <p className="event-card-hint">
         {mutuallyExclusive
-          ? t("Ровно один вариант получает «Да». Оценки в сумме дают 100%.", "Exactly one option settles as Yes. The estimates add up to 100%.")
+          ? t("Ровно один вариант получает «Да»: варианты исключают друг друга.", "Exactly one option settles as Yes: the options exclude each other.")
           : t("Несколько независимых вопросов одного события.", "Several independent questions of one event.")}
       </p>
 

@@ -37,7 +37,7 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                 {
                     Id = table.Column<Guid>(type: "uuid", nullable: false),
                     Provider = table.Column<string>(type: "character varying(40)", maxLength: 40, nullable: false),
-                    ExternalId = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: false),
+                    ExternalId = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
                     EventName = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: false),
                     Country = table.Column<string>(type: "character varying(8)", maxLength: 8, nullable: false),
                     Currency = table.Column<string>(type: "character varying(8)", maxLength: 8, nullable: false),
@@ -77,7 +77,7 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     table.CheckConstraint("ck_economic_releases_actual", "(\"ActualValueRaw\" IS NULL) = (\"ActualValueNum\" IS NULL)");
                     table.CheckConstraint("ck_economic_releases_attempts", "\"Attempts\" >= 0");
                     table.CheckConstraint("ck_economic_releases_epsilon", "\"EpsilonUsed\" IS NULL OR \"EpsilonUsed\" >= 0");
-                    table.CheckConstraint("ck_economic_releases_market_group", "\"PredictionEventId\" IS NULL OR (\"ForecastValueNum\" IS NOT NULL AND \"PreviousValueNum\" IS NOT NULL)");
+                    table.CheckConstraint("ck_economic_releases_market_group", "\"PredictionEventId\" IS NULL OR (\"ForecastValueNum\" IS NOT NULL AND \"PreviousValueNum\" IS NOT NULL AND \"EpsilonUsed\" IS NOT NULL)");
                     table.CheckConstraint("ck_economic_releases_resolved", "(\"Status\" <> 'Resolved') OR (\"Result\" IS NOT NULL AND \"ActualValueNum\" IS NOT NULL AND \"EpsilonUsed\" IS NOT NULL AND \"ResolvedAt\" IS NOT NULL)");
                     table.CheckConstraint("ck_economic_releases_retry", "\"NextAttemptAt\" IS NULL OR \"LastAttemptAt\" IS NOT NULL");
                     table.CheckConstraint("ck_economic_releases_status", "(\"Status\" = 'Discovered' AND \"PredictionEventId\" IS NULL) OR (\"Status\" <> 'Discovered' AND \"PredictionEventId\" IS NOT NULL)");
@@ -187,6 +187,9 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
             // Rollback therefore fails closed instead of deleting published economic history.
             migrationBuilder.Sql(
                 """
+                LOCK TABLE economic_releases IN ACCESS EXCLUSIVE MODE;
+                LOCK TABLE economic_release_markets IN ACCESS EXCLUSIVE MODE;
+
                 DO $$
                 BEGIN
                     IF EXISTS (SELECT 1 FROM economic_releases WHERE "PredictionEventId" IS NOT NULL)

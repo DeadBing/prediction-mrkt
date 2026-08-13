@@ -16,6 +16,7 @@ public sealed class PostgresEconomicCalendarSchemaTests
 {
     private const string PreviousMigration = "20260813142810_TwelveDataRestObservations";
     private const string EconomicCalendarMigration = "20260813154321_EconomicCalendarMarkets";
+    private const string GroupingMigration = "20260813154951_EventMarketGrouping";
     private static readonly DateTimeOffset Now = new(2026, 8, 13, 10, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset Publish = new(2026, 8, 13, 12, 30, 0, TimeSpan.Zero);
 
@@ -140,6 +141,29 @@ public sealed class PostgresEconomicCalendarSchemaTests
     }
 
     [Fact]
+    public async Task A_refused_rollback_leaves_the_grouping_columns_in_place()
+    {
+        await using var database = await EconomicCalendarDatabase.TryCreateAsync();
+        if (database is null) return;
+        await using var db = database.CreateDbContext();
+        var legacy = await SeedLegacyMarketAsync(db);
+        await SeedReleaseWithMarketsAsync(db, legacy.CategoryId, "148387");
+
+        // Rolling back one step at a time must not strip the grouping columns before the guard refuses, because the
+        // head binary reads them.
+        await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(EconomicCalendarMigration));
+
+        await using var connection = database.OpenAdminConnection();
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'events' AND column_name IN ('Grouping', 'SeriesKey')",
+            connection);
+        Assert.Equal(2L, (long)(await command.ExecuteScalarAsync())!);
+        db.ChangeTracker.Clear();
+        Assert.Contains(GroupingMigration, await db.Database.GetAppliedMigrationsAsync());
+    }
+
+    [Fact]
     public async Task Rolling_back_the_migration_fails_closed_once_a_release_owns_markets()
     {
         await using var database = await EconomicCalendarDatabase.TryCreateAsync();
@@ -150,7 +174,7 @@ public sealed class PostgresEconomicCalendarSchemaTests
 
         var failure = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(PreviousMigration));
 
-        Assert.Contains("Cannot drop the economic-calendar tables", failure.MessageText, StringComparison.Ordinal);
+        Assert.Contains("Cannot roll back the economic-calendar schema", failure.MessageText, StringComparison.Ordinal);
         db.ChangeTracker.Clear();
         Assert.Contains(EconomicCalendarMigration, await db.Database.GetAppliedMigrationsAsync());
         Assert.Equal(3, await db.EconomicReleaseMarkets.CountAsync());
@@ -248,7 +272,7 @@ public sealed class PostgresEconomicCalendarSchemaTests
             marketIds.Add(market.Id);
         }
 
-        release.AttachMarketGroup(predictionEvent.Id, Now);
+        release.AttachMarketGroup(predictionEvent.Id, 0.05m, Now);
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
         return (release.Id, marketIds.ToArray());
