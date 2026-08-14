@@ -141,7 +141,8 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                      join country in db.NaturalEarthquakeCountries.AsNoTracking() on occurrence.CountryCode equals country.Code
                      where ids.Contains(link.MarketId)
                      select new NaturalEarthquakeProjection(link.MarketId, link.Kind, occurrence.CountryCode, country.NameEn,
-                         country.NameRu, occurrence.PeriodStart, occurrence.PeriodEnd, occurrence.CalculatedMagnitude,
+                         country.NameRu, country.LocativePhraseRu, occurrence.PeriodStart, occurrence.PeriodEnd,
+                         occurrence.CalculatedMagnitude,
                          occurrence.CalculatedCount, occurrence.MinimumMagnitude, occurrence.MagnitudeRawProbabilityBps,
                          occurrence.MagnitudeBaseProbabilityBps, occurrence.CountRawProbabilityBps,
                          occurrence.CountBaseProbabilityBps, occurrence.MagnitudeThresholdSource,
@@ -156,14 +157,15 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                      join city in db.NaturalWeatherCities.AsNoTracking() on occurrence.CityCode equals city.Code
                      where ids.Contains(link.MarketId)
                      select new NaturalWeatherProjection(link.MarketId, link.Kind, occurrence.CityCode, city.CityNameEn,
-                         city.CityNameRu, city.CountryCode, occurrence.TargetDate, occurrence.TimeZoneId,
+                         city.CityNameRu, city.LocativePhraseRu, city.CountryCode, city.CountryNameEn, city.CountryNameRu,
+                         occurrence.TargetDate, occurrence.TimeZoneId, occurrence.LocalDayStart, occurrence.LocalDayEnd,
                          occurrence.MaximumThresholdCelsius, occurrence.MinimumThresholdCelsius,
                          occurrence.ForecastMaximumCelsius, occurrence.ForecastMinimumCelsius,
                          occurrence.MaximumRawProbabilityBps, occurrence.MaximumBaseProbabilityBps,
                          occurrence.MinimumRawProbabilityBps, occurrence.MinimumBaseProbabilityBps,
-                         occurrence.ProbabilitySource, occurrence.FallbackReason, occurrence.EnsembleMembers,
-                         occurrence.EnsembleModel, occurrence.ActualMaximumCelsius, occurrence.ActualMinimumCelsius,
-                         link.Result))
+                         occurrence.ProbabilitySource, occurrence.FallbackReason, occurrence.FallbackDetail,
+                         occurrence.EnsembleMembers, occurrence.EnsembleModel, occurrence.ActualMaximumCelsius,
+                         occurrence.ActualMinimumCelsius, link.Result))
                 .ToDictionaryAsync(x => x.MarketId, cancellationToken)
             : [];
         var order = marketIds.Select((id, index) => (id, index)).ToDictionary(x => x.id, x => x.index);
@@ -270,6 +272,7 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
         string CountryCode,
         string CountryNameEn,
         string CountryNameRu,
+        string CountryLocativeRu,
         DateTimeOffset PeriodStart,
         DateTimeOffset PeriodEnd,
         int CalculatedMagnitude,
@@ -293,8 +296,8 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
         public NaturalEarthquakeMarketDto ToDto()
         {
             var isMagnitude = Kind == NaturalEarthquakeMarketKind.MaximumMagnitude;
-            return new NaturalEarthquakeMarketDto(Kind, CountryCode, CountryNameEn, CountryNameRu, PeriodStart, PeriodEnd,
-                isMagnitude ? CalculatedMagnitude : CalculatedCount, MinimumMagnitude,
+            return new NaturalEarthquakeMarketDto(Kind, CountryCode, CountryNameEn, CountryNameRu, CountryLocativeRu,
+                PeriodStart, PeriodEnd, isMagnitude ? CalculatedMagnitude : CalculatedCount, MinimumMagnitude,
                 isMagnitude ? MagnitudeRawProbabilityBps : CountRawProbabilityBps,
                 isMagnitude ? MagnitudeBaseProbabilityBps : CountBaseProbabilityBps,
                 isMagnitude ? MagnitudeThresholdSource : CountThresholdSource, HistoryMonths, GeoVersion,
@@ -308,9 +311,14 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
         string CityCode,
         string CityNameEn,
         string CityNameRu,
+        string CityLocativeRu,
         string CountryCode,
+        string CountryNameEn,
+        string CountryNameRu,
         DateOnly TargetDate,
         string TimeZoneId,
+        DateTimeOffset LocalDayStart,
+        DateTimeOffset LocalDayEnd,
         int MaximumThresholdCelsius,
         int MinimumThresholdCelsius,
         decimal ForecastMaximumCelsius,
@@ -320,7 +328,8 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
         int MinimumRawProbabilityBps,
         int MinimumBaseProbabilityBps,
         NaturalProbabilitySource ProbabilitySource,
-        string? FallbackReason,
+        NaturalFallbackReason FallbackReason,
+        string? FallbackDetail,
         int EnsembleMembers,
         string EnsembleModel,
         decimal? ActualMaximumCelsius,
@@ -330,12 +339,14 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
         public NaturalWeatherMarketDto ToDto()
         {
             var isMaximum = Kind == NaturalWeatherMarketKind.MaximumTemperature;
-            return new NaturalWeatherMarketDto(Kind, CityCode, CityNameEn, CityNameRu, CountryCode, TargetDate, TimeZoneId,
+            return new NaturalWeatherMarketDto(Kind, CityCode, CityNameEn, CityNameRu, CityLocativeRu, CountryCode,
+                CountryNameEn, CountryNameRu, TargetDate, TimeZoneId, LocalDayStart, LocalDayEnd,
                 isMaximum ? MaximumThresholdCelsius : MinimumThresholdCelsius,
                 isMaximum ? ForecastMaximumCelsius : ForecastMinimumCelsius,
                 isMaximum ? MaximumRawProbabilityBps : MinimumRawProbabilityBps,
                 isMaximum ? MaximumBaseProbabilityBps : MinimumBaseProbabilityBps, ProbabilitySource, FallbackReason,
-                EnsembleMembers, EnsembleModel, isMaximum ? ActualMaximumCelsius : ActualMinimumCelsius, Result);
+                FallbackDetail, EnsembleMembers, EnsembleModel, isMaximum ? ActualMaximumCelsius : ActualMinimumCelsius,
+                Result);
         }
     }
 }

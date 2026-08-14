@@ -91,12 +91,15 @@ public sealed class NaturalEarthquakeCountry
 {
     private NaturalEarthquakeCountry() { }
 
-    private NaturalEarthquakeCountry(string code, string nameEn, string nameRu, bool isActive, int sortOrder, DateTimeOffset now)
+    private NaturalEarthquakeCountry(string code, string nameEn, string nameRu, string locativePhraseRu, bool isActive,
+        int sortOrder, DateTimeOffset now)
     {
         Id = Guid.NewGuid();
         Code = NaturalMarketLimits.NormalizeCountryCode(code);
         NameEn = NaturalMarketLimits.Text(nameEn, NaturalMarketLimits.MaximumNameLength, "Country name is invalid.");
         NameRu = NaturalMarketLimits.Text(nameRu, NaturalMarketLimits.MaximumNameLength, "Country name is invalid.");
+        LocativePhraseRu = NaturalMarketLimits.Text(locativePhraseRu, NaturalMarketLimits.MaximumNameLength,
+            "Country locative phrase is invalid.");
         IsActive = isActive;
         SortOrder = sortOrder;
         CreatedAt = now;
@@ -107,13 +110,21 @@ public sealed class NaturalEarthquakeCountry
     public string Code { get; private set; } = string.Empty;
     public string NameEn { get; private set; } = string.Empty;
     public string NameRu { get; private set; } = string.Empty;
+
+    /// <summary>
+    /// The complete Russian «в …»/«на …» phrase, such as <c>в Японии</c> or <c>на Филиппинах</c>. Russian needs a
+    /// case form and sometimes a different preposition, and neither can be derived from the nominative name, so the
+    /// phrase is stored rather than assembled.
+    /// </summary>
+    public string LocativePhraseRu { get; private set; } = string.Empty;
     public bool IsActive { get; private set; }
     public int SortOrder { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
 
-    public static NaturalEarthquakeCountry Create(string code, string nameEn, string nameRu, bool isActive, int sortOrder,
-        DateTimeOffset now) => new(code, nameEn, nameRu, isActive, sortOrder, now);
+    public static NaturalEarthquakeCountry Create(string code, string nameEn, string nameRu, string locativePhraseRu,
+        bool isActive, int sortOrder, DateTimeOffset now) =>
+        new(code, nameEn, nameRu, locativePhraseRu, isActive, sortOrder, now);
 
     /// <summary>
     /// Activation only decides whether the next month opens markets. Occurrences that already exist keep running to
@@ -136,7 +147,8 @@ public sealed class NaturalWeatherCity
 {
     private NaturalWeatherCity() { }
 
-    private NaturalWeatherCity(string code, string cityNameEn, string cityNameRu, string countryNameEn, string countryNameRu,
+    private NaturalWeatherCity(string code, string cityNameEn, string cityNameRu, string locativePhraseRu,
+        string countryNameEn, string countryNameRu,
         string countryCode, long? openMeteoLocationId, decimal latitude, decimal longitude, decimal elevation,
         string timeZoneId, bool isActive, int sortOrder, DateTimeOffset now)
     {
@@ -144,6 +156,8 @@ public sealed class NaturalWeatherCity
         Code = NaturalMarketLimits.NormalizeCityCode(code);
         CityNameEn = NaturalMarketLimits.Text(cityNameEn, NaturalMarketLimits.MaximumNameLength, "City name is invalid.");
         CityNameRu = NaturalMarketLimits.Text(cityNameRu, NaturalMarketLimits.MaximumNameLength, "City name is invalid.");
+        LocativePhraseRu = NaturalMarketLimits.Text(locativePhraseRu, NaturalMarketLimits.MaximumNameLength,
+            "City locative phrase is invalid.");
         CountryNameEn = NaturalMarketLimits.Text(countryNameEn, NaturalMarketLimits.MaximumNameLength, "Country name is invalid.");
         CountryNameRu = NaturalMarketLimits.Text(countryNameRu, NaturalMarketLimits.MaximumNameLength, "Country name is invalid.");
         CountryCode = NaturalMarketLimits.NormalizeCountryCode(countryCode);
@@ -166,6 +180,9 @@ public sealed class NaturalWeatherCity
     public string Code { get; private set; } = string.Empty;
     public string CityNameEn { get; private set; } = string.Empty;
     public string CityNameRu { get; private set; } = string.Empty;
+
+    /// <summary>The complete Russian «в …» phrase, such as <c>в Токио</c> or <c>в Вашингтоне</c>.</summary>
+    public string LocativePhraseRu { get; private set; } = string.Empty;
     public string CountryNameEn { get; private set; } = string.Empty;
     public string CountryNameRu { get; private set; } = string.Empty;
     public string CountryCode { get; private set; } = string.Empty;
@@ -179,11 +196,11 @@ public sealed class NaturalWeatherCity
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
 
-    public static NaturalWeatherCity Create(string code, string cityNameEn, string cityNameRu, string countryNameEn,
-        string countryNameRu, string countryCode, long? openMeteoLocationId, decimal latitude, decimal longitude,
-        decimal elevation, string timeZoneId, bool isActive, int sortOrder, DateTimeOffset now) =>
-        new(code, cityNameEn, cityNameRu, countryNameEn, countryNameRu, countryCode, openMeteoLocationId, latitude,
-            longitude, elevation, timeZoneId, isActive, sortOrder, now);
+    public static NaturalWeatherCity Create(string code, string cityNameEn, string cityNameRu, string locativePhraseRu,
+        string countryNameEn, string countryNameRu, string countryCode, long? openMeteoLocationId, decimal latitude,
+        decimal longitude, decimal elevation, string timeZoneId, bool isActive, int sortOrder, DateTimeOffset now) =>
+        new(code, cityNameEn, cityNameRu, locativePhraseRu, countryNameEn, countryNameRu, countryCode,
+            openMeteoLocationId, latitude, longitude, elevation, timeZoneId, isActive, sortOrder, now);
 
     /// <summary>
     /// Activation only decides whether the next local day opens markets. Occurrences that already exist keep running
@@ -627,8 +644,8 @@ public sealed class NaturalWeatherOccurrence
         string temperatureUnit, string cellSelection, string ensembleModel, decimal forecastMaximum,
         decimal forecastMinimum, int maximumThreshold, int minimumThreshold, int maximumRawProbabilityBps,
         int maximumBaseProbabilityBps, int minimumRawProbabilityBps, int minimumBaseProbabilityBps,
-        NaturalProbabilitySource probabilitySource, string? fallbackReason, int ensembleMembers, string? forecastSourceUrl,
-        string? ensembleSourceUrl, DateTimeOffset now)
+        NaturalProbabilitySource probabilitySource, NaturalFallbackReason fallbackReason, string? fallbackDetail,
+        int ensembleMembers, string? forecastSourceUrl, string? ensembleSourceUrl, DateTimeOffset now)
     {
         if (localDayStart >= localDayEnd) throw new DomainException("Local day start must precede its end.");
         Id = Guid.NewGuid();
@@ -658,10 +675,11 @@ public sealed class NaturalWeatherOccurrence
         MinimumBaseProbabilityBps = NaturalMarketLimits.RequireProbabilityBps(minimumBaseProbabilityBps,
             "Minimum-temperature base probability must be between 1 and 9,999 bps.");
         ProbabilitySource = probabilitySource;
-        if (probabilitySource == NaturalProbabilitySource.Fallback && string.IsNullOrWhiteSpace(fallbackReason))
-            throw new DomainException("A fallback probability requires a recorded reason.");
-        FallbackReason = NaturalMarketLimits.Optional(fallbackReason, NaturalMarketLimits.MaximumNoteLength,
-            "Fallback reason is too long.");
+        if (probabilitySource == NaturalProbabilitySource.Fallback == (fallbackReason == NaturalFallbackReason.None))
+            throw new DomainException("A fallback probability requires a recorded reason, and only a fallback may carry one.");
+        FallbackReason = fallbackReason;
+        FallbackDetail = NaturalMarketLimits.Optional(fallbackDetail, NaturalMarketLimits.MaximumNoteLength,
+            "Fallback detail is too long.");
         if (ensembleMembers < 0) throw new DomainException("Ensemble member count must not be negative.");
         EnsembleMembers = ensembleMembers;
         ForecastSourceUrl = NaturalMarketLimits.Optional(forecastSourceUrl, NaturalMarketLimits.MaximumUrlLength,
@@ -699,7 +717,10 @@ public sealed class NaturalWeatherOccurrence
     public int MinimumRawProbabilityBps { get; private set; }
     public int MinimumBaseProbabilityBps { get; private set; }
     public NaturalProbabilitySource ProbabilitySource { get; private set; }
-    public string? FallbackReason { get; private set; }
+    public NaturalFallbackReason FallbackReason { get; private set; }
+
+    /// <summary>The provider diagnostic behind <see cref="FallbackReason"/>. Never localised, never a contract value.</summary>
+    public string? FallbackDetail { get; private set; }
     public int EnsembleMembers { get; private set; }
     public string? ForecastSourceUrl { get; private set; }
     public string? EnsembleSourceUrl { get; private set; }
@@ -731,13 +752,13 @@ public sealed class NaturalWeatherOccurrence
         string temperatureUnit, string cellSelection, string ensembleModel, decimal forecastMaximum,
         decimal forecastMinimum, int maximumThreshold, int minimumThreshold, int maximumRawProbabilityBps,
         int maximumBaseProbabilityBps, int minimumRawProbabilityBps, int minimumBaseProbabilityBps,
-        NaturalProbabilitySource probabilitySource, string? fallbackReason, int ensembleMembers, string? forecastSourceUrl,
-        string? ensembleSourceUrl, DateTimeOffset now) =>
+        NaturalProbabilitySource probabilitySource, NaturalFallbackReason fallbackReason, string? fallbackDetail,
+        int ensembleMembers, string? forecastSourceUrl, string? ensembleSourceUrl, DateTimeOffset now) =>
         new(provider, cityCode, targetDate, timeZoneId, localDayStart, localDayEnd, latitude, longitude, elevation,
             temperatureUnit, cellSelection, ensembleModel, forecastMaximum, forecastMinimum, maximumThreshold,
             minimumThreshold, maximumRawProbabilityBps, maximumBaseProbabilityBps, minimumRawProbabilityBps,
-            minimumBaseProbabilityBps, probabilitySource, fallbackReason, ensembleMembers, forecastSourceUrl,
-            ensembleSourceUrl, now);
+            minimumBaseProbabilityBps, probabilitySource, fallbackReason, fallbackDetail, ensembleMembers,
+            forecastSourceUrl, ensembleSourceUrl, now);
 
     public void AttachMarketGroup(Guid predictionEventId, DateTimeOffset now)
     {

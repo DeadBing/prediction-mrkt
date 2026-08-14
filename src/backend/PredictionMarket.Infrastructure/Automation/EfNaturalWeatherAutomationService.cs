@@ -208,7 +208,8 @@ internal sealed class EfNaturalWeatherAutomationService(
     private sealed record ResolvedProbabilities(
         NaturalWeatherProbabilities Values,
         NaturalProbabilitySource Source,
-        string? FallbackReason,
+        NaturalFallbackReason FallbackReason,
+        string? FallbackDetail,
         string? SourceUrl);
 
     /// <summary>
@@ -223,7 +224,8 @@ internal sealed class EfNaturalWeatherAutomationService(
         NaturalWeatherSettings settings,
         CancellationToken cancellationToken)
     {
-        string? lastError = null;
+        var reason = NaturalFallbackReason.EnsembleUnavailable;
+        string? detail = null;
         for (var attempt = 1; attempt <= 2; attempt++)
         {
             NaturalEnsembleFetchResult fetch;
@@ -235,14 +237,16 @@ internal sealed class EfNaturalWeatherAutomationService(
 
             if (!fetch.IsAvailable)
             {
-                lastError = fetch.RetryableError;
+                reason = NaturalFallbackReason.EnsembleUnavailable;
+                detail = fetch.RetryableError;
                 continue;
             }
 
             var valid = fetch.Members!.Count(member => member.IsValid);
             if (valid < settings.MinimumEnsembleMembers)
             {
-                lastError =
+                reason = NaturalFallbackReason.EnsembleInsufficientMembers;
+                detail =
                     $"only {valid.ToString(CultureInfo.InvariantCulture)} valid ensemble member(s) were returned, " +
                     $"below the required {settings.MinimumEnsembleMembers.ToString(CultureInfo.InvariantCulture)}";
                 continue;
@@ -250,15 +254,14 @@ internal sealed class EfNaturalWeatherAutomationService(
 
             return new ResolvedProbabilities(
                 NaturalWeatherProbabilities.FromEnsemble(fetch.Members!, maximumThreshold, minimumThreshold),
-                NaturalProbabilitySource.Ensemble, null, fetch.SourceUrl);
+                NaturalProbabilitySource.Ensemble, NaturalFallbackReason.None, null, fetch.SourceUrl);
         }
 
-        var reason = lastError ?? "ensemble_unavailable";
         logger.LogError(
-            "Weather probability for {TargetDate:yyyy-MM-dd} falls back to an even split because the ensemble is unusable: {Reason}",
-            targetDate, reason);
+            "Weather probability for {TargetDate:yyyy-MM-dd} falls back to an even split because the ensemble is unusable ({Reason}): {Detail}",
+            targetDate, reason, detail);
         return new ResolvedProbabilities(NaturalWeatherProbabilities.Fallback(), NaturalProbabilitySource.Fallback,
-            reason, null);
+            reason, detail ?? reason.ToString(), null);
     }
 
     private async Task<bool> TryCreateOccurrenceAsync(
@@ -315,13 +318,13 @@ internal sealed class EfNaturalWeatherAutomationService(
                 settings.EnsembleModel, forecast.Forecast.MaximumCelsius, forecast.Forecast.MinimumCelsius,
                 maximumThreshold, minimumThreshold, probabilities.Values.MaximumRawBps, probabilities.Values.MaximumBaseBps,
                 probabilities.Values.MinimumRawBps, probabilities.Values.MinimumBaseBps, probabilities.Source,
-                probabilities.FallbackReason, probabilities.Values.ValidMembers, forecast.SourceUrl,
-                probabilities.SourceUrl, creationNow);
+                probabilities.FallbackReason, probabilities.FallbackDetail, probabilities.Values.ValidMembers,
+                forecast.SourceUrl, probabilities.SourceUrl, creationNow);
 
             var predictionEvent = PredictionEvent.Create(category.Id, eventSlug,
-                NaturalMarketCopy.WeatherEventTitle(city.CityNameRu, window.TargetDate),
-                NaturalMarketCopy.WeatherEventDescription(city.CityNameRu, window.TargetDate, maximumThreshold,
-                    minimumThreshold, city.TimeZoneId), creationNow);
+                NaturalMarketCopy.WeatherEventTitle(city.LocativePhraseRu, window.TargetDate),
+                NaturalMarketCopy.WeatherEventDescription(city.CityNameEn, city.LocativePhraseRu, window.TargetDate,
+                    maximumThreshold, minimumThreshold, city.TimeZoneId), creationNow);
             predictionEvent.Update(predictionEvent.Title, predictionEvent.Description, null, occurrence.LocalDayStart, creationNow);
             // The maximum and the minimum question describe the same city-day and settle on their own evidence.
             predictionEvent.ConfigureGrouping(MarketGrouping.Independent,
@@ -337,12 +340,12 @@ internal sealed class EfNaturalWeatherAutomationService(
                 var yesBps = isMaximum ? probabilities.Values.MaximumBaseBps : probabilities.Values.MinimumBaseBps;
                 var market = Market.Create(predictionEvent.Id,
                     NaturalWeatherPlanner.MarketSlug(weather.Name, city.Code, window.TargetDate, kind),
-                    NaturalMarketCopy.WeatherMarketTitle(kind, city.CityNameRu, window.TargetDate, threshold),
-                    NaturalMarketCopy.WeatherMarketRules(kind, city.CityNameEn, city.CityNameRu, window.TargetDate,
+                    NaturalMarketCopy.WeatherMarketTitle(kind, city.LocativePhraseRu, window.TargetDate, threshold),
+                    NaturalMarketCopy.WeatherMarketRules(kind, city.CityNameEn, city.LocativePhraseRu, window.TargetDate,
                         city.TimeZoneId, window.TradingClosesAt, window.ExpectedResolutionAt, threshold,
                         isMaximum ? forecast.Forecast.MaximumCelsius : forecast.Forecast.MinimumCelsius, location.Latitude,
                         location.Longitude, location.Elevation, location.CellSelection, settings.EnsembleModel, rawBps,
-                        yesBps, probabilities.Source, probabilities.Values.ValidMembers, probabilities.FallbackReason,
+                        yesBps, probabilities.Source, probabilities.Values.ValidMembers, probabilities.FallbackDetail,
                         ProviderLabel()),
                     MarketTemplate.NaturalWeather, creationNow, window.ClosesAt, creationNow, window.TradingClosesAt);
                 market.ConfigureNaturalWeather(weather.Name,
@@ -368,6 +371,7 @@ internal sealed class EfNaturalWeatherAutomationService(
                     RawProbabilityBps = rawBps,
                     BaseProbabilityBps = yesBps,
                     ProbabilitySource = probabilities.Source.ToString(),
+                    FallbackReason = probabilities.FallbackReason.ToString(),
                     OpensAt = market.OpensAt,
                     TradingClosesAt = window.TradingClosesAt,
                     ClosesAt = market.ClosesAt,
@@ -595,7 +599,8 @@ internal sealed class EfNaturalWeatherAutomationService(
                 occurrence.MinimumRawProbabilityBps,
                 occurrence.MinimumBaseProbabilityBps,
                 ProbabilitySource = occurrence.ProbabilitySource.ToString(),
-                occurrence.FallbackReason,
+                FallbackReason = occurrence.FallbackReason.ToString(),
+                occurrence.FallbackDetail,
                 occurrence.EnsembleMembers,
                 ActualMaximumCelsius = actualMaximum,
                 ActualMinimumCelsius = actualMinimum,

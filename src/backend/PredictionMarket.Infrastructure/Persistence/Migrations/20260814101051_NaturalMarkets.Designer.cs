@@ -12,7 +12,7 @@ using PredictionMarket.Infrastructure.Persistence;
 namespace PredictionMarket.Infrastructure.Persistence.Migrations
 {
     [DbContext(typeof(PredictionMarketDbContext))]
-    [Migration("20260814080813_NaturalMarkets")]
+    [Migration("20260814101051_NaturalMarkets")]
     partial class NaturalMarkets
     {
         /// <inheritdoc />
@@ -394,6 +394,11 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
 
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("LocativePhraseRu")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
 
                     b.Property<string>("NameEn")
                         .IsRequired()
@@ -856,6 +861,11 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .HasPrecision(9, 6)
                         .HasColumnType("numeric(9,6)");
 
+                    b.Property<string>("LocativePhraseRu")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
                     b.Property<decimal>("Longitude")
                         .HasPrecision(9, 6)
                         .HasColumnType("numeric(9,6)");
@@ -994,9 +1004,14 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.Property<string>("EvidenceJson")
                         .HasColumnType("jsonb");
 
-                    b.Property<string>("FallbackReason")
+                    b.Property<string>("FallbackDetail")
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)");
+
+                    b.Property<string>("FallbackReason")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
 
                     b.Property<decimal>("ForecastMaximumCelsius")
                         .HasPrecision(8, 4)
@@ -1127,7 +1142,7 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_natural_weather_occurrences_day", "\"LocalDayStart\" < \"LocalDayEnd\"");
 
-                            t.HasCheckConstraint("ck_natural_weather_occurrences_fallback", "(\"ProbabilitySource\" <> 'Fallback') OR \"FallbackReason\" IS NOT NULL");
+                            t.HasCheckConstraint("ck_natural_weather_occurrences_fallback", "(\"ProbabilitySource\" = 'Fallback') = (\"FallbackReason\" <> 'None')");
 
                             t.HasCheckConstraint("ck_natural_weather_occurrences_forecast", "\"ForecastMinimumCelsius\" <= \"ForecastMaximumCelsius\"");
 

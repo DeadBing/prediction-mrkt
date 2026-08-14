@@ -286,7 +286,6 @@ internal sealed record NaturalWeatherSettings(
     TimeSpan SettlementRetryInterval,
     int SettlementMaximumRetries,
     TimeSpan MinimumLead,
-    TimeSpan RetryDelay,
     int MinimumEnsembleMembers,
     string EnsembleModel,
     string CellSelection,
@@ -307,8 +306,9 @@ internal sealed record NaturalWeatherSettings(
         var settlementMaximumRetries = Math.Clamp(
             configuration.GetValue("NaturalWeather:SettlementMaxRetries", NaturalWeatherPlanner.DefaultSettlementMaximumRetries),
             1, 500);
+        // Provisioning failures do not schedule a retry: no occurrence row exists yet, so the cycle interval is the
+        // retry. Only settlement has a persisted retry budget, and it uses SettlementRetryInterval.
         var minimumLead = TimeSpan.FromMinutes(Math.Clamp(configuration.GetValue("NaturalWeather:MinimumLeadMinutes", 15), 1, 1_440));
-        var retryDelay = TimeSpan.FromSeconds(Math.Clamp(configuration.GetValue("NaturalWeather:RetrySeconds", 300), 5, 86_400));
         var minimumMembers = Math.Clamp(
             configuration.GetValue("NaturalWeather:MinimumEnsembleMembers", NaturalWeatherPlanner.DefaultMinimumEnsembleMembers),
             1, 100);
@@ -321,7 +321,7 @@ internal sealed record NaturalWeatherSettings(
         var maximumCities = Math.Clamp(configuration.GetValue("NaturalWeather:MaxCitiesPerCycle", 50), 1, 200);
         var maximumOccurrences = Math.Clamp(configuration.GetValue("NaturalWeather:MaxOccurrencesPerCycle", 100), 1, 500);
         return new NaturalWeatherSettings(enabled, creationTime, bettingCloseBuffer, settlementDelay, settlementRetry,
-            settlementMaximumRetries, minimumLead, retryDelay, minimumMembers, ensembleModel, cellSelection,
+            settlementMaximumRetries, minimumLead, minimumMembers, ensembleModel, cellSelection,
             maximumCities, maximumOccurrences);
     }
 

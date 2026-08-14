@@ -161,8 +161,13 @@ public sealed record NaturalEarthquakeThresholds(
     /// <summary>
     /// Derives both thresholds from the monthly series. The threshold is the rounded median, and the probability is
     /// the share of months that would have satisfied it — never a default 50%.
+    /// <para>
+    /// Returns null when either median rounds below 1. A country whose recent history holds no qualifying quake in
+    /// most months would otherwise publish a "magnitude 0 or higher" question that is true by construction, and the
+    /// clamped 5% probability attached to it would be actively misleading. Such a country is skipped instead.
+    /// </para>
     /// </summary>
-    public static NaturalEarthquakeThresholds FromHistory(
+    public static NaturalEarthquakeThresholds? FromHistory(
         IReadOnlyList<decimal> monthlyMaximumMagnitudes,
         IReadOnlyList<int> monthlyCounts)
     {
@@ -170,16 +175,13 @@ public sealed record NaturalEarthquakeThresholds(
             throw new DomainException("Earthquake history series must be non-empty and aligned.");
 
         var magnitude = NaturalRounding.RoundHalfUp(NaturalStatistics.Median(monthlyMaximumMagnitudes));
-        // A country with no history of measurable quakes still needs a tradeable question rather than a magnitude of 0.
-        if (magnitude < 1) magnitude = 1;
+        var count = NaturalRounding.RoundHalfUp(NaturalStatistics.Median(monthlyCounts.Select(value => (decimal)value).ToArray()));
+        if (magnitude < 1 || count < 1) return null;
+
         var magnitudeMatches = monthlyMaximumMagnitudes.Count(value => value >= magnitude);
         var magnitudeRaw = NaturalProbability.RawBps(magnitudeMatches, monthlyMaximumMagnitudes.Count);
-
-        var count = NaturalRounding.RoundHalfUp(NaturalStatistics.Median(monthlyCounts.Select(value => (decimal)value).ToArray()));
-        if (count < 1) count = 1;
         var countMatches = monthlyCounts.Count(value => value >= count);
         var countRaw = NaturalProbability.RawBps(countMatches, monthlyCounts.Count);
-
         return new NaturalEarthquakeThresholds(magnitude, magnitudeRaw, NaturalProbability.ClampBps(magnitudeRaw),
             count, countRaw, NaturalProbability.ClampBps(countRaw));
     }
@@ -459,40 +461,41 @@ public static class NaturalMarketCopy
         _ => throw new DomainException("Unknown earthquake market kind.")
     };
 
-    public static string EarthquakeEventTitle(string countryNameRu, DateTimeOffset periodStart) =>
-        Bounded($"Землетрясения в {countryNameRu} — {RussianMonthYearNominative(periodStart)}");
+    public static string EarthquakeEventTitle(string countryLocativeRu, DateTimeOffset periodStart) =>
+        Bounded($"Землетрясения {countryLocativeRu} — {RussianMonthYearNominative(periodStart)}");
 
-    public static string EarthquakeEventDescription(string countryNameRu, DateTimeOffset periodStart,
+    public static string EarthquakeEventDescription(string countryLocativeRu, DateTimeOffset periodStart,
         int calculatedMagnitude, int calculatedCount, decimal minimumMagnitude) =>
-        $"Два независимых рынка по землетрясениям в {countryNameRu} за {RussianMonthYearNominative(periodStart)}: " +
+        $"Два независимых рынка по землетрясениям {countryLocativeRu} за {RussianMonthYearNominative(periodStart)}: " +
         $"максимальная магнитуда от {calculatedMagnitude.ToString(CultureInfo.InvariantCulture)} и " +
         $"количество событий от {calculatedCount.ToString(CultureInfo.InvariantCulture)} при магнитуде не ниже " +
         $"{FormatMagnitude(minimumMagnitude)}. Условия рассчитаны по истории и после публикации не меняются.";
 
-    public static string EarthquakeMarketTitle(NaturalEarthquakeMarketKind kind, string countryNameRu,
+    public static string EarthquakeMarketTitle(NaturalEarthquakeMarketKind kind, string countryLocativeRu,
         DateTimeOffset periodStart, int threshold) => Bounded(kind switch
     {
         NaturalEarthquakeMarketKind.MaximumMagnitude =>
-            $"Произойдёт ли в {countryNameRu} землетрясение магнитудой {threshold.ToString(CultureInfo.InvariantCulture)} или выше в {RussianMonthYearPrepositional(periodStart)}?",
+            $"Произойдёт ли {countryLocativeRu} землетрясение магнитудой {threshold.ToString(CultureInfo.InvariantCulture)} или выше в {RussianMonthYearPrepositional(periodStart)}?",
         NaturalEarthquakeMarketKind.EarthquakeCount =>
-            $"Произойдёт ли в {countryNameRu} {threshold.ToString(CultureInfo.InvariantCulture)} или больше землетрясений в {RussianMonthYearPrepositional(periodStart)}?",
+            $"Произойдёт ли {countryLocativeRu} {threshold.ToString(CultureInfo.InvariantCulture)} или больше землетрясений в {RussianMonthYearPrepositional(periodStart)}?",
         _ => throw new DomainException("Unknown earthquake market kind.")
     });
 
-    public static string EarthquakeMarketRules(NaturalEarthquakeMarketKind kind, string countryNameEn, string countryNameRu,
-        DateTimeOffset periodStart, DateTimeOffset periodEnd, DateTimeOffset expectedResolutionAt, int threshold,
+    public static string EarthquakeMarketRules(NaturalEarthquakeMarketKind kind, string countryNameEn,
+        string countryLocativeRu, DateTimeOffset periodStart, DateTimeOffset periodEnd,
+        DateTimeOffset expectedResolutionAt, int threshold,
         decimal minimumMagnitude, int historyMonths, DateTimeOffset historyStart, DateTimeOffset historyEnd,
         int rawProbabilityBps, int baseProbabilityBps, NaturalThresholdSource thresholdSource, string geoVersion,
         string providerLabel)
     {
         var condition = kind == NaturalEarthquakeMarketKind.MaximumMagnitude
-            ? $"«Да» побеждает, если хотя бы одно землетрясение магнитудой {threshold.ToString(CultureInfo.InvariantCulture)} или выше произойдёт на территории {countryNameRu} в период с {RussianDateTime(periodStart)} до {RussianDateTime(periodEnd)} UTC."
-            : $"«Да» побеждает, если на территории {countryNameRu} произойдёт {threshold.ToString(CultureInfo.InvariantCulture)} или больше землетрясений магнитудой не ниже {FormatMagnitude(minimumMagnitude)} в период с {RussianDateTime(periodStart)} до {RussianDateTime(periodEnd)} UTC.";
+            ? $"«Да» побеждает, если хотя бы одно землетрясение магнитудой {threshold.ToString(CultureInfo.InvariantCulture)} или выше произойдёт {countryLocativeRu} в период с {RussianDateTime(periodStart)} до {RussianDateTime(periodEnd)} UTC."
+            : $"«Да» побеждает, если {countryLocativeRu} произойдёт {threshold.ToString(CultureInfo.InvariantCulture)} или больше землетрясений магнитудой не ниже {FormatMagnitude(minimumMagnitude)} в период с {RussianDateTime(periodStart)} до {RussianDateTime(periodEnd)} UTC.";
         return string.Join('\n',
             condition,
             "Иначе побеждает «Нет».",
             $"Источник данных: {providerLabel}. Учитываются только события типа «earthquake» магнитудой не ниже {FormatMagnitude(minimumMagnitude)}.",
-            $"Страна определяется по координатам эпицентра и границам стран из набора {geoVersion}; поле place источника не используется. События вне границ страны не учитываются.",
+            $"Страна определяется по координатам эпицентра и границам стран из набора {geoVersion}; поле place источника не используется. События за пределами границ страны, включая морские, не учитываются.",
             "Каждое событие учитывается один раз по уникальному идентификатору источника.",
             $"Порог рассчитан как округлённая медиана {historyMonths.ToString(CultureInfo.InvariantCulture)} полностью завершённых календарных месяцев с {RussianDate(historyStart)} по {RussianDate(historyEnd.AddDays(-1))} ({ThresholdSourceRu(thresholdSource)}).",
             $"Исходная вероятность «Да» по истории: {FormatProbability(rawProbabilityBps)}; опубликованная вероятность после ограничения 5–95%: {FormatProbability(baseProbabilityBps)}. Порог, вероятность и формулировка после публикации не меняются.",
@@ -517,37 +520,38 @@ public static class NaturalMarketCopy
     public static string WeatherEnglishEventTitle(string cityNameEn, DateOnly targetDate) =>
         $"{cityNameEn} Temperature — {EnglishFullDate(targetDate)}";
 
-    public static string WeatherEventTitle(string cityNameRu, DateOnly targetDate) =>
-        Bounded($"Температура в {cityNameRu} — {RussianFullDate(targetDate)}");
+    public static string WeatherEventTitle(string cityLocativeRu, DateOnly targetDate) =>
+        Bounded($"Температура {cityLocativeRu} — {RussianFullDate(targetDate)}");
 
-    public static string WeatherEventDescription(string cityNameRu, DateOnly targetDate, int maximumThreshold,
-        int minimumThreshold, string timeZoneId) =>
-        $"Два независимых рынка по температуре в {cityNameRu} за {RussianFullDate(targetDate)} по местному времени " +
+    public static string WeatherEventDescription(string cityNameEn, string cityLocativeRu, DateOnly targetDate,
+        int maximumThreshold, int minimumThreshold, string timeZoneId) =>
+        $"Два независимых рынка по температуре {cityLocativeRu} за {RussianFullDate(targetDate)} по местному времени " +
         $"({timeZoneId}): максимум от {maximumThreshold.ToString(CultureInfo.InvariantCulture)} °C и минимум до " +
-        $"{minimumThreshold.ToString(CultureInfo.InvariantCulture)} °C. Пороги рассчитаны по прогнозу и после публикации не меняются.";
+        $"{minimumThreshold.ToString(CultureInfo.InvariantCulture)} °C. Пороги рассчитаны по прогнозу и после публикации не меняются. " +
+        $"Исходная формулировка: {WeatherEnglishEventTitle(cityNameEn, targetDate)}";
 
-    public static string WeatherMarketTitle(NaturalWeatherMarketKind kind, string cityNameRu, DateOnly targetDate,
+    public static string WeatherMarketTitle(NaturalWeatherMarketKind kind, string cityLocativeRu, DateOnly targetDate,
         int threshold) => Bounded(kind switch
     {
         NaturalWeatherMarketKind.MaximumTemperature =>
-            $"Достигнет ли максимальная температура в {cityNameRu} {threshold.ToString(CultureInfo.InvariantCulture)} °C или выше {RussianFullDate(targetDate)}?",
+            $"Достигнет ли максимальная температура {cityLocativeRu} {threshold.ToString(CultureInfo.InvariantCulture)} °C или выше {RussianFullDate(targetDate)}?",
         NaturalWeatherMarketKind.MinimumTemperature =>
-            $"Опустится ли минимальная температура в {cityNameRu} до {threshold.ToString(CultureInfo.InvariantCulture)} °C или ниже {RussianFullDate(targetDate)}?",
+            $"Опустится ли минимальная температура {cityLocativeRu} до {threshold.ToString(CultureInfo.InvariantCulture)} °C или ниже {RussianFullDate(targetDate)}?",
         _ => throw new DomainException("Unknown weather market kind.")
     });
 
-    public static string WeatherMarketRules(NaturalWeatherMarketKind kind, string cityNameEn, string cityNameRu,
+    public static string WeatherMarketRules(NaturalWeatherMarketKind kind, string cityNameEn, string cityLocativeRu,
         DateOnly targetDate, string timeZoneId, DateTimeOffset tradingClosesAt, DateTimeOffset expectedResolutionAt,
         int threshold, decimal forecast, decimal latitude, decimal longitude, decimal elevation, string cellSelection,
         string ensembleModel, int rawProbabilityBps, int baseProbabilityBps, NaturalProbabilitySource probabilitySource,
-        int ensembleMembers, string? fallbackReason, string providerLabel)
+        int ensembleMembers, string? fallbackDetail, string providerLabel)
     {
         var comparison = kind == NaturalWeatherMarketKind.MaximumTemperature
-            ? $"«Да» побеждает, если фактическая максимальная температура воздуха за {RussianFullDate(targetDate)} по местному времени ({timeZoneId}) окажется не ниже {threshold.ToString(CultureInfo.InvariantCulture)} °C."
-            : $"«Да» побеждает, если фактическая минимальная температура воздуха за {RussianFullDate(targetDate)} по местному времени ({timeZoneId}) окажется не выше {threshold.ToString(CultureInfo.InvariantCulture)} °C.";
+            ? $"«Да» побеждает, если фактическая максимальная температура воздуха {cityLocativeRu} за {RussianFullDate(targetDate)} по местному времени ({timeZoneId}) окажется не ниже {threshold.ToString(CultureInfo.InvariantCulture)} °C."
+            : $"«Да» побеждает, если фактическая минимальная температура воздуха {cityLocativeRu} за {RussianFullDate(targetDate)} по местному времени ({timeZoneId}) окажется не выше {threshold.ToString(CultureInfo.InvariantCulture)} °C.";
         var probabilityLine = probabilitySource == NaturalProbabilitySource.Ensemble
             ? $"Вероятность рассчитана по ансамблю {ensembleModel} ({ensembleMembers.ToString(CultureInfo.InvariantCulture)} валидных членов): исходная {FormatProbability(rawProbabilityBps)}, опубликованная после ограничения 5–95% — {FormatProbability(baseProbabilityBps)}."
-            : $"Ансамбль {ensembleModel} был недоступен ({fallbackReason}), поэтому опубликована резервная вероятность {FormatProbability(baseProbabilityBps)}. Это не ансамблевая оценка.";
+            : $"Ансамбль {ensembleModel} был недоступен ({fallbackDetail}), поэтому опубликована резервная вероятность {FormatProbability(baseProbabilityBps)}. Это не ансамблевая оценка.";
         return string.Join('\n',
             comparison,
             "Иначе побеждает «Нет».",

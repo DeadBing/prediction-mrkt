@@ -9,6 +9,10 @@ import type {
   EventSummary,
   JobSummary,
   MarketMonitor,
+  NaturalConfig,
+  NaturalEarthquakeDashboard,
+  NaturalOccurrenceStatus,
+  NaturalWeatherDashboard,
   ResolutionCandidate,
   ResolutionCorrectionSummary,
   ResolutionIncidentSummary,
@@ -21,6 +25,9 @@ import {
   jobRows,
   marketMonitor,
   marketRows,
+  naturalConfig,
+  naturalEarthquakeDashboard,
+  naturalWeatherDashboard,
   resolutionRows,
   userRows,
 } from "./mock-data";
@@ -133,10 +140,39 @@ class MockAdminApi implements AdminApi {
     return jobRows;
   }
 
+  async getNaturalEarthquakes(options?: { status?: NaturalOccurrenceStatus; limit?: number }): Promise<NaturalEarthquakeDashboard> {
+    const occurrences = naturalEarthquakeDashboard.occurrences
+      .filter((occurrence) => !options?.status || occurrence.status === options.status)
+      .slice(0, naturalTake(options?.limit));
+    return { ...naturalEarthquakeDashboard, occurrences };
+  }
+
+  async getNaturalWeather(options?: { status?: NaturalOccurrenceStatus; limit?: number }): Promise<NaturalWeatherDashboard> {
+    return {
+      occurrences: naturalWeatherDashboard.occurrences
+        .filter((occurrence) => !options?.status || occurrence.status === options.status)
+        .slice(0, naturalTake(options?.limit)),
+    };
+  }
+
+  async getNaturalConfig(): Promise<NaturalConfig> {
+    return naturalConfig;
+  }
+
   async getAudit(): Promise<AuditEntry[]> {
     return auditRows;
   }
 }
+
+/** The API clamps `limit` to 1..500 and defaults to 100; the mock keeps the same window. */
+const naturalTake = (limit?: number) => Math.min(500, Math.max(1, limit ?? 100));
+
+const naturalQuery = (options?: { status?: NaturalOccurrenceStatus; limit?: number }) => {
+  const query = new URLSearchParams();
+  if (options?.status) query.set("status", options.status);
+  if (options?.limit) query.set("limit", String(options.limit));
+  return query.size ? `?${query.toString()}` : "";
+};
 
 class HttpAdminApi implements AdminApi {
   constructor(private readonly baseUrl: string) {}
@@ -219,6 +255,18 @@ class HttpAdminApi implements AdminApi {
 
   getJobs() {
     return this.request<JobSummary[]>("/admin/jobs");
+  }
+
+  getNaturalEarthquakes(options?: { status?: NaturalOccurrenceStatus; limit?: number }) {
+    return this.request<NaturalEarthquakeDashboard>(`/admin/natural/earthquakes${naturalQuery(options)}`);
+  }
+
+  getNaturalWeather(options?: { status?: NaturalOccurrenceStatus; limit?: number }) {
+    return this.request<NaturalWeatherDashboard>(`/admin/natural/weather${naturalQuery(options)}`);
+  }
+
+  getNaturalConfig() {
+    return this.request<NaturalConfig>("/admin/natural/config");
   }
 
   getAudit() {

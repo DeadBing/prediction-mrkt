@@ -5,6 +5,7 @@ import { ArrowUpRight, Clock3, Layers, UsersRound } from "lucide-react";
 import { formatCompactPoints, formatContractPrice } from "@/lib/format";
 import { groupTotals } from "@/lib/discovery-grouping";
 import { economicReleaseEventTitle } from "@/lib/economic-release-copy";
+import { localizedNaturalEventTitle, naturalConditionMetBadge } from "@/lib/natural-copy";
 import type { DiscoveryEvent, MarketSummary } from "@/lib/types";
 import { useI18n } from "./i18n-provider";
 import { LocalDateTime } from "./local-date-time";
@@ -28,7 +29,9 @@ export function EventCard({
   const first = markets[0];
   // The backend authors the event title in Russian. Where the markets carry structured facts, the heading is
   // composed in the reader's language instead, which also keeps the live and mock adapters identical.
-  const heading = first.economicRelease ? economicReleaseEventTitle(first.economicRelease, locale) : event.title;
+  const heading = first.economicRelease
+    ? economicReleaseEventTitle(first.economicRelease, locale)
+    : localizedNaturalEventTitle(first.naturalEarthquake, first.naturalWeather, event.title, locale);
 
   return (
     <article className={`market-card event-card ${featured ? "market-card-featured" : ""}`}>
@@ -53,11 +56,14 @@ export function EventCard({
       <div className="outcome-list" aria-label={t("Рынки события", "Event markets")}>
         {markets.map((market) => {
           const yes = market.outcomes[0];
+          const conditionMet = naturalConditionMetBadge(market.naturalEarthquake, locale);
           return (
             <Link key={market.id} href={`/markets/id/${market.id}`} className="outcome-row">
               <span className="outcome-name">
                 <span className="outcome-dot" style={{ backgroundColor: yes.color }} />
-                {market.title}
+                {/* The chip leads the row because the question itself is truncated when the card is narrow. */}
+                {conditionMet ? <span className="condition-met-chip">{conditionMet}</span> : null}
+                <span className="outcome-label">{market.title}</span>
               </span>
               <span className="outcome-buy">
                 <strong>{yes.probability.toLocaleString(localeTag)}%</strong> {formatContractPrice(yes.probability / 100, locale)}

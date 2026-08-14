@@ -33,12 +33,39 @@ internal sealed class EfNaturalEarthquakeAutomationService(
     private const string IngestionAdvisoryLockName = "prediction-market:natural-earthquake-ingestion:v1";
     private const string MarketAdvisoryLockName = "prediction-market:natural-earthquake-market:v1";
 
+    /// <summary>
+    /// How many times a window may be halved when the catalogue refuses it for exceeding its result limit. A month
+    /// split six times reaches roughly twelve hours, which is far below any plausible cap.
+    /// </summary>
+    private const int MaximumWindowSplitDepth = 6;
+
+    /// <summary>The catalogue reports truncation rather than data, and the caller has to narrow the window itself.</summary>
+    private const string TruncationMarker = "must be split";
+
     // ---------------------------------------------------------------- ingestion
 
     public async Task<NaturalEarthquakeIngestionResult> RunIngestionCycleAsync(CancellationToken cancellationToken = default)
     {
         var settings = NaturalEarthquakeSettings.Read(configuration);
         if (!settings.Enabled) return new NaturalEarthquakeIngestionResult(false, false, 0, 0, 0, 0);
+
+        var now = clock.GetUtcNow().ToUniversalTime();
+        var period = NaturalEarthquakePlanner.Describe(now, settings.FinalSettlementDelay, settings.HistoryMonths);
+        // The history window plus the month currently being traded. The open month is never final, so it is refreshed
+        // on its own cadence instead of being treated as complete.
+        var windows = NaturalEarthquakePlanner.HistoryMonthStarts(period).Append(period.PeriodStart).ToArray();
+
+        // The due check runs without the cross-worker lock and the catalogue is read before it is taken. Two workers
+        // may fetch the same immutable window, but only one persists it; the winner re-checks the ledger under the
+        // lock. Holding a pooled connection through provider I/O is exactly what this ordering avoids.
+        var due = await LoadDueWindowsAsync(settings, windows, now, cancellationToken);
+        if (due.Count == 0) return new NaturalEarthquakeIngestionResult(true, true, 0, 0, 0, 0);
+
+        var snapshots = new List<WindowSnapshot>(due.Count);
+        foreach (var windowStart in due)
+            snapshots.Add(new WindowSnapshot(windowStart,
+                await FetchWindowAsync(windowStart, windowStart.AddMonths(1), settings, cancellationToken)));
+
         if (!await CycleAdvisoryLock.TryAcquireAsync(db, IngestionAdvisoryLockName, cancellationToken))
         {
             await NaturalMarketOperations.CloseCycleConnectionAsync(db);
@@ -47,7 +74,7 @@ internal sealed class EfNaturalEarthquakeAutomationService(
 
         try
         {
-            return await IngestDueWindowsAsync(settings, cancellationToken);
+            return await PersistSnapshotsAsync(settings, windows, snapshots, cancellationToken);
         }
         finally
         {
@@ -56,40 +83,47 @@ internal sealed class EfNaturalEarthquakeAutomationService(
         }
     }
 
-    private async Task<NaturalEarthquakeIngestionResult> IngestDueWindowsAsync(
+    private sealed record WindowSnapshot(DateTimeOffset WindowStart, NaturalEarthquakeFetchResult Fetch);
+
+    private async Task<List<DateTimeOffset>> LoadDueWindowsAsync(
         NaturalEarthquakeSettings settings,
+        IReadOnlyList<DateTimeOffset> windows,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var ledger = await db.NaturalEarthquakeIngestions.AsNoTracking()
+            .Where(x => x.Provider == catalogue.Name && x.GeoVersion == locator.GeoVersion &&
+                        x.MinimumMagnitude == settings.MinimumMagnitude && windows.Contains(x.WindowStart))
+            .ToDictionaryAsync(x => x.WindowStart, cancellationToken);
+        var due = new List<DateTimeOffset>();
+        foreach (var windowStart in windows)
+        {
+            if (due.Count >= settings.MaximumWindowsPerCycle) break;
+            if (!ledger.TryGetValue(windowStart, out var row) || IsIngestionDue(row, now, settings)) due.Add(windowStart);
+        }
+
+        return due;
+    }
+
+    private async Task<NaturalEarthquakeIngestionResult> PersistSnapshotsAsync(
+        NaturalEarthquakeSettings settings,
+        IReadOnlyList<DateTimeOffset> windows,
+        IReadOnlyList<WindowSnapshot> snapshots,
         CancellationToken cancellationToken)
     {
         var now = clock.GetUtcNow().ToUniversalTime();
-        var period = NaturalEarthquakePlanner.Describe(now, settings.FinalSettlementDelay, settings.HistoryMonths);
-        // The history window plus the month currently being traded. The open month is never final, so it is refreshed
-        // on its own cadence instead of being treated as complete.
-        var windows = NaturalEarthquakePlanner.HistoryMonthStarts(period).Append(period.PeriodStart).ToArray();
         var ledger = await LoadIngestionLedgerAsync(settings, windows, now, cancellationToken);
-
         var fetched = 0;
         var stored = 0;
         var completed = 0;
         var failed = 0;
-        foreach (var windowStart in windows)
+        foreach (var (windowStart, fetch) in snapshots)
         {
-            if (fetched >= settings.MaximumWindowsPerCycle) break;
             var row = ledger[windowStart];
+            // Re-checked under the lock: another worker may have persisted this window while we were reading.
             if (!IsIngestionDue(row, now, settings)) continue;
 
             fetched++;
-            var windowEnd = windowStart.AddMonths(1);
-            NaturalEarthquakeFetchResult fetch;
-            try
-            {
-                fetch = await catalogue.FetchWindowAsync(windowStart, windowEnd, settings.MinimumMagnitude, cancellationToken);
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                fetch = NaturalEarthquakeFetchResult.Retryable(
-                    $"{catalogue.Name} catalogue failed for {windowStart:yyyy-MM}: {exception.Message}");
-            }
-
             try
             {
                 if (!fetch.IsAvailable)
@@ -118,6 +152,73 @@ internal sealed class EfNaturalEarthquakeAutomationService(
         }
 
         return new NaturalEarthquakeIngestionResult(true, true, fetched, stored, completed, failed);
+    }
+
+    /// <summary>
+    /// Reads one window, halving it when the catalogue refuses the request for exceeding its result limit. Without this
+    /// a single unusually busy month would be permanently unreadable and the history could never become complete.
+    /// </summary>
+    private async Task<NaturalEarthquakeFetchResult> FetchWindowAsync(
+        DateTimeOffset startInclusive,
+        DateTimeOffset endExclusive,
+        NaturalEarthquakeSettings settings,
+        CancellationToken cancellationToken,
+        int depth = 0)
+    {
+        NaturalEarthquakeFetchResult fetch;
+        try
+        {
+            fetch = await catalogue.FetchWindowAsync(startInclusive, endExclusive, settings.MinimumMagnitude, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return NaturalEarthquakeFetchResult.Retryable(
+                $"{catalogue.Name} catalogue failed for {startInclusive:O}..{endExclusive:O}: {exception.Message}");
+        }
+
+        if (fetch.IsAvailable || depth >= MaximumWindowSplitDepth || !IsTruncated(fetch)) return fetch;
+        var midpoint = startInclusive + (endExclusive - startInclusive) / 2;
+        if (midpoint <= startInclusive || midpoint >= endExclusive) return fetch;
+        var first = await FetchWindowAsync(startInclusive, midpoint, settings, cancellationToken, depth + 1);
+        if (!first.IsAvailable) return first;
+        var second = await FetchWindowAsync(midpoint, endExclusive, settings, cancellationToken, depth + 1);
+        if (!second.IsAvailable) return second;
+        return NaturalEarthquakeFetchResult.Available([.. first.Readings!, .. second.Readings!], first.SourceUrl,
+            second.SourceUrl, first.UnreadableRows + second.UnreadableRows);
+    }
+
+    private static bool IsTruncated(NaturalEarthquakeFetchResult fetch) =>
+        fetch.RetryableError?.Contains(TruncationMarker, StringComparison.Ordinal) == true ||
+        fetch.RetryableError?.Contains("result limit", StringComparison.Ordinal) == true;
+
+    /// <summary>The confirmed counterpart of <see cref="FetchWindowAsync"/>, with the same splitting behaviour.</summary>
+    private async Task<NaturalEarthquakeFetchResult> FetchConfirmedWindowAsync(
+        DateTimeOffset startInclusive,
+        DateTimeOffset endExclusive,
+        decimal minimumMagnitude,
+        CancellationToken cancellationToken,
+        int depth = 0)
+    {
+        NaturalEarthquakeFetchResult fetch;
+        try
+        {
+            fetch = await catalogue.FetchConfirmedWindowAsync(startInclusive, endExclusive, minimumMagnitude, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return NaturalEarthquakeFetchResult.Retryable(
+                $"{catalogue.Name} confirmed catalogue failed for {startInclusive:O}..{endExclusive:O}: {exception.Message}");
+        }
+
+        if (fetch.IsAvailable || depth >= MaximumWindowSplitDepth || !IsTruncated(fetch)) return fetch;
+        var midpoint = startInclusive + (endExclusive - startInclusive) / 2;
+        if (midpoint <= startInclusive || midpoint >= endExclusive) return fetch;
+        var first = await FetchConfirmedWindowAsync(startInclusive, midpoint, minimumMagnitude, cancellationToken, depth + 1);
+        if (!first.IsAvailable) return first;
+        var second = await FetchConfirmedWindowAsync(midpoint, endExclusive, minimumMagnitude, cancellationToken, depth + 1);
+        if (!second.IsAvailable) return second;
+        return NaturalEarthquakeFetchResult.Available([.. first.Readings!, .. second.Readings!], first.SourceUrl,
+            second.VerificationSourceUrl, first.UnreadableRows + second.UnreadableRows);
     }
 
     private static bool IsIngestionDue(NaturalEarthquakeIngestion row, DateTimeOffset now, NaturalEarthquakeSettings settings)
@@ -369,13 +470,10 @@ internal sealed class EfNaturalEarthquakeAutomationService(
         {
             try
             {
-                var thresholds = await ResolveThresholdsAsync(country.Code, period, history, settings, cancellationToken);
-                if (thresholds is null)
-                {
-                    failed++;
-                    continue;
-                }
-
+                var thresholds = await ResolveThresholdsAsync(country.Code, period, historyComplete, history, settings,
+                    cancellationToken);
+                // A country without a meaningful question is skipped, not failed: nothing is wrong with the platform.
+                if (thresholds is null) continue;
                 if (await TryCreateOccurrenceAsync(country, period, thresholds, settings, cancellationToken)) created++;
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
@@ -466,17 +564,26 @@ internal sealed class EfNaturalEarthquakeAutomationService(
     private async Task<ResolvedThresholds?> ResolveThresholdsAsync(
         string countryCode,
         NaturalEarthquakePeriod period,
+        bool historyIsComplete,
         IReadOnlyDictionary<string, MonthlySeries> history,
         NaturalEarthquakeSettings settings,
         CancellationToken cancellationToken)
     {
-        if (history.Count > 0 || await HasCompleteHistoryMarkerAsync(period, settings, cancellationToken))
+        if (historyIsComplete)
         {
             var series = history.TryGetValue(countryCode, out var stored)
                 ? stored
                 : new MonthlySeries(new decimal[period.HistoryMonths], new int[period.HistoryMonths]);
-            return new ResolvedThresholds(NaturalEarthquakeThresholds.FromHistory(series.MaximumMagnitudes, series.Counts),
-                NaturalThresholdSource.History, series.MaximumMagnitudes, series.Counts);
+            var values = NaturalEarthquakeThresholds.FromHistory(series.MaximumMagnitudes, series.Counts);
+            if (values is null)
+            {
+                logger.LogWarning(
+                    "Earthquake markets for {Country} {Period:yyyy-MM} were not created: over {Months} month(s) the median magnitude or event count rounds to zero, so no meaningful question exists.",
+                    countryCode, period.PeriodStart, period.HistoryMonths);
+                return null;
+            }
+
+            return new ResolvedThresholds(values, NaturalThresholdSource.History, series.MaximumMagnitudes, series.Counts);
         }
 
         if (!settings.AllowFallbackThresholds)
@@ -514,11 +621,6 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                 evenSplit, evenSplit),
             NaturalThresholdSource.Default, [], []);
     }
-
-    private Task<bool> HasCompleteHistoryMarkerAsync(
-        NaturalEarthquakePeriod period,
-        NaturalEarthquakeSettings settings,
-        CancellationToken cancellationToken) => IsHistoryCompleteAsync(period, settings, cancellationToken);
 
     private async Task<bool> TryCreateOccurrenceAsync(
         NaturalEarthquakeCountry country,
@@ -570,8 +672,8 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                 JsonSerializer.Serialize(thresholds.MonthlyCounts), creationNow);
 
             var predictionEvent = PredictionEvent.Create(category.Id, eventSlug,
-                NaturalMarketCopy.EarthquakeEventTitle(country.NameRu, period.PeriodStart),
-                NaturalMarketCopy.EarthquakeEventDescription(country.NameRu, period.PeriodStart,
+                NaturalMarketCopy.EarthquakeEventTitle(country.LocativePhraseRu, period.PeriodStart),
+                NaturalMarketCopy.EarthquakeEventDescription(country.LocativePhraseRu, period.PeriodStart,
                     thresholds.Values.CalculatedMagnitude, thresholds.Values.CalculatedCount, settings.MinimumMagnitude),
                 creationNow);
             predictionEvent.Update(predictionEvent.Title, predictionEvent.Description, null, period.PeriodStart, creationNow);
@@ -594,8 +696,8 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                     : thresholds.Values.CountBaseProbabilityBps;
                 var market = Market.Create(predictionEvent.Id,
                     NaturalEarthquakePlanner.MarketSlug(catalogue.Name, country.Code, period.PeriodStart, kind),
-                    NaturalMarketCopy.EarthquakeMarketTitle(kind, country.NameRu, period.PeriodStart, threshold),
-                    NaturalMarketCopy.EarthquakeMarketRules(kind, country.NameEn, country.NameRu, period.PeriodStart,
+                    NaturalMarketCopy.EarthquakeMarketTitle(kind, country.LocativePhraseRu, period.PeriodStart, threshold),
+                    NaturalMarketCopy.EarthquakeMarketRules(kind, country.NameEn, country.LocativePhraseRu, period.PeriodStart,
                         period.PeriodEnd, period.ExpectedResolutionAt, threshold, settings.MinimumMagnitude,
                         period.HistoryMonths, period.HistoryStart, period.HistoryEnd, rawBps, yesBps, thresholds.Source,
                         locator.GeoVersion, ProviderLabel()),
@@ -756,16 +858,8 @@ internal sealed class EfNaturalEarthquakeAutomationService(
             NaturalEarthquakeFetchResult fetch;
             if (adminId.HasValue)
             {
-                try
-                {
-                    fetch = await catalogue.FetchConfirmedWindowAsync(group.Key.PeriodStart, group.Key.PeriodEnd,
-                        group.Key.MinimumMagnitude, cancellationToken);
-                }
-                catch (Exception exception) when (exception is not OperationCanceledException)
-                {
-                    fetch = NaturalEarthquakeFetchResult.Retryable(
-                        $"{catalogue.Name} confirmed catalogue failed for {group.Key.PeriodStart:yyyy-MM}: {exception.Message}");
-                }
+                fetch = await FetchConfirmedWindowAsync(group.Key.PeriodStart, group.Key.PeriodEnd,
+                    group.Key.MinimumMagnitude, cancellationToken);
             }
             else
             {

@@ -1,4 +1,11 @@
-import type { EventStatus, MarketStatus, Tone } from "./admin-types";
+import type {
+  EventStatus,
+  MarketStatus,
+  NaturalOccurrenceStatus,
+  NaturalProbabilitySource,
+  NaturalThresholdSource,
+  Tone,
+} from "./admin-types";
 import { localeTag, type AdminLocale } from "@/i18n/core";
 import type { TranslationValues } from "@/i18n/core";
 
@@ -61,6 +68,58 @@ const jobGroupLabels: Record<string, string> = {
 
 export const translatedJobGroup = (group: string, t: Translate) =>
   t(jobGroupLabels[group] ?? group);
+
+export const naturalOccurrenceStatus: Record<NaturalOccurrenceStatus, { label: string; tone: Tone }> = {
+  MarketsCreated: { label: "Рынки созданы", tone: "info" },
+  AwaitingObservation: { label: "Ждёт наблюдения", tone: "warning" },
+  Stalled: { label: "Остановлена", tone: "danger" },
+  Resolved: { label: "Разрешена", tone: "positive" },
+};
+
+export const translatedNaturalOccurrenceStatus = (status: NaturalOccurrenceStatus, t: Translate) => ({
+  ...naturalOccurrenceStatus[status],
+  label: t(naturalOccurrenceStatus[status].label),
+});
+
+const naturalThresholdSourceLabels: Record<NaturalThresholdSource, string> = {
+  History: "По истории источника",
+  LastKnownGood: "Последний успешный расчёт",
+  Default: "Резервное значение",
+};
+
+export const translatedNaturalThresholdSource = (source: NaturalThresholdSource, t: Translate) =>
+  t(naturalThresholdSourceLabels[source] ?? source);
+
+const naturalProbabilitySourceLabels: Record<NaturalProbabilitySource, string> = {
+  History: "По истории",
+  Ensemble: "По ансамблю",
+  Fallback: "Резервная вероятность",
+};
+
+export const translatedNaturalProbabilitySource = (source: NaturalProbabilitySource, t: Translate) =>
+  t(naturalProbabilitySourceLabels[source] ?? source);
+
+/** A published probability arrives in basis points; the percentage is only produced where it is displayed. */
+export const formatProbabilityBps = (bps: number, locale: AdminLocale = "ru") =>
+  `${new Intl.NumberFormat(localeTag(locale), { maximumFractionDigits: 2 }).format(bps / 100)}%`;
+
+export const formatCelsius = (value: number, locale: AdminLocale = "ru") =>
+  `${new Intl.NumberFormat(localeTag(locale), { maximumFractionDigits: 3 }).format(value)} °C`;
+
+export const formatMagnitude = (value: number, locale: AdminLocale = "ru") =>
+  new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
+
+/**
+ * A target day is a plain calendar date, so it is formatted from its parsed parts in UTC. Constructing a local `Date`
+ * from `2026-01-01` would render December 31 in western time zones.
+ */
+export const formatCalendarDate = (value: string, locale: AdminLocale = "ru") => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+  if (!match) return value;
+  const [, year, month, day] = match;
+  return new Intl.DateTimeFormat(localeTag(locale), { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" })
+    .format(new Date(Date.UTC(Number(year), Number(month) - 1, Number(day))));
+};
 
 export const translatedCadence = (cadence: string, t: Translate) =>
   t(cadence === "worker cycle"

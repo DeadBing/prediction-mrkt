@@ -16,6 +16,7 @@ internal sealed class NaturalEarthquakeCountryConfiguration : IEntityTypeConfigu
         b.Property(x => x.Code).HasMaxLength(NaturalMarketLimits.MaximumCountryCodeLength).IsRequired();
         b.Property(x => x.NameEn).HasMaxLength(NaturalMarketLimits.MaximumNameLength).IsRequired();
         b.Property(x => x.NameRu).HasMaxLength(NaturalMarketLimits.MaximumNameLength).IsRequired();
+        b.Property(x => x.LocativePhraseRu).HasMaxLength(NaturalMarketLimits.MaximumNameLength).IsRequired();
         b.HasIndex(x => x.Code).IsUnique();
         b.HasIndex(x => new { x.IsActive, x.SortOrder });
     }
@@ -37,6 +38,7 @@ internal sealed class NaturalWeatherCityConfiguration : IEntityTypeConfiguration
         b.Property(x => x.Code).HasMaxLength(NaturalMarketLimits.MaximumCityCodeLength).IsRequired();
         b.Property(x => x.CityNameEn).HasMaxLength(NaturalMarketLimits.MaximumNameLength).IsRequired();
         b.Property(x => x.CityNameRu).HasMaxLength(NaturalMarketLimits.MaximumNameLength).IsRequired();
+        b.Property(x => x.LocativePhraseRu).HasMaxLength(NaturalMarketLimits.MaximumNameLength).IsRequired();
         b.Property(x => x.CountryNameEn).HasMaxLength(NaturalMarketLimits.MaximumNameLength).IsRequired();
         b.Property(x => x.CountryNameRu).HasMaxLength(NaturalMarketLimits.MaximumNameLength).IsRequired();
         b.Property(x => x.CountryCode).HasMaxLength(NaturalMarketLimits.MaximumCountryCodeLength).IsRequired();
@@ -190,9 +192,10 @@ internal sealed class NaturalWeatherOccurrenceConfiguration : IEntityTypeConfigu
             t.HasCheckConstraint("ck_natural_weather_occurrences_probability",
                 "\"MaximumRawProbabilityBps\" BETWEEN 0 AND 10000 AND \"MinimumRawProbabilityBps\" BETWEEN 0 AND 10000 " +
                 "AND \"MaximumBaseProbabilityBps\" BETWEEN 1 AND 9999 AND \"MinimumBaseProbabilityBps\" BETWEEN 1 AND 9999");
-            // A fallback probability must always carry the reason it was used; it is never a successful reading.
+            // A fallback probability must always carry the reason it was used, and only a fallback may carry one; it is
+            // never a successful reading.
             t.HasCheckConstraint("ck_natural_weather_occurrences_fallback",
-                "(\"ProbabilitySource\" <> 'Fallback') OR \"FallbackReason\" IS NOT NULL");
+                "(\"ProbabilitySource\" = 'Fallback') = (\"FallbackReason\" <> 'None')");
             t.HasCheckConstraint("ck_natural_weather_occurrences_members", "\"EnsembleMembers\" >= 0");
             t.HasCheckConstraint("ck_natural_weather_occurrences_attempts", "\"Attempts\" >= 0");
             t.HasCheckConstraint("ck_natural_weather_occurrences_retry",
@@ -224,7 +227,8 @@ internal sealed class NaturalWeatherOccurrenceConfiguration : IEntityTypeConfigu
         b.Property(x => x.ForecastMinimumCelsius).HasPrecision(8, 4);
         b.Property(x => x.ActualMaximumCelsius).HasPrecision(8, 4);
         b.Property(x => x.ActualMinimumCelsius).HasPrecision(8, 4);
-        b.Property(x => x.FallbackReason).HasMaxLength(NaturalMarketLimits.MaximumNoteLength);
+        b.Property(x => x.FallbackReason).HasConversion<string>().HasMaxLength(40).IsRequired();
+        b.Property(x => x.FallbackDetail).HasMaxLength(NaturalMarketLimits.MaximumNoteLength);
         b.Property(x => x.ForecastSourceUrl).HasMaxLength(NaturalMarketLimits.MaximumUrlLength);
         b.Property(x => x.EnsembleSourceUrl).HasMaxLength(NaturalMarketLimits.MaximumUrlLength);
         b.Property(x => x.SettlementSourceUrl).HasMaxLength(NaturalMarketLimits.MaximumUrlLength);

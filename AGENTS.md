@@ -11,6 +11,7 @@ These instructions apply to the entire repository. Keep this file concise and en
    - HTTP, lifecycle, resolution, settlement, and realtime: `docs/api-contract.md`;
    - automated hourly and Forex/CFD markets: `docs/hourly-market-contract.md`, `docs/forex-cfd-market-contract.md`, and `src/backend/README.md`;
    - automated economic-calendar markets: `docs/economic-calendar-contract.md`;
+   - automated natural markets (earthquakes and daily temperature): `docs/natural-market-contract.md`;
    - release limitations: `docs/qanta-v2.1-audit.md`.
 3. Trace behavior end to end: domain, application contracts, infrastructure, API/worker, public web, admin, mocks, documentation, and tests. Do not fix only the first visible layer.
 4. Before implementation, consider boundary time, retry, restart, slow I/O, duplicate delivery, concurrent commands, safe-stop, existing production rows, migration upgrade, rollback, and rolling deployment.
@@ -75,6 +76,8 @@ Treat the following as defects unless the change proves a safe exception:
 - money/collateral/supply mutation without atomic journal and lock protection;
 - a migration tested only on an empty database;
 - a rolling-deploy identity change without compatibility/adoption logic;
+- an automated market published with a derived threshold or probability whose source is not recorded and stated in its rules;
+- resolving an automated market against a reference dataset version other than the one it was published with;
 - frontend status, mock, or localization behavior diverging from the live API contract.
 
 Review for correctness and regressions first. Leave formatting and style enforcement to the repository tools unless formatting itself changes behavior.

@@ -135,6 +135,9 @@ export function localizedMarketTitle(market: MarketLabelSource, locale: AdminLoc
   if (market.template === "EconomicRelease") {
     return locale === "en" ? englishEconomicReleaseTitle(market.title) ?? market.title : market.title;
   }
+  if (isNaturalTemplate(market.template)) {
+    return locale === "en" ? englishNaturalQuestion(market) ?? market.title : market.title;
+  }
   const symbol = formatSourceSymbol(market.sourceSymbol)
     ?? formatSourceSymbol(/\b[A-Z0-9]{2,12}[/-][A-Z0-9]{2,12}\b/i.exec(market.title)?.[0] ?? null);
   const period = marketPeriod(market);
@@ -199,7 +202,127 @@ export function localizedMarketRules(market: MarketLabelSource, locale: AdminLoc
   ].join(" ");
 }
 
+const NATURAL_TEMPLATES = new Set(["NaturalEarthquake", "NaturalWeather"]);
+
+function isNaturalTemplate(template: string | null | undefined): boolean {
+  return Boolean(template && NATURAL_TEMPLATES.has(template));
+}
+
+const RU_MONTHS_NOMINATIVE = ["январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"];
+const RU_MONTHS_PREPOSITIONAL = ["январе", "феврале", "марте", "апреле", "мае", "июне", "июле", "августе", "сентябре", "октябре", "ноябре", "декабре"];
+const RU_MONTHS_GENITIVE = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+const EN_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/**
+ * The natural automation stores the country and city names it authored titles from, but the admin market rows only
+ * carry the Russian title. Both lists are the seeded coverage, so a name is translated by lookup rather than parsed.
+ */
+const RU_TO_EN_COUNTRY: Record<string, string> = {
+  "Япония": "Japan",
+  "Индонезия": "Indonesia",
+  "Чили": "Chile",
+  "Мексика": "Mexico",
+  "Турция": "Turkey",
+  "Филиппины": "Philippines",
+  "США": "United States",
+  "Перу": "Peru",
+  "Китай": "China",
+  "Иран": "Iran",
+  "Греция": "Greece",
+  "Италия": "Italy",
+  "Новая Зеландия": "New Zealand",
+  "Эквадор": "Ecuador",
+  "Индия": "India",
+  "Непал": "Nepal",
+};
+
+const RU_TO_EN_CITY: Record<string, string> = {
+  "Пекин": "Beijing",
+  "Нью-Дели": "New Delhi",
+  "Вашингтон": "Washington, D.C.",
+  "Джакарта": "Jakarta",
+  "Исламабад": "Islamabad",
+  "Абуджа": "Abuja",
+  "Бразилиа": "Brasília",
+  "Дакка": "Dhaka",
+  "Москва": "Moscow",
+  "Мехико": "Mexico City",
+  "Токио": "Tokyo",
+  "Манила": "Manila",
+  "Аддис-Абеба": "Addis Ababa",
+  "Каир": "Cairo",
+  "Ханой": "Hanoi",
+  "Киншаса": "Kinshasa",
+  "Анкара": "Ankara",
+  "Тегеран": "Tehran",
+  "Берлин": "Berlin",
+  "Бангкок": "Bangkok",
+};
+
+function englishMonthYear(russianMonth: string, months: string[], year: string): string | null {
+  const index = months.indexOf(russianMonth.toLocaleLowerCase("ru"));
+  return index < 0 ? null : `${EN_MONTHS[index]} ${year}`;
+}
+
+function englishFullDate(day: string, russianMonth: string, year: string): string | null {
+  const index = RU_MONTHS_GENITIVE.indexOf(russianMonth.toLocaleLowerCase("ru"));
+  return index < 0 ? null : `${EN_MONTHS[index]} ${Number(day)}, ${year}`;
+}
+
+/**
+ * The specification's English question is stored verbatim in the authored rules, so it is preferred over rebuilding
+ * one. Rows without rules fall back to rebuilding the question from the Russian title.
+ */
+function englishNaturalQuestion(market: MarketLabelSource): string | null {
+  const authored = /^Исходная формулировка: (.+)$/m.exec(market.rules ?? "")?.[1]?.trim();
+  if (authored) return authored;
+  const magnitude = /^Произойдёт ли в (.+?) землетрясение магнитудой (-?\d+) или выше в ([а-яё]+) (\d{4})\?$/.exec(market.title.trim());
+  if (magnitude) {
+    const country = RU_TO_EN_COUNTRY[magnitude[1]];
+    const period = englishMonthYear(magnitude[3], RU_MONTHS_PREPOSITIONAL, magnitude[4]);
+    return country && period ? `Will an earthquake of magnitude ${magnitude[2]} or higher occur in ${country} in ${period}?` : null;
+  }
+  const count = /^Произойдёт ли в (.+?) (-?\d+) или больше землетрясений в ([а-яё]+) (\d{4})\?$/.exec(market.title.trim());
+  if (count) {
+    const country = RU_TO_EN_COUNTRY[count[1]];
+    const period = englishMonthYear(count[3], RU_MONTHS_PREPOSITIONAL, count[4]);
+    return country && period ? `Will ${count[2]} or more earthquakes occur in ${country} in ${period}?` : null;
+  }
+  const maximum = /^Достигнет ли максимальная температура в (.+?) (-?\d+) °C или выше (\d{1,2}) ([а-яё]+) (\d{4})\?$/.exec(market.title.trim());
+  if (maximum) {
+    const city = RU_TO_EN_CITY[maximum[1]];
+    const date = englishFullDate(maximum[3], maximum[4], maximum[5]);
+    return city && date ? `Will the maximum temperature in ${city} reach ${maximum[2]}°C or higher on ${date}?` : null;
+  }
+  const minimum = /^Опустится ли минимальная температура в (.+?) до (-?\d+) °C или ниже (\d{1,2}) ([а-яё]+) (\d{4})\?$/.exec(market.title.trim());
+  if (minimum) {
+    const city = RU_TO_EN_CITY[minimum[1]];
+    const date = englishFullDate(minimum[3], minimum[4], minimum[5]);
+    return city && date ? `Will the minimum temperature in ${city} fall to ${minimum[2]}°C or lower on ${date}?` : null;
+  }
+  return null;
+}
+
+function englishNaturalEventTitle(title: string): string | null {
+  const earthquakes = /^Землетрясения в (.+?) — ([а-яё]+) (\d{4})$/.exec(title.trim());
+  if (earthquakes) {
+    const country = RU_TO_EN_COUNTRY[earthquakes[1]];
+    const period = englishMonthYear(earthquakes[2], RU_MONTHS_NOMINATIVE, earthquakes[3]);
+    return country && period ? `Earthquakes in ${country} — ${period}` : null;
+  }
+  const temperature = /^Температура в (.+?) — (\d{1,2}) ([а-яё]+) (\d{4})$/.exec(title.trim());
+  if (temperature) {
+    const city = RU_TO_EN_CITY[temperature[1]];
+    const date = englishFullDate(temperature[2], temperature[3], temperature[4]);
+    return city && date ? `${city} Temperature — ${date}` : null;
+  }
+  return null;
+}
+
 export function localizedEventTitle(event: EventLabelSource, locale: AdminLocale): string {
+  if (event.markets?.some((market) => isNaturalTemplate(market.template))) {
+    return locale === "en" ? englishNaturalEventTitle(event.title) ?? event.title : event.title;
+  }
   if (event.markets?.some((market) => market.template === "EconomicRelease")) {
     if (locale === "ru") return event.title;
     const match = /^(.+) \u2014 \u043f\u0443\u0431\u043b\u0438\u043a\u0430\u0446\u0438\u044f (\d{1,2}) ([\u0430-\u044f]{3}) (\d{4})$/.exec(event.title.trim());
@@ -225,6 +348,7 @@ export function localizedCategoryTitle(title: string, slug: string | null | unde
   if (locale === "ru") return title;
   if (slug === "crypto") return "Cryptocurrency";
   if (slug === "economy") return "Economy";
+  if (slug === "natural") return "Natural";
   if (slug?.includes("crypto") && slug?.includes("hour")) return "Crypto · 1 hour";
   return title;
 }

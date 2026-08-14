@@ -1,5 +1,34 @@
 #!/usr/bin/env python3
-"""Extracts the MVP earthquake countries from Natural Earth 1:50m into a compact, versioned dataset."""
+"""Builds the embedded country boundary dataset used to attribute earthquake epicentres.
+
+Usage:
+
+    python3 scripts/build_polygons.py <admin-0-countries.geojson> <output.json.gz> <version>
+
+The input is a Natural Earth Admin 0 countries GeoJSON (public domain). The shipped dataset was built
+from the 1:10m file; the ``source`` string written below is a fixed literal that still names 1:50m and
+does not follow the file you pass, so update it in the same change if you regenerate from a different
+resolution. The script keeps only the countries in ``WANTED``, rounds coordinates to ``PRECISION``
+decimals (about 11 m), drops consecutively repeated points, strips the repeated closing point of each
+ring because the reader closes rings implicitly, preserves holes, and precomputes a bounding box per
+polygon and per country for the reader's grid index.
+
+Regenerating the embedded dataset:
+
+1. Run this script and write the output over
+   ``src/backend/PredictionMarket.Infrastructure/Automation/Geography/natural-earth-10m-countries-v1.json.gz``,
+   or add a new file and update both the ``EmbeddedResource`` entry in
+   ``PredictionMarket.Infrastructure.csproj`` and ``NaturalCountryLocator.EmbeddedResourceName``.
+2. Pass a new ``version``. That string becomes ``geoVersion``: it is stored on every observation,
+   ingestion window and occurrence, and is written into the published market rules.
+3. Ship it before enabling the family, or expect stalled occurrences. Resolution refuses to run when
+   the running binary's ``geoVersion`` differs from the one a market was published with, so markets
+   published against the old dataset keep resolving only on a binary that still ships that dataset.
+
+Adding a country to ``WANTED`` also needs a row in ``natural_earthquake_countries``; a configured
+country the dataset cannot classify never produces a market. The script fails closed when a wanted
+country is missing from the input or yields no usable polygon.
+"""
 import json
 import gzip
 import sys
@@ -23,7 +52,10 @@ WANTED = {
     "NP": "Nepal",
 }
 PRECISION = 4
+# Derived from the dataset version so the recorded provenance can never disagree with the geometry.
+SOURCE_LABEL = ""
 
+SOURCE_LABEL = f"Natural Earth {'1:10m' if '10m' in sys.argv[3] else '1:50m'} Admin 0 Countries (public domain)"
 source = json.load(open(sys.argv[1]))
 by_code = {}
 for feature in source["features"]:
@@ -91,7 +123,7 @@ for code in sorted(WANTED):
 
 document = {
     "version": sys.argv[3],
-    "source": "Natural Earth 1:50m Admin 0 Countries (public domain)",
+    "source": SOURCE_LABEL,
     "precision": PRECISION,
     "countries": countries,
 }

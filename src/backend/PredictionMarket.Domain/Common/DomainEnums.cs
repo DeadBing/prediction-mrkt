@@ -58,4 +58,10 @@ public enum NaturalOccurrenceStatus { MarketsCreated, AwaitingObservation, Stall
 public enum NaturalThresholdSource { History, LastKnownGood, Default }
 
 /// <summary>Where a published initial probability came from. <c>Fallback</c> is never a successful reading.</summary>
-public enum NaturalProbabilitySource { History, Ensemble, Fallback }
+public enum NaturalProbabilitySource { Ensemble, Fallback }
+
+/// <summary>
+/// Why a weather occurrence fell back to an even split. A stable code so an operator surface can localise it; the
+/// human-readable detail is stored alongside it.
+/// </summary>
+public enum NaturalFallbackReason { None, EnsembleUnavailable, EnsembleInsufficientMembers }

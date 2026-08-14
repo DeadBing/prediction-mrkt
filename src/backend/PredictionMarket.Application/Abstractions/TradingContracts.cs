@@ -94,6 +94,8 @@ public sealed record NaturalEarthquakeMarketDto(
     string CountryCode,
     string CountryNameEn,
     string CountryNameRu,
+    /// <summary>The Russian «в …»/«на …» phrase, so a client never has to inflect a country name itself.</summary>
+    string CountryLocativeRu,
     DateTimeOffset PeriodStart,
     DateTimeOffset PeriodEnd,
     int Threshold,
@@ -117,15 +119,26 @@ public sealed record NaturalWeatherMarketDto(
     string CityCode,
     string CityNameEn,
     string CityNameRu,
+    /// <summary>The Russian «в …» phrase, so a client never has to inflect a city name itself.</summary>
+    string CityLocativeRu,
     string CountryCode,
+    string CountryNameEn,
+    string CountryNameRu,
     DateOnly TargetDate,
     string TimeZoneId,
+    /// <summary>Inclusive start of the observed local day, expressed in UTC.</summary>
+    DateTimeOffset LocalDayStart,
+    /// <summary>Exclusive end of the observed local day, expressed in UTC.</summary>
+    DateTimeOffset LocalDayEnd,
     int ThresholdCelsius,
     decimal ForecastCelsius,
     int RawProbabilityBps,
     int BaseProbabilityBps,
     NaturalProbabilitySource ProbabilitySource,
-    string? FallbackReason,
+    /// <summary><c>None</c> unless the probability is a fallback. A stable code, localisable by a client.</summary>
+    NaturalFallbackReason FallbackReason,
+    /// <summary>Provider diagnostic behind the fallback. Never localised and never a contract value.</summary>
+    string? FallbackDetail,
     int EnsembleMembers,
     string EnsembleModel,
     decimal? ActualCelsius,
