@@ -195,7 +195,7 @@ services:
       context: .
       dockerfile: apps/web/Dockerfile
     environment:
-      NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Пульс}
+      NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Premarex}
       NEXT_PUBLIC_API_BASE_URL: /api
       INTERNAL_API_BASE_URL: http://api:8080/api
       WEB_MOCK_MODE: "false"
@@ -214,7 +214,7 @@ services:
       context: .
       dockerfile: apps/admin/Dockerfile
     environment:
-      NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Пульс}
+      NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Premarex}
       NEXT_PUBLIC_API_BASE_URL: /api
       INTERNAL_API_BASE_URL: http://api:8080/api
       ADMIN_API_URL: http://api:8080/api

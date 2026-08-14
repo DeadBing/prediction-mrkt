@@ -82,8 +82,8 @@ public sealed class EconomicCalendarAutomationTests
         await CreateService(db, provider, clock).RunSyncCycleAsync();
 
         var orders = new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build());
-        var buyer = await CreateFundedUserAsync(db, "buyer@qanta.test");
-        var seller = await CreateFundedUserAsync(db, "counterparty@qanta.test");
+        var buyer = await CreateFundedUserAsync(db, "buyer@premarex.test");
+        var seller = await CreateFundedUserAsync(db, "counterparty@premarex.test");
 
         foreach (var market in await db.Markets.AsNoTracking().Include(x => x.Outcomes).ToListAsync())
         {
@@ -404,7 +404,7 @@ public sealed class EconomicCalendarAutomationTests
         await CreateService(db, provider, clock).RunSyncCycleAsync();
 
         var orders = new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build());
-        var trader = await CreateFundedUserAsync(db, "resting@qanta.test");
+        var trader = await CreateFundedUserAsync(db, "resting@premarex.test");
         var market = await db.Markets.AsNoTracking().Include(x => x.Outcomes).FirstAsync();
         var yes = market.Outcomes.Single(outcome => outcome.Slug == "yes");
         await orders.PlaceAsync(new PlaceOrderCommand(trader, market.Id, yes.Id, OrderSide.Buy,
@@ -430,7 +430,7 @@ public sealed class EconomicCalendarAutomationTests
         await CreateService(db, provider, clock).RunSyncCycleAsync();
 
         var realOrders = RealOrders(db, clock);
-        var trader = await CreateFundedUserAsync(db, "partial-close@qanta.test");
+        var trader = await CreateFundedUserAsync(db, "partial-close@premarex.test");
         var markets = await db.Markets.AsNoTracking().Include(market => market.Outcomes)
             .OrderBy(market => market.Id).Take(2).ToListAsync();
         foreach (var market in markets)
@@ -896,7 +896,7 @@ public sealed class EconomicCalendarAutomationTests
 
     private static async Task SeedPlatformAsync(PredictionMarketDbContext db)
     {
-        var admin = User.Register("admin@qanta.test", "Admin", BeforePublish);
+        var admin = User.Register("admin@premarex.test", "Admin", BeforePublish);
         admin.PromoteToAdmin(BeforePublish);
         db.Users.Add(admin);
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "System MM", BeforePublish));

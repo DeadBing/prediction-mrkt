@@ -37,7 +37,7 @@ public static class AuthEndpoints
     internal const string GoogleFlowIdProperty = "google_flow_id";
     internal const string GoogleReturnUrlProperty = "google_return_url";
     internal const string GoogleSourceProperty = "google_source";
-    internal const string CredentialVersionClaim = "qanta:credential_version";
+    internal const string CredentialVersionClaim = "premarex:credential_version";
     internal const string GoogleRegisterSource = "register";
     internal const string GoogleLoginSource = "login";
     internal const string LegacyGoogleIntentProperty = "google_intent";

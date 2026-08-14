@@ -9,8 +9,9 @@ import "./globals.css";
 export async function generateMetadata(): Promise<Metadata> {
   const { t } = await getAdminI18n();
   return {
-    title: { default: `Qanta · ${t("Управление рынком")}`, template: "%s · Qanta" },
+    title: { default: `Premarex · ${t("Управление рынком")}`, template: "%s · Premarex" },
     description: t("Операционная панель prediction market"),
+    applicationName: "Premarex",
   };
 }
 

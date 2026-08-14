@@ -1,4 +1,4 @@
-# Qanta repository instructions
+# Premarex repository instructions
 
 These instructions apply to the entire repository. Keep this file concise and enforceable; put detailed behavior in the linked contracts instead of duplicating it here.
 
@@ -12,7 +12,7 @@ These instructions apply to the entire repository. Keep this file concise and en
    - automated hourly and Forex/CFD markets: `docs/hourly-market-contract.md`, `docs/forex-cfd-market-contract.md`, and `src/backend/README.md`;
    - automated economic-calendar markets: `docs/economic-calendar-contract.md`;
    - automated natural markets (earthquakes and daily temperature): `docs/natural-market-contract.md`;
-   - release limitations: `docs/qanta-v2.1-audit.md`.
+   - release limitations: `docs/premarex-v2.1-audit.md`.
 3. Trace behavior end to end: domain, application contracts, infrastructure, API/worker, public web, admin, mocks, documentation, and tests. Do not fix only the first visible layer.
 4. Before implementation, consider boundary time, retry, restart, slow I/O, duplicate delivery, concurrent commands, safe-stop, existing production rows, migration upgrade, rollback, and rolling deployment.
 5. A behavior or contract change must update its regression tests and affected documentation in the same change.
@@ -24,7 +24,7 @@ These instructions apply to the entire repository. Keep this file concise and en
 - Use integer atoms for accounting. Preserve `10_000 atoms = 1 VUSD`, fully backed complete sets, balanced journals, non-negative wallets/reservations, and owned-only SELL inventory.
 - Orders, fills, positions, collateral, wallets, journals, and transactional outbox rows belonging to one economic operation must commit atomically. Never publish an event before its state commits.
 - Retried commands, grants, settlement, and compensation must remain idempotent. Do not weaken stable idempotency keys or rewrite immutable fills, journals, reference evidence, or audit history.
-- The launch product is participant-to-participant. Do not enable System MM, add platform directional risk, or describe Qanta as the counterparty without a separately approved risk design, ADR, and tests.
+- The launch product is participant-to-participant. Do not enable System MM, add platform directional risk, or describe Premarex as the counterparty without a separately approved risk design, ADR, and tests.
 - Platform safe-stop must block new exposure, provisioning, settlement/payout, compensation, and system-inventory unwind. Explicit cancellation and expiration paths must remain available to release risk.
 
 ### Time, lifecycle, resolution, and settlement

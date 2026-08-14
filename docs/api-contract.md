@@ -78,7 +78,7 @@ An event is one question occurrence, and it owns one or more markets. Every auto
 
 `GET /api/events/{eventId}` returns one event with `id`, `categoryId`, `slug`, `title`, `description`, `imageUrl`, `startsAt`, `grouping`, `seriesKey` and `markets`. Each entry of `markets` is the same market object the `/api/markets` routes return, so a client has one market shape everywhere. Draft markets are excluded, markets are ordered by close time and then slug, and an unknown event is `404`.
 
-For a binary `ManualBinary`, `PriceDirection`, `EconomicRelease`, `NaturalEarthquake` or `NaturalWeather` market, outcome `bestAsk` includes executable implied liquidity from the best opposite participant bid: `10_000 − oppositeBid` atoms. This does not make Qanta the seller; the matching engine can mint one fully backed complete set from the two participant BUY orders.
+For a binary `ManualBinary`, `PriceDirection`, `EconomicRelease`, `NaturalEarthquake` or `NaturalWeather` market, outcome `bestAsk` includes executable implied liquidity from the best opposite participant bid: `10_000 − oppositeBid` atoms. This does not make Premarex the seller; the matching engine can mint one fully backed complete set from the two participant BUY orders.
 
 `GET /book` is the reconnect/event recovery snapshot and sends `Cache-Control: no-store`. It returns:
 

@@ -339,7 +339,7 @@ public sealed class NaturalWeatherAutomationTests
         var provider = new StubWeatherProvider();
         await CreateService(db, provider, clock).RunMarketCycleAsync();
         var orders = new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build());
-        var trader = await CreateFundedUserAsync(db, "trader@qanta.test");
+        var trader = await CreateFundedUserAsync(db, "trader@premarex.test");
         var market = await db.Markets.AsNoTracking().Include(x => x.Outcomes).FirstAsync();
         await orders.PlaceAsync(new PlaceOrderCommand(trader, market.Id,
             market.Outcomes.Single(outcome => outcome.Slug == "yes").Id, OrderSide.Buy,
@@ -695,7 +695,7 @@ public sealed class NaturalWeatherAutomationTests
 
     private static async Task SeedPlatformAsync(PredictionMarketDbContext db, bool tokyoActive = true)
     {
-        var admin = User.Register("admin@qanta.test", "Admin", CreationInstant);
+        var admin = User.Register("admin@premarex.test", "Admin", CreationInstant);
         admin.PromoteToAdmin(CreationInstant);
         db.Users.Add(admin);
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "System MM", CreationInstant));
