@@ -144,10 +144,12 @@ export function buildChartModel(
   const rawMin = Math.min(...extrema);
   const rawMax = Math.max(...extrema);
   const rawSpan = rawMax - rawMin;
-  const padding = Math.max(rawMax * 0.0004, rawSpan * 0.12, 0.01);
+  // Both floors are relative to the quote. A fixed 0.01 floor is invisible on a crypto quote but is an order of
+  // magnitude wider than an hour of EUR/USD movement, which flattened every Forex trace into a straight line.
+  const padding = Math.max(rawMax * 0.0004, rawSpan * 0.12);
   const min = rawMin - padding;
   const max = rawMax + padding;
-  const ySpan = Math.max(0.01, max - min);
+  const ySpan = Math.max(rawMax * 1e-6, max - min);
   const coordinates = points.map((point, index) => ({
     point,
     atMs: times[index],

@@ -138,6 +138,38 @@ assert.equal(traceModel.provisionalLine.startsWith("M"), true);
 assert.equal(traceModel.currentPrice, trace[44].price);
 assert.notEqual(traceModel.currentPrice, traceModel.firstPrice);
 
+// The vertical scale is relative to the quote: an hour of EUR/USD movement must fill the plot instead of being
+// flattened by a fixed 0.01 floor that only ever mattered to crypto-sized quotes.
+const forexCandles: ReferencePriceCandle[] = [0, 1, 2, 3].map((index) => ({
+  at: new Date(Date.parse("2026-08-13T12:00:00.000Z") + index * 15 * 60 * 1_000).toISOString(),
+  price: 1.1538 + index * 0.0004,
+  open: 1.1538 + index * 0.0004,
+  high: 1.1540 + index * 0.0004,
+  low: 1.1536 + index * 0.0004,
+  close: 1.1538 + index * 0.0004,
+}));
+const forexScale = buildChartModel(forexCandles, [], "1h", null, true);
+assert.ok(forexScale);
+const forexDataSpan = 1.1552 - 1.1536;
+const forexAxisSpan = forexScale.ticks[0] - forexScale.ticks[3];
+assert.ok(forexAxisSpan < forexDataSpan * 3, `Forex axis span ${forexAxisSpan} flattens a ${forexDataSpan} move`);
+const forexDrawn = Math.max(...forexScale.candles.map((candle) => candle.lowY))
+  - Math.min(...forexScale.candles.map((candle) => candle.highY));
+assert.ok(forexDrawn > 240 * 0.4, `Forex candles use only ${forexDrawn} of 240 plot pixels`);
+
+// A crypto-sized quote keeps the 0.04% padding that already dominated its scale.
+const cryptoScale = buildChartModel(
+  [0, 1, 2].map((index) => ({
+    at: new Date(Date.parse("2026-08-13T12:00:00.000Z") + index * 60_000).toISOString(),
+    price: 100_000 + index * 5,
+  })),
+  [],
+  "1h",
+  null,
+);
+assert.ok(cryptoScale);
+assert.equal(Math.round(cryptoScale.ticks[0] - cryptoScale.ticks[3]), 90);
+
 // A tick that moves past `latest - range` must not push the candle it belongs to out of the window.
 const fifteenMinuteModel = buildChartModel(
   [persistedCandle],
