@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import { useAdminI18n } from "@/i18n/provider";
 import { AuthRequestError, loginAdmin } from "@/lib/auth-api";
+import { brandName } from "@/lib/brand";
+import { BrandMark } from "./brand-logo";
 import { Icon } from "./icon";
 import { LocaleSwitch } from "./locale-switch";
 
@@ -36,15 +38,15 @@ export function AdminLogin() {
       <LocaleSwitch standalone />
       <div className="login-visual" aria-hidden="true">
         <div className="login-visual__brand">
-          <span className="brand__mark"><i /><i /><i /></span>
-          <span><strong>QANTA</strong><small>{t("Рыночные операции")}</small></span>
+          <BrandMark className="brand__mark" />
+          <span><strong>{brandName}</strong><small>{t("Рыночные операции")}</small></span>
         </div>
         <div className="login-orbit login-orbit--outer"><i /><i /><i /></div>
         <div className="login-orbit login-orbit--inner"><i /><i /></div>
         <div className="login-visual__copy">
           <span><Icon name="shield" width={16} height={16} /> {t("Защищённый контур")}</span>
           <h1>{t("Рынок под контролем,\nрешения — с evidence.").split("\n").map((line, index) => <span key={line}>{index ? <br /> : null}{line}</span>)}</h1>
-          <p>{t("Операционная панель часовых рынков Qanta.")}</p>
+          <p>{t("Операционная панель часовых рынков Premarex.")}</p>
         </div>
         <div className="login-health">
           <span className="environment-chip__pulse" />
@@ -55,7 +57,7 @@ export function AdminLogin() {
       <section className="login-panel">
         <div className="login-card">
           <div className="login-card__mobile-brand">
-            <span className="brand__mark"><i /><i /><i /></span><strong>QANTA</strong>
+            <BrandMark className="brand__mark" /><strong>{brandName}</strong>
           </div>
           <div className="login-card__heading">
             <span className="eyebrow">{t("Операционная панель")}</span>

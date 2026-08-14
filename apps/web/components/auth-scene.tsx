@@ -1,12 +1,13 @@
 "use client";
 
 import { BarChart3, BookOpenCheck, Layers3, ShieldCheck } from "lucide-react";
+import { brandName } from "@/lib/brand";
 import { useI18n } from "./i18n-provider";
 
 export function AuthScene({ register = false }: { register?: boolean }) {
   const { t } = useI18n();
   return (
-    <aside className="auth-scene" aria-label={t("Как работает Qanta", "How Qanta works")}>
+    <aside className="auth-scene" aria-label={t(`Как работает ${brandName}`, `How ${brandName} works`)}>
       <div className="auth-scene-orbit orbit-one" /><div className="auth-scene-orbit orbit-two" />
       <div className="auth-scene-content">
         <span className="auth-scene-tag"><ShieldCheck size={15} /> {t("виртуальная торговля", "virtual trading")}</span>

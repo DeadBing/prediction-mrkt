@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Check, Eye, EyeOff, LockKeyhole, Mail, UserRound } from "lucide-react";
 import { FormEvent, useRef, useState } from "react";
+import { brandName, sessionChangedEvent } from "@/lib/brand";
 import { BrowserApiError, googleOAuthStartPath, login, register as registerUser } from "@/lib/browser-api";
 import { useI18n } from "./i18n-provider";
 
@@ -98,7 +99,7 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
     try {
       if (isRegister) await registerUser({ email, handle, displayName, password });
       else await login({ email, password });
-      window.dispatchEvent(new Event("qanta:session-changed"));
+      window.dispatchEvent(new Event(sessionChangedEvent));
       router.replace("/portfolio");
       router.refresh();
     } catch (error) {
@@ -120,7 +121,7 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
     <div className="auth-card">
       <div className="auth-card-heading">
         <span className="section-kicker">{isRegister ? t("Новый участник", "New participant") : t("С возвращением", "Welcome back")}</span>
-        <h1>{isRegister ? t("Начните с 10 000 VUSD", "Start with 10,000 VUSD") : t("Войдите в Qanta", "Sign in to Qanta")}</h1>
+        <h1>{isRegister ? t("Начните с 10 000 VUSD", "Start with 10,000 VUSD") : t(`Войдите в ${brandName}`, `Sign in to ${brandName}`)}</h1>
         <p>{isRegister ? t("Один стартовый виртуальный грант. VUSD не имеет денежной стоимости.", "One starting virtual grant. VUSD has no cash value.") : t("Ваши позиции, заявки, сделки и история баланса уже ждут.", "Your positions, orders, trades, and balance history are waiting.")}</p>
       </div>
 
@@ -151,7 +152,7 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
         <span>{t("Продолжить с Google", "Continue with Google")}</span>
       </button>
       <p id="google-auth-disclosure" className="auth-google-disclosure">
-        {t("Продолжая с Google, вы подтверждаете: связанный аккаунт Qanta будет открыт, а если его ещё нет — создан новый. VUSD — виртуальный баланс, который нельзя купить, вывести, обменять или конвертировать.", "By continuing with Google, you confirm that the linked Qanta account will be opened or a new one will be created. VUSD is a virtual balance that cannot be bought, withdrawn, exchanged, or converted.")}
+        {t(`Продолжая с Google, вы подтверждаете: связанный аккаунт ${brandName} будет открыт, а если его ещё нет — создан новый. VUSD — виртуальный баланс, который нельзя купить, вывести, обменять или конвертировать.`, `By continuing with Google, you confirm that the linked ${brandName} account will be opened or a new one will be created. VUSD is a virtual balance that cannot be bought, withdrawn, exchanged, or converted.`)}
       </p>
 
       <div className="auth-divider" aria-hidden="true"><span>{t("или по электронной почте", "or use email")}</span></div>
@@ -189,7 +190,7 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
       </form>
 
       <p className="auth-switch">
-        {isRegister ? t("Уже есть аккаунт?", "Already have an account?") : t("Впервые в Qanta?", "New to Qanta?")}
+        {isRegister ? t("Уже есть аккаунт?", "Already have an account?") : t(`Впервые в ${brandName}?`, `New to ${brandName}?`)}
         <Link href={isRegister ? "/login" : "/register"}>{isRegister ? t("Войти", "Sign in") : t("Создать аккаунт", "Create account")}</Link>
       </p>
     </div>

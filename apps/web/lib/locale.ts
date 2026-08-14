@@ -3,7 +3,7 @@ export const supportedLocales = ["ru", "en"] as const;
 export type Locale = (typeof supportedLocales)[number];
 
 export const defaultLocale: Locale = "ru";
-export const localeCookieName = "qanta_locale";
+export const localeCookieName = "premarex_locale";
 
 export function parseLocale(value: string | null | undefined): Locale {
   return value === "en" ? "en" : defaultLocale;

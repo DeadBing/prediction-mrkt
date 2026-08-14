@@ -1,16 +1,19 @@
 import Link from "next/link";
+import { BrandLogo } from "@/components/brand-logo";
+import { brandDomain, brandName } from "@/lib/brand";
 import { pick } from "@/lib/locale";
 import { getServerLocale } from "@/lib/server-locale";
+import { getServerTheme } from "@/lib/server-theme";
 
 export async function SiteFooter() {
   const locale = await getServerLocale();
+  const theme = await getServerTheme();
   return (
     <footer className="site-footer">
       <div className="shell footer-grid">
         <div>
-          <Link href="/" className="brand footer-brand" aria-label={pick(locale, "Qanta — на главную", "Qanta — home")}>
-            <span className="brand-mark"><span /></span>
-            <span className="brand-word">QANTA</span>
+          <Link href="/" className="brand footer-brand" aria-label={pick(locale, `${brandName} — на главную`, `${brandName} — home`)}>
+            <BrandLogo variant={theme === "light" ? "inverse" : "tile"} />
           </Link>
           <p>{pick(locale, "Автоматические рынки криптовалют, Forex, CFD, экономических релизов и природных событий на виртуальный баланс VUSD.", "Automatic cryptocurrency, Forex, CFD, economic-release, and natural-event markets using a virtual VUSD balance.")}</p>
         </div>
@@ -29,7 +32,7 @@ export async function SiteFooter() {
         </div>
       </div>
       <div className="shell footer-bottom">
-        <span>© 2026 Qanta</span>
+        <span>© 2026 {brandName} · {brandDomain}</span>
         <span>{pick(locale, "Закрытый пилот · криптовалюты · Forex · CFD · экономика · природа", "Closed pilot · cryptocurrency · Forex · CFDs · economic releases · natural events")}</span>
       </div>
     </footer>

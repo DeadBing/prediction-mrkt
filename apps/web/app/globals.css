@@ -202,12 +202,8 @@ h1, h2, h3, p { margin-top: 0; }
 }
 .header-inner { display: flex; height: 68px; align-items: center; gap: 34px; }
 .brand { display: inline-flex; align-items: center; gap: 9px; flex: none; }
-.brand-mark { position: relative; display: inline-grid; width: 23px; height: 23px; place-items: center; border: 1.5px solid var(--lime); border-radius: 50%; }
-.brand-mark::before, .brand-mark::after, .brand-mark span { content: ""; position: absolute; width: 3px; border-radius: 3px; background: var(--lime); }
-.brand-mark::before { left: 5px; height: 6px; bottom: 5px; }
-.brand-mark span { left: 10px; height: 12px; bottom: 5px; }
-.brand-mark::after { right: 5px; height: 9px; bottom: 5px; }
-.brand-word { font-size: 16px; font-weight: 900; letter-spacing: .17em; }
+.brand-mark { display: block; width: 26px; height: 26px; flex: none; border-radius: 7px; }
+.brand-word { font-size: 17px; font-weight: 800; letter-spacing: -.025em; }
 .beta-tag { padding: 2px 5px; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); font-size: 9px; letter-spacing: .08em; text-transform: uppercase; }
 .desktop-nav { display: flex; align-self: stretch; align-items: center; gap: 4px; }
 .desktop-nav a { position: relative; display: flex; height: 100%; align-items: center; padding: 0 14px; color: var(--muted); font-size: 14px; font-weight: 650; }
@@ -834,7 +830,7 @@ h1, h2, h3, p { margin-top: 0; }
 .not-found-page .button { margin-top: 12px; }
 .error-page-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 
-/* Qanta product guidance */
+/* Premarex product guidance */
 .market-contract-summary { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 1px; margin: 0 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--line-soft); overflow: hidden; }
 .market-contract-summary > div { display: grid; min-width: 0; grid-template-columns: auto 1fr; align-items: start; gap: 10px; padding: 14px 16px; background: var(--panel); }
 .market-contract-summary > div > svg { margin-top: 1px; color: var(--muted-bright); }

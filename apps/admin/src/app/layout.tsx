@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { AdminShell } from "@/components/admin-shell";
+import { brandName } from "@/lib/brand";
 import { AdminI18nProvider } from "@/i18n/provider";
 import { getAdminI18n } from "@/i18n/server";
 import { isAdminMockMode } from "@/lib/admin-api";
@@ -9,7 +10,8 @@ import "./globals.css";
 export async function generateMetadata(): Promise<Metadata> {
   const { t } = await getAdminI18n();
   return {
-    title: { default: `Qanta · ${t("Управление рынком")}`, template: "%s · Qanta" },
+    applicationName: brandName,
+    title: { default: `${brandName} · ${t("Управление рынком")}`, template: `%s · ${brandName}` },
     description: t("Операционная панель prediction market"),
   };
 }

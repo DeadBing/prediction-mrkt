@@ -5,6 +5,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { useAdminI18n } from "@/i18n/provider";
 import { AuthRequestError, getCurrentAdmin, logoutAdmin, type AdminSession } from "@/lib/auth-api";
+import { brandName } from "@/lib/brand";
+import { BrandMark } from "./brand-logo";
 import { Icon, type IconName } from "./icon";
 import { LocaleSwitch } from "./locale-switch";
 
@@ -125,13 +127,9 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
       <aside id="admin-navigation" className={`sidebar ${mobileOpen ? "sidebar--open" : ""}`}>
         <div className="sidebar__brand">
           <Link href="/" className="brand" onClick={() => setMobileOpen(false)}>
-            <span className="brand__mark" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </span>
+            <BrandMark className="brand__mark" />
             <span>
-              <strong>QANTA</strong>
+              <strong>{brandName}</strong>
               <small>{t("Рыночные операции")}</small>
             </span>
           </Link>

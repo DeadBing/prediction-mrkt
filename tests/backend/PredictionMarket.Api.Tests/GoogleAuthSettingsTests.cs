@@ -33,9 +33,9 @@ public sealed class GoogleAuthSettingsTests
     }
 
     [Theory]
-    [InlineData("http://qanta.example")]
-    [InlineData("https://qanta.example/path")]
-    [InlineData("https://user@qanta.example")]
+    [InlineData("http://premarex.example")]
+    [InlineData("https://premarex.example/path")]
+    [InlineData("https://user@premarex.example")]
     public void Enabled_google_authentication_requires_a_safe_public_origin(string publicUrl)
     {
         var configuration = EnabledConfiguration(publicUrl);

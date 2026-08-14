@@ -192,7 +192,7 @@ const profiles: Record<string, PublicProfile> = Object.fromEntries(leaderboardEn
   displayName: entry.displayName,
   initials: entry.initials,
   avatarUrl: entry.avatarUrl,
-  bio: entry.handle === "arcticfox" ? portfolio.bio : "Участник закрытого пилота Qanta.",
+  bio: entry.handle === "arcticfox" ? portfolio.bio : "Участник закрытого пилота Premarex.",
   joinedAt: "2026-08-01T00:00:00.000Z",
   rank: entry.rank,
   score: entry.score,

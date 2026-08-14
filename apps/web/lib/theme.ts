@@ -1,4 +1,4 @@
-export const themeCookieName = "qanta_theme";
+export const themeCookieName = "premarex_theme";
 
 export const themes = ["dark", "light"] as const;
 
