@@ -666,7 +666,7 @@ export const naturalWeatherDashboard: NaturalWeatherDashboard = {
       minimumResult: false,
       forecastSourceUrl: "https://api.open-meteo.com/v1/forecast?latitude=52.52437&longitude=13.41053",
       ensembleSourceUrl: "https://ensemble-api.open-meteo.com/v1/ensemble?latitude=52.52437&longitude=13.41053",
-      settlementSourceUrl: "https://archive-api.open-meteo.com/v1/archive?latitude=52.52437&longitude=13.41053",
+      settlementSourceUrl: "https://historical-forecast-api.open-meteo.com/v1/forecast?latitude=52.52437&longitude=13.41053",
       verificationSourceUrl: "https://open-meteo.com/en/docs/historical-weather-api",
       marketsCreatedAt: "2026-08-08T12:00:00Z",
       resolvedAt: "2026-08-10T04:12:00Z",

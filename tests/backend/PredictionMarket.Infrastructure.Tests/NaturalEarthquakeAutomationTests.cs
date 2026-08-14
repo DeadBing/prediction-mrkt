@@ -501,6 +501,34 @@ public sealed class NaturalEarthquakeAutomationTests
         Assert.Equal("us-first", occurrence.MagnitudeTriggerEventId);
     }
 
+    /// <summary>
+    /// First-write-wins is a published fact: a later catalogue revision that inserts an earlier qualifying quake must
+    /// not rewrite when the Yes answer was first determined. Resolution still re-reads the complete period.
+    /// </summary>
+    [Fact]
+    public async Task A_later_catalogue_revision_does_not_rewrite_the_recorded_trigger()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(JustAfterMonthStart);
+        var catalogue = await CreateOccurrenceAsync(db, clock);
+
+        catalogue.Readings = [.. catalogue.Readings, Quake("us-first", 6.2m, PeriodStart.AddDays(2), JapanLatitude, JapanLongitude)];
+        clock.Set(PeriodStart.AddDays(3));
+        await CreateService(db, catalogue, clock, Settings(("NaturalEarthquake:MaxWindowsPerCycle", "40"))).RunIngestionCycleAsync();
+        await CreateService(db, catalogue, clock).RunMarketCycleAsync();
+
+        catalogue.Readings = [.. catalogue.Readings, Quake("us-earlier", 7.1m, PeriodStart.AddDays(1), JapanLatitude, JapanLongitude)];
+        clock.Set(PeriodStart.AddDays(4));
+        await CreateService(db, catalogue, clock, Settings(("NaturalEarthquake:MaxWindowsPerCycle", "40"))).RunIngestionCycleAsync();
+        var result = await CreateService(db, catalogue, clock).RunMarketCycleAsync();
+
+        Assert.Equal(0, result.ConditionsMet);
+        var occurrence = await db.NaturalEarthquakeOccurrences.AsNoTracking().SingleAsync(x => x.PeriodStart == PeriodStart);
+        Assert.Equal(PeriodStart.AddDays(2), occurrence.MagnitudeConditionMetAt);
+        Assert.Equal("us-first", occurrence.MagnitudeTriggerEventId);
+    }
+
     // ---------------------------------------------------------------- lifecycle and resolution
 
     [Fact]

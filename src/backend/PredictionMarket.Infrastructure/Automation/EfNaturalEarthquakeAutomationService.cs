@@ -777,14 +777,10 @@ internal sealed class EfNaturalEarthquakeAutomationService(
         {
             try
             {
-                var observations = await db.NaturalEarthquakeObservations.AsNoTracking()
-                    .Where(x => x.Provider == catalogue.Name && x.CountryCode == occurrence.CountryCode &&
-                                x.GeoVersion == occurrence.GeoVersion && x.Magnitude >= occurrence.MinimumMagnitude &&
-                                x.OccurredAt >= occurrence.PeriodStart && x.OccurredAt < occurrence.PeriodEnd)
-                    .OrderBy(x => x.OccurredAt).ThenBy(x => x.ExternalId)
-                    .Select(x => new { x.ExternalId, x.OccurredAt, x.Magnitude })
-                    .ToListAsync(cancellationToken);
-
+                // Cheap pre-check so a quiet month does not take the occurrence row lock. The write path re-reads
+                // observations under that lock and first-write-wins, so a concurrent cycle cannot rewrite the trigger.
+                var observations = await LoadPeriodObservationsAsync(occurrence.CountryCode, occurrence.GeoVersion,
+                    occurrence.MinimumMagnitude, occurrence.PeriodStart, occurrence.PeriodEnd, cancellationToken);
                 var magnitudeTrigger = occurrence.MagnitudeConditionMetAt is null
                     ? observations.FirstOrDefault(x => x.Magnitude >= occurrence.CalculatedMagnitude)
                     : null;
@@ -793,24 +789,7 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                     : null;
                 if (magnitudeTrigger is null && countTrigger is null) continue;
 
-                db.ChangeTracker.Clear();
-                var tracked = await db.NaturalEarthquakeOccurrences.SingleOrDefaultAsync(x => x.Id == occurrence.Id, cancellationToken);
-                if (tracked is null || tracked.Status == NaturalOccurrenceStatus.Resolved) continue;
-                if (magnitudeTrigger is not null)
-                {
-                    tracked.RecordConditionMet(NaturalEarthquakeMarketKind.MaximumMagnitude, magnitudeTrigger.OccurredAt,
-                        magnitudeTrigger.ExternalId, now);
-                    recorded++;
-                }
-
-                if (countTrigger is not null)
-                {
-                    tracked.RecordConditionMet(NaturalEarthquakeMarketKind.EarthquakeCount, countTrigger.OccurredAt, null, now);
-                    recorded++;
-                }
-
-                await db.SaveChangesAsync(cancellationToken);
-                db.ChangeTracker.Clear();
+                recorded += await PersistConditionMetAsync(occurrence.Id, cancellationToken);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -822,6 +801,83 @@ internal sealed class EfNaturalEarthquakeAutomationService(
 
         return new ConditionPassResult(recorded, failed);
     }
+
+    /// <summary>
+    /// Persists an early determination under the occurrence row lock. Overlapping market cycles share no advisory lock
+    /// once the close pass has finished, so this is what keeps the first recorded trigger stable.
+    /// </summary>
+    private async Task<int> PersistConditionMetAsync(Guid occurrenceId, CancellationToken cancellationToken)
+    {
+        db.ChangeTracker.Clear();
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        try
+        {
+            var occurrence = await LoadOccurrenceForUpdateAsync(occurrenceId, cancellationToken);
+            var now = clock.GetUtcNow().ToUniversalTime();
+            if (occurrence is null ||
+                occurrence.Status == NaturalOccurrenceStatus.Resolved ||
+                now < occurrence.PeriodStart ||
+                now >= occurrence.PeriodEnd ||
+                (occurrence.MagnitudeConditionMetAt is not null && occurrence.CountConditionMetAt is not null))
+            {
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                db.ChangeTracker.Clear();
+                return 0;
+            }
+
+            var observations = await LoadPeriodObservationsAsync(occurrence.CountryCode, occurrence.GeoVersion,
+                occurrence.MinimumMagnitude, occurrence.PeriodStart, occurrence.PeriodEnd, cancellationToken);
+            var recorded = 0;
+            if (occurrence.MagnitudeConditionMetAt is null)
+            {
+                var magnitudeTrigger = observations.FirstOrDefault(x => x.Magnitude >= occurrence.CalculatedMagnitude);
+                if (magnitudeTrigger is not null)
+                {
+                    occurrence.RecordConditionMet(NaturalEarthquakeMarketKind.MaximumMagnitude,
+                        magnitudeTrigger.OccurredAt, magnitudeTrigger.ExternalId, now);
+                    recorded++;
+                }
+            }
+
+            if (occurrence.CountConditionMetAt is null && observations.Count >= occurrence.CalculatedCount)
+            {
+                var countTrigger = observations[occurrence.CalculatedCount - 1];
+                occurrence.RecordConditionMet(NaturalEarthquakeMarketKind.EarthquakeCount, countTrigger.OccurredAt,
+                    null, now);
+                recorded++;
+            }
+
+            if (recorded > 0) await db.SaveChangesAsync(cancellationToken);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+            db.ChangeTracker.Clear();
+            return recorded;
+        }
+        catch
+        {
+            if (transaction is not null) await transaction.RollbackAsync(CancellationToken.None);
+            db.ChangeTracker.Clear();
+            throw;
+        }
+    }
+
+    private Task<List<PeriodObservation>> LoadPeriodObservationsAsync(
+        string countryCode,
+        string geoVersion,
+        decimal minimumMagnitude,
+        DateTimeOffset periodStart,
+        DateTimeOffset periodEnd,
+        CancellationToken cancellationToken) =>
+        db.NaturalEarthquakeObservations.AsNoTracking()
+            .Where(x => x.Provider == catalogue.Name && x.CountryCode == countryCode &&
+                        x.GeoVersion == geoVersion && x.Magnitude >= minimumMagnitude &&
+                        x.OccurredAt >= periodStart && x.OccurredAt < periodEnd)
+            .OrderBy(x => x.OccurredAt).ThenBy(x => x.ExternalId)
+            .Select(x => new PeriodObservation(x.ExternalId, x.OccurredAt, x.Magnitude))
+            .ToListAsync(cancellationToken);
+
+    private readonly record struct PeriodObservation(string ExternalId, DateTimeOffset OccurredAt, decimal Magnitude);
 
     // ---------------------------------------------------------------- resolution
 

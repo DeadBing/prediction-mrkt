@@ -382,6 +382,56 @@ public sealed class PostgresNaturalMarketSchemaTests
             .CountAsync(x => x.Status == NaturalOccurrenceStatus.Resolved));
     }
 
+    /// <summary>
+    /// Two overlapping market cycles share no advisory lock once the close pass has finished. The occurrence row lock
+    /// is what keeps the first recorded trigger from being rewritten.
+    /// </summary>
+    [Fact]
+    public async Task Two_concurrent_condition_passes_record_the_first_trigger_once()
+    {
+        await using var database = await NaturalDatabase.TryCreateAsync();
+        if (database is null) return;
+        await using var seedDb = database.CreateDbContext();
+        await SeedPlatformAsync(seedDb);
+        await IngestHistoryAsync(database);
+        var clock = new MutableClock(Now);
+        var history = HistoryReadings();
+        await using (var provisionDb = database.CreateDbContext())
+        {
+            var created = await CreateService(provisionDb, new StubCatalogue { Readings = history }, clock)
+                .RunMarketCycleAsync();
+            Assert.Equal(1, created.OccurrencesCreated);
+        }
+
+        var triggerAt = PeriodStart.AddDays(4);
+        var catalogue = new StubCatalogue
+        {
+            Readings = [.. history, new NaturalEarthquakeReading(
+                "us-trigger", triggerAt, 7.4m, JapanLatitude, JapanLongitude, 10m, "test", triggerAt)]
+        };
+        clock.Set(PeriodStart.AddDays(5));
+        await using (var ingestDb = database.CreateDbContext())
+        {
+            await CreateService(ingestDb, catalogue, clock, Settings(("NaturalEarthquake:MaxWindowsPerCycle", "40")))
+                .RunIngestionCycleAsync();
+        }
+
+        await using var firstDb = database.CreateDbContext("natural-condition-first");
+        await using var secondDb = database.CreateDbContext("natural-condition-second");
+        var results = await Task.WhenAll(
+            CreateService(firstDb, catalogue, clock).RunMarketCycleAsync(),
+            CreateService(secondDb, catalogue, clock).RunMarketCycleAsync());
+
+        Assert.Equal(1, results.Sum(result => result.ConditionsMet));
+        Assert.Equal(0, results.Sum(result => result.Failed));
+        seedDb.ChangeTracker.Clear();
+        var occurrence = await seedDb.NaturalEarthquakeOccurrences.AsNoTracking().SingleAsync();
+        Assert.Equal(triggerAt, occurrence.MagnitudeConditionMetAt);
+        Assert.Equal("us-trigger", occurrence.MagnitudeTriggerEventId);
+        Assert.Null(occurrence.CountConditionMetAt);
+        Assert.NotEqual(NaturalOccurrenceStatus.Resolved, occurrence.Status);
+    }
+
     // ---------------------------------------------------------------- fixtures
 
     private static async Task SeedPlatformAsync(PredictionMarketDbContext db)

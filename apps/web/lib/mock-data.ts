@@ -17,6 +17,7 @@ import {
   economicReleaseTitle,
   type EconomicReleaseFacts,
 } from "./economic-release-copy";
+import { marketAcceptsOrders } from "./market-trading";
 import {
   naturalEarthquakeDescription,
   naturalEarthquakeEventTitle,
@@ -353,11 +354,13 @@ const earthquakeSummaries: MarketSummary[] = earthquakeSeed.map((seed) => {
     kind: seed.kind,
     threshold: seed.threshold,
     rawProbabilityBps: seed.rawProbabilityBps,
-    baseProbabilityBps: seed.probability * 100,
+    baseProbabilityBps: seed.rawProbabilityBps,
     conditionMetAt: seed.conditionMetAt,
     observedMaximumMagnitude: seed.observedMaximumMagnitude,
   };
   const id = `m-${seed.slug}`;
+  const opensAt = isoAt(monthStartMs);
+  const closesAt = isoAt(monthEndMs);
   return {
     id,
     slug: seed.slug,
@@ -367,10 +370,10 @@ const earthquakeSummaries: MarketSummary[] = earthquakeSeed.map((seed) => {
     category: "natural",
     kind: "natural_earthquake",
     status: "open",
-    opensAt: isoAt(monthStartMs),
-    closesAt: isoAt(monthEndMs),
+    opensAt,
+    closesAt,
     tradingClosesAt: null,
-    acceptsOrders: true,
+    acceptsOrders: marketAcceptsOrders("open", opensAt, closesAt, null, generatedAtMs),
     outcomes: [
       { id: `${id}-yes`, label: "Да", shortLabel: "Да", probability: seed.probability, change24h: null, color: "#c9ff65" },
       { id: `${id}-no`, label: "Нет", shortLabel: "Нет", probability: 100 - seed.probability, change24h: null, color: "#ff7b72" },
@@ -447,11 +450,14 @@ const weatherSummaries: MarketSummary[] = weatherSeed.map((seed) => {
     thresholdCelsius: seed.thresholdCelsius,
     forecastCelsius: seed.forecastCelsius,
     rawProbabilityBps: seed.rawProbabilityBps,
-    baseProbabilityBps: seed.probability * 100,
+    baseProbabilityBps: seed.rawProbabilityBps,
     actualCelsius: seed.actualCelsius,
     result: seed.result,
   };
   const id = `m-${seed.slug}`;
+  const opensAt = isoAt(weatherDayStartMs - 18 * hourMs);
+  const closesAt = isoAt(weatherDayEndMs);
+  const tradingClosesAt = isoAt(weatherTradingClosesMs);
   return {
     id,
     slug: seed.slug,
@@ -461,10 +467,10 @@ const weatherSummaries: MarketSummary[] = weatherSeed.map((seed) => {
     category: "natural",
     kind: "natural_weather",
     status: "settled",
-    opensAt: isoAt(weatherDayStartMs - 18 * hourMs),
-    closesAt: isoAt(weatherDayEndMs),
-    tradingClosesAt: isoAt(weatherTradingClosesMs),
-    acceptsOrders: false,
+    opensAt,
+    closesAt,
+    tradingClosesAt,
+    acceptsOrders: marketAcceptsOrders("settled", opensAt, closesAt, tradingClosesAt, generatedAtMs),
     outcomes: [
       { id: `${id}-yes`, label: "Да", shortLabel: "Да", probability: seed.probability, change24h: null, color: "#c9ff65" },
       { id: `${id}-no`, label: "Нет", shortLabel: "Нет", probability: 100 - seed.probability, change24h: null, color: "#ff7b72" },
