@@ -461,8 +461,8 @@ public sealed class NaturalEarthquakeAutomationTests
         var clock = new MutableClock(JustAfterMonthStart);
         await CreateOccurrenceAsync(db, clock);
         var orders = new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build());
-        var buyer = await CreateFundedUserAsync(db, "buyer@qanta.test");
-        var counterparty = await CreateFundedUserAsync(db, "counterparty@qanta.test");
+        var buyer = await CreateFundedUserAsync(db, "buyer@premarex.test");
+        var counterparty = await CreateFundedUserAsync(db, "counterparty@premarex.test");
 
         foreach (var market in await db.Markets.AsNoTracking().Include(x => x.Outcomes).ToListAsync())
         {
@@ -596,7 +596,7 @@ public sealed class NaturalEarthquakeAutomationTests
         var clock = new MutableClock(JustAfterMonthStart);
         var catalogue = await CreateOccurrenceAsync(db, clock);
         var orders = new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build());
-        var trader = await CreateFundedUserAsync(db, "trader@qanta.test");
+        var trader = await CreateFundedUserAsync(db, "trader@premarex.test");
         var market = await db.Markets.AsNoTracking().Include(x => x.Outcomes).FirstAsync();
         await orders.PlaceAsync(new PlaceOrderCommand(trader, market.Id,
             market.Outcomes.Single(outcome => outcome.Slug == "yes").Id, OrderSide.Buy,
@@ -908,7 +908,7 @@ public sealed class NaturalEarthquakeAutomationTests
 
     private static async Task SeedPlatformAsync(PredictionMarketDbContext db, bool japanActive = true)
     {
-        var admin = User.Register("admin@qanta.test", "Admin", JustAfterMonthStart);
+        var admin = User.Register("admin@premarex.test", "Admin", JustAfterMonthStart);
         admin.PromoteToAdmin(JustAfterMonthStart);
         db.Users.Add(admin);
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "System MM", JustAfterMonthStart));

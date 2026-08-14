@@ -121,7 +121,7 @@ export function MmControl({ marketId, initial, eligibleSystemAccounts, mockMode 
   return (
     <section className="panel mm-panel">
       <div className="mm-panel__top">
-        <div><span className="section-icon"><Icon name="zap" width={19} height={19} /></span><div><h2>{t("System MM · будущий этап")}</h2><p>{runtimeLocked ? t("На запуске Qanta не выставляет собственные заявки") : initial.strategy}</p></div></div>
+        <div><span className="section-icon"><Icon name="zap" width={19} height={19} /></span><div><h2>{t("System MM · будущий этап")}</h2><p>{runtimeLocked ? t("На запуске Premarex не выставляет собственные заявки") : initial.strategy}</p></div></div>
         <label className="switch" title={runtimeLocked ? t("Функция физически отключена конфигурацией запуска") : undefined}><input type="checkbox" checked={active} onChange={(event) => setConfig((current) => ({ ...current, enabled: event.target.checked }))} disabled={runtimeLocked || requestState !== "idle"} aria-label={t("Включить System MM")} /><span /></label>
       </div>
       <div className={`mm-state mm-state--${active ? "on" : "off"}`}><span /><strong>{t(runtimeLocked ? "Отключён на запуске" : killSwitch ? "Kill switch активен" : active ? "Котирование активно" : "Котирование остановлено")}</strong><small>{t(runtimeLocked ? "торгуют только участники" : requestState === "loading" ? "загрузка конфигурации…" : "heartbeat · 2 сек назад")}</small></div>

@@ -5,6 +5,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { useAdminI18n } from "@/i18n/provider";
 import { AuthRequestError, getCurrentAdmin, logoutAdmin, type AdminSession } from "@/lib/auth-api";
+import { brandName } from "@/lib/brand";
+import { BrandMark } from "./brand-mark";
 import { Icon, type IconName } from "./icon";
 import { LocaleSwitch } from "./locale-switch";
 
@@ -44,7 +46,7 @@ const titles: Record<string, string> = {
 
 const mockSession: AdminSession = {
   id: "mock-admin",
-  email: "mock@puls.local",
+  email: "mock@premarex.local",
   displayName: "Mock Admin",
   role: "Admin",
   walletId: "mock-wallet",
@@ -126,12 +128,10 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
         <div className="sidebar__brand">
           <Link href="/" className="brand" onClick={() => setMobileOpen(false)}>
             <span className="brand__mark" aria-hidden="true">
-              <i />
-              <i />
-              <i />
+              <BrandMark />
             </span>
             <span>
-              <strong>QANTA</strong>
+              <strong>{brandName}</strong>
               <small>{t("Рыночные операции")}</small>
             </span>
           </Link>

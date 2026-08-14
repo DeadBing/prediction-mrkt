@@ -193,7 +193,7 @@ public sealed class LiveEconomicCalendarEndToEndTests(ITestOutputHelper output)
 
     private static async Task SeedPlatformAsync(PredictionMarketDbContext db, DateTimeOffset now)
     {
-        var admin = User.RegisterExternal("admin@qanta.test", "Admin", now);
+        var admin = User.RegisterExternal("admin@premarex.test", "Admin", now);
         admin.PromoteToAdmin(now);
         db.Users.Add(admin);
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "System MM", now));

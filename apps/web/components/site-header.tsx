@@ -5,8 +5,10 @@ import { usePathname, useRouter } from "next/navigation";
 import { LogOut, Menu, WalletCards, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getCurrentUser, logout, type AuthenticatedUser } from "@/lib/browser-api";
+import { brandName, sessionChangedEvent } from "@/lib/brand";
 import { formatPoints } from "@/lib/format";
 import type { Theme } from "@/lib/theme";
+import { BrandMark } from "./brand-mark";
 import { LanguageSwitch } from "./language-switch";
 import { ThemeSwitch } from "./theme-switch";
 import { useI18n } from "./i18n-provider";
@@ -43,10 +45,10 @@ export function SiteHeader({ theme }: { theme: Theme }) {
     };
 
     refreshSession();
-    window.addEventListener("qanta:session-changed", refreshSession);
+    window.addEventListener(sessionChangedEvent, refreshSession);
     return () => {
       cancelled = true;
-      window.removeEventListener("qanta:session-changed", refreshSession);
+      window.removeEventListener(sessionChangedEvent, refreshSession);
     };
   }, [pathname]);
 
@@ -57,7 +59,7 @@ export function SiteHeader({ theme }: { theme: Theme }) {
       await logout();
       setSession({ status: "anonymous", user: null });
       setMenuOpen(false);
-      window.dispatchEvent(new Event("qanta:session-changed"));
+      window.dispatchEvent(new Event(sessionChangedEvent));
       router.replace("/");
       router.refresh();
     } catch {
@@ -78,9 +80,9 @@ export function SiteHeader({ theme }: { theme: Theme }) {
   return (
     <header className="site-header">
       <div className="shell header-inner">
-        <Link href="/" className="brand" aria-label={t("Qanta — на главную", "Qanta — home")}>
-          <span className="brand-mark"><span /></span>
-          <span className="brand-word">QANTA</span>
+        <Link href="/" className="brand" aria-label={t(`${brandName} — на главную`, `${brandName} — home`)}>
+          <BrandMark className="brand-mark" />
+          <span className="brand-word">{brandName}</span>
           <span className="beta-tag">{t("пилот", "pilot")}</span>
         </Link>
 
