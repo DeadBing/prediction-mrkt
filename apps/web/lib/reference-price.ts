@@ -237,10 +237,10 @@ export function isFreshReferencePricePoint(
 }
 
 /**
- * Accumulates observed transient ticks into a bounded provisional trace using the same ordering rules the relay
+ * Accumulates observed transient ticks into a bounded last-price trace using the same ordering rules the relay
  * applies: a strictly older provider timestamp is rejected, an equal timestamp keeps the last received price, and
  * nothing is appended when the tick changes neither the timestamp nor the price. The trace stays free of OHLC
- * fields, so a rendered trace can never be mistaken for a completed candle.
+ * fields, so the last-price line can never be mistaken for a completed candle.
  */
 export function appendReferencePriceTick(
   trace: readonly ReferencePricePoint[],
