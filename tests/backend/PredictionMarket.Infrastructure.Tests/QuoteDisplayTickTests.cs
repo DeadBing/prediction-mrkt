@@ -81,7 +81,7 @@ public sealed class QuoteDisplayTickTests
     public void Migration_creates_display_ticks_and_can_drop_them()
     {
         using var db = ModelOnlyDb();
-        var latest = Assert.Single(db.Database.GetMigrations().Where(name => name.EndsWith("_QuoteDisplayTicks", StringComparison.Ordinal)));
+        var latest = Assert.Single(db.Database.GetMigrations(), name => name.EndsWith("_QuoteDisplayTicks", StringComparison.Ordinal));
         var previous = db.Database.GetMigrations().Reverse().Skip(1).First();
         var upgrade = db.GetService<IMigrator>().GenerateScript(previous, latest);
         var rollback = db.GetService<IMigrator>().GenerateScript(latest, previous);
