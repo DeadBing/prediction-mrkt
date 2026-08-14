@@ -151,8 +151,7 @@ assert.equal(traceModel.line.match(/M/g)?.length, 1);
 assert.equal(traceModel.line.match(/L/g)?.length, 45);
 assert.equal(traceModel.lastPricePoint?.point, trace[44]);
 
-// A lapse in observation is not movement: the provisional path breaks instead of bridging minutes the browser
-// never observed, while the segment from the newest completed candle to the first observed tick is kept.
+// A quiet intra-session gap stays on the last-price line. Only a missing 15-minute session bar breaks the path.
 let gapped: readonly ReferencePricePoint[] = [];
 for (const offsetSeconds of [0, 1, 2, 600, 601, 602]) {
   gapped = appendReferencePriceTick(gapped, {
@@ -240,17 +239,27 @@ assert.equal(fifteenMinuteModel.coordinates.filter((coordinate) => coordinate.po
 assert.ok(fifteenMinuteClose.x > 700);
 
 // A reload seeds the last-price line from persisted display ticks before any new live event arrives.
+// Those ticks are history, not a provisional live price.
 const reloadedTicks = [0, 1, 2, 3, 4].map((index) => ({
   at: new Date(Date.parse("2026-08-13T12:15:01.000Z") + index * 1_000).toISOString(),
   price: 1.1671 + index * 0.0001,
 }));
-const reloaded = buildChartModel([persistedCandle], reloadedTicks, "1h", null, true);
+const reloaded = buildChartModel([persistedCandle], [], "1h", null, true, reloadedTicks);
 assert.ok(reloaded);
-assert.equal(reloaded.provisionalTrace.length, 5);
+assert.equal(reloaded.provisionalTrace.length, 0);
+assert.equal(reloaded.provisional, undefined);
 assert.equal(reloaded.line.match(/M/g)?.length, 1);
 assert.ok((reloaded.line.match(/L/g)?.length ?? 0) >= 5);
 assert.equal(reloaded.currentPrice, reloadedTicks[4].price);
 assert.equal(reloaded.firstPrice, persistedCandle.close);
+
+// A later live tick at the same timestamp as a persisted sample keeps the live price on the line.
+const overlapLive = { at: reloadedTicks[4].at, price: 1.1699 };
+const overlapped = buildChartModel([persistedCandle], [overlapLive], "1h", null, true, reloadedTicks);
+assert.ok(overlapped);
+assert.equal(overlapped.currentPrice, overlapLive.price);
+assert.equal(overlapped.provisional?.point, overlapLive);
+assert.equal(overlapped.provisionalTrace.length, 1);
 
 // Completed closes alone already draw a last-price line, so a Forex market is not a set of disconnected candles.
 const closeLine = buildChartModel(forexCandles, [], "1h", null, true);

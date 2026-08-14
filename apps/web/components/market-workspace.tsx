@@ -515,6 +515,7 @@ export function MarketWorkspace({ market, liveMode = false, initialOutcomeId }: 
                 livePoint={realtime.referencePricePoint}
                 liveTrace={realtime.referencePriceTrace}
                 realtimeState={realtime.referenceConnectionState}
+                historyRefreshRevision={realtime.historyRefreshRevision}
               />
             : <ProbabilityChart marketId={market.id} outcome={outcome} mockHistory={market.priceHistory[outcome.id] ?? []} liveMode={liveMode} lastTradeSequence={realtime.lastTradeSequence} historyRefreshRevision={realtime.historyRefreshRevision} />}
         </div>
