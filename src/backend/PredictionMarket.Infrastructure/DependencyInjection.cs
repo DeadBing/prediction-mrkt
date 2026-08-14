@@ -22,6 +22,12 @@ public static class DependencyInjection
     private const string TwelveDataRestClientName = "TwelveDataRest";
     private const string EconomicCalendarPrimaryClientName = "EconomicCalendarPrimary";
     private const string EconomicCalendarVerificationClientName = "EconomicCalendarVerification";
+    private const string EarthquakePrimaryClientName = "NaturalEarthquakePrimary";
+    private const string EarthquakeVerificationClientName = "NaturalEarthquakeVerification";
+    private const string WeatherForecastClientName = "NaturalWeatherForecast";
+    private const string WeatherEnsembleClientName = "NaturalWeatherEnsemble";
+    private const string WeatherSettlementPrimaryClientName = "NaturalWeatherSettlementPrimary";
+    private const string WeatherSettlementVerificationClientName = "NaturalWeatherSettlementVerification";
 
     public static IServiceCollection AddPredictionMarketInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
@@ -153,7 +159,98 @@ public static class DependencyInjection
                     : throw new InvalidOperationException("EconomicCalendar:Mode must be Mock or ForexFactory.");
         });
         services.AddScoped<IEconomicCalendarAutomationService, EfEconomicCalendarAutomationService>();
+        AddNaturalMarketAutomation(services);
         return services;
+    }
+
+    /// <summary>
+    /// Registers the Natural families. Country boundaries are a singleton because parsing and indexing the embedded
+    /// dataset once per process is far cheaper than once per request, and the data is immutable.
+    /// </summary>
+    private static void AddNaturalMarketAutomation(IServiceCollection services)
+    {
+        services.AddSingleton<INaturalCountryLocator>(_ => NaturalCountryLocator.Shared);
+        // Both earthquake confirmations may point at the same catalogue host, in which case the guarantee is two
+        // independent reads rather than two independent hosts.
+        services.AddHttpClient(EarthquakePrimaryClientName, (provider, client) => ConfigureJsonClient(
+            provider.GetRequiredService<IConfiguration>(), client, "NaturalEarthquake:PrimaryBaseUrl",
+            "https://earthquake.usgs.gov", "NaturalEarthquake:UserAgent", "NaturalEarthquake:TimeoutSeconds", 30, 48_000_000));
+        services.AddHttpClient(EarthquakeVerificationClientName, (provider, client) => ConfigureJsonClient(
+            provider.GetRequiredService<IConfiguration>(), client, "NaturalEarthquake:VerificationBaseUrl",
+            "https://earthquake.usgs.gov", "NaturalEarthquake:UserAgent", "NaturalEarthquake:TimeoutSeconds", 30, 48_000_000));
+        services.AddTransient<UsgsEarthquakeProvider>(provider =>
+        {
+            var factory = provider.GetRequiredService<IHttpClientFactory>();
+            return new UsgsEarthquakeProvider(factory.CreateClient(EarthquakePrimaryClientName),
+                factory.CreateClient(EarthquakeVerificationClientName));
+        });
+        services.AddTransient<MockNaturalEarthquakeProvider>(provider =>
+            new MockNaturalEarthquakeProvider(provider.GetRequiredService<TimeProvider>()));
+        services.AddTransient<INaturalEarthquakeProvider>(provider =>
+        {
+            var mode = provider.GetRequiredService<IConfiguration>()["NaturalEarthquake:Mode"] ?? "Usgs";
+            return mode.Equals("Mock", StringComparison.OrdinalIgnoreCase)
+                ? provider.GetRequiredService<MockNaturalEarthquakeProvider>()
+                : mode.Equals("Usgs", StringComparison.OrdinalIgnoreCase)
+                    ? provider.GetRequiredService<UsgsEarthquakeProvider>()
+                    : throw new InvalidOperationException("NaturalEarthquake:Mode must be Mock or Usgs.");
+        });
+        services.AddHttpClient(WeatherForecastClientName, (provider, client) => ConfigureJsonClient(
+            provider.GetRequiredService<IConfiguration>(), client, "NaturalWeather:ForecastBaseUrl",
+            "https://api.open-meteo.com", "NaturalWeather:UserAgent", "NaturalWeather:TimeoutSeconds", 20, 4_000_000));
+        services.AddHttpClient(WeatherEnsembleClientName, (provider, client) => ConfigureJsonClient(
+            provider.GetRequiredService<IConfiguration>(), client, "NaturalWeather:EnsembleBaseUrl",
+            "https://ensemble-api.open-meteo.com", "NaturalWeather:UserAgent", "NaturalWeather:TimeoutSeconds", 20, 8_000_000));
+        services.AddHttpClient(WeatherSettlementPrimaryClientName, (provider, client) => ConfigureJsonClient(
+            provider.GetRequiredService<IConfiguration>(), client, "NaturalWeather:SettlementBaseUrl",
+            "https://historical-forecast-api.open-meteo.com", "NaturalWeather:UserAgent", "NaturalWeather:TimeoutSeconds", 20, 4_000_000));
+        services.AddHttpClient(WeatherSettlementVerificationClientName, (provider, client) => ConfigureJsonClient(
+            provider.GetRequiredService<IConfiguration>(), client, "NaturalWeather:SettlementVerificationBaseUrl",
+            "https://historical-forecast-api.open-meteo.com", "NaturalWeather:UserAgent", "NaturalWeather:TimeoutSeconds", 20, 4_000_000));
+        services.AddTransient<OpenMeteoWeatherProvider>(provider =>
+        {
+            var factory = provider.GetRequiredService<IHttpClientFactory>();
+            return new OpenMeteoWeatherProvider(factory.CreateClient(WeatherForecastClientName),
+                factory.CreateClient(WeatherEnsembleClientName),
+                factory.CreateClient(WeatherSettlementPrimaryClientName),
+                factory.CreateClient(WeatherSettlementVerificationClientName));
+        });
+        services.AddSingleton<MockNaturalWeatherProvider>();
+        services.AddTransient<INaturalWeatherProvider>(provider =>
+        {
+            var mode = provider.GetRequiredService<IConfiguration>()["NaturalWeather:Mode"] ?? "OpenMeteo";
+            return mode.Equals("Mock", StringComparison.OrdinalIgnoreCase)
+                ? provider.GetRequiredService<MockNaturalWeatherProvider>()
+                : mode.Equals("OpenMeteo", StringComparison.OrdinalIgnoreCase)
+                    ? provider.GetRequiredService<OpenMeteoWeatherProvider>()
+                    : throw new InvalidOperationException("NaturalWeather:Mode must be Mock or OpenMeteo.");
+        });
+        services.AddScoped<INaturalEarthquakeAutomationService, EfNaturalEarthquakeAutomationService>();
+        services.AddScoped<INaturalWeatherAutomationService, EfNaturalWeatherAutomationService>();
+    }
+
+    private static void ConfigureJsonClient(
+        IConfiguration settings,
+        HttpClient client,
+        string baseUrlSettingName,
+        string defaultBaseUrl,
+        string userAgentSettingName,
+        string timeoutSettingName,
+        int defaultTimeoutSeconds,
+        long maximumResponseBytes)
+    {
+        var baseUrl = settings[baseUrlSettingName] ?? defaultBaseUrl;
+        if (!Uri.TryCreate(baseUrl.TrimEnd('/') + "/", UriKind.Absolute, out var baseUri) || baseUri.Scheme is not ("http" or "https") ||
+            !string.IsNullOrEmpty(baseUri.UserInfo) || !string.IsNullOrEmpty(baseUri.Query) || !string.IsNullOrEmpty(baseUri.Fragment))
+            throw new InvalidOperationException($"{baseUrlSettingName} must be an absolute HTTP(S) base URL without credentials, query or fragment.");
+        var userAgent = settings[userAgentSettingName] ?? "PredictionMarket/1.0";
+        if (userAgent.Length is < 3 or > 100 || userAgent.Any(character => !(char.IsAsciiLetterOrDigit(character) || character is '-' or '.' or '_' or '/')))
+            throw new InvalidOperationException($"{userAgentSettingName} contains unsafe characters.");
+        client.BaseAddress = baseUri;
+        client.Timeout = TimeSpan.FromSeconds(Math.Clamp(settings.GetValue(timeoutSettingName, defaultTimeoutSeconds), 2, 120));
+        client.MaxResponseContentBufferSize = maximumResponseBytes;
+        client.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
+        client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
     }
 
     private static string GetRequiredSetting(IConfiguration configuration, string name)

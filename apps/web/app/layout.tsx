@@ -12,11 +12,11 @@ export async function generateMetadata(): Promise<Metadata> {
   const locale = await getServerLocale();
   const title = pick(locale, "Qanta — автоматические рынки прогнозов", "Qanta — automatic prediction markets");
   const description = pick(locale,
-    "Qanta — автоматические рынки криптовалют, Forex и CFD на виртуальный баланс VUSD без денежной стоимости.",
-    "Qanta offers automatic cryptocurrency, Forex, and CFD markets using a virtual VUSD balance with no cash value.");
+    "Qanta — автоматические рынки криптовалют, Forex, CFD, экономических релизов и природных событий на виртуальный баланс VUSD без денежной стоимости.",
+    "Qanta offers automatic cryptocurrency, Forex, CFD, economic-release, and natural-event markets using a virtual VUSD balance with no cash value.");
   const socialDescription = pick(locale,
-    "Криптовалюты, Forex и CFD с открытой книгой заявок и проверяемым источником результата.",
-    "Cryptocurrency, Forex, and CFD markets with an open order book and a verifiable outcome source.");
+    "Криптовалюты, Forex, CFD, экономические релизы и природные события с открытой книгой заявок и проверяемым источником результата.",
+    "Cryptocurrency, Forex, CFD, economic-release, and natural-event markets with an open order book and a verifiable outcome source.");
   return {
     metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:8080"),
     title: { default: title, template: "%s · Qanta" },
@@ -33,8 +33,8 @@ export async function generateMetadata(): Promise<Metadata> {
       card: "summary_large_image",
       title,
       description: pick(locale,
-        "Автоматические рынки криптовалют, Forex и CFD. VUSD не имеет денежной стоимости.",
-        "Automatic cryptocurrency, Forex, and CFD markets. VUSD has no cash value."),
+        "Автоматические рынки криптовалют, Forex, CFD, экономических релизов и природных событий. VUSD не имеет денежной стоимости.",
+        "Automatic cryptocurrency, Forex, CFD, economic-release, and natural-event markets. VUSD has no cash value."),
       images: ["/qanta-social-preview.png"],
     },
   };

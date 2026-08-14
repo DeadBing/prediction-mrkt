@@ -43,6 +43,103 @@ The Worker's persisted subscription state is a lease: valid provider traffic ref
 
 Persisted `HourlyMarketJob` rows expose attempts, status, next retry, and the last error for the admin jobs view. Successful source observations are stored as immutable `ReferenceCandle` rows together with resolution evidence. Administrators can open an incident and propose an append-only correction or reaffirmation; a different administrator must confirm it. A pre-settlement correction restarts the five-minute dispute window, while a terminal correction pays only positive Treasury-funded compensation and never claws back an earlier payout. Automatic monitoring for a provider's later candle revision remains a separate operational enhancement.
 
+## Natural markets automation
+
+Optional automation for the two `natural` market families: monthly earthquake markets per country from the USGS FDSN catalogue, and daily maximum/minimum temperature markets per city from Open-Meteo. Both are disabled by default, because they write `MarketTemplate` and `ResolutionMethod` values an older binary cannot deserialise. Enable a family only after every API and Worker instance runs the new binary and the `NaturalMarkets` migration is applied. `docs/natural-market-contract.md` is the normative behavior contract; this section covers only runtime configuration.
+
+Four independent Worker loops run in their own dependency-injection scope, each with its own interval, per-iteration deadline and session advisory lock:
+
+| Loop | Advisory lock | Interval / deadline settings |
+| --- | --- | --- |
+| Earthquake ingestion | `prediction-market:natural-earthquake-ingestion:v1` | `NaturalEarthquake__IngestionCycleSeconds` (default `300`, clamp `30..3600`), `NaturalEarthquake__IngestionCycleDeadlineSeconds` (default `600`, clamp `30..7200`) |
+| Earthquake markets | `prediction-market:natural-earthquake-market:v1` | `NaturalEarthquake__MarketCycleSeconds` (default `60`, clamp `15..3600`), `NaturalEarthquake__MarketCycleDeadlineSeconds` (default `120`, clamp `15..3600`) |
+| Weather markets | `prediction-market:natural-weather-market:v1` | `NaturalWeather__MarketCycleSeconds` (default `60`, clamp `15..3600`), `NaturalWeather__MarketCycleDeadlineSeconds` (default `180`, clamp `15..3600`) |
+| Weather settlement | `prediction-market:natural-weather-settlement:v1` | `NaturalWeather__SettlementCycleSeconds` (default `300`, clamp `30..3600`), `NaturalWeather__SettlementCycleDeadlineSeconds` (default `180`, clamp `15..3600`) |
+
+Ingestion is separate from the market loop because a full history backfill walks 25 provider windows and must never delay closing or resolving a live market. The weather market interval has to stay well below the betting buffer, because betting closes only minutes before the local target day begins. Both market loops hold their cycle lock only for the provider-free close/betting pass and release it before any provider call; weather settlement takes its lock purely to elect a single writer and releases it before the first request. Earthquake ingestion holds its lock across the whole ingestion pass, including provider reads, but it guards only the ingestion ledger.
+
+Country attribution uses a boundary dataset embedded in the Infrastructure assembly at `Automation/Geography/natural-earth-10m-countries-v1.json.gz`: Natural Earth Admin 0 boundaries trimmed to the sixteen supported countries, coordinates rounded to four decimals, 1,302 polygons with their holes. It is parsed and indexed once per process into a one-degree grid and shared as a singleton, so attribution performs no network or database I/O. Its `version` string is the `geoVersion` stored on every observation, ingestion window and occurrence and written into the published market rules; resolution refuses to run when the running binary ships a different one. Regenerate it with `scripts/build_polygons.py` (see its header comment) and bump the version — a new version is a new question basis.
+
+### `NaturalEarthquake:*`
+
+| Setting | Default | Bound |
+| --- | --- | --- |
+| `Enabled` | `false` | — |
+| `Mode` | `Usgs` | `Mock` or `Usgs`; anything else fails startup |
+| `PrimaryBaseUrl` | `https://earthquake.usgs.gov` | — |
+| `VerificationBaseUrl` | `https://earthquake.usgs.gov` | second confirmation host; may equal the primary |
+| `TimeoutSeconds` | `30` | clamp `2..120` |
+| `UserAgent` | `PredictionMarket/1.0` | — |
+| `MinimumMagnitude` | `3.0` | must be `0..9`; a plain invariant decimal, otherwise startup fails |
+| `HistoryMonths` | `24` | clamp `6..120` |
+| `CreationGraceMinutes` | `360` | clamp `5..4320` |
+| `FinalSettlementDelayMinutes` | `720` | clamp `0..20160` |
+| `RetrySeconds` | `300` | clamp `5..86400` |
+| `StallAfterMinutes` | `2880` | clamp `10..40320` |
+| `OpenWindowRefreshSeconds` | `3600` | clamp `60..86400` |
+| `MaxWindowsPerCycle` | `6` | clamp `1..60` |
+| `MaxOccurrencesPerCycle` | `100` | clamp `1..500` |
+| `AllowFallbackThresholds` | `true` | `false` publishes no market until every `HistoryMonths` window is complete |
+| `FallbackMagnitude` | `5` | clamp `1..12` |
+| `FallbackCount` | `5` | clamp `1..100000` |
+
+Both USGS clients accept a 48 MB response body, because a busy global month at M3.0 is a large GeoJSON document. A window that comes back at the provider's 20 000-event result limit is halved and re-read (up to six times) rather than stored as a complete month. A history whose rounded median magnitude or count falls below `1` does not open a market for that country-month.
+
+### `NaturalWeather:*`
+
+| Setting | Default | Bound |
+| --- | --- | --- |
+| `Enabled` | `false` | — |
+| `Mode` | `OpenMeteo` | `Mock` or `OpenMeteo`; anything else fails startup |
+| `ForecastBaseUrl` | `https://api.open-meteo.com` | threshold source, 4 MB response buffer |
+| `EnsembleBaseUrl` | `https://ensemble-api.open-meteo.com` | probability source, 8 MB response buffer |
+| `SettlementBaseUrl` | `https://historical-forecast-api.open-meteo.com` | settlement source, 4 MB response buffer |
+| `SettlementVerificationBaseUrl` | `https://historical-forecast-api.open-meteo.com` | second settlement confirmation; may equal the primary |
+| `TimeoutSeconds` | `20` | clamp `2..120` |
+| `UserAgent` | `PredictionMarket/1.0` | — |
+| `MarketCreationTimeLocal` | `12:00` | 24-hour `HH:mm`, `H:mm` or `HH:mm:ss`, otherwise startup fails |
+| `BettingCloseBufferMinutes` | `5` | clamp `0..720` |
+| `SettlementDelayMinutes` | `360` | clamp `30..4320` |
+| `SettlementRetryMinutes` | `60` | clamp `1..1440` |
+| `SettlementMaxRetries` | `24` | clamp `1..500`; the occurrence stalls afterwards and is never voided |
+| `MinimumLeadMinutes` | `15` | clamp `1..1440` |
+| `MinimumEnsembleMembers` | `10` | clamp `1..100` |
+| `EnsembleModel` | `gfs_seamless` | ASCII letters, digits and `_`, at most 40 characters |
+| `CellSelection` | `land` | `land`, `sea` or `nearest` |
+| `MaxCitiesPerCycle` | `50` | clamp `1..200` |
+| `MaxOccurrencesPerCycle` | `100` | clamp `1..500` |
+
+Containers set both families through `NATURAL_EARTHQUAKE_ENABLED`, `NATURAL_EARTHQUAKE_MODE`, `NATURAL_WEATHER_ENABLED`, `NATURAL_WEATHER_MODE` and the matching base-URL variables in `.env.example`; every other key uses the standard `Section__Key` form.
+
+### Running a family in `Mock` mode locally
+
+`Mock` mode replaces only the provider. Boundary attribution, thresholds, probabilities, lifecycle, resolution and settlement run their real code paths, and mock evidence is accepted only when both the configured mode and the market's stored `sourceProvider` are `mock`. Switching a family's mode later therefore strands occurrences created by the previous provider rather than settling them from the wrong source; use a disposable database when you switch.
+
+Both families need the migration applied, a seeded active administrator as the automation actor, and at least one active country or city. The migration seeds sixteen countries (all active) and twenty cities (Beijing, Washington D.C., Tokyo and Berlin active); change coverage through `PUT /api/admin/natural/countries/{code}` and `PUT /api/admin/natural/cities/{code}`.
+
+Earthquakes:
+
+```powershell
+$env:NaturalEarthquake__Enabled = "true"
+$env:NaturalEarthquake__Mode = "Mock"
+$env:NaturalEarthquake__IngestionCycleSeconds = "30"
+dotnet run --project src/backend/PredictionMarket.Worker/PredictionMarket.Worker.csproj
+```
+
+The mock catalogue is deterministic, seeded per country and day, places one inland epicentre per supported country so the real locator classifies it, and never returns a quake in the future. History still has to be ingested before a month can be provisioned from measured data: `HistoryMonths` windows plus the open month at `MaxWindowsPerCycle` per cycle, so lower `IngestionCycleSeconds` while backfilling. Provisioning is still restricted to `CreationGraceMinutes` after a month starts, so a fresh local database mid-month will not create markets until the next month begins.
+
+Temperature:
+
+```powershell
+$env:NaturalWeather__Enabled = "true"
+$env:NaturalWeather__Mode = "Mock"
+dotnet run --project src/backend/PredictionMarket.Worker/PredictionMarket.Worker.csproj
+```
+
+The weather family has no backfill: the next local day is provisioned as soon as the city passes `MarketCreationTimeLocal` and there are still `MinimumLeadMinutes` before betting closes. Every active city must resolve its IANA time zone on the host; activation refuses a city that cannot, with `409 natural_city_time_zone_unavailable`. Settlement first runs `SettlementDelayMinutes` after the local day ends, so a same-session end-to-end run needs a shortened `SettlementDelayMinutes` and a target day that has already elapsed.
+
+Admin visibility for both families is `GET /api/admin/natural/earthquakes`, `GET /api/admin/natural/weather` and `GET /api/admin/natural/config`, plus the `natural-earthquake` and `natural-weather` rows in the jobs snapshot. Both report `paused` while their family is disabled.
+
 ## Participant matching and collateral
 
 The canonical economic unit is `10_000 atoms = 1 VUSD`. Contract prices use the inclusive range `100..9900 atoms`; domain validation and PostgreSQL constraints on orders and fills enforce the same boundary. Non-MarketMaker orders are rejected above `25 VUSD` (`250_000 atoms`) of limit-price notional before any reservation is made. Public order requests cannot select the internal `MarketMaker` source.

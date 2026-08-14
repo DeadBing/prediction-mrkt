@@ -5,6 +5,7 @@ import { ArrowUpRight, Clock3, Layers, UsersRound } from "lucide-react";
 import { formatCompactPoints, formatContractPrice } from "@/lib/format";
 import { groupTotals } from "@/lib/discovery-grouping";
 import { economicReleaseEventTitle } from "@/lib/economic-release-copy";
+import { localizedNaturalEventTitle, naturalConditionMetBadge, naturalConditionMetNote } from "@/lib/natural-copy";
 import type { EventDetail } from "@/lib/types";
 import { useI18n } from "./i18n-provider";
 import { LocalDateTime } from "./local-date-time";
@@ -16,7 +17,9 @@ export function EventPageContent({ event }: { event: EventDetail }) {
   const mutuallyExclusive = event.grouping === "mutually_exclusive";
   const first = event.markets[0];
   const yesTotal = event.markets.reduce((sum, market) => sum + (market.outcomes[0]?.probability ?? 0), 0);
-  const heading = first.economicRelease ? economicReleaseEventTitle(first.economicRelease, locale) : event.title;
+  const heading = first.economicRelease
+    ? economicReleaseEventTitle(first.economicRelease, locale)
+    : localizedNaturalEventTitle(first.naturalEarthquake, first.naturalWeather, event.title, locale);
 
   return (
     <div className="shell event-page">
@@ -61,6 +64,8 @@ function EventMarketRow({ market }: { market: EventDetail["markets"][number] }) 
   const tradeable = useMarketAcceptsOrders(market);
   const yes = market.outcomes[0];
   const no = market.outcomes[1];
+  const conditionMet = naturalConditionMetBadge(market.naturalEarthquake, locale);
+  const conditionMetNote = naturalConditionMetNote(market.naturalEarthquake, locale);
 
   return (
     <li className="event-market-row">
@@ -71,6 +76,12 @@ function EventMarketRow({ market }: { market: EventDetail["markets"][number] }) 
         <span className="event-market-status">
           {tradeable ? t("Приём заявок открыт", "Order acceptance is open") : t("Приём заявок закрыт", "Order acceptance is closed")}
         </span>
+        {conditionMet ? (
+          <span className="condition-met-note" title={conditionMetNote ?? undefined}>
+            <span className="condition-met-chip">{conditionMet}</span>
+            {conditionMetNote}
+          </span>
+        ) : null}
       </div>
 
       <div className="event-market-prices">

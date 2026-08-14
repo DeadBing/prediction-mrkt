@@ -8,6 +8,8 @@ import type {
   MarketLifecycleAction,
   MarketMakerConfigInput,
   MarketMakerResponse,
+  NaturalActivationInput,
+  NaturalActivationResult,
   ResolutionPreviewInput,
   ResolutionPreviewResult,
   ResolutionCorrectionPreviewInput,
@@ -44,6 +46,10 @@ const adminErrorMessages: Record<string, string> = {
   economic_release_group_resolution_required: "Экономический релиз рассчитывается автоматически только целой группой",
   economic_release_group_lifecycle_required: "Рынками экономического релиза можно управлять только целой группой",
   economic_release_automation_only: "Рынки экономического релиза создаются только автоматикой целой группой",
+  natural_market_automation_only: "Рынки природных событий создаются только автоматикой целой группой",
+  natural_market_lifecycle_automation_only: "Жизненным циклом рынков природных событий управляет только автоматика",
+  natural_market_resolution_automation_only: "Рынки природных событий рассчитываются только автоматикой по данным источника",
+  natural_city_time_zone_unavailable: "Часовой пояс города недоступен на этом хосте, город нельзя активировать",
   market_maker_runtime_disabled: "System MM отключён конфигурацией запуска",
   system_market_maker_account_required: "Требуется системный аккаунт маркет-мейкера",
   system_account_is_immutable: "Системный аккаунт этой конфигурации изменить нельзя",
@@ -216,6 +222,22 @@ export const rejectResolutionCorrection = (correctionId: string) =>
 export const changeUserBlock = (userId: string, action: "block" | "unblock", input: AdminActionInput) =>
   csrfRequest<void>(`/api/admin/users/${encodeURIComponent(userId)}/${action}`, {
     method: "POST",
+    body: JSON.stringify(input),
+  });
+
+/**
+ * Activation only decides whether the next occurrence opens markets: occurrences that already exist keep running to
+ * settlement, so a deactivation never strands participant exposure.
+ */
+export const setNaturalCountryActive = (code: string, input: NaturalActivationInput) =>
+  csrfRequest<NaturalActivationResult>(`/api/admin/natural/countries/${encodeURIComponent(code)}`, {
+    method: "PUT",
+    body: JSON.stringify(input),
+  });
+
+export const setNaturalCityActive = (code: string, input: NaturalActivationInput) =>
+  csrfRequest<NaturalActivationResult>(`/api/admin/natural/cities/${encodeURIComponent(code)}`, {
+    method: "PUT",
     body: JSON.stringify(input),
   });
 

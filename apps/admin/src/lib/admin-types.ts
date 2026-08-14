@@ -397,7 +397,7 @@ export interface CreateMarketInput {
   slug: string;
   title: string;
   rules: string;
-  template: "ManualBinary" | "PriceDirection" | "MutuallyExclusive" | "EconomicRelease";
+  template: "ManualBinary" | "PriceDirection" | "MutuallyExclusive" | "EconomicRelease" | "NaturalEarthquake" | "NaturalWeather";
   opensAt: string;
   closesAt: string;
   outcomes: Array<{
@@ -488,6 +488,177 @@ export interface JobSummary {
   failed: number;
 }
 
+/** Lifecycle of one automated natural occurrence, as reported by `GET /admin/natural/*`. */
+export type NaturalOccurrenceStatus = "MarketsCreated" | "AwaitingObservation" | "Stalled" | "Resolved";
+export type NaturalThresholdSource = "History" | "LastKnownGood" | "Default";
+export type NaturalProbabilitySource = "Ensemble" | "Fallback";
+/** Why a published probability is a fallback. A stable code, so the console localises it instead of provider prose. */
+export type NaturalFallbackReason = "None" | "EnsembleUnavailable" | "EnsembleInsufficientMembers";
+
+/**
+ * One country-month earthquake occurrence. Both markets of the occurrence live in this row, so the thresholds,
+ * probabilities and results come in magnitude/count pairs. Probabilities stay in basis points as the wire reports
+ * them; the conversion to a percentage happens where the value is formatted.
+ */
+export interface NaturalEarthquakeOccurrence {
+  id: string;
+  provider: string;
+  countryCode: string;
+  periodStart: string;
+  periodEnd: string;
+  calculatedMagnitude: number;
+  calculatedCount: number;
+  minimumMagnitude: number;
+  magnitudeRawProbabilityBps: number;
+  magnitudeBaseProbabilityBps: number;
+  countRawProbabilityBps: number;
+  countBaseProbabilityBps: number;
+  magnitudeThresholdSource: NaturalThresholdSource;
+  countThresholdSource: NaturalThresholdSource;
+  historyStart: string;
+  historyEnd: string;
+  historyMonths: number;
+  geoVersion: string;
+  status: NaturalOccurrenceStatus;
+  predictionEventId: string | null;
+  /** The Yes answer is already determined. It is not a settlement: the full period is re-read at resolution. */
+  magnitudeConditionMetAt: string | null;
+  magnitudeTriggerEventId: string | null;
+  countConditionMetAt: string | null;
+  observedMaximumMagnitude: number | null;
+  observedCount: number | null;
+  observedAt: string | null;
+  magnitudeResult: boolean | null;
+  countResult: boolean | null;
+  sourceUrl: string | null;
+  verificationSourceUrl: string | null;
+  marketsCreatedAt: string | null;
+  resolvedAt: string | null;
+  attempts: number;
+  lastAttemptAt: string | null;
+  nextAttemptAt: string | null;
+  lastError: string | null;
+}
+
+/** One provider time window that has been read into the earthquake catalogue. */
+export interface NaturalEarthquakeIngestionEntry {
+  provider: string;
+  windowStart: string;
+  windowEnd: string;
+  geoVersion: string;
+  minimumMagnitude: number;
+  eventsStored: number;
+  completedAt: string | null;
+  lastSuccessAt: string | null;
+  attempts: number;
+  nextAttemptAt: string | null;
+  lastError: string | null;
+}
+
+export interface NaturalEarthquakeDashboard {
+  occurrences: NaturalEarthquakeOccurrence[];
+  ingestion: NaturalEarthquakeIngestionEntry[];
+  observationCount: number;
+}
+
+/** One city-day temperature occurrence, carrying the maximum and minimum markets of that day. */
+export interface NaturalWeatherOccurrence {
+  id: string;
+  provider: string;
+  cityCode: string;
+  /** A local calendar day such as `2026-08-05`, never an instant. */
+  targetDate: string;
+  timeZoneId: string;
+  localDayStart: string;
+  localDayEnd: string;
+  latitude: number;
+  longitude: number;
+  elevation: number;
+  cellSelection: string;
+  temperatureUnit: string;
+  ensembleModel: string;
+  forecastMaximumCelsius: number;
+  forecastMinimumCelsius: number;
+  maximumThresholdCelsius: number;
+  minimumThresholdCelsius: number;
+  maximumRawProbabilityBps: number;
+  maximumBaseProbabilityBps: number;
+  minimumRawProbabilityBps: number;
+  minimumBaseProbabilityBps: number;
+  probabilitySource: NaturalProbabilitySource;
+  /** `None` whenever the probability came from the ensemble. */
+  fallbackReason: NaturalFallbackReason;
+  /** The provider diagnostic behind the code: English prose, shown as diagnostic detail and never translated. */
+  fallbackDetail: string | null;
+  ensembleMembers: number;
+  status: NaturalOccurrenceStatus;
+  predictionEventId: string | null;
+  /** The unrounded settlement readings. Rounding belongs to threshold creation only. */
+  actualMaximumCelsius: number | null;
+  actualMinimumCelsius: number | null;
+  actualObservedAt: string | null;
+  maximumResult: boolean | null;
+  minimumResult: boolean | null;
+  forecastSourceUrl: string | null;
+  ensembleSourceUrl: string | null;
+  settlementSourceUrl: string | null;
+  verificationSourceUrl: string | null;
+  marketsCreatedAt: string | null;
+  resolvedAt: string | null;
+  attempts: number;
+  lastAttemptAt: string | null;
+  nextAttemptAt: string | null;
+  lastError: string | null;
+}
+
+export interface NaturalWeatherDashboard {
+  occurrences: NaturalWeatherOccurrence[];
+}
+
+export interface NaturalCountryConfig {
+  id: string;
+  code: string;
+  nameEn: string;
+  nameRu: string;
+  isActive: boolean;
+  sortOrder: number;
+  updatedAt: string;
+}
+
+export interface NaturalCityConfig {
+  id: string;
+  code: string;
+  cityNameEn: string;
+  cityNameRu: string;
+  countryNameEn: string;
+  countryNameRu: string;
+  countryCode: string;
+  openMeteoLocationId: number | null;
+  latitude: number;
+  longitude: number;
+  elevation: number;
+  timeZoneId: string;
+  isActive: boolean;
+  sortOrder: number;
+  updatedAt: string;
+}
+
+export interface NaturalConfig {
+  geoVersion: string;
+  countries: NaturalCountryConfig[];
+  cities: NaturalCityConfig[];
+}
+
+export interface NaturalActivationInput {
+  isActive: boolean;
+  reason: string;
+}
+
+export interface NaturalActivationResult {
+  code: string;
+  isActive: boolean;
+}
+
 export interface AuditEntry {
   id: string;
   at: string;
@@ -530,5 +701,8 @@ export interface AdminApi {
   getResolutionCorrections(): Promise<ResolutionCorrectionSummary[]>;
   getUsers(query?: string): Promise<UserSummary[]>;
   getJobs(): Promise<JobSummary[]>;
+  getNaturalEarthquakes(options?: { status?: NaturalOccurrenceStatus; limit?: number }): Promise<NaturalEarthquakeDashboard>;
+  getNaturalWeather(options?: { status?: NaturalOccurrenceStatus; limit?: number }): Promise<NaturalWeatherDashboard>;
+  getNaturalConfig(): Promise<NaturalConfig>;
   getAudit(): Promise<AuditEntry[]>;
 }

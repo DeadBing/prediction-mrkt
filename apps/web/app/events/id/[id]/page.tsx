@@ -4,6 +4,7 @@ import { EventPageContent } from "@/components/event-page-content";
 import { predictionMarketApi } from "@/lib/api";
 import { economicReleaseEventTitle } from "@/lib/economic-release-copy";
 import { pick } from "@/lib/locale";
+import { localizedNaturalEventTitle } from "@/lib/natural-copy";
 import { getServerLocale } from "@/lib/server-locale";
 
 export const dynamic = "force-dynamic";
@@ -16,10 +17,14 @@ export async function generateMetadata({ params }: EventByIdPageProps): Promise<
   const locale = await getServerLocale();
   const { id } = await params;
   const predictionEvent = await predictionMarketApi.getEvent(id);
-  const facts = predictionEvent?.markets[0]?.economicRelease;
+  const first = predictionEvent?.markets[0];
+  const localizedTitle = first?.economicRelease
+    ? economicReleaseEventTitle(first.economicRelease, locale)
+    : predictionEvent
+      ? localizedNaturalEventTitle(first?.naturalEarthquake, first?.naturalWeather, predictionEvent.title, locale)
+      : undefined;
   return {
-    title: (facts ? economicReleaseEventTitle(facts, locale) : predictionEvent?.title)
-      ?? pick(locale, "Событие не найдено", "Event not found"),
+    title: localizedTitle ?? pick(locale, "Событие не найдено", "Event not found"),
     alternates: predictionEvent ? { canonical: `/events/id/${predictionEvent.id}` } : undefined,
   };
 }

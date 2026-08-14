@@ -16,7 +16,11 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
             RunProvisioningLoopAsync(loopsCancellation.Token),
             RunMaintenanceLoopAsync(loopsCancellation.Token),
             RunEconomicCalendarSyncLoopAsync(loopsCancellation.Token),
-            RunEconomicCalendarMonitorLoopAsync(loopsCancellation.Token)
+            RunEconomicCalendarMonitorLoopAsync(loopsCancellation.Token),
+            RunNaturalEarthquakeIngestionLoopAsync(loopsCancellation.Token),
+            RunNaturalEarthquakeMarketLoopAsync(loopsCancellation.Token),
+            RunNaturalWeatherMarketLoopAsync(loopsCancellation.Token),
+            RunNaturalWeatherSettlementLoopAsync(loopsCancellation.Token)
         };
         var firstCompleted = await Task.WhenAny(loops);
 
@@ -110,6 +114,109 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
             catch (Exception exception) { logger.LogError(exception, "Economic-calendar monitor iteration failed"); }
+        }
+    }
+
+    /// <summary>
+    /// Reads new and revised earthquake catalogue windows. Kept separate from the market loop because a full history
+    /// backfill walks two years of provider windows and must never delay closing or resolving a live market.
+    /// </summary>
+    internal Task RunNaturalEarthquakeIngestionLoopAsync(CancellationToken stoppingToken) => RunCycleLoopAsync(
+        "Natural earthquake ingestion", "NaturalEarthquake:IngestionCycleSeconds", 300, 30, 3_600,
+        "NaturalEarthquake:IngestionCycleDeadlineSeconds", 600, 30, 7_200,
+        async (provider, cancellationToken) =>
+        {
+            var result = await provider.GetRequiredService<INaturalEarthquakeAutomationService>()
+                .RunIngestionCycleAsync(cancellationToken);
+            return result.WindowsFetched > 0 || result.Failed > 0
+                ? $"Natural earthquake ingestion: {result.WindowsFetched} window(s) fetched, {result.EventsStored} event(s) stored, {result.WindowsCompleted} completed, {result.Failed} failed"
+                : null;
+        }, stoppingToken);
+
+    internal Task RunNaturalEarthquakeMarketLoopAsync(CancellationToken stoppingToken) => RunCycleLoopAsync(
+        "Natural earthquake markets", "NaturalEarthquake:MarketCycleSeconds", 60, 15, 3_600,
+        "NaturalEarthquake:MarketCycleDeadlineSeconds", 120, 15, 3_600,
+        async (provider, cancellationToken) =>
+        {
+            var result = await provider.GetRequiredService<INaturalEarthquakeAutomationService>()
+                .RunMarketCycleAsync(cancellationToken);
+            return result.OccurrencesCreated > 0 || result.MarketsClosed > 0 || result.ConditionsMet > 0 ||
+                   result.OccurrencesResolved > 0 || result.OccurrencesStalled > 0 || result.Retried > 0 || result.Failed > 0
+                ? $"Natural earthquake markets: {result.OccurrencesCreated} created, {result.MarketsClosed} closed, {result.ConditionsMet} condition(s) met, {result.OccurrencesResolved} resolved, {result.OccurrencesStalled} stalled, {result.Retried} retried, {result.Failed} failed"
+                : null;
+        }, stoppingToken);
+
+    /// <summary>
+    /// Provisions tomorrow's temperature markets and advances their lifecycle. The interval has to be well below the
+    /// betting buffer, because betting closes only minutes before the local target day begins.
+    /// </summary>
+    internal Task RunNaturalWeatherMarketLoopAsync(CancellationToken stoppingToken) => RunCycleLoopAsync(
+        "Natural weather markets", "NaturalWeather:MarketCycleSeconds", 60, 15, 3_600,
+        "NaturalWeather:MarketCycleDeadlineSeconds", 180, 15, 3_600,
+        async (provider, cancellationToken) =>
+        {
+            var result = await provider.GetRequiredService<INaturalWeatherAutomationService>()
+                .RunMarketCycleAsync(cancellationToken);
+            return result.OccurrencesCreated > 0 || result.MarketsClosed > 0 || result.Retried > 0 || result.Failed > 0
+                ? $"Natural weather markets: {result.OccurrencesCreated} created, {result.MarketsClosed} closed, {result.Skipped} skipped, {result.Retried} retried, {result.Failed} failed"
+                : null;
+        }, stoppingToken);
+
+    internal Task RunNaturalWeatherSettlementLoopAsync(CancellationToken stoppingToken) => RunCycleLoopAsync(
+        "Natural weather settlement", "NaturalWeather:SettlementCycleSeconds", 300, 30, 3_600,
+        "NaturalWeather:SettlementCycleDeadlineSeconds", 180, 15, 3_600,
+        async (provider, cancellationToken) =>
+        {
+            var result = await provider.GetRequiredService<INaturalWeatherAutomationService>()
+                .RunSettlementCycleAsync(cancellationToken);
+            return result.Resolved > 0 || result.Stalled > 0 || result.Retried > 0 || result.Failed > 0
+                ? $"Natural weather settlement: {result.Observed} observed, {result.Resolved} resolved, {result.Stalled} stalled, {result.Retried} retried, {result.Failed} failed"
+                : null;
+        }, stoppingToken);
+
+    /// <summary>
+    /// One independent automation loop. A bounded per-iteration deadline keeps an unreachable provider from stretching
+    /// a cycle indefinitely; the next tick simply retries whatever did not finish.
+    /// </summary>
+    private async Task RunCycleLoopAsync(
+        string name,
+        string cycleSettingName,
+        int defaultCycleSeconds,
+        int minimumCycleSeconds,
+        int maximumCycleSeconds,
+        string deadlineSettingName,
+        int defaultDeadlineSeconds,
+        int minimumDeadlineSeconds,
+        int maximumDeadlineSeconds,
+        Func<IServiceProvider, CancellationToken, Task<string?>> runAsync,
+        CancellationToken stoppingToken)
+    {
+        var cycleSeconds = Math.Clamp(configuration.GetValue(cycleSettingName, defaultCycleSeconds),
+            minimumCycleSeconds, maximumCycleSeconds);
+        var cycleDeadline = TimeSpan.FromSeconds(Math.Clamp(
+            configuration.GetValue(deadlineSettingName, defaultDeadlineSeconds), minimumDeadlineSeconds, maximumDeadlineSeconds));
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(cycleSeconds), clock);
+        var runImmediately = true;
+        while (!stoppingToken.IsCancellationRequested &&
+               (runImmediately || await timer.WaitForNextTickAsync(stoppingToken)))
+        {
+            runImmediately = false;
+            using var deadlineCancellation = new CancellationTokenSource(cycleDeadline, clock);
+            using var attemptCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+                stoppingToken, deadlineCancellation.Token);
+            try
+            {
+                await using var scope = scopes.CreateAsyncScope();
+                var message = await runAsync(scope.ServiceProvider, attemptCancellation.Token);
+                if (message is not null) logger.LogInformation("{Message}", message);
+            }
+            catch (OperationCanceledException) when (deadlineCancellation.IsCancellationRequested &&
+                                                     !stoppingToken.IsCancellationRequested)
+            {
+                logger.LogWarning("{Loop} reached its {Seconds}s deadline and will retry", name, cycleDeadline.TotalSeconds);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
+            catch (Exception exception) { logger.LogError(exception, "{Loop} iteration failed", name); }
         }
     }
 

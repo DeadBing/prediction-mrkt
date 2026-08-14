@@ -31,6 +31,9 @@ public static class AdminReadEndpoints
         admin.MapGet("/users", GetUsersAsync);
         admin.MapGet("/jobs", GetJobsAsync);
         admin.MapGet("/economic-calendar", GetEconomicCalendarAsync);
+        admin.MapGet("/natural/earthquakes", GetNaturalEarthquakesAsync);
+        admin.MapGet("/natural/weather", GetNaturalWeatherAsync);
+        admin.MapGet("/natural/config", GetNaturalConfigAsync);
         admin.MapGet("/audit", GetAuditAsync);
 
         admin.MapPost("/users/{id:guid}/block", async (Guid id, AdminActionRequest request, PredictionMarketDbContext db,
@@ -470,6 +473,211 @@ public static class AdminReadEndpoints
         return Results.Ok(await LoadEconomicCalendarAsync(db, statusFilter, Math.Clamp(limit ?? 100, 1, 500), ct));
     }
 
+    private static async Task<IResult> GetNaturalEarthquakesAsync(
+        string? status,
+        int? limit,
+        PredictionMarketDbContext db,
+        CancellationToken ct)
+    {
+        NaturalOccurrenceStatus? statusFilter = null;
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            if (!Enum.TryParse<NaturalOccurrenceStatus>(status, ignoreCase: true, out var parsed))
+                return Results.BadRequest(new { error = "unknown_occurrence_status" });
+            statusFilter = parsed;
+        }
+
+        return Results.Ok(await LoadNaturalEarthquakesAsync(db, statusFilter, Math.Clamp(limit ?? 100, 1, 500), ct));
+    }
+
+    internal static async Task<object> LoadNaturalEarthquakesAsync(
+        PredictionMarketDbContext db,
+        NaturalOccurrenceStatus? statusFilter,
+        int take,
+        CancellationToken ct)
+    {
+        var query = db.NaturalEarthquakeOccurrences.AsNoTracking();
+        if (statusFilter.HasValue) query = query.Where(x => x.Status == statusFilter.Value);
+        var occurrences = await query.OrderByDescending(x => x.PeriodStart).ThenBy(x => x.CountryCode)
+            .Take(take)
+            .Select(x => new
+            {
+                x.Id,
+                x.Provider,
+                x.CountryCode,
+                x.PeriodStart,
+                x.PeriodEnd,
+                x.CalculatedMagnitude,
+                x.CalculatedCount,
+                x.MinimumMagnitude,
+                x.MagnitudeRawProbabilityBps,
+                x.MagnitudeBaseProbabilityBps,
+                x.CountRawProbabilityBps,
+                x.CountBaseProbabilityBps,
+                MagnitudeThresholdSource = x.MagnitudeThresholdSource.ToString(),
+                CountThresholdSource = x.CountThresholdSource.ToString(),
+                x.HistoryStart,
+                x.HistoryEnd,
+                x.HistoryMonths,
+                x.GeoVersion,
+                Status = x.Status.ToString(),
+                x.PredictionEventId,
+                x.MagnitudeConditionMetAt,
+                x.MagnitudeTriggerEventId,
+                x.CountConditionMetAt,
+                x.ObservedMaximumMagnitude,
+                x.ObservedCount,
+                x.ObservedAt,
+                x.MagnitudeResult,
+                x.CountResult,
+                x.SourceUrl,
+                x.VerificationSourceUrl,
+                x.MarketsCreatedAt,
+                x.ResolvedAt,
+                x.Attempts,
+                x.LastAttemptAt,
+                x.NextAttemptAt,
+                x.LastError
+            })
+            .ToListAsync(ct);
+        var ingestion = await db.NaturalEarthquakeIngestions.AsNoTracking()
+            .OrderByDescending(x => x.WindowStart)
+            .Take(30)
+            .Select(x => new
+            {
+                x.Provider,
+                x.WindowStart,
+                x.WindowEnd,
+                x.GeoVersion,
+                x.MinimumMagnitude,
+                x.EventsStored,
+                x.CompletedAt,
+                x.LastSuccessAt,
+                x.Attempts,
+                x.NextAttemptAt,
+                x.LastError
+            })
+            .ToListAsync(ct);
+        return new
+        {
+            Occurrences = occurrences,
+            Ingestion = ingestion,
+            ObservationCount = await db.NaturalEarthquakeObservations.CountAsync(ct)
+        };
+    }
+
+    private static async Task<IResult> GetNaturalWeatherAsync(
+        string? status,
+        int? limit,
+        PredictionMarketDbContext db,
+        CancellationToken ct)
+    {
+        NaturalOccurrenceStatus? statusFilter = null;
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            if (!Enum.TryParse<NaturalOccurrenceStatus>(status, ignoreCase: true, out var parsed))
+                return Results.BadRequest(new { error = "unknown_occurrence_status" });
+            statusFilter = parsed;
+        }
+
+        return Results.Ok(await LoadNaturalWeatherAsync(db, statusFilter, Math.Clamp(limit ?? 100, 1, 500), ct));
+    }
+
+    internal static async Task<object> LoadNaturalWeatherAsync(
+        PredictionMarketDbContext db,
+        NaturalOccurrenceStatus? statusFilter,
+        int take,
+        CancellationToken ct)
+    {
+        var query = db.NaturalWeatherOccurrences.AsNoTracking();
+        if (statusFilter.HasValue) query = query.Where(x => x.Status == statusFilter.Value);
+        var occurrences = await query.OrderByDescending(x => x.TargetDate).ThenBy(x => x.CityCode)
+            .Take(take)
+            .Select(x => new
+            {
+                x.Id,
+                x.Provider,
+                x.CityCode,
+                x.TargetDate,
+                x.TimeZoneId,
+                x.LocalDayStart,
+                x.LocalDayEnd,
+                x.Latitude,
+                x.Longitude,
+                x.Elevation,
+                x.CellSelection,
+                x.TemperatureUnit,
+                x.EnsembleModel,
+                x.ForecastMaximumCelsius,
+                x.ForecastMinimumCelsius,
+                x.MaximumThresholdCelsius,
+                x.MinimumThresholdCelsius,
+                x.MaximumRawProbabilityBps,
+                x.MaximumBaseProbabilityBps,
+                x.MinimumRawProbabilityBps,
+                x.MinimumBaseProbabilityBps,
+                ProbabilitySource = x.ProbabilitySource.ToString(),
+                FallbackReason = x.FallbackReason.ToString(),
+                x.FallbackDetail,
+                x.EnsembleMembers,
+                Status = x.Status.ToString(),
+                x.PredictionEventId,
+                x.ActualMaximumCelsius,
+                x.ActualMinimumCelsius,
+                x.ActualObservedAt,
+                x.MaximumResult,
+                x.MinimumResult,
+                x.ForecastSourceUrl,
+                x.EnsembleSourceUrl,
+                x.SettlementSourceUrl,
+                x.VerificationSourceUrl,
+                x.MarketsCreatedAt,
+                x.ResolvedAt,
+                x.Attempts,
+                x.LastAttemptAt,
+                x.NextAttemptAt,
+                x.LastError
+            })
+            .ToListAsync(ct);
+        return new { Occurrences = occurrences };
+    }
+
+    /// <summary>
+    /// The configuration rows an operator can change: which countries and cities the automation may open the next
+    /// occurrence for. Both lists are stored so the coverage can grow without a deployment.
+    /// </summary>
+    private static async Task<IResult> GetNaturalConfigAsync(
+        PredictionMarketDbContext db,
+        INaturalCountryLocator locator,
+        CancellationToken ct) =>
+        Results.Ok(await LoadNaturalConfigAsync(db, locator, ct));
+
+    /// <summary>
+    /// The coverage tables an operator can toggle, plus the running binary's boundary-dataset identity. Locative
+    /// phrases stay off this payload: they are authored into market copy and are not an activation control.
+    /// </summary>
+    internal static async Task<object> LoadNaturalConfigAsync(
+        PredictionMarketDbContext db,
+        INaturalCountryLocator locator,
+        CancellationToken ct) =>
+        new
+        {
+            locator.GeoVersion,
+            Countries = await db.NaturalEarthquakeCountries.AsNoTracking()
+                .OrderBy(x => x.SortOrder).ThenBy(x => x.Code)
+                .Select(x => new { x.Id, x.Code, x.NameEn, x.NameRu, x.IsActive, x.SortOrder, x.UpdatedAt })
+                .ToListAsync(ct),
+            Cities = await db.NaturalWeatherCities.AsNoTracking()
+                .OrderBy(x => x.SortOrder).ThenBy(x => x.Code)
+                .Select(x => new
+                {
+                    x.Id, x.Code, x.CityNameEn, x.CityNameRu, x.CountryNameEn, x.CountryNameRu, x.CountryCode,
+                    x.OpenMeteoLocationId, x.Latitude, x.Longitude, x.Elevation, x.TimeZoneId, x.IsActive, x.SortOrder,
+                    x.UpdatedAt
+                })
+                .ToListAsync(ct)
+        };
+
     internal static async Task<object> LoadEconomicCalendarAsync(
         PredictionMarketDbContext db,
         EconomicReleaseStatus? statusFilter,
@@ -789,8 +997,12 @@ public static class AdminReadEndpoints
     {
         var markets = await (from market in db.Markets.AsNoTracking()
                              join predictionEvent in db.Events.AsNoTracking() on market.EventId equals predictionEvent.Id
+                             // Automated families resolve their own markets from confirmed provider evidence, so they
+                             // must never appear in the manual resolution queue.
                              where market.Status == MarketStatus.Closed &&
                                    !db.EconomicReleaseMarkets.Any(link => link.MarketId == market.Id) &&
+                                   !db.NaturalEarthquakeMarkets.Any(link => link.MarketId == market.Id) &&
+                                   !db.NaturalWeatherMarkets.Any(link => link.MarketId == market.Id) &&
                                    (!market.ExpectedResolutionAt.HasValue || market.ExpectedResolutionAt.Value <= now)
                              orderby market.ClosesAt
                              select new { market, predictionEvent }).Take(take).ToListAsync(ct);
@@ -890,6 +1102,24 @@ public static class AdminReadEndpoints
             : calendarSyncWarning || calendarStalled > 0 ? "warning" : "healthy";
         var calendarFailures = calendarStalled + (calendarSync?.Attempts ?? 0);
         var quotes = await LoadReferenceSubscriptionAlertAsync(db, configuration, now, ct);
+        var earthquakeEnabled = configuration.GetValue("NaturalEarthquake:Enabled", false);
+        var earthquakePending = await db.NaturalEarthquakeOccurrences.CountAsync(
+            x => x.Status != NaturalOccurrenceStatus.Resolved, ct);
+        var earthquakeStalled = await db.NaturalEarthquakeOccurrences.CountAsync(
+            x => x.Status == NaturalOccurrenceStatus.Stalled, ct);
+        var earthquakeIngestionErrors = await db.NaturalEarthquakeIngestions.CountAsync(x => x.LastError != null, ct);
+        var lastEarthquake = await db.NaturalEarthquakeOccurrences.MaxAsync(x => (DateTimeOffset?)x.UpdatedAt, ct)
+            ?? await db.NaturalEarthquakeIngestions.MaxAsync(x => (DateTimeOffset?)x.UpdatedAt, ct);
+        var weatherEnabled = configuration.GetValue("NaturalWeather:Enabled", false);
+        var weatherPending = await db.NaturalWeatherOccurrences.CountAsync(
+            x => x.Status != NaturalOccurrenceStatus.Resolved, ct);
+        var weatherStalled = await db.NaturalWeatherOccurrences.CountAsync(
+            x => x.Status == NaturalOccurrenceStatus.Stalled, ct);
+        // A fallback probability is a published market that carries no ensemble evidence, so it belongs on the
+        // operator dashboard even though nothing failed afterwards.
+        var weatherFallbacks = await db.NaturalWeatherOccurrences.CountAsync(
+            x => x.ProbabilitySource == NaturalProbabilitySource.Fallback, ct);
+        var lastWeather = await db.NaturalWeatherOccurrences.MaxAsync(x => (DateTimeOffset?)x.UpdatedAt, ct);
         return
         [
             Job("realtime-outbox", "Доставка realtime событий", "Outbox",
@@ -902,6 +1132,13 @@ public static class AdminReadEndpoints
             Job("economic-calendar", "Экономический календарь: создание и разрешение", "Lifecycle",
                 calendarStatus, "worker cycle", calendarSync?.UpdatedAt ?? lastCalendar ?? now, now.AddSeconds(60),
                 calendarPending, calendarFailures),
+            Job("natural-earthquake", "Землетрясения: каталог, создание и разрешение", "Lifecycle",
+                !earthquakeEnabled ? "paused" : earthquakeStalled > 0 || earthquakeIngestionErrors > 0 ? "warning" : "healthy",
+                "worker cycle", lastEarthquake ?? now, now.AddSeconds(60), earthquakePending,
+                earthquakeStalled + earthquakeIngestionErrors),
+            Job("natural-weather", "Температура: создание и расчёт", "Lifecycle",
+                !weatherEnabled ? "paused" : weatherStalled > 0 ? "warning" : weatherFallbacks > 0 ? "warning" : "healthy",
+                "worker cycle", lastWeather ?? now, now.AddSeconds(60), weatherPending, weatherStalled + weatherFallbacks),
             Job("reference-quotes", "Котировки Twelve Data: поток и запасной REST", "Lifecycle", quotes.Status,
                 "worker session", quotes.LastRunAt ?? now, now.AddSeconds(60), quotes.ActiveCount, quotes.FallbackCount)
         ];

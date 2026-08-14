@@ -375,6 +375,790 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.NaturalEarthquakeCountry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("LocativePhraseRu")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("NameEn")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("NameRu")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("IsActive", "SortOrder");
+
+                    b.ToTable("natural_earthquake_countries", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_natural_earthquake_countries_code", "char_length(\"Code\") = 2");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.NaturalEarthquakeIngestion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("EventsStored")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("GeoVersion")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTimeOffset?>("LastAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset?>("LastSuccessAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal>("MinimumMagnitude")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)");
+
+                    b.Property<DateTimeOffset?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("WindowEnd")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("WindowStart")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Provider", "CompletedAt");
+
+                    b.HasIndex("Provider", "WindowStart", "GeoVersion", "MinimumMagnitude")
+                        .IsUnique();
+
+                    b.ToTable("natural_earthquake_ingestions", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_natural_earthquake_ingestions_attempts", "\"Attempts\" >= 0");
+
+                            t.HasCheckConstraint("ck_natural_earthquake_ingestions_completed", "\"CompletedAt\" IS NULL OR (\"LastSuccessAt\" IS NOT NULL AND \"CompletedAt\" >= \"WindowEnd\")");
+
+                            t.HasCheckConstraint("ck_natural_earthquake_ingestions_events", "\"EventsStored\" >= 0");
+
+                            t.HasCheckConstraint("ck_natural_earthquake_ingestions_retry", "\"NextAttemptAt\" IS NULL OR \"LastAttemptAt\" IS NOT NULL");
+
+                            t.HasCheckConstraint("ck_natural_earthquake_ingestions_window", "\"WindowStart\" < \"WindowEnd\"");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.NaturalEarthquakeMarket", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<Guid>("MarketId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OccurrenceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ResolutionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool?>("Result")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MarketId")
+                        .IsUnique();
+
+                    b.HasIndex("ResolutionId")
+                        .IsUnique()
+                        .HasFilter("\"ResolutionId\" IS NOT NULL");
+
+                    b.HasIndex("OccurrenceId", "Kind")
+                        .IsUnique();
+
+                    b.ToTable("natural_earthquake_markets", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_natural_earthquake_markets_resolved", "(\"ResolutionId\" IS NULL) = (\"ResolvedAt\" IS NULL)");
+
+                            t.HasCheckConstraint("ck_natural_earthquake_markets_result", "(\"ResolutionId\" IS NULL) = (\"Result\" IS NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.NaturalEarthquakeObservation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CountryCode")
+                        .IsRequired()
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)");
+
+                    b.Property<decimal?>("DepthKm")
+                        .HasPrecision(9, 3)
+                        .HasColumnType("numeric(9,3)");
+
+                    b.Property<string>("ExternalId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset>("FirstSeenAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("GeoVersion")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<decimal>("Latitude")
+                        .HasPrecision(9, 6)
+                        .HasColumnType("numeric(9,6)");
+
+                    b.Property<decimal>("Longitude")
+                        .HasPrecision(9, 6)
+                        .HasColumnType("numeric(9,6)");
+
+                    b.Property<decimal>("Magnitude")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)");
+
+                    b.Property<DateTimeOffset>("OccurredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Place")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTimeOffset?>("SourceUpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OccurredAt");
+
+                    b.HasIndex("Provider", "ExternalId")
+                        .IsUnique();
+
+                    b.HasIndex("Provider", "CountryCode", "OccurredAt");
+
+                    b.ToTable("natural_earthquake_observations", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_natural_earthquake_observations_latitude", "\"Latitude\" BETWEEN -90 AND 90");
+
+                            t.HasCheckConstraint("ck_natural_earthquake_observations_longitude", "\"Longitude\" BETWEEN -180 AND 180");
+
+                            t.HasCheckConstraint("ck_natural_earthquake_observations_magnitude", "\"Magnitude\" BETWEEN -2 AND 12");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.NaturalEarthquakeOccurrence", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("CalculatedCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("CalculatedMagnitude")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("CountBaseProbabilityBps")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("CountConditionMetAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("CountRawProbabilityBps")
+                        .HasColumnType("integer");
+
+                    b.Property<bool?>("CountResult")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("CountThresholdSource")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("CountryCode")
+                        .IsRequired()
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("EvidenceJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("GeoVersion")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTimeOffset>("HistoryEnd")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("HistoryMonths")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("HistoryStart")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LastAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<int>("MagnitudeBaseProbabilityBps")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("MagnitudeConditionMetAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("MagnitudeRawProbabilityBps")
+                        .HasColumnType("integer");
+
+                    b.Property<bool?>("MagnitudeResult")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("MagnitudeThresholdSource")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("MagnitudeTriggerEventId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset?>("MarketsCreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal>("MinimumMagnitude")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)");
+
+                    b.Property<string>("MonthlyCountsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("MonthlyMaximumMagnitudesJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("ObservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("ObservedCount")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal?>("ObservedMaximumMagnitude")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)");
+
+                    b.Property<DateTimeOffset>("PeriodEnd")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("PeriodStart")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("PredictionEventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SourceUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("VerificationSourceUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PredictionEventId")
+                        .IsUnique()
+                        .HasFilter("\"PredictionEventId\" IS NOT NULL");
+
+                    b.HasIndex("Status", "NextAttemptAt");
+
+                    b.HasIndex("Status", "PeriodEnd");
+
+                    b.HasIndex("Provider", "CountryCode", "PeriodStart")
+                        .IsUnique();
+
+                    b.ToTable("natural_earthquake_occurrences", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_natural_earthquake_occurrences_attempts", "\"Attempts\" >= 0");
+
+                            t.HasCheckConstraint("ck_natural_earthquake_occurrences_history", "\"HistoryStart\" < \"HistoryEnd\" AND \"HistoryEnd\" <= \"PeriodStart\" AND \"HistoryMonths\" >= 1");
+
+                            t.HasCheckConstraint("ck_natural_earthquake_occurrences_markets", "\"PredictionEventId\" IS NOT NULL AND \"MarketsCreatedAt\" IS NOT NULL");
+
+                            t.HasCheckConstraint("ck_natural_earthquake_occurrences_observation", "(\"ObservedMaximumMagnitude\" IS NULL) = (\"ObservedCount\" IS NULL)");
+
+                            t.HasCheckConstraint("ck_natural_earthquake_occurrences_period", "\"PeriodStart\" < \"PeriodEnd\"");
+
+                            t.HasCheckConstraint("ck_natural_earthquake_occurrences_probability", "\"MagnitudeRawProbabilityBps\" BETWEEN 0 AND 10000 AND \"CountRawProbabilityBps\" BETWEEN 0 AND 10000 AND \"MagnitudeBaseProbabilityBps\" BETWEEN 1 AND 9999 AND \"CountBaseProbabilityBps\" BETWEEN 1 AND 9999");
+
+                            t.HasCheckConstraint("ck_natural_earthquake_occurrences_resolved", "(\"Status\" <> 'Resolved') OR (\"MagnitudeResult\" IS NOT NULL AND \"CountResult\" IS NOT NULL AND \"ObservedMaximumMagnitude\" IS NOT NULL AND \"ObservedCount\" IS NOT NULL AND \"ObservedAt\" IS NOT NULL AND \"EvidenceJson\" IS NOT NULL AND \"ResolvedAt\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_natural_earthquake_occurrences_retry", "\"NextAttemptAt\" IS NULL OR \"LastAttemptAt\" IS NOT NULL");
+
+                            t.HasCheckConstraint("ck_natural_earthquake_occurrences_thresholds", "\"CalculatedMagnitude\" BETWEEN 1 AND 12 AND \"CalculatedCount\" >= 1");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.NaturalWeatherCity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CityNameEn")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("CityNameRu")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("CountryCode")
+                        .IsRequired()
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)");
+
+                    b.Property<string>("CountryNameEn")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("CountryNameRu")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal>("Elevation")
+                        .HasPrecision(8, 2)
+                        .HasColumnType("numeric(8,2)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<decimal>("Latitude")
+                        .HasPrecision(9, 6)
+                        .HasColumnType("numeric(9,6)");
+
+                    b.Property<string>("LocativePhraseRu")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<decimal>("Longitude")
+                        .HasPrecision(9, 6)
+                        .HasColumnType("numeric(9,6)");
+
+                    b.Property<long?>("OpenMeteoLocationId")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("TimeZoneId")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("IsActive", "SortOrder");
+
+                    b.ToTable("natural_weather_cities", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_natural_weather_cities_elevation", "\"Elevation\" BETWEEN -500 AND 9000");
+
+                            t.HasCheckConstraint("ck_natural_weather_cities_latitude", "\"Latitude\" BETWEEN -90 AND 90");
+
+                            t.HasCheckConstraint("ck_natural_weather_cities_location_id", "\"OpenMeteoLocationId\" IS NULL OR \"OpenMeteoLocationId\" > 0");
+
+                            t.HasCheckConstraint("ck_natural_weather_cities_longitude", "\"Longitude\" BETWEEN -180 AND 180");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.NaturalWeatherMarket", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<Guid>("MarketId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OccurrenceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ResolutionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool?>("Result")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MarketId")
+                        .IsUnique();
+
+                    b.HasIndex("ResolutionId")
+                        .IsUnique()
+                        .HasFilter("\"ResolutionId\" IS NOT NULL");
+
+                    b.HasIndex("OccurrenceId", "Kind")
+                        .IsUnique();
+
+                    b.ToTable("natural_weather_markets", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_natural_weather_markets_resolved", "(\"ResolutionId\" IS NULL) = (\"ResolvedAt\" IS NULL)");
+
+                            t.HasCheckConstraint("ck_natural_weather_markets_result", "(\"ResolutionId\" IS NULL) = (\"Result\" IS NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.NaturalWeatherOccurrence", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal?>("ActualMaximumCelsius")
+                        .HasPrecision(8, 4)
+                        .HasColumnType("numeric(8,4)");
+
+                    b.Property<decimal?>("ActualMinimumCelsius")
+                        .HasPrecision(8, 4)
+                        .HasColumnType("numeric(8,4)");
+
+                    b.Property<DateTimeOffset?>("ActualObservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("CellSelection")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("CityCode")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal>("Elevation")
+                        .HasPrecision(8, 2)
+                        .HasColumnType("numeric(8,2)");
+
+                    b.Property<int>("EnsembleMembers")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("EnsembleModel")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("EnsembleSourceUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<string>("EvidenceJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("FallbackDetail")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<string>("FallbackReason")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<decimal>("ForecastMaximumCelsius")
+                        .HasPrecision(8, 4)
+                        .HasColumnType("numeric(8,4)");
+
+                    b.Property<decimal>("ForecastMinimumCelsius")
+                        .HasPrecision(8, 4)
+                        .HasColumnType("numeric(8,4)");
+
+                    b.Property<string>("ForecastSourceUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<DateTimeOffset?>("LastAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<decimal>("Latitude")
+                        .HasPrecision(9, 6)
+                        .HasColumnType("numeric(9,6)");
+
+                    b.Property<DateTimeOffset>("LocalDayEnd")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("LocalDayStart")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal>("Longitude")
+                        .HasPrecision(9, 6)
+                        .HasColumnType("numeric(9,6)");
+
+                    b.Property<DateTimeOffset?>("MarketsCreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("MaximumBaseProbabilityBps")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MaximumRawProbabilityBps")
+                        .HasColumnType("integer");
+
+                    b.Property<bool?>("MaximumResult")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("MaximumThresholdCelsius")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MinimumBaseProbabilityBps")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MinimumRawProbabilityBps")
+                        .HasColumnType("integer");
+
+                    b.Property<bool?>("MinimumResult")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("MinimumThresholdCelsius")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("PredictionEventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ProbabilitySource")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SettlementSourceUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateOnly>("TargetDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("TemperatureUnit")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("TimeZoneId")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("VerificationSourceUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PredictionEventId")
+                        .IsUnique()
+                        .HasFilter("\"PredictionEventId\" IS NOT NULL");
+
+                    b.HasIndex("Status", "LocalDayEnd");
+
+                    b.HasIndex("Status", "NextAttemptAt");
+
+                    b.HasIndex("Provider", "CityCode", "TargetDate")
+                        .IsUnique();
+
+                    b.ToTable("natural_weather_occurrences", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_natural_weather_occurrences_actual", "(\"ActualMaximumCelsius\" IS NULL) = (\"ActualMinimumCelsius\" IS NULL)");
+
+                            t.HasCheckConstraint("ck_natural_weather_occurrences_attempts", "\"Attempts\" >= 0");
+
+                            t.HasCheckConstraint("ck_natural_weather_occurrences_day", "\"LocalDayStart\" < \"LocalDayEnd\"");
+
+                            t.HasCheckConstraint("ck_natural_weather_occurrences_fallback", "(\"ProbabilitySource\" = 'Fallback') = (\"FallbackReason\" <> 'None')");
+
+                            t.HasCheckConstraint("ck_natural_weather_occurrences_forecast", "\"ForecastMinimumCelsius\" <= \"ForecastMaximumCelsius\"");
+
+                            t.HasCheckConstraint("ck_natural_weather_occurrences_markets", "\"PredictionEventId\" IS NOT NULL AND \"MarketsCreatedAt\" IS NOT NULL");
+
+                            t.HasCheckConstraint("ck_natural_weather_occurrences_members", "\"EnsembleMembers\" >= 0");
+
+                            t.HasCheckConstraint("ck_natural_weather_occurrences_probability", "\"MaximumRawProbabilityBps\" BETWEEN 0 AND 10000 AND \"MinimumRawProbabilityBps\" BETWEEN 0 AND 10000 AND \"MaximumBaseProbabilityBps\" BETWEEN 1 AND 9999 AND \"MinimumBaseProbabilityBps\" BETWEEN 1 AND 9999");
+
+                            t.HasCheckConstraint("ck_natural_weather_occurrences_resolved", "(\"Status\" <> 'Resolved') OR (\"MaximumResult\" IS NOT NULL AND \"MinimumResult\" IS NOT NULL AND \"ActualMaximumCelsius\" IS NOT NULL AND \"ActualMinimumCelsius\" IS NOT NULL AND \"ActualObservedAt\" IS NOT NULL AND \"EvidenceJson\" IS NOT NULL AND \"ResolvedAt\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_natural_weather_occurrences_retry", "\"NextAttemptAt\" IS NULL OR \"LastAttemptAt\" IS NOT NULL");
+
+                            t.HasCheckConstraint("ck_natural_weather_occurrences_thresholds", "\"MaximumThresholdCelsius\" BETWEEN -95 AND 65 AND \"MinimumThresholdCelsius\" BETWEEN -95 AND 65");
+
+                            t.HasCheckConstraint("ck_natural_weather_occurrences_unit", "\"TemperatureUnit\" = 'celsius'");
+                        });
+                });
+
             modelBuilder.Entity("PredictionMarket.Domain.Automation.QuoteCandle", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2166,6 +2950,62 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.HasOne("PredictionMarket.Domain.Resolution.MarketResolution", null)
                         .WithMany()
                         .HasForeignKey("ResolutionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.NaturalEarthquakeMarket", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Catalog.Market", null)
+                        .WithOne()
+                        .HasForeignKey("PredictionMarket.Domain.Automation.NaturalEarthquakeMarket", "MarketId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Automation.NaturalEarthquakeOccurrence", null)
+                        .WithMany()
+                        .HasForeignKey("OccurrenceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Resolution.MarketResolution", null)
+                        .WithMany()
+                        .HasForeignKey("ResolutionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.NaturalEarthquakeOccurrence", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Catalog.PredictionEvent", null)
+                        .WithMany()
+                        .HasForeignKey("PredictionEventId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.NaturalWeatherMarket", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Catalog.Market", null)
+                        .WithOne()
+                        .HasForeignKey("PredictionMarket.Domain.Automation.NaturalWeatherMarket", "MarketId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Automation.NaturalWeatherOccurrence", null)
+                        .WithMany()
+                        .HasForeignKey("OccurrenceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Resolution.MarketResolution", null)
+                        .WithMany()
+                        .HasForeignKey("ResolutionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.NaturalWeatherOccurrence", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Catalog.PredictionEvent", null)
+                        .WithMany()
+                        .HasForeignKey("PredictionEventId")
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 

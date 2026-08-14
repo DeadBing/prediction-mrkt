@@ -17,11 +17,27 @@ import {
   economicReleaseTitle,
   type EconomicReleaseFacts,
 } from "./economic-release-copy";
+import { marketAcceptsOrders } from "./market-trading";
+import {
+  naturalEarthquakeDescription,
+  naturalEarthquakeEventTitle,
+  naturalEarthquakeEyebrow,
+  naturalEarthquakeRules,
+  naturalEarthquakeTitle,
+  naturalWeatherDescription,
+  naturalWeatherEventTitle,
+  naturalWeatherEyebrow,
+  naturalWeatherRules,
+  naturalWeatherTitle,
+  type NaturalEarthquakeFacts,
+  type NaturalWeatherFacts,
+} from "./natural-copy";
 
 const categories: Category[] = [
-  { id: "all", slug: "all", label: "Все рынки", count: 5 },
+  { id: "all", slug: "all", label: "Все рынки", count: 9 },
   { id: "crypto", slug: "crypto", label: "Крипто · 1 час", count: 2 },
   { id: "economy", slug: "economy", label: "Экономика", count: 3 },
+  { id: "natural", slug: "natural", label: "Природа", count: 4 },
 ];
 
 const generatedAtMs = Date.now();
@@ -276,6 +292,268 @@ const economicDetails: Record<string, MarketDetail> = Object.fromEntries(economi
 
 for (const [slug, detail] of Object.entries(economicDetails)) marketDetails[slug] = detail;
 
+// Two natural occurrences mirror what the automation publishes: one earthquake country-month and one city-day, each
+// owning exactly the two independent markets of its family, so mock mode exercises the same public model.
+const dayMs = 24 * hourMs;
+const monthStart = new Date(firstWindowStartMs);
+monthStart.setUTCDate(1);
+monthStart.setUTCHours(0, 0, 0, 0);
+const monthStartMs = monthStart.getTime();
+const nextMonth = new Date(monthStartMs);
+nextMonth.setUTCMonth(nextMonth.getUTCMonth() + 1);
+const monthEndMs = nextMonth.getTime();
+
+const earthquakeEventId = "e-natural-jp-quakes";
+const earthquakeFactsBase = {
+  countryCode: "JP",
+  countryNameEn: "Japan",
+  countryNameRu: "Япония",
+  countryLocativeRu: "в Японии",
+  periodStart: isoAt(monthStartMs),
+  periodEnd: isoAt(monthEndMs),
+  minimumMagnitude: 3,
+  thresholdSource: "History" as const,
+  historyMonths: 24,
+  geoVersion: "natural-earth-10m-v1",
+  observedCount: null,
+  result: null,
+} satisfies Omit<
+  NaturalEarthquakeFacts,
+  "kind" | "threshold" | "rawProbabilityBps" | "baseProbabilityBps" | "conditionMetAt" | "observedMaximumMagnitude"
+>;
+
+const earthquakeSeed = [
+  {
+    kind: "MaximumMagnitude" as const,
+    slug: "natural-eq-jp-magnitude",
+    threshold: 7,
+    probability: 42,
+    rawProbabilityBps: 4_167,
+    // The strongest event of the month already cleared the threshold: the Yes answer is determined, the payout is not.
+    conditionMetAt: isoAt(Math.max(monthStartMs, generatedAtMs - 6 * hourMs)),
+    observedMaximumMagnitude: 7.4,
+    volume: 3_260,
+    traders: 214,
+  },
+  {
+    kind: "EarthquakeCount" as const,
+    slug: "natural-eq-jp-count",
+    threshold: 12,
+    probability: 63,
+    rawProbabilityBps: 6_250,
+    conditionMetAt: null,
+    observedMaximumMagnitude: null,
+    volume: 1_940,
+    traders: 168,
+  },
+];
+
+const earthquakeSummaries: MarketSummary[] = earthquakeSeed.map((seed) => {
+  const facts: NaturalEarthquakeFacts = {
+    ...earthquakeFactsBase,
+    kind: seed.kind,
+    threshold: seed.threshold,
+    rawProbabilityBps: seed.rawProbabilityBps,
+    baseProbabilityBps: seed.rawProbabilityBps,
+    conditionMetAt: seed.conditionMetAt,
+    observedMaximumMagnitude: seed.observedMaximumMagnitude,
+  };
+  const id = `m-${seed.slug}`;
+  const opensAt = isoAt(monthStartMs);
+  const closesAt = isoAt(monthEndMs);
+  return {
+    id,
+    slug: seed.slug,
+    eventId: earthquakeEventId,
+    eyebrow: ["Природа", naturalEarthquakeEyebrow(facts, "ru")].join(" · "),
+    title: naturalEarthquakeTitle(facts, "ru"),
+    category: "natural",
+    kind: "natural_earthquake",
+    status: "open",
+    opensAt,
+    closesAt,
+    tradingClosesAt: null,
+    acceptsOrders: marketAcceptsOrders("open", opensAt, closesAt, null, generatedAtMs),
+    outcomes: [
+      { id: `${id}-yes`, label: "Да", shortLabel: "Да", probability: seed.probability, change24h: null, color: "#c9ff65" },
+      { id: `${id}-no`, label: "Нет", shortLabel: "Нет", probability: 100 - seed.probability, change24h: null, color: "#ff7b72" },
+    ],
+    volume: seed.volume,
+    traders: seed.traders,
+    liquidity: 1_120,
+    sparkline: [],
+    naturalEarthquake: facts,
+  };
+});
+
+// The temperature occurrence is two days old, so both of its markets are already settled from confirmed readings.
+const weatherTargetDate = new Date(generatedAtMs - 2 * dayMs).toISOString().slice(0, 10);
+const weatherDayStartMs = Date.parse(`${weatherTargetDate}T00:00:00+09:00`);
+const weatherDayEndMs = weatherDayStartMs + dayMs;
+const weatherTradingClosesMs = weatherDayStartMs - 5 * 60 * 1_000;
+const weatherResolvedMs = weatherDayEndMs + 6 * hourMs;
+const weatherEventId = "e-natural-tokyo-temperature";
+const weatherFactsBase = {
+  cityCode: "tokyo",
+  cityNameEn: "Tokyo",
+  cityNameRu: "Токио",
+  cityLocativeRu: "в Токио",
+  countryCode: "JP",
+  countryNameEn: "Japan",
+  countryNameRu: "Япония",
+  targetDate: weatherTargetDate,
+  timeZoneId: "Asia/Tokyo",
+  localDayStart: isoAt(weatherDayStartMs),
+  localDayEnd: isoAt(weatherDayEndMs),
+  probabilitySource: "Ensemble" as const,
+  fallbackReason: "None" as const,
+  fallbackDetail: null,
+  ensembleMembers: 31,
+  ensembleModel: "gfs_seamless",
+} satisfies Omit<
+  NaturalWeatherFacts,
+  "kind" | "thresholdCelsius" | "forecastCelsius" | "rawProbabilityBps" | "baseProbabilityBps" | "actualCelsius" | "result"
+>;
+
+const weatherSeed = [
+  {
+    kind: "MaximumTemperature" as const,
+    slug: "natural-temp-tokyo-max",
+    thresholdCelsius: 34,
+    forecastCelsius: 33.6,
+    probability: 58,
+    rawProbabilityBps: 5_806,
+    actualCelsius: 34.2,
+    result: true,
+    volume: 2_480,
+    traders: 191,
+  },
+  {
+    kind: "MinimumTemperature" as const,
+    slug: "natural-temp-tokyo-min",
+    thresholdCelsius: 25,
+    forecastCelsius: 25.4,
+    probability: 37,
+    // The observed minimum stayed above the threshold, so No won this market of the same occurrence.
+    rawProbabilityBps: 3_710,
+    actualCelsius: 25.8,
+    result: false,
+    volume: 1_310,
+    traders: 142,
+  },
+];
+
+const weatherSummaries: MarketSummary[] = weatherSeed.map((seed) => {
+  const facts: NaturalWeatherFacts = {
+    ...weatherFactsBase,
+    kind: seed.kind,
+    thresholdCelsius: seed.thresholdCelsius,
+    forecastCelsius: seed.forecastCelsius,
+    rawProbabilityBps: seed.rawProbabilityBps,
+    baseProbabilityBps: seed.rawProbabilityBps,
+    actualCelsius: seed.actualCelsius,
+    result: seed.result,
+  };
+  const id = `m-${seed.slug}`;
+  const opensAt = isoAt(weatherDayStartMs - 18 * hourMs);
+  const closesAt = isoAt(weatherDayEndMs);
+  const tradingClosesAt = isoAt(weatherTradingClosesMs);
+  return {
+    id,
+    slug: seed.slug,
+    eventId: weatherEventId,
+    eyebrow: ["Природа", naturalWeatherEyebrow(facts, "ru")].join(" · "),
+    title: naturalWeatherTitle(facts, "ru"),
+    category: "natural",
+    kind: "natural_weather",
+    status: "settled",
+    opensAt,
+    closesAt,
+    tradingClosesAt,
+    acceptsOrders: marketAcceptsOrders("settled", opensAt, closesAt, tradingClosesAt, generatedAtMs),
+    outcomes: [
+      { id: `${id}-yes`, label: "Да", shortLabel: "Да", probability: seed.probability, change24h: null, color: "#c9ff65" },
+      { id: `${id}-no`, label: "Нет", shortLabel: "Нет", probability: 100 - seed.probability, change24h: null, color: "#ff7b72" },
+    ],
+    volume: seed.volume,
+    traders: seed.traders,
+    liquidity: 0,
+    sparkline: [],
+    naturalWeather: facts,
+  };
+});
+
+const naturalSummaries: MarketSummary[] = [...earthquakeSummaries, ...weatherSummaries];
+
+const naturalDetails: Record<string, MarketDetail> = Object.fromEntries(naturalSummaries.map((market) => {
+  const yes = market.outcomes[0];
+  const no = market.outcomes[1];
+  const earthquake = market.naturalEarthquake ?? null;
+  const weather = market.naturalWeather ?? null;
+  const resolvedAt = earthquake ? isoAt(monthEndMs + 12 * hourMs) : isoAt(weatherResolvedMs);
+  const winner = weather ? (weather.result ? yes : no) : null;
+  const detail: MarketDetail = {
+    ...market,
+    eventTitle: earthquake
+      ? naturalEarthquakeEventTitle(earthquake, "ru")
+      : naturalWeatherEventTitle(weather!, "ru"),
+    description: earthquake
+      ? naturalEarthquakeDescription(earthquake, "ru")
+      : naturalWeatherDescription(weather!, "ru"),
+    rules: earthquake
+      ? naturalEarthquakeRules(earthquake, { closesAt: market.closesAt, expectedResolutionAt: resolvedAt }, "ru")
+      : naturalWeatherRules(weather!, {
+        tradingClosesAt: market.tradingClosesAt ?? null,
+        closesAt: market.closesAt,
+        expectedResolutionAt: resolvedAt,
+      }, "ru"),
+    sourceLabel: earthquake ? "USGS · earthquake catalog · M3.0+" : "Open-Meteo · gfs_seamless · daily",
+    sourceUrlLabel: earthquake
+      ? "Два совпадающих подтверждения каталога USGS"
+      : "Два совпадающих подтверждения Open-Meteo",
+    reference: earthquake
+      ? { provider: "usgs", symbol: "JP", interval: "1mo" }
+      : { provider: "open-meteo", symbol: "tokyo", interval: "1d" },
+    observationStartsAt: earthquake ? earthquake.periodStart : weather!.localDayStart,
+    observationEndsAt: earthquake ? earthquake.periodEnd : weather!.localDayEnd,
+    challengeWindowMinutes: 5,
+    resolvedAt,
+    resolution: winner ? {
+      id: `res-${market.id}`,
+      revisionNumber: 1,
+      correctionKind: null,
+      method: "MockOpenMeteoTemperature",
+      status: "Confirmed",
+      winningOutcomeId: winner.id,
+      payouts: market.outcomes.map((outcome) => ({ outcomeId: outcome.id, payout: outcome.id === winner.id ? 1 : 0 })),
+      evidence: {
+        provider: "open-meteo",
+        unit: "celsius",
+        thresholdCelsius: weather!.thresholdCelsius,
+        actualCelsius: weather!.actualCelsius,
+      },
+      sourceUrl: null,
+      proposedAt: resolvedAt,
+      confirmedAt: resolvedAt,
+      disputeStatus: null,
+      compensation: 0,
+      compensatedAt: null,
+    } : null,
+    priceHistory: {
+      [yes.id]: historyTimes.map((at) => ({ at, value: yes.probability })),
+      [no.id]: historyTimes.map((at) => ({ at, value: no.probability })),
+    },
+    orderBooks: {
+      [yes.id]: market.status === "open" ? createBook(yes.probability) : { bids: [], asks: [] },
+      [no.id]: market.status === "open" ? createBook(no.probability) : { bids: [], asks: [] },
+    },
+    recentTrades: [],
+  };
+  return [market.slug, detail];
+}));
+
+for (const [slug, detail] of Object.entries(naturalDetails)) marketDetails[slug] = detail;
+
 const discoveryEvents: DiscoveryEvent[] = [
   ...marketSeed.map((seed) => ({
     id: `e-${seed.id}`,
@@ -291,13 +569,27 @@ const discoveryEvents: DiscoveryEvent[] = [
     seriesKey: "econ:mock:US:cpi-y-y",
     marketCount: economicVariantSeed.length,
   },
+  {
+    id: earthquakeEventId,
+    title: naturalEarthquakeEventTitle(earthquakeSummaries[0].naturalEarthquake!, "ru"),
+    grouping: "independent" as const,
+    seriesKey: `natural-earthquake:JP:${earthquakeFactsBase.periodStart.slice(0, 7)}`,
+    marketCount: earthquakeSummaries.length,
+  },
+  {
+    id: weatherEventId,
+    title: naturalWeatherEventTitle(weatherSummaries[0].naturalWeather!, "ru"),
+    grouping: "independent" as const,
+    seriesKey: `natural-weather:tokyo:${weatherTargetDate}`,
+    marketCount: weatherSummaries.length,
+  },
 ];
 
 export const homeSnapshot: HomeSnapshot = {
   categories,
-  markets: [...marketSummaries, ...economicSummaries],
+  markets: [...marketSummaries, ...economicSummaries, ...naturalSummaries],
   events: discoveryEvents,
-  platformStats: { volume24h: 14_829, openMarkets: 5, tradersOnline: 84 },
+  platformStats: { volume24h: 23_819, openMarkets: 7, tradersOnline: 84 },
   pulse: marketSummaries.slice(0, 2).map((market) => ({
     id: market.id,
     label: market.eyebrow.replace(" · Binance Spot", ""),

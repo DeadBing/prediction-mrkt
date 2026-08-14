@@ -28,9 +28,13 @@ internal sealed class EfMarketLifecycleAutomationService(
         var now = clock.GetUtcNow().ToUniversalTime();
         // Economic-release markets always remain owned by their group-aware monitor. That monitor keeps closing
         // existing groups even when discovery/resolution is disabled, so this per-market pass must never split them.
+        // Natural markets are excluded for a different reason: their own cycle also has to release resting orders at
+        // the betting boundary, which is more than a day before the market closes.
         var marketIds = await db.Markets.AsNoTracking()
             .Where(market => !db.HourlyMarketJobs.Any(job => job.MarketId == market.Id) &&
                 !db.EconomicReleaseMarkets.Any(link => link.MarketId == market.Id) &&
+                !db.NaturalEarthquakeMarkets.Any(link => link.MarketId == market.Id) &&
+                !db.NaturalWeatherMarkets.Any(link => link.MarketId == market.Id) &&
                 ((market.Status == MarketStatus.Scheduled && market.OpensAt <= now) ||
                  (market.ClosesAt <= now &&
                   (market.Status == MarketStatus.Scheduled || market.Status == MarketStatus.Open ||
@@ -199,14 +203,18 @@ internal sealed class EfMarketLifecycleAutomationService(
 
     /// <summary>
     /// A market owned by dedicated automation is left alone. Economic releases stay owned even when calendar
-    /// discovery/resolution is disabled because their monitor preserves the three-market group close invariant.
+    /// discovery/resolution is disabled because their monitor preserves the three-market group close invariant, and
+    /// natural markets stay owned because their cycle also ends betting before the observation window closes.
     /// </summary>
     private async Task<bool> IsAutomationOwnedMarketAsync(Guid marketId, CancellationToken cancellationToken)
     {
         if (await db.HourlyMarketJobs.AsNoTracking().AnyAsync(job => job.MarketId == marketId, cancellationToken))
             return true;
-        return await db.EconomicReleaseMarkets.AsNoTracking()
-            .AnyAsync(link => link.MarketId == marketId, cancellationToken);
+        if (await db.EconomicReleaseMarkets.AsNoTracking().AnyAsync(link => link.MarketId == marketId, cancellationToken))
+            return true;
+        if (await db.NaturalEarthquakeMarkets.AsNoTracking().AnyAsync(link => link.MarketId == marketId, cancellationToken))
+            return true;
+        return await db.NaturalWeatherMarkets.AsNoTracking().AnyAsync(link => link.MarketId == marketId, cancellationToken);
     }
 
     private sealed record MarketAdvanceResult(bool Opened, bool Closed, int OrdersCancelled)

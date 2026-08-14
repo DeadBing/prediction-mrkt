@@ -695,6 +695,20 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8
 .user-action-editor > input { width: 100%; height: 30px; padding: 0 8px; color: var(--ink); background: #fff; border: 1px solid var(--line-strong); border-radius: 6px; outline: 0; font-size: 7px; }
 .user-action-editor > input:focus { border-color: #a9aaf0; box-shadow: 0 0 0 2px rgba(86,87,217,.08); }
 .user-action-editor > div { display: grid; grid-template-columns: .7fr 1.3fr; gap: 5px; }
+/* Natural markets */
+.natural-table { min-width: 1420px; }
+.natural-table td { height: 74px; }
+.natural-table td > strong { display: block; color: var(--ink); font-size: 10px; font-weight: 650; white-space: nowrap; }
+.natural-table td > small { display: block; margin-top: 3px; font-size: 8px; }
+.natural-stack { display: flex; flex-direction: column; gap: 4px; font-size: 9px; }
+.natural-stack > span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.natural-condition-met { display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px; color: var(--amber); background: var(--amber-soft); border-radius: 6px; font-size: 8px; white-space: nowrap; }
+.natural-error { display: block; max-width: 210px; overflow: hidden; color: var(--red); font-size: 8px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.natural-activation-table { min-width: 860px; }
+.natural-activation-table td > strong { color: var(--ink); font-size: 10px; font-weight: 650; }
+.natural-activation-table td:last-child { width: 244px; }
+.natural-activation-table .user-action-cell { min-width: 0; max-width: 226px; align-items: flex-start; }
+
 .dispute-toolbar__hint { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 8px; white-space: nowrap; }
 .dispute-toolbar .segmented-control button:disabled { cursor: wait; opacity: .6; }
 .dispute-table { min-width: 1380px; }

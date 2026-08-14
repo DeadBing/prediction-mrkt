@@ -23,6 +23,21 @@ import {
   economicReleaseRules,
   economicReleaseTitle,
 } from "./economic-release-copy";
+import {
+  localizedNaturalEventDescription,
+  naturalEarthquakeDescription,
+  naturalEarthquakeEventTitle,
+  naturalEarthquakeEyebrow,
+  naturalEarthquakeRules,
+  naturalEarthquakeTitle,
+  naturalWeatherDescription,
+  naturalWeatherEventTitle,
+  naturalWeatherEyebrow,
+  naturalWeatherRules,
+  naturalWeatherTitle,
+  type NaturalEarthquakeFacts,
+  type NaturalWeatherFacts,
+} from "./natural-copy";
 import type {
   Category,
   AccountOrder,
@@ -105,6 +120,55 @@ interface BackendEconomicRelease {
   epsilon: number;
 }
 
+/** Mirrors `NaturalEarthquakeMarketDto`. Probabilities arrive in basis points and are kept in that unit. */
+interface BackendNaturalEarthquake {
+  kind: "MaximumMagnitude" | "EarthquakeCount";
+  countryCode: string;
+  countryNameEn: string;
+  countryNameRu: string;
+  countryLocativeRu: string;
+  periodStart: string;
+  periodEnd: string;
+  threshold: number;
+  minimumMagnitude: number;
+  rawProbabilityBps: number;
+  baseProbabilityBps: number;
+  thresholdSource: "History" | "LastKnownGood" | "Default";
+  historyMonths: number;
+  geoVersion: string;
+  conditionMetAt: string | null;
+  observedMaximumMagnitude: number | null;
+  observedCount: number | null;
+  result: boolean | null;
+}
+
+/** Mirrors `NaturalWeatherMarketDto`. `targetDate` is a plain local calendar day, not an instant. */
+interface BackendNaturalWeather {
+  kind: "MaximumTemperature" | "MinimumTemperature";
+  cityCode: string;
+  cityNameEn: string;
+  cityNameRu: string;
+  cityLocativeRu: string;
+  countryCode: string;
+  countryNameEn: string;
+  countryNameRu: string;
+  targetDate: string;
+  timeZoneId: string;
+  localDayStart: string;
+  localDayEnd: string;
+  thresholdCelsius: number;
+  forecastCelsius: number;
+  rawProbabilityBps: number;
+  baseProbabilityBps: number;
+  probabilitySource: "Ensemble" | "Fallback";
+  fallbackReason: "None" | "EnsembleUnavailable" | "EnsembleInsufficientMembers";
+  fallbackDetail: string | null;
+  ensembleMembers: number;
+  ensembleModel: string;
+  actualCelsius: number | null;
+  result: boolean | null;
+}
+
 interface BackendMarket {
   id: string;
   eventId: string;
@@ -128,6 +192,8 @@ interface BackendMarket {
   outcomes: BackendOutcome[];
   recentTrades: BackendRecentTrade[];
   economicRelease: BackendEconomicRelease | null;
+  naturalEarthquake?: BackendNaturalEarthquake | null;
+  naturalWeather?: BackendNaturalWeather | null;
   resolution: {
     id: string;
     revisionNumber: number;
@@ -386,12 +452,23 @@ function mapDiscoveryEvent(event: BackendEvent): DiscoveryEvent {
 function mapMarketKind(template: string | undefined): MarketKind {
   if (template === "PriceDirection") return "price_direction";
   if (template === "EconomicRelease") return "economic_release";
+  if (template === "NaturalEarthquake") return "natural_earthquake";
+  if (template === "NaturalWeather") return "natural_weather";
   return "manual";
 }
 
 /** The API only reports these facts once the release has a numeric forecast and previous value. */
 function economicReleaseFacts(market: Pick<BackendMarket, "template" | "economicRelease">): BackendEconomicRelease | null {
   return market.template === "EconomicRelease" && market.economicRelease ? market.economicRelease : null;
+}
+
+/** Only one natural family is ever present, and only for its own template. */
+function naturalEarthquakeFacts(market: Pick<BackendMarket, "template" | "naturalEarthquake">): NaturalEarthquakeFacts | null {
+  return market.template === "NaturalEarthquake" && market.naturalEarthquake ? market.naturalEarthquake : null;
+}
+
+function naturalWeatherFacts(market: Pick<BackendMarket, "template" | "naturalWeather">): NaturalWeatherFacts | null {
+  return market.template === "NaturalWeather" && market.naturalWeather ? market.naturalWeather : null;
 }
 
 function localizeKnownOutcomeTitle(title: string, locale: Locale): string {
@@ -419,12 +496,17 @@ function localizedCategoryTitle(category: BackendCategory | undefined, locale: L
   if (category.slug === "crypto") return pick(locale, "Криптовалюты", "Cryptocurrency");
   if (category.slug === "forex") return pick(locale, "Forex и CFD", "Forex & CFDs");
   if (category.slug === "economy") return pick(locale, "Экономика", "Economy");
+  if (category.slug === "natural") return pick(locale, "Природа", "Natural");
   return category.title;
 }
 
-function localizedAutomaticTitle(market: Pick<BackendMarket, "template" | "sourceSymbol" | "slug" | "title" | "strikePrice" | "opensAt" | "expectedResolutionAt" | "economicRelease">, locale: Locale): string {
+function localizedAutomaticTitle(market: Pick<BackendMarket, "template" | "sourceSymbol" | "slug" | "title" | "strikePrice" | "opensAt" | "expectedResolutionAt" | "economicRelease" | "naturalEarthquake" | "naturalWeather">, locale: Locale): string {
   const release = economicReleaseFacts(market);
   if (release) return economicReleaseTitle(release, locale);
+  const earthquake = naturalEarthquakeFacts(market);
+  if (earthquake) return naturalEarthquakeTitle(earthquake, locale);
+  const weather = naturalWeatherFacts(market);
+  if (weather) return naturalWeatherTitle(weather, locale);
   return localizedPriceDirectionTitle(market, locale);
 }
 
@@ -435,6 +517,21 @@ function localizeKnownMarketTitle(title: string, locale: Locale): string {
 function automaticRules(market: BackendMarket, locale: Locale): string[] | null {
   const release = economicReleaseFacts(market);
   if (release) return economicReleaseRules(release, market.closesAt, locale);
+  const earthquake = naturalEarthquakeFacts(market);
+  if (earthquake) {
+    return naturalEarthquakeRules(earthquake, {
+      closesAt: market.closesAt,
+      expectedResolutionAt: market.expectedResolutionAt,
+    }, locale);
+  }
+  const weather = naturalWeatherFacts(market);
+  if (weather) {
+    return naturalWeatherRules(weather, {
+      tradingClosesAt: market.tradingClosesAt,
+      closesAt: market.closesAt,
+      expectedResolutionAt: market.expectedResolutionAt,
+    }, locale);
+  }
   if (market.template !== "PriceDirection") return null;
   return priceDirectionRules(market, locale);
 }
@@ -444,14 +541,20 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, 
   const category = predictionEvent ? context.categories.get(predictionEvent.categoryId) : undefined;
   const template = market.template;
   const release = economicReleaseFacts(market);
-  const outcomes = market.outcomes.map((outcome, index) =>
-    mapOutcome(outcome, index, locale, template === "PriceDirection" || release !== null));
-  const eyebrow = release
-    ? [localizedCategoryTitle(category, locale), economicReleaseEyebrow(release, locale)]
-    : [
-        localizedCategoryTitle(category, locale),
-        template === "PriceDirection" ? priceDirectionPeriodLabel(market, locale) : predictionEvent?.title,
-      ];
+  const earthquake = naturalEarthquakeFacts(market);
+  const weather = naturalWeatherFacts(market);
+  const automatic = template === "PriceDirection" || release !== null || earthquake !== null || weather !== null;
+  const outcomes = market.outcomes.map((outcome, index) => mapOutcome(outcome, index, locale, automatic));
+  const familyEyebrow = release
+    ? economicReleaseEyebrow(release, locale)
+    : earthquake
+      ? naturalEarthquakeEyebrow(earthquake, locale)
+      : weather
+        ? naturalWeatherEyebrow(weather, locale)
+        : template === "PriceDirection"
+          ? priceDirectionPeriodLabel(market, locale)
+          : predictionEvent?.title;
+  const eyebrow = [localizedCategoryTitle(category, locale), familyEyebrow];
   return {
     id: market.id,
     slug: market.slug,
@@ -477,7 +580,24 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, 
     featured: context.featuredIds?.has(market.id) ?? false,
     sparkline: [],
     economicRelease: release,
+    naturalEarthquake: earthquake,
+    naturalWeather: weather,
   };
+}
+
+/**
+ * Event copy for an automated family is composed from the facts of its first market, because the backend authors the
+ * event description in Russian only.
+ */
+function localizedEventDescription(
+  first: MarketSummary | undefined,
+  authoredDescription: string | null,
+  locale: Locale,
+): string | null {
+  if (first?.economicRelease) {
+    return localizedEconomicReleaseEventDescription(first.economicRelease, authoredDescription, locale);
+  }
+  return localizedNaturalEventDescription(first?.naturalEarthquake, first?.naturalWeather, authoredDescription, locale);
 }
 
 function mapBookLevels(levels: BackendBookLevel[]): OrderBookLevel[] {
@@ -653,11 +773,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       id: raw.id,
       slug: raw.slug,
       title: raw.title,
-      description: localizedEconomicReleaseEventDescription(
-        markets[0]?.economicRelease,
-        raw.description,
-        locale,
-      ),
+      description: localizedEventDescription(markets[0], raw.description, locale),
       grouping: mapMarketGrouping(raw.grouping),
       seriesKey: raw.seriesKey,
       markets,
@@ -698,6 +814,18 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         : sourceProviderLabel(rawMarket.sourceProvider);
     const sourceParts = [provider, displaySymbol(rawMarket), rawMarket.sourceInterval].filter(Boolean);
 
+    const earthquake = summary.naturalEarthquake ?? null;
+    const weather = summary.naturalWeather ?? null;
+    const naturalEventTitle = earthquake
+      ? naturalEarthquakeEventTitle(earthquake, locale)
+      : weather ? naturalWeatherEventTitle(weather, locale) : null;
+    const naturalDescription = earthquake
+      ? naturalEarthquakeDescription(earthquake, locale)
+      : weather ? naturalWeatherDescription(weather, locale) : null;
+    // Earthquakes observe the whole traded month; a temperature market observes the local day the API reports.
+    const naturalObservationStartsAt = earthquake ? earthquake.periodStart : weather?.localDayStart ?? null;
+    const naturalObservationEndsAt = earthquake ? earthquake.periodEnd : weather?.localDayEnd ?? null;
+
     let resolutionEvidence: Record<string, unknown> = {};
     if (rawMarket.resolution?.evidenceJson) {
       try {
@@ -712,16 +840,18 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       ...summary,
       eventTitle: summary.economicRelease
         ? economicReleaseEventTitle(summary.economicRelease, locale)
-        : summary.kind === "price_direction"
-          ? isTwelveDataProvider(rawMarket.sourceProvider)
-            ? pick(locale, "Автоматические рынки Forex и CFD", "Forex & CFD automatic markets")
-            : pick(locale, "Автоматические рынки криптовалют", "Automatic cryptocurrency markets")
-          : predictionEvent?.title ?? localizedCategoryTitle(category, locale) ?? pick(locale, "Рынок прогнозов", "Prediction market"),
+        : naturalEventTitle
+          ?? (summary.kind === "price_direction"
+            ? isTwelveDataProvider(rawMarket.sourceProvider)
+              ? pick(locale, "Автоматические рынки Forex и CFD", "Forex & CFD automatic markets")
+              : pick(locale, "Автоматические рынки криптовалют", "Automatic cryptocurrency markets")
+            : predictionEvent?.title ?? localizedCategoryTitle(category, locale) ?? pick(locale, "Рынок прогнозов", "Prediction market")),
       description: summary.economicRelease
         ? economicReleaseDescription(summary.economicRelease, locale)
-        : summary.kind === "price_direction"
-          ? priceDirectionDescription(rawMarket, locale)
-          : predictionEvent?.description ?? pick(locale, "Описание события не указано.", "No event description was provided."),
+        : naturalDescription
+          ?? (summary.kind === "price_direction"
+            ? priceDirectionDescription(rawMarket, locale)
+            : predictionEvent?.description ?? pick(locale, "Описание события не указано.", "No event description was provided.")),
       rules,
       sourceLabel: sourceParts.length > 0 ? sourceParts.join(" · ") : pick(locale, "Источник определяется условиями рынка", "The source is defined by the market rules"),
       sourceUrlLabel: sourceParts.length > 0 ? pick(locale, "Параметры источника зафиксированы", "Source parameters are fixed") : pick(locale, "Источник описан в условиях", "The source is described in the rules"),
@@ -732,12 +862,14 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       } : null,
       observationStartsAt: summary.economicRelease
         ? rawMarket.closesAt
-        : summary.kind === "price_direction" ? (rawMarket.strikePrice != null ? rawMarket.opensAt : rawMarket.closesAt) : null,
+        : naturalObservationStartsAt
+          ?? (summary.kind === "price_direction" ? (rawMarket.strikePrice != null ? rawMarket.opensAt : rawMarket.closesAt) : null),
       observationEndsAt: summary.economicRelease
         ? rawMarket.expectedResolutionAt ?? null
-        : summary.kind === "price_direction" ? rawMarket.expectedResolutionAt ?? null : null,
+        : naturalObservationEndsAt
+          ?? (summary.kind === "price_direction" ? rawMarket.expectedResolutionAt ?? null : null),
       challengeWindowMinutes: 5,
-      resolvedAt: summary.economicRelease
+      resolvedAt: summary.economicRelease || earthquake || weather
         ? rawMarket.expectedResolutionAt ?? null
         : summary.kind === "price_direction" ? rawMarket.expectedResolutionAt ?? null : null,
       resolution: rawMarket.resolution ? {
@@ -948,6 +1080,23 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
         })),
       };
     }
+    if (market.naturalEarthquake || market.naturalWeather) {
+      const earthquake = market.naturalEarthquake ?? null;
+      const weather = market.naturalWeather ?? null;
+      return {
+        ...market,
+        eyebrow: [
+          "Natural",
+          earthquake ? naturalEarthquakeEyebrow(earthquake, locale) : naturalWeatherEyebrow(weather!, locale),
+        ].join(" \u00b7 "),
+        title: earthquake ? naturalEarthquakeTitle(earthquake, locale) : naturalWeatherTitle(weather!, locale),
+        outcomes: market.outcomes.map((outcome) => ({
+          ...outcome,
+          label: outcome.id.endsWith("-no") ? "No" : "Yes",
+          shortLabel: outcome.id.endsWith("-no") ? "No" : "Yes",
+        })),
+      };
+    }
     if (market.kind !== "price_direction") return market;
     const symbol = /btc/i.test(market.slug) ? "BTC/USDT" : /eth/i.test(market.slug) ? "ETH/USDT" : "Crypto";
     return {
@@ -970,7 +1119,16 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
       ...homeSnapshot,
       categories: homeSnapshot.categories.map((category) => ({
         ...category,
-        label: category.slug === "all" ? "All markets" : category.slug === "crypto" ? "Crypto · 1 hour" : category.label,
+        // Mirrors localizedCategoryTitle so the mock category bar reads the same as the live one.
+        label: category.slug === "all"
+          ? "All markets"
+          : category.slug === "crypto"
+            ? "Crypto · 1 hour"
+            : category.slug === "economy"
+              ? "Economy"
+              : category.slug === "natural"
+                ? "Natural"
+                : category.label,
       })),
       markets,
       pulse: markets.slice(0, 2).map((market) => ({
@@ -996,6 +1154,33 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
         description: economicReleaseDescription(localized.economicRelease, locale),
         rules: economicReleaseRules(localized.economicRelease, localized.closesAt, locale),
         sourceUrlLabel: "Two agreeing calendar confirmations",
+      };
+    }
+    if (localized.naturalEarthquake) {
+      const facts = localized.naturalEarthquake;
+      return {
+        ...localized,
+        eventTitle: naturalEarthquakeEventTitle(facts, locale),
+        description: naturalEarthquakeDescription(facts, locale),
+        rules: naturalEarthquakeRules(facts, {
+          closesAt: localized.closesAt,
+          expectedResolutionAt: localized.resolvedAt,
+        }, locale),
+        sourceUrlLabel: "Two agreeing USGS confirmations",
+      };
+    }
+    if (localized.naturalWeather) {
+      const facts = localized.naturalWeather;
+      return {
+        ...localized,
+        eventTitle: naturalWeatherEventTitle(facts, locale),
+        description: naturalWeatherDescription(facts, locale),
+        rules: naturalWeatherRules(facts, {
+          tradingClosesAt: localized.tradingClosesAt ?? null,
+          closesAt: localized.closesAt,
+          expectedResolutionAt: localized.resolvedAt,
+        }, locale),
+        sourceUrlLabel: "Two agreeing Open-Meteo confirmations",
       };
     }
     return {
@@ -1028,11 +1213,7 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
       id: event.id,
       slug: event.id,
       title: event.title,
-      description: localizedEconomicReleaseEventDescription(
-        markets[0]?.economicRelease,
-        null,
-        locale,
-      ),
+      description: localizedEventDescription(markets[0], null, locale),
       grouping: event.grouping,
       seriesKey: event.seriesKey,
       markets,

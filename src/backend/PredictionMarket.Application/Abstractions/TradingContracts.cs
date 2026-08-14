@@ -84,6 +84,66 @@ public sealed record EconomicReleaseMarketDto(
     string? ActualValueRaw,
     EconomicReleaseDirection? Result,
     decimal Epsilon);
+/// <summary>
+/// Structured facts behind one earthquake market. Clients localise their own copy from these fields instead of
+/// parsing the authored title. <c>threshold</c> is the frozen magnitude or event count the market resolves on, and
+/// <c>conditionMetAt</c> reports that a Yes answer is already determined — it is not a settlement.
+/// </summary>
+public sealed record NaturalEarthquakeMarketDto(
+    NaturalEarthquakeMarketKind Kind,
+    string CountryCode,
+    string CountryNameEn,
+    string CountryNameRu,
+    /// <summary>The Russian «в …»/«на …» phrase, so a client never has to inflect a country name itself.</summary>
+    string CountryLocativeRu,
+    DateTimeOffset PeriodStart,
+    DateTimeOffset PeriodEnd,
+    int Threshold,
+    decimal MinimumMagnitude,
+    int RawProbabilityBps,
+    int BaseProbabilityBps,
+    NaturalThresholdSource ThresholdSource,
+    int HistoryMonths,
+    string GeoVersion,
+    DateTimeOffset? ConditionMetAt,
+    decimal? ObservedMaximumMagnitude,
+    int? ObservedCount,
+    bool? Result);
+
+/// <summary>
+/// Structured facts behind one daily temperature market. <c>thresholdCelsius</c> is the rounded, frozen threshold and
+/// <c>actualCelsius</c> is the unrounded settlement reading it was compared against.
+/// </summary>
+public sealed record NaturalWeatherMarketDto(
+    NaturalWeatherMarketKind Kind,
+    string CityCode,
+    string CityNameEn,
+    string CityNameRu,
+    /// <summary>The Russian «в …» phrase, so a client never has to inflect a city name itself.</summary>
+    string CityLocativeRu,
+    string CountryCode,
+    string CountryNameEn,
+    string CountryNameRu,
+    DateOnly TargetDate,
+    string TimeZoneId,
+    /// <summary>Inclusive start of the observed local day, expressed in UTC.</summary>
+    DateTimeOffset LocalDayStart,
+    /// <summary>Exclusive end of the observed local day, expressed in UTC.</summary>
+    DateTimeOffset LocalDayEnd,
+    int ThresholdCelsius,
+    decimal ForecastCelsius,
+    int RawProbabilityBps,
+    int BaseProbabilityBps,
+    NaturalProbabilitySource ProbabilitySource,
+    /// <summary><c>None</c> unless the probability is a fallback. A stable code, localisable by a client.</summary>
+    NaturalFallbackReason FallbackReason,
+    /// <summary>Provider diagnostic behind the fallback. Never localised and never a contract value.</summary>
+    string? FallbackDetail,
+    int EnsembleMembers,
+    string EnsembleModel,
+    decimal? ActualCelsius,
+    bool? Result);
+
 public sealed record MarketSummaryDto(
     Guid Id,
     Guid EventId,
@@ -107,7 +167,9 @@ public sealed record MarketSummaryDto(
     long LiquidityAtoms,
     IReadOnlyList<RecentTradeDto> RecentTrades,
     MarketResolutionDto? Resolution,
-    EconomicReleaseMarketDto? EconomicRelease = null);
+    EconomicReleaseMarketDto? EconomicRelease = null,
+    NaturalEarthquakeMarketDto? NaturalEarthquake = null,
+    NaturalWeatherMarketDto? NaturalWeather = null);
 
 public interface IMarketQueryService
 {

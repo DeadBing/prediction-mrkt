@@ -1,4 +1,5 @@
 import type { EconomicReleaseFacts } from "./economic-release-copy";
+import type { NaturalEarthquakeFacts, NaturalWeatherFacts } from "./natural-copy";
 
 export type MarketStatus =
   | "draft"
@@ -11,7 +12,12 @@ export type MarketStatus =
   | "settling"
   | "settled"
   | "cancelled";
-export type MarketKind = "manual" | "price_direction" | "economic_release";
+export type MarketKind =
+  | "manual"
+  | "price_direction"
+  | "economic_release"
+  | "natural_earthquake"
+  | "natural_weather";
 
 /** How the markets of one event relate to each other. `none` means the event is a plain container. */
 export type MarketGroupingKind = "none" | "independent" | "mutually_exclusive";
@@ -103,6 +109,13 @@ export interface MarketResolution {
 /** The structured economic-release facts, shared with the copy module so both languages read the same data. */
 export type EconomicReleaseSummary = EconomicReleaseFacts;
 
+/**
+ * The structured earthquake and temperature facts, shared with the natural copy module the same way. Probabilities
+ * stay in basis points, exactly as the API reports them.
+ */
+export type NaturalEarthquakeSummary = NaturalEarthquakeFacts;
+export type NaturalWeatherSummary = NaturalWeatherFacts;
+
 export interface DiscoveryEvent {
   id: string;
   title: string;
@@ -141,6 +154,9 @@ export interface MarketSummary {
   featured?: boolean;
   sparkline: number[];
   economicRelease?: EconomicReleaseSummary | null;
+  /** Only one natural family is ever present on a market, and only for the two natural templates. */
+  naturalEarthquake?: NaturalEarthquakeSummary | null;
+  naturalWeather?: NaturalWeatherSummary | null;
 }
 
 export interface MarketDetail extends MarketSummary {

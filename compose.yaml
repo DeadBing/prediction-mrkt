@@ -34,6 +34,16 @@ x-dotnet-environment: &dotnet-environment
   EconomicCalendar__Mode: ForexFactory
   EconomicCalendar__PrimaryBaseUrl: ${ECONOMIC_CALENDAR_PRIMARY_BASE_URL:-http://economic-calendar:5000}
   EconomicCalendar__VerificationBaseUrl: ${ECONOMIC_CALENDAR_VERIFICATION_BASE_URL:-http://economic-calendar:5000}
+  NaturalEarthquake__Enabled: ${NATURAL_EARTHQUAKE_ENABLED:-false}
+  NaturalEarthquake__Mode: ${NATURAL_EARTHQUAKE_MODE:-Usgs}
+  NaturalEarthquake__PrimaryBaseUrl: ${NATURAL_EARTHQUAKE_PRIMARY_BASE_URL:-https://earthquake.usgs.gov}
+  NaturalEarthquake__VerificationBaseUrl: ${NATURAL_EARTHQUAKE_VERIFICATION_BASE_URL:-https://earthquake.usgs.gov}
+  NaturalWeather__Enabled: ${NATURAL_WEATHER_ENABLED:-false}
+  NaturalWeather__Mode: ${NATURAL_WEATHER_MODE:-OpenMeteo}
+  NaturalWeather__ForecastBaseUrl: ${NATURAL_WEATHER_FORECAST_BASE_URL:-https://api.open-meteo.com}
+  NaturalWeather__EnsembleBaseUrl: ${NATURAL_WEATHER_ENSEMBLE_BASE_URL:-https://ensemble-api.open-meteo.com}
+  NaturalWeather__SettlementBaseUrl: ${NATURAL_WEATHER_SETTLEMENT_BASE_URL:-https://historical-forecast-api.open-meteo.com}
+  NaturalWeather__SettlementVerificationBaseUrl: ${NATURAL_WEATHER_SETTLEMENT_VERIFICATION_BASE_URL:-https://historical-forecast-api.open-meteo.com}
   DataProtection__KeysPath: /var/lib/prediction-market/keys
 
 x-api-environment: &api-environment

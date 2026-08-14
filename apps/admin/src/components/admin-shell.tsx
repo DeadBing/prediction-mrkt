@@ -24,6 +24,7 @@ const navigation: Array<{ label?: string; items: Array<{ href: string; label: st
   {
     label: "Операции",
     items: [
+      { href: "/natural", label: "Природа", icon: "zap" },
       { href: "/jobs", label: "Фоновые задачи", icon: "terminal" },
       { href: "/audit", label: "Системный журнал", icon: "shield" },
     ],
@@ -36,6 +37,7 @@ const titles: Record<string, string> = {
   resolution: "Центр решений",
   disputes: "Споры по решениям",
   users: "Пользователи",
+  natural: "Природа",
   jobs: "Фоновые задачи",
   audit: "Системный журнал",
 };

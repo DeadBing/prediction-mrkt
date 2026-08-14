@@ -21,7 +21,7 @@ export default async function HomePage() {
         <div className="hero-copy">
           <span className="hero-label"><span className="live-ping" /> {isLiveApiConfigured ? pick(locale, "Live-стакан и сделки — внутри каждого рынка", "Live order book and trades inside every market") : pick(locale, "Закрытый пилот · демонстрационные данные", "Closed pilot · demo data")}</span>
           <h1>{pick(locale, "Выше или ниже", "Higher or lower")}<br /><em>{pick(locale, "к концу периода?", "by period end?")}</em></h1>
-          <p>{pick(locale, "Qanta — автоматические рынки криптовалют, Forex и CFD. Цена контракта показывает оценку участников, а результат подтверждается по опубликованному источнику котировок.", "Qanta offers automatic cryptocurrency, Forex, and CFD markets. Contract prices reflect participants’ estimates, and outcomes are verified against the published quote source.")}</p>
+          <p>{pick(locale, "Qanta — автоматические рынки криптовалют, Forex, CFD, экономических релизов и природных событий. Цена контракта показывает оценку участников, а результат подтверждается по опубликованному источнику данных.", "Qanta offers automatic cryptocurrency, Forex, CFD, economic-release, and natural-event markets. Contract prices reflect participants’ estimates, and outcomes are verified against the published data source.")}</p>
           <div className="hero-actions">
             <Link className="button button-primary" href={featuredMarket ? `/markets/id/${featuredMarket.id}` : "/register"}>
               {pick(locale, "Открыть ближайший рынок", "Open the nearest market")} <ArrowRight size={18} />

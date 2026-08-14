@@ -12,7 +12,7 @@ export async function SiteFooter() {
             <span className="brand-mark"><span /></span>
             <span className="brand-word">QANTA</span>
           </Link>
-          <p>{pick(locale, "Автоматические рынки криптовалют, Forex и CFD на виртуальный баланс VUSD.", "Automatic cryptocurrency, Forex, and CFD markets using a virtual VUSD balance.")}</p>
+          <p>{pick(locale, "Автоматические рынки криптовалют, Forex, CFD, экономических релизов и природных событий на виртуальный баланс VUSD.", "Automatic cryptocurrency, Forex, CFD, economic-release, and natural-event markets using a virtual VUSD balance.")}</p>
         </div>
         <nav aria-label={pick(locale, "Ссылки в подвале", "Footer links")}>
           <Link href="/">{pick(locale, "Рынки", "Markets")}</Link>
@@ -30,7 +30,7 @@ export async function SiteFooter() {
       </div>
       <div className="shell footer-bottom">
         <span>© 2026 Qanta</span>
-        <span>{pick(locale, "Закрытый пилот · криптовалюты · Forex · CFD", "Closed pilot · cryptocurrency · Forex · CFDs")}</span>
+        <span>{pick(locale, "Закрытый пилот · криптовалюты · Forex · CFD · экономика · природа", "Closed pilot · cryptocurrency · Forex · CFDs · economic releases · natural events")}</span>
       </div>
     </footer>
   );

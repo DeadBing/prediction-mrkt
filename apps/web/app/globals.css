@@ -326,8 +326,9 @@ h1, h2, h3, p { margin-top: 0; }
 .mini-line polyline { stroke: var(--lime-text); stroke-width: 2; }
 .mini-line.is-negative polyline { stroke: var(--red); }
 .market-card-featured .mini-line { width: min(300px, 42%); height: 60px; }
-.outcome-list { display: grid; gap: 6px; margin-top: auto; }
-.market-card-featured .outcome-list { grid-template-columns: repeat(2, 1fr); }
+/* A row must never widen the track past the card: a long question is clipped inside the row instead. */
+.outcome-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: auto; }
+.market-card-featured .outcome-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .outcome-row { display: flex; min-height: 41px; align-items: center; justify-content: space-between; gap: 10px; padding: 0 10px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--inset); font-size: 12px; }
 .outcome-row:hover { border-color: var(--line-hover); }
 .outcome-name { display: flex; min-width: 0; align-items: center; gap: 8px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -964,7 +965,7 @@ h1, h2, h3, p { margin-top: 0; }
   .market-grid { grid-template-columns: 1fr; }
   .market-card-featured { grid-column: auto; min-height: 390px; }
   .market-card-featured .market-title-link h3 { font-size: 21px; }
-  .market-card-featured .outcome-list { grid-template-columns: 1fr; }
+  .market-card-featured .outcome-list { grid-template-columns: minmax(0, 1fr); }
   .market-card-featured .mini-line { width: 128px; height: 44px; }
   .home-sidebar { grid-template-columns: 1fr; }
   .footer-grid { grid-template-columns: 1fr; gap: 28px; }
@@ -1093,7 +1094,9 @@ h1, h2, h3, p { margin-top: 0; }
 /* Grouped events: one card for an event that owns several markets, plus its dedicated page. */
 .event-card-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted-bright); font-size: 10px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
 .event-card-hint { margin: 0 0 12px; color: var(--muted-bright); font-size: 11px; line-height: 1.5; }
-.event-card .outcome-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A long question has to give way to the price column instead of pushing it out of the card. */
+.event-card .outcome-name { flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.event-card .outcome-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .event-card .outcome-buy strong { margin-right: 6px; color: var(--text); }
 
 .event-page { display: grid; gap: 24px; padding-top: 28px; padding-bottom: 56px; }
@@ -1114,6 +1117,14 @@ h1, h2, h3, p { margin-top: 0; }
 .event-market-prices strong { font-size: 15px; font-weight: 700; }
 .event-market-actions { display: flex; align-items: center; gap: 8px; }
 .event-market-actions .button { padding: 8px 14px; font-size: 12px; }
+
+/* A natural market whose Yes answer is already determined: the payout still waits for the final period check. */
+.condition-met-chip { display: inline-flex; align-items: center; margin-left: 8px; padding: 2px 7px; border: 1px solid color-mix(in srgb, var(--lime-text) 42%, var(--line)); border-radius: 999px; color: var(--lime-text); font-size: 9px; font-weight: 750; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
+.market-card-topline .condition-met-chip, .market-status-row .condition-met-chip { margin-left: 0; }
+.outcome-name .condition-met-chip { flex: 0 0 auto; margin-left: 0; }
+.condition-met-note { display: grid; gap: 5px; max-width: 810px; margin: 12px 0 0; color: var(--lime-text); font-size: 11px; line-height: 1.6; }
+.event-market-main .condition-met-note { margin: 0; }
+.condition-met-note .condition-met-chip { margin-left: 0; justify-self: start; }
 
 @media (max-width: 760px) {
   .event-market-row { grid-template-columns: minmax(0, 1fr); }

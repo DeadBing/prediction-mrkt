@@ -91,7 +91,8 @@ internal sealed class EfOrderCommandService(
             : crossing.Where(x => x.LimitPriceAtoms >= command.LimitPriceAtoms).OrderByDescending(x => x.LimitPriceAtoms).ThenBy(x => x.BookSequence);
         var directMakers = await crossing.ToListAsync(cancellationToken);
         var supportsParticipantMint = command.Side == OrderSide.Buy && command.Source != OrderSource.MarketMaker &&
-            (market.Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection or MarketTemplate.EconomicRelease) &&
+            (market.Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection or MarketTemplate.EconomicRelease
+                or MarketTemplate.NaturalEarthquake or MarketTemplate.NaturalWeather) &&
             outcomeIds.Length == 2;
         var complementaryMakers = supportsParticipantMint
             ? await db.Orders.Where(x => x.MarketId == command.MarketId && x.OutcomeId != command.OutcomeId &&

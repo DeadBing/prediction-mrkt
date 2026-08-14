@@ -21,7 +21,52 @@ VUSD is a virtual balance with no cash value: it cannot be purchased, withdrawn,
 
 Public market details contain authored rules, template and lifecycle status, open/close/trading-close/resolution timestamps, source metadata, the frozen `strikePrice` for automated price-direction markets, outcomes, best bid/ask/last price, volume/trader/liquidity aggregates, recent fills, and public resolution evidence. Draft markets are never public. The web application uses the GUID route as its canonical trading URL.
 
-`template` is one of `ManualBinary`, `PriceDirection`, `MutuallyExclusive` or `EconomicRelease`. An `EconomicRelease` market is one automated economic-calendar variant: `sourceProvider` is `forexfactory` or `mock`, `sourceSymbol` is the provider's release identifier, `sourceInterval` is `release`, `closesAt` is five minutes before publication, and `expectedResolutionAt` is the publication instant. One release publishes three such markets (`Increase`, `Decrease`, `Unchanged`) under one event; the variant is carried by the market slug suffix and by its authored title and rules. `strikePrice` stays null for them, because their frozen basis is the previous published value rather than a price.
+`template` is one of `ManualBinary`, `PriceDirection`, `MutuallyExclusive`, `EconomicRelease`, `NaturalEarthquake` or `NaturalWeather`. An `EconomicRelease` market is one automated economic-calendar variant: `sourceProvider` is `forexfactory` or `mock`, `sourceSymbol` is the provider's release identifier, `sourceInterval` is `release`, `closesAt` is five minutes before publication, and `expectedResolutionAt` is the publication instant. One release publishes three such markets (`Increase`, `Decrease`, `Unchanged`) under one event; the variant is carried by the market slug suffix and by its authored title and rules. `strikePrice` stays null for them, because their frozen basis is the previous published value rather than a price.
+
+`NaturalEarthquake` and `NaturalWeather` are the two automated natural-market families, both in the `natural` category. For `NaturalEarthquake`, `sourceProvider` is `usgs` or `mock`, `sourceSymbol` is `{country}-{yyyyMM}`, `sourceInterval` is `month`, `tradingClosesAt` is null because the month trades to its own end, `closesAt` is the first instant of the next month, and `expectedResolutionAt` is that instant plus the configured settlement delay. For `NaturalWeather`, `sourceProvider` is `openmeteo` or `mock`, `sourceSymbol` is `{city}-{yyyyMMdd}`, `sourceInterval` is `day`, `tradingClosesAt` is shortly before the local target day starts, `closesAt` is the end of that local day, and `expectedResolutionAt` is `closesAt` plus the configured settlement delay. One occurrence publishes exactly two binary markets under one event, and `strikePrice` stays null for both families. The full behavior contract is `docs/natural-market-contract.md`.
+
+A natural market carries its structured facts so a client localises its own copy instead of parsing the authored Russian title. Exactly one of `naturalEarthquake` or `naturalWeather` is present, and both are absent on every other template. `naturalEarthquake` reports only the facts of its own question:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `kind` | `MaximumMagnitude` \| `EarthquakeCount` | which question this market asks |
+| `countryCode`, `countryNameEn`, `countryNameRu` | string | ISO-3166 alpha-2 and both display names |
+| `countryLocativeRu` | string | the complete Russian «в …»/«на …» phrase, so a client never inflects the country name |
+| `periodStart`, `periodEnd` | UTC ISO-8601 | the traded month, half-open `[start, end)` |
+| `threshold` | integer | the frozen magnitude or event count the market resolves at or above |
+| `minimumMagnitude` | decimal | the catalogue magnitude filter both history and settlement used |
+| `rawProbabilityBps`, `baseProbabilityBps` | integer basis points | the measured share of history months and the same value clamped to `500..9500`; `baseProbabilityBps` is the published initial `yes` probability |
+| `thresholdSource` | `History` \| `LastKnownGood` \| `Default` | how the threshold was derived |
+| `historyMonths` | integer | completed calendar months behind the threshold |
+| `geoVersion` | string | the boundary dataset that decides which epicentres belong to the country |
+| `conditionMetAt` | UTC ISO-8601, nullable | when a `yes` answer became determined; **not** a settlement, the market keeps trading |
+| `observedMaximumMagnitude` | decimal, nullable | the confirmed period maximum; null before resolution |
+| `observedCount` | integer, nullable | the confirmed period count; null before resolution |
+| `result` | boolean, nullable | this market's realised answer; null before resolution |
+
+Both observed values are reported on both kinds, because one confirmed reading of the period decides both questions. `naturalWeather` reports:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `kind` | `MaximumTemperature` \| `MinimumTemperature` | which question this market asks |
+| `cityCode`, `cityNameEn`, `cityNameRu` | string | the frozen city identity |
+| `cityLocativeRu` | string | the complete Russian «в …» phrase, so a client never inflects the city name |
+| `countryCode`, `countryNameEn`, `countryNameRu` | string | the city's country, for display only |
+| `targetDate` | `yyyy-MM-dd` | a plain calendar date in the city's zone, not a timestamp |
+| `timeZoneId` | IANA string | the zone that defines the local day |
+| `localDayStart`, `localDayEnd` | UTC ISO-8601 | the observed local day, half-open `[start, end)`; never inferred from the betting boundary |
+| `thresholdCelsius` | integer | the rounded, frozen threshold, in °C |
+| `forecastCelsius` | decimal | the unrounded forecast the threshold was rounded from |
+| `rawProbabilityBps`, `baseProbabilityBps` | integer basis points | the ensemble share and the same value clamped to `500..9500` |
+| `probabilitySource` | `Ensemble` \| `Fallback` | `Fallback` means no ensemble evidence backs the published probability |
+| `fallbackReason` | `None` \| `EnsembleUnavailable` \| `EnsembleInsufficientMembers` | `None` on an ensemble probability; a stable code so a client can localise it |
+| `fallbackDetail` | string, nullable | the provider diagnostic behind a fallback; English prose, never localised and never a contract value |
+| `ensembleMembers` | integer | valid members counted, `0` for a fallback |
+| `ensembleModel` | string | the frozen ensemble model identifier |
+| `actualCelsius` | decimal, nullable | the **unrounded** settlement reading; null before resolution |
+| `result` | boolean, nullable | this market's realised answer; null before resolution |
+
+A maximum market resolves `yes` when `actualCelsius >= thresholdCelsius`, and a minimum market when `actualCelsius <= thresholdCelsius`. The actual is never rounded before that comparison, so `33.9` against a threshold of `34` is `no`.
 
 The public event catalog includes up to 500 events that own a scheduled, active, or resolution-pending market plus the 100 newest events. This keeps long-lived day/month/year markets discoverable even after newer event rows are created.
 
@@ -29,11 +74,11 @@ An event is one question occurrence, and it owns one or more markets. Every auto
 
 `grouping` is `None`, `Independent` or `MutuallyExclusive`. `None` is a plain container whose markets are surfaced individually; this covers every automated single-question event and the retained legacy container events. `Independent` groups unrelated questions of one topic. `MutuallyExclusive` groups answers where exactly one market resolves `yes`, which is what an economic release publishes. A client renders a grouped card only when `grouping` is not `None` **and** more than one market is visible, so a grouped event with one remaining market still reads as that market.
 
-`seriesKey` names the recurring family the occurrence belongs to — `crypto-hourly:BTC-USDT`, `automatic:1h:EUR-USD`, `econ:forexfactory:US:cpi-y-y`. Because every occurrence owns its own event, this key is the only way to relate one window or release to the previous ones.
+`seriesKey` names the recurring family the occurrence belongs to — `crypto-hourly:BTC-USDT`, `automatic:1h:EUR-USD`, `econ:forexfactory:US:cpi-y-y`, `natural-earthquake:usgs:JP`, `natural-weather:openmeteo:tokyo`. Because every occurrence owns its own event, this key is the only way to relate one window, release, month or day to the previous ones. A natural occurrence declares `grouping` `Independent`: its two markets describe the same month or day but settle on their own evidence, so they may both resolve `yes`, both resolve `no`, or disagree.
 
 `GET /api/events/{eventId}` returns one event with `id`, `categoryId`, `slug`, `title`, `description`, `imageUrl`, `startsAt`, `grouping`, `seriesKey` and `markets`. Each entry of `markets` is the same market object the `/api/markets` routes return, so a client has one market shape everywhere. Draft markets are excluded, markets are ordered by close time and then slug, and an unknown event is `404`.
 
-For a binary `ManualBinary`, `PriceDirection` or `EconomicRelease` market, outcome `bestAsk` includes executable implied liquidity from the best opposite participant bid: `10_000 − oppositeBid` atoms. This does not make Qanta the seller; the matching engine can mint one fully backed complete set from the two participant BUY orders.
+For a binary `ManualBinary`, `PriceDirection`, `EconomicRelease`, `NaturalEarthquake` or `NaturalWeather` market, outcome `bestAsk` includes executable implied liquidity from the best opposite participant bid: `10_000 − oppositeBid` atoms. This does not make Qanta the seller; the matching engine can mint one fully backed complete set from the two participant BUY orders.
 
 `GET /book` is the reconnect/event recovery snapshot and sends `Cache-Control: no-store`. It returns:
 
@@ -110,7 +155,7 @@ The current list contract is intentionally bounded, not paginated: orders, fills
 - Direct BUY/SELL matching uses price-time priority and executes at the resting order's price.
 - Self-trade prevention applies before execution and its result is stable on idempotent replay.
 
-For binary `ManualBinary`, `PriceDirection` and `EconomicRelease` markets, a participant BUY can match either a direct SELL on the same outcome or a participant BUY on the opposite outcome. A complementary match is eligible when both BUY limits sum to at least `10_000` atoms. The resting buyer pays its authored price, the later taker pays the complement, and any excess in the submitted limit is released to the taker. Both positions, collateral, supply, balanced journals and linked fill legs are committed together.
+For binary `ManualBinary`, `PriceDirection`, `EconomicRelease`, `NaturalEarthquake` and `NaturalWeather` markets, a participant BUY can match either a direct SELL on the same outcome or a participant BUY on the opposite outcome. A complementary match is eligible when both BUY limits sum to at least `10_000` atoms. The resting buyer pays its authored price, the later taker pays the complement, and any excess in the submitted limit is released to the taker. Both positions, collateral, supply, balanced journals and linked fill legs are committed together.
 
 `DELETE /api/orders/{orderId}` cancels an owned open/partially-filled order and releases only its remaining hold. Market-close automation and admin close use the same hold-release accounting path but record the terminal status as `Expired`; explicit user cancellation remains `Cancelled`.
 
@@ -121,6 +166,10 @@ The hourly worker owns the exact BTC/USDT and ETH/USDT UTC-window lifecycle. A m
 The economic-calendar worker owns automated `EconomicRelease` markets. The process default is `EconomicCalendar:Enabled=false`. Compose interpolates `ECONOMIC_CALENDAR_ENABLED` and defaults that variable to `true` when it is unset, then points the Worker at the live ForexFactoryScrapper service. Set `ECONOMIC_CALENDAR_ENABLED=false` in `.env` to pause discovery and resolution. Compose pins `EconomicCalendar:Mode` to `ForexFactory`. It reads that host one calendar day at a time, keeps only high-impact releases whose currency maps to `US`, `EU`, `JP`, `GB`, `CN`, `CA`, `AU` or `CH`, and stores each release with both the raw provider string and the normalised number for forecast, previous and actual. A release without a numeric forecast and previous is stored and never receives markets. For an eligible release it publishes one event with three binary variant markets, assigns the initial probability of each variant once from the classified event type and the sign of `forecast − previous`, and freezes the previous value. `closesAt` is `publishTime − 5 minutes`; `expectedResolutionAt` is `publishTime`. The full behavior contract is `docs/economic-calendar-contract.md`.
 
 Economic-release resolution accepts an actual value only from two confirmations that agree on release identity, publish time, actual and previous. The direction compares the actual with the previous value frozen at market creation, never with the forecast, and a difference smaller than the configured epsilon resolves to `Unchanged`. Exactly one variant market resolves `yes` and the other two resolve `no`. Resolution method is `EconomicRelease`, or `MockEconomicRelease` for an explicitly mock market. A missing, non-numeric or disagreeing actual keeps the release on retry indefinitely and never becomes an automatic void; past `publishTime + 10 minutes` it is additionally reported as stalled.
+
+Four separate worker loops own automated natural markets, and both families are disabled by default through `NaturalEarthquake:Enabled` and `NaturalWeather:Enabled`. Earthquake ingestion reads the USGS FDSN catalogue window by window and classifies each epicentre against an embedded Natural Earth boundary dataset; the earthquake market loop provisions one month per active country during a short grace after the month starts, records that a `yes` answer is already determined, and runs the staged close at the month boundary. The weather market loop provisions the next local day for each active city from an Open-Meteo forecast and ensemble, and releases every resting order at the betting boundary because the market then observes a whole day with no possible match; the weather settlement loop reads the historical-forecast endpoint after the local day ends. Both families keep their provider-free lifecycle pass running while the family is disabled, so switching automation off never strands participant exposure, and the generic lifecycle cycle excludes natural markets.
+
+Earthquake resolution accepts only a full re-read of the traded month confirmed by two reads that agree on event identity, origin time, magnitude and coordinates, and refuses to run when the running binary ships a boundary dataset version other than the published one. Weather settlement accepts only two historical-forecast reads that agree on the target date and on both extremes, and compares the unrounded actual with the frozen rounded threshold. Both markets of an occurrence resolve in one transaction. Resolution method is `UsgsEarthquake` or `OpenMeteoTemperature`, or `MockUsgsEarthquake` and `MockOpenMeteoTemperature` for an explicitly mock market. Provider timeout, missing or malformed data, provider-identity mismatch and disagreement between confirmations stay retryable indefinitely and never become an automatic void; past the configured budget the occurrence is additionally reported as stalled, and a confirmed reading that contradicts an already published determination stalls for an administrator rather than flipping.
 
 Hourly resolution accepts only two matching final Binance Spot candles for the exact configured window and provider identity. Period-start capture accepts two klines whose window identity and `open` match, even if the still-forming `close` differs. The winner is `UP` when the candle close is strictly above the captured strike, and `NOT_UP` when the close is lower or equal. Provider failure or mismatch remains retryable and never causes an automatic void.
 
@@ -166,7 +215,8 @@ All routes below require the `Admin` role. Mutations also require CSRF.
 - Reconciliation: `GET /api/admin/markets/{marketId}/reconciliation`
 - Platform safe-stop: `GET /api/admin/platform-safety`, `POST /api/admin/platform-safety/recover`
 - Future market maker controls: eligible accounts, per-market config, state and kill switch under `/api/admin/market-maker` and `/api/admin/markets/{marketId}/market-maker`
-- Read models: `/api/admin/dashboard`, `/events`, `/markets/{marketId}/monitor`, `/resolutions/pending`, `/users`, `/jobs`, `/audit`, `/economic-calendar`
+- Natural market coverage: `PUT /api/admin/natural/countries/{code}`, `PUT /api/admin/natural/cities/{code}`
+- Read models: `/api/admin/dashboard`, `/events`, `/markets/{marketId}/monitor`, `/resolutions/pending`, `/users`, `/jobs`, `/audit`, `/economic-calendar`, `/natural/earthquakes`, `/natural/weather`, `/natural/config`
 - Admin event read models additionally report `grouping` and `seriesKey` per event
 - User access: `POST /api/admin/users/{userId}/block|unblock`
 
@@ -176,6 +226,25 @@ Manual resolution is refused for an `EconomicRelease` market: both the preview a
 `GET /api/admin/resolutions/pending` therefore excludes economic-release variants: they remain visible in the calendar and market monitoring read models, but the manual workspace never offers an impossible single-variant preview.
 The per-market lifecycle route likewise returns `409 economic_release_group_lifecycle_required` for `schedule`, `open`, `suspend`, `resume` and `close`; changing order acceptance or status on one variant would split the release. This is fail-closed containment, not a group operator workflow: production activation still requires an atomic three-market lifecycle command for interventions such as suspension after provider schedule drift.
 Generic `POST /api/admin/markets` returns `409 economic_release_automation_only` when its requested template is `EconomicRelease`. Only the calendar automation may create this template, together with its release row, event, three variants and links; the generic endpoint must never create an orphan single variant.
+
+Natural markets are refused by the same manual surfaces, for the same containment reason: their threshold, probability, title and boundaries are derived from provider evidence and frozen at creation, and their automation cycle also owns the betting boundary and the resting-order release.
+
+- `POST /api/admin/markets` returns `409 natural_market_automation_only` for the `NaturalEarthquake` and `NaturalWeather` templates; a hand-made market would have no occurrence behind it and nothing to settle it.
+- `POST /api/admin/markets/{marketId}/lifecycle/{schedule|open|suspend|resume|close}` returns `409 natural_market_lifecycle_automation_only` for a natural market.
+- `POST /api/admin/markets/{marketId}/resolution-preview` and `POST /api/admin/resolutions/{resolutionId}/confirm` return `409 natural_market_resolution_automation_only`. Confirmation is guarded as well as the proposal, so a proposal that predates this rule cannot be confirmed into a half-resolved occurrence.
+- `GET /api/admin/resolutions/pending` excludes natural markets, so the manual workspace never offers an impossible single-market action.
+
+The resolution-correction routes are deliberately **not** refused, exactly as for economic releases: an append-only two-admin correction is the only remedy for an automated resolution that turned out to be wrong, and it is also what a stalled occurrence eventually needs. A correction still resolves one market at a time, so correcting one question of an occurrence without correcting the other is an operator decision, not a guarded one.
+
+`PUT /api/admin/natural/countries/{code}` and `PUT /api/admin/natural/cities/{code}` are the only natural mutations. Both accept `{ "isActive": true, "reason": "Источник проверен оператором" }` with the same 5–500 character reason rule as every other admin mutation, write the same system audit payload, and return `{ "code": "JP", "isActive": true }`. The country code is matched upper-case and the city code lower-case; an unknown code is `404`. Activating a city whose IANA time zone this host cannot resolve returns `409 natural_city_time_zone_unavailable`, because markets would otherwise be created against an unusable local calendar. Deactivation only decides whether the **next** occurrence opens: occurrences that already exist keep running to settlement, so turning coverage off never strands participant exposure.
+
+`GET /api/admin/natural/earthquakes?status={NaturalOccurrenceStatus}&limit={1..500}` returns `occurrences` ordered by period start descending, the 30 newest `ingestion` ledger windows, and the total `observationCount`. Each occurrence carries provider and country identity, the traded period, both thresholds with the magnitude filter, the raw and published probability of each question, both threshold sources, the history window and month count, `geoVersion`, status, event id, both condition-met timestamps with the magnitude trigger event id, the confirmed observed maximum and count, both results, both confirmation URLs, creation and resolution timestamps, and retry accounting with the last error. Each ingestion row carries its window, `geoVersion`, magnitude filter, events stored, completion and last-success timestamps, attempts, next attempt and last error.
+
+`GET /api/admin/natural/weather?status={NaturalOccurrenceStatus}&limit={1..500}` returns `occurrences` ordered by target date descending. Each carries provider and city identity, the target date with its time zone and local day bounds, the frozen point (latitude, longitude, elevation, cell selection, temperature unit, ensemble model), both forecasts and both rounded thresholds, the raw and published probability of each question, the probability source, the `fallbackReason` code (`None` on an ensemble probability), the untranslated `fallbackDetail` diagnostic, the valid member count, status, event id, both actual readings with their observation time, both results, the forecast/ensemble/settlement/verification URLs, creation and resolution timestamps, and retry accounting.
+
+Both accept `MarketsCreated`, `AwaitingObservation`, `Stalled` and `Resolved`; an unknown status returns `400 unknown_occurrence_status`. `GET /api/admin/natural/config` returns the running binary's `geoVersion` plus the two coverage tables an operator can toggle: countries with code, both display names, active flag and sort order, and cities with code, both city and country display names, country code, the Open-Meteo location id, latitude, longitude, elevation, time zone, active flag and sort order.
+
+The admin jobs snapshot also carries a `natural-earthquake` and a `natural-weather` row. Each is `paused` while its family is disabled. `natural-earthquake` is `warning` on any stalled occurrence or any ingestion window carrying a last error, and reports unresolved occurrences as its queue. `natural-weather` is `warning` on any stalled occurrence and also on any occurrence whose probability source is `Fallback`, because that is a published market carrying no ensemble evidence even though nothing failed afterwards.
 
 The admin `economic-calendar` job is `paused` while `EconomicCalendar:Enabled` is false. Compose defaults the flag to true against the live scraper unless `.env` sets `ECONOMIC_CALENDAR_ENABLED=false`, so the job is `warning` until the configured provider has completed the current weekly sync epoch, and remains `warning` for sync errors, retry attempts or stalled releases. The Worker does not wait for the scraper to become healthy; a down feed retries on the next tick. It is `healthy` only after a current successful sync with no such issues; its last-run timestamp comes from the provider sync state.
 
