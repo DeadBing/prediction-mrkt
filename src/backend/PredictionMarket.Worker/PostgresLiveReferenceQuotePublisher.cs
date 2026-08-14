@@ -5,7 +5,10 @@ using PredictionMarket.Infrastructure.Automation;
 
 namespace PredictionMarket.Worker;
 
-/// <summary>Publishes at most one latest Twelve Data quote per symbol and second without durable storage.</summary>
+/// <summary>
+/// Publishes at most one latest Twelve Data quote per symbol and second. The same coalesced sample is upserted
+/// into display-only tick history so a reload can redraw the line; that write is not strike or resolution evidence.
+/// </summary>
 public sealed class PostgresLiveReferenceQuotePublisher(
     LiveReferenceQuoteTransportOptions options,
     LiveReferenceQuoteBuffer quotes,
@@ -14,6 +17,7 @@ public sealed class PostgresLiveReferenceQuotePublisher(
 {
     internal static readonly TimeSpan PublishInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaximumReconnectDelay = TimeSpan.FromSeconds(30);
+    private DateTimeOffset nextPruneAt = DateTimeOffset.MinValue;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -45,10 +49,13 @@ public sealed class PostgresLiveReferenceQuotePublisher(
 
                     for (; index < batch.Count; index++)
                     {
-                        if (LiveReferenceQuoteFreshness.IsCurrent(batch[index], clock.GetUtcNow()))
-                            await NotifyAsync(connection, batch[index], stoppingToken);
+                        if (!LiveReferenceQuoteFreshness.IsCurrent(batch[index], clock.GetUtcNow()))
+                            continue;
+                        await PersistDisplayTickAsync(connection, batch[index], stoppingToken);
+                        await NotifyAsync(connection, batch[index], stoppingToken);
                     }
 
+                    await PruneDisplayTicksAsync(connection, stoppingToken);
                     reconnectDelay = TimeSpan.FromSeconds(1);
                     nextConnectAt = DateTimeOffset.MinValue;
                 }
@@ -76,6 +83,38 @@ public sealed class PostgresLiveReferenceQuotePublisher(
         finally
         {
             if (connection is not null) await connection.DisposeAsync();
+        }
+    }
+
+    private async Task PersistDisplayTickAsync(
+        NpgsqlConnection connection,
+        LiveReferenceQuote quote,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await QuoteDisplayTickPersistence.UpsertAsync(connection, quote, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // A rolling old schema or a transient write must not take the live relay down.
+            logger.LogWarning(exception, "Live reference display tick persist failed for {Symbol}", quote.Symbol);
+        }
+    }
+
+    private async Task PruneDisplayTicksAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        var now = clock.GetUtcNow().ToUniversalTime();
+        if (now < nextPruneAt) return;
+        try
+        {
+            await QuoteDisplayTickPersistence.PruneAsync(connection, now, cancellationToken);
+            nextPruneAt = now + TimeSpan.FromMinutes(1);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            nextPruneAt = now + TimeSpan.FromSeconds(30);
+            logger.LogWarning(exception, "Live reference display tick prune failed");
         }
     }
 

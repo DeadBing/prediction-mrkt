@@ -104,6 +104,42 @@ public sealed class PublicMarketContractTests : IClassFixture<WebApplicationFact
     }
 
     [Fact]
+    public async Task Reference_history_serializes_display_ticks_beside_completed_candles()
+    {
+        var marketId = Guid.NewGuid();
+        var at = new DateTimeOffset(2026, 8, 13, 12, 0, 0, TimeSpan.Zero);
+        var history = new ReferenceHistoryDto(
+            marketId,
+            "twelvedata",
+            "EUR-USD",
+            "15m",
+            at.AddMinutes(16),
+            [new ReferenceHistoryPointDto(at, 1.17m, 1.171m, 1.169m, 1.1705m, null)],
+            [new ReferenceTickDto(at.AddMinutes(16), 1.1708m)]);
+        using var factory = _factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IReferenceHistoryQueryService>();
+            services.AddSingleton<IReferenceHistoryQueryService>(new StaticReferenceHistoryQueryService(history));
+        }));
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync(
+            $"/api/markets/{marketId}/reference-history?interval=15m&from=2026-08-13T12:00:00Z&to=2026-08-13T13:00:00Z");
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        Assert.Equal("15m", json.RootElement.GetProperty("interval").GetString());
+        Assert.Equal(1, json.RootElement.GetProperty("points").GetArrayLength());
+        Assert.Equal(1.1705m, json.RootElement.GetProperty("points")[0].GetProperty("close").GetDecimal());
+        Assert.Equal(1, json.RootElement.GetProperty("ticks").GetArrayLength());
+        Assert.Equal(["at", "price"],
+            json.RootElement.GetProperty("ticks")[0].EnumerateObject().Select(property => property.Name));
+        Assert.Equal(1.1708m, json.RootElement.GetProperty("ticks")[0].GetProperty("price").GetDecimal());
+        Assert.False(json.RootElement.GetProperty("ticks")[0].TryGetProperty("open", out _));
+    }
+
+    [Fact]
     public async Task History_route_rejects_ranges_outside_the_public_whitelist()
     {
         using var client = _factory.CreateClient();
@@ -230,6 +266,17 @@ public sealed class PublicMarketContractTests : IClassFixture<WebApplicationFact
                 ? new EventSummaryDto(eventId, Guid.NewGuid(), "event-slug", "Event title", null, null, null,
                     MarketGrouping.MutuallyExclusive, "series:key", [market])
                 : null);
+    }
+
+    private sealed class StaticReferenceHistoryQueryService(ReferenceHistoryDto history) : IReferenceHistoryQueryService
+    {
+        public Task<ReferenceHistoryDto?> GetAsync(
+            Guid marketId,
+            string interval,
+            DateTimeOffset from,
+            DateTimeOffset to,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<ReferenceHistoryDto?>(history.MarketId == marketId ? history : null);
     }
 
     private sealed class CountingHistoryQueryService : IMarketHistoryQueryService

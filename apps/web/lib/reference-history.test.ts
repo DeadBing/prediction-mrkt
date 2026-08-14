@@ -51,8 +51,31 @@ async function main() {
       { at: new Date(firstAt).toISOString(), price: 1.167, open: 1.165, high: 1.168, low: 1.164, close: 1.167 },
       { at: new Date(firstAt + 15 * 60_000).toISOString(), price: 1.169, open: 1.167, high: 1.17, low: 1.166, close: 1.169 },
     ]);
+    assert.deepEqual(snapshot.ticks, []);
 
-    payload = { ...(payload as Record<string, unknown>), provider: "binance" };
+    payload = {
+      ...(payload as Record<string, unknown>),
+      ticks: [
+        { at: "2026-08-13T11:31:04.000Z", price: 1.1672 },
+        { at: "2026-08-13T11:31:05.000Z", price: 1.1673 },
+      ],
+    };
+    const withTicks = await fetchBackendReferencePriceHistory("2F0498F3-A7AF-465E-9D4C-A11FE6DE64F0", "EUR-USD", "1h", new AbortController().signal, to);
+    assert.deepEqual(withTicks.ticks, [
+      { at: "2026-08-13T11:31:04.000Z", price: 1.1672 },
+      { at: "2026-08-13T11:31:05.000Z", price: 1.1673 },
+    ]);
+
+    payload = {
+      ...(payload as Record<string, unknown>),
+      ticks: [{ at: "2026-08-13T11:31:04.000Z", price: 1.1672, open: 1.1672, high: 1.1672, low: 1.1672, close: 1.1672 }],
+    };
+    await assert.rejects(
+      fetchBackendReferencePriceHistory(marketId, "EUR-USD", "1h", new AbortController().signal, to),
+      /must not carry OHLC/,
+    );
+
+    payload = { ...(payload as Record<string, unknown>), provider: "binance", ticks: [] };
     await assert.rejects(
       fetchBackendReferencePriceHistory(marketId, "EUR-USD", "1h", new AbortController().signal, to),
       /different provider/,
