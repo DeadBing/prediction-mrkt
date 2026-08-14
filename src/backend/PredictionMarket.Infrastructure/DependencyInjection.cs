@@ -134,6 +134,7 @@ public static class DependencyInjection
             provider.GetRequiredService<ReferencePriceProviderRouter>());
         services.AddScoped<IHourlyMarketAutomationService, EfHourlyMarketAutomationService>();
         services.AddScoped<IMarketLifecycleAutomationService, EfMarketLifecycleAutomationService>();
+        services.AddScoped<IQuoteCandleRetentionService, EfQuoteCandleRetentionService>();
         // The economic calendar is served by a self-hosted ForexFactoryScrapper. Both confirmations may point at the
         // same instance, in which case the guarantee is two independent reads rather than two independent hosts.
         services.AddHttpClient(EconomicCalendarPrimaryClientName, (provider, client) => ConfigureCalendarClient(

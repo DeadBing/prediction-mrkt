@@ -20,7 +20,8 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
             RunNaturalEarthquakeIngestionLoopAsync(loopsCancellation.Token),
             RunNaturalEarthquakeMarketLoopAsync(loopsCancellation.Token),
             RunNaturalWeatherMarketLoopAsync(loopsCancellation.Token),
-            RunNaturalWeatherSettlementLoopAsync(loopsCancellation.Token)
+            RunNaturalWeatherSettlementLoopAsync(loopsCancellation.Token),
+            RunQuoteHistoryRetentionLoopAsync(loopsCancellation.Token)
         };
         var firstCompleted = await Task.WhenAny(loops);
 
@@ -171,6 +172,24 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
                 .RunSettlementCycleAsync(cancellationToken);
             return result.Resolved > 0 || result.Stalled > 0 || result.Retried > 0 || result.Failed > 0
                 ? $"Natural weather settlement: {result.Observed} observed, {result.Resolved} resolved, {result.Stalled} stalled, {result.Retried} retried, {result.Failed} failed"
+                : null;
+        }, stoppingToken);
+
+    /// <summary>
+    /// Drops expired display/recovery quote candles after closing durable rollups. Independent of Forex
+    /// activation so leftover history is still bounded when the stream is off.
+    /// </summary>
+    internal Task RunQuoteHistoryRetentionLoopAsync(CancellationToken stoppingToken) => RunCycleLoopAsync(
+        "Quote history retention", "QuoteHistory:RetentionCycleSeconds", 3_600, 60, 86_400,
+        "QuoteHistory:RetentionCycleDeadlineSeconds", 120, 15, 3_600,
+        async (provider, cancellationToken) =>
+        {
+            var result = await provider.GetRequiredService<IQuoteCandleRetentionService>()
+                .RunCycleAsync(cancellationToken);
+            return result.Enabled && result.LockAcquired &&
+                   (result.RollupsInserted > 0 || result.CandlesDeleted > 0 || result.FifteenMinuteDeleteDeferred)
+                ? $"Quote history retention: {result.RollupsInserted} rollup(s) inserted, {result.CandlesDeleted} candle(s) deleted" +
+                  (result.FifteenMinuteDeleteDeferred ? ", 15m delete deferred until rollups catch up" : string.Empty)
                 : null;
         }, stoppingToken);
 
