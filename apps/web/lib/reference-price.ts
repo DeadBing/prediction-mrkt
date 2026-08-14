@@ -21,6 +21,7 @@ export interface ReferencePriceCandle extends ReferencePricePoint {
 
 export const REFERENCE_PRICE_FRESHNESS_MS = 30_000;
 export const REFERENCE_PRICE_FUTURE_SKEW_MS = 5_000;
+export const REFERENCE_PRICE_TRACE_LIMIT = 3_600;
 
 export interface ReferencePriceSnapshot {
   symbol: string;
@@ -233,6 +234,33 @@ export function isFreshReferencePricePoint(
   const at = Date.parse(point.at);
   const age = now - at;
   return Number.isFinite(at) && age >= -REFERENCE_PRICE_FUTURE_SKEW_MS && age < maximumAge;
+}
+
+/**
+ * Accumulates observed transient ticks into a bounded provisional trace using the same ordering rules the relay
+ * applies: a strictly older provider timestamp is rejected, an equal timestamp keeps the last received price, and
+ * nothing is appended when the tick changes neither the timestamp nor the price. The trace stays free of OHLC
+ * fields, so a rendered trace can never be mistaken for a completed candle.
+ */
+export function appendReferencePriceTick(
+  trace: readonly ReferencePricePoint[],
+  point: ReferencePricePoint,
+  limit = REFERENCE_PRICE_TRACE_LIMIT,
+): readonly ReferencePricePoint[] {
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new ReferencePriceError("Invalid reference price trace limit.");
+  const at = Date.parse(point.at);
+  if (!Number.isFinite(at) || !Number.isFinite(point.price) || point.price <= 0) return trace;
+
+  const last = trace.at(-1);
+  if (last) {
+    const lastAt = Date.parse(last.at);
+    if (at < lastAt) return trace;
+    if (at === lastAt) {
+      if (last.price === point.price) return trace;
+      return [...trace.slice(0, -1), point];
+    }
+  }
+  return [...trace, point].slice(-limit);
 }
 
 export function isReferencePriceCandle(point: ReferencePricePoint): point is ReferencePriceCandle {

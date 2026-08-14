@@ -10,6 +10,7 @@ import {
   parseReferencePriceStreamEvent,
   referencePriceStreamUrl,
   shouldPollBackendReferenceHistory,
+  REFERENCE_PRICE_FRESHNESS_MS,
   type ReferencePriceCandle,
   type ReferencePricePoint,
   type ReferencePriceRange,
@@ -23,6 +24,8 @@ const CHART_WIDTH = 720;
 const CHART_HEIGHT = 240;
 const reconnectDelays = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
 const FINAL_CANDLE_GRACE_MS = 3 * 60 * 1_000;
+const CANDLE_INTERVAL_MS = 15 * 60 * 1_000;
+const emptyTrace: readonly ReferencePricePoint[] = [];
 const rangeDurations: Record<ReferencePriceRange, number> = {
   "15m": 15 * 60 * 1_000,
   "1h": 60 * 60 * 1_000,
@@ -66,6 +69,7 @@ interface ChartModel {
   xTicks: number[];
   firstPrice: number;
   currentPrice: number;
+  provisionalTrace: ChartCoordinate[];
   provisional?: ChartCoordinate;
   provisionalLine: string;
 }
@@ -106,8 +110,8 @@ function formatAxisTime(value: number, range: ReferencePriceRange, localeTag: "r
 }
 
 export function buildChartModel(
-  history: ReferencePricePoint[],
-  live: ReferencePricePoint[],
+  history: readonly ReferencePricePoint[],
+  live: readonly ReferencePricePoint[],
   range: ReferencePriceRange,
   endTime: number | null,
   candlesticks = false,
@@ -122,14 +126,17 @@ export function buildChartModel(
   if (!ordered.length) return null;
 
   const latestAt = ordered[ordered.length - 1][0];
-  const cutoff = latestAt - rangeDurations[range];
+  // A completed candle is stamped with the start of the 15 minutes it covers, so the window keeps the candle that
+  // contains the cutoff. Cutting on the raw cutoff drops the newest candle as soon as a live tick moves past it.
+  const rawCutoff = latestAt - rangeDurations[range];
+  const cutoff = candlesticks ? Math.floor(rawCutoff / CANDLE_INTERVAL_MS) * CANDLE_INTERVAL_MS : rawCutoff;
   const visible = ordered.filter(([at]) => at >= cutoff);
   const points = visible.map(([, point]) => point);
   const times = visible.map(([at]) => at);
   const prices = points.map((point) => point.price);
   const firstAt = times[0];
   const lastAt = times[times.length - 1];
-  const xStart = candlesticks || firstAt === lastAt ? lastAt - rangeDurations[range] : firstAt;
+  const xStart = candlesticks ? cutoff : firstAt === lastAt ? lastAt - rangeDurations[range] : firstAt;
   const xSpan = Math.max(1, lastAt - xStart);
   const candlePoints = candlesticks ? points.filter(isReferencePriceCandle) : [];
   const extrema = candlesticks
@@ -138,10 +145,14 @@ export function buildChartModel(
   const rawMin = Math.min(...extrema);
   const rawMax = Math.max(...extrema);
   const rawSpan = rawMax - rawMin;
-  const padding = Math.max(rawMax * 0.0004, rawSpan * 0.12, 0.01);
+  // Padding is relative to the quote. A fixed 0.01 floor is invisible on a crypto quote but is an order of magnitude
+  // wider than an hour of EUR/USD movement, which flattened every Forex trace into a straight line. It is scaled by
+  // a close price rather than an OHLC extreme because only the close prices are validated positive above, which is
+  // what keeps the padding, and therefore the span, greater than zero.
+  const padding = Math.max(Math.max(...prices) * 0.0004, rawSpan * 0.12);
   const min = rawMin - padding;
   const max = rawMax + padding;
-  const ySpan = Math.max(0.01, max - min);
+  const ySpan = max - min;
   const coordinates = points.map((point, index) => ({
     point,
     atMs: times[index],
@@ -162,14 +173,28 @@ export function buildChartModel(
   }));
   const line = coordinates.map((coordinate, index) => `${index === 0 ? "M" : "L"}${coordinate.x.toFixed(1)},${coordinate.y.toFixed(1)}`).join(" ");
   const area = `${line} L${coordinates[coordinates.length - 1].x.toFixed(1)},${CHART_HEIGHT} L${coordinates[0].x.toFixed(1)},${CHART_HEIGHT} Z`;
-  const provisional = candlesticks
-    ? coordinates.findLast((coordinate) => liveTimes.has(coordinate.atMs) && !isReferencePriceCandle(coordinate.point))
+  // Every observed tick stays on the chart as a provisional trace: it keeps its non-OHLC shape, so it is drawn as a
+  // last-price path anchored to the newest completed candle and never becomes an in-progress candle.
+  const provisionalTrace = candlesticks
+    ? coordinates.filter((coordinate) => liveTimes.has(coordinate.atMs) && !isReferencePriceCandle(coordinate.point))
+    : [];
+  const provisional = provisionalTrace.at(-1);
+  const provisionalAnchor = provisional
+    ? coordinates.findLast((coordinate) => coordinate.atMs < provisionalTrace[0].atMs)
     : undefined;
-  const provisionalBase = provisional
-    ? coordinates.findLast((coordinate) => coordinate.atMs < provisional.atMs)
-    : undefined;
-  const provisionalLine = provisional && provisionalBase
-    ? `M${provisionalBase.x.toFixed(1)},${provisionalBase.y.toFixed(1)} L${provisional.x.toFixed(1)},${provisional.y.toFixed(1)}`
+  const provisionalPath = provisionalAnchor ? [provisionalAnchor, ...provisionalTrace] : provisionalTrace;
+  const firstObserved = provisionalAnchor ? 1 : 0;
+  const provisionalLine = provisionalPath.length > 1
+    ? provisionalPath
+      .map((coordinate, index) => {
+        // A lapse in observation longer than the freshness window is not movement, so the path breaks rather than
+        // drawing a straight line across minutes nothing was observed. The anchor segment is deliberate: it joins
+        // the newest completed candle to the first observed tick.
+        const lapsed = index > firstObserved
+          && coordinate.atMs - provisionalPath[index - 1].atMs > REFERENCE_PRICE_FRESHNESS_MS;
+        return `${index === 0 || lapsed ? "M" : "L"}${coordinate.x.toFixed(1)},${coordinate.y.toFixed(1)}`;
+      })
+      .join(" ")
     : "";
 
   return {
@@ -181,6 +206,7 @@ export function buildChartModel(
     xTicks: [xStart, xStart + xSpan / 2, lastAt],
     firstPrice: points[0].price,
     currentPrice: points[points.length - 1].price,
+    provisionalTrace,
     provisional,
     provisionalLine,
   };
@@ -192,6 +218,7 @@ export function ReferencePriceChart({
   symbol,
   observationEndsAt,
   livePoint = null,
+  liveTrace = emptyTrace,
   realtimeState = "disabled",
 }: {
   marketId?: string;
@@ -199,6 +226,7 @@ export function ReferencePriceChart({
   symbol: string;
   observationEndsAt: string | null;
   livePoint?: ReferencePricePoint | null;
+  liveTrace?: readonly ReferencePricePoint[];
   realtimeState?: RealtimeConnectionState;
 }) {
   const { localeTag, t } = useI18n();
@@ -229,8 +257,20 @@ export function ReferencePriceChart({
     && (observationEnd === null || Date.parse(livePoint.at) < observationEnd)
     ? livePoint
     : null;
+  // The relay owns tick ordering and retention; the chart only drops what falls outside the observation period.
+  const backendTrace = useMemo(
+    () => !backendMode || observationComplete
+      ? emptyTrace
+      : observationEnd === null
+        ? liveTrace
+        : liveTrace.filter((point) => Date.parse(point.at) < observationEnd),
+    [backendMode, liveTrace, observationComplete, observationEnd],
+  );
+  const lastObservedTick = backendTrace.at(-1);
   const lastUpdateAt = backendMode
-    ? backendLivePoint ? Date.parse(backendLivePoint.at) : null
+    ? backendLivePoint
+      ? Date.parse(backendLivePoint.at)
+      : lastObservedTick ? Date.parse(lastObservedTick.at) : null
     : binanceLastUpdateAt;
 
   useEffect(() => {
@@ -338,11 +378,11 @@ export function ReferencePriceChart({
   const activeSnapshot = snapshot?.range === range && snapshot.symbol === symbol && snapshot.endTime === historyEndTime ? snapshot : null;
   const model = useMemo(
     () => backendMode
-      ? buildChartModel(activeSnapshot?.points ?? [], backendLivePoint ? [backendLivePoint] : [], range, historyEndTime, true)
+      ? buildChartModel(activeSnapshot?.points ?? [], backendTrace, range, historyEndTime, true)
       : activeSnapshot
         ? buildChartModel(activeSnapshot.points, livePoints, range, historyEndTime)
         : null,
-    [activeSnapshot, backendLivePoint, backendMode, historyEndTime, livePoints, range],
+    [activeSnapshot, backendMode, backendTrace, historyEndTime, livePoints, range],
   );
   const hovered = hoverIndex === null || !model ? undefined : model.coordinates[Math.min(hoverIndex, model.coordinates.length - 1)];
   const delta = model ? model.currentPrice - model.firstPrice : 0;
@@ -364,7 +404,9 @@ export function ReferencePriceChart({
       : referenceRealtimeEnabled && realtimeState === "connected" && isFresh
         ? t(`live · предварительная цена · обновлено ${timeReady ? formatTime(lastUpdateAt!, localeTag) : "—"}`, `live · provisional price · updated ${timeReady ? formatTime(lastUpdateAt!, localeTag) : "—"}`)
         : referenceRealtimeEnabled && realtimeState === "connected"
-          ? t("поток подключён · ждём новую цену", "stream connected · waiting for a new price")
+          ? latestKnownAt
+            ? t(`поток подключён · ждём новую цену · данные на ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`, `stream connected · waiting for a new price · data as of ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`)
+            : t("поток подключён · ждём новую цену", "stream connected · waiting for a new price")
           : referenceRealtimeEnabled && (realtimeState === "connecting" || realtimeState === "reconnecting")
             ? t("подключаем серверный realtime", "connecting server realtime")
             : referenceRealtimeEnabled && realtimeState === "disconnected"
@@ -507,7 +549,7 @@ export function ReferencePriceChart({
                 O {formatPrice(hovered.point.open, localeTag, symbol)} · H {formatPrice(hovered.point.high, localeTag, symbol)}<br />
                 L {formatPrice(hovered.point.low, localeTag, symbol)} · C {formatPrice(hovered.point.close, localeTag, symbol)}
               </em>}
-              {model.provisional?.atMs === hovered.atMs && <em>{t("Предварительная live-цена — не завершённая свеча", "Provisional live price — not a completed candle")}</em>}
+              {backendMode && !isReferencePriceCandle(hovered.point) && <em>{t("Предварительная live-цена — не завершённая свеча", "Provisional live price — not a completed candle")}</em>}
             </div>}
             {isRefreshing && <span className="chart-refreshing" role="status"><RefreshCw size={12} /> {t("обновляем", "refreshing")}</span>}
           </div>
