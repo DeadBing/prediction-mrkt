@@ -27,8 +27,11 @@ x-dotnet-environment: &dotnet-environment
   PriceProvider__BinanceVerificationBaseUrl: ${BINANCE_VERIFICATION_API_BASE_URL:-https://data-api.binance.vision}
   HourlyAutomation__Enabled: ${HOURLY_AUTOMATION_ENABLED:-true}
   HourlyAutomation__CompleteSets: ${HOURLY_AUTOMATION_COMPLETE_SETS:-0}
-  EconomicCalendar__Enabled: ${ECONOMIC_CALENDAR_ENABLED:-false}
-  EconomicCalendar__Mode: ${ECONOMIC_CALENDAR_MODE:-ForexFactory}
+  # Default on. ECONOMIC_CALENDAR_ENABLED=false pauses discovery/resolution; group
+  # close of existing markets still runs. Mode is pinned so a stale Mock .env cannot
+  # settle live-looking rows from the in-process mock provider.
+  EconomicCalendar__Enabled: ${ECONOMIC_CALENDAR_ENABLED:-true}
+  EconomicCalendar__Mode: ForexFactory
   EconomicCalendar__PrimaryBaseUrl: ${ECONOMIC_CALENDAR_PRIMARY_BASE_URL:-http://economic-calendar:5000}
   EconomicCalendar__VerificationBaseUrl: ${ECONOMIC_CALENDAR_VERIFICATION_BASE_URL:-http://economic-calendar:5000}
   NaturalEarthquake__Enabled: ${NATURAL_EARTHQUAKE_ENABLED:-false}
@@ -160,6 +163,31 @@ services:
         condition: service_completed_successfully
       api:
         condition: service_healthy
+    restart: unless-stopped
+
+  # Live ForexFactoryScrapper. Worker reads only GET /api/forex/daily; this
+  # container fetches https://www.forexfactory.com/calendar via forex-pytory.
+  economic-calendar:
+    build:
+      context: ./tools/forex-factory-scrapper
+      dockerfile: Dockerfile
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "5000"
+      DEBUG: "false"
+    ports:
+      - "127.0.0.1:5055:5000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/health', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     restart: unless-stopped
 
   web:

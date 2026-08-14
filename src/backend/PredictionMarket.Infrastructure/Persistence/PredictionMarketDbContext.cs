@@ -34,6 +34,7 @@ public sealed class PredictionMarketDbContext(DbContextOptions<PredictionMarketD
 
     public DbSet<ReferenceSubscriptionHealth> ReferenceSubscriptionHealth => Set<ReferenceSubscriptionHealth>();
     public DbSet<QuoteCandle> QuoteCandles => Set<QuoteCandle>();
+    public DbSet<QuoteDisplayTick> QuoteDisplayTicks => Set<QuoteDisplayTick>();
     public DbSet<TwelveDataDailyCreditUsage> TwelveDataDailyCreditUsages => Set<TwelveDataDailyCreditUsage>();
     public DbSet<TwelveDataMinuteCreditUsage> TwelveDataMinuteCreditUsages => Set<TwelveDataMinuteCreditUsage>();
     public DbSet<TwelveDataRestObservation> TwelveDataRestObservations => Set<TwelveDataRestObservation>();

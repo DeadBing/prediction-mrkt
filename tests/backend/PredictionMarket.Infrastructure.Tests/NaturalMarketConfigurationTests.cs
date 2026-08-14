@@ -10,7 +10,7 @@ namespace PredictionMarket.Infrastructure.Tests;
 public sealed class NaturalMarketConfigurationTests
 {
     private const string MigrationId = "20260814101051_NaturalMarkets";
-    private const string PreviousMigrationId = "20260813214041_EconomicReleaseResolvedEvidenceInvariant";
+    private const string PreviousMigrationId = "20260814091911_QuoteDisplayTicks";
 
     [Fact]
     public void Natural_tables_use_the_repository_naming()

@@ -1234,6 +1234,42 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.QuoteDisplayTick", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("At")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal>("Price")
+                        .HasPrecision(38, 18)
+                        .HasColumnType("numeric(38,18)");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("Symbol")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Symbol", "At");
+
+                    b.HasIndex("Provider", "Symbol", "At")
+                        .IsUnique();
+
+                    b.ToTable("quote_display_ticks", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_quote_display_ticks_price", "\"Price\" > 0");
+                        });
+                });
+
             modelBuilder.Entity("PredictionMarket.Domain.Automation.ReferenceCandle", b =>
                 {
                     b.Property<Guid>("Id")

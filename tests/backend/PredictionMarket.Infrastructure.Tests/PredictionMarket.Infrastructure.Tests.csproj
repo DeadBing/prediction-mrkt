@@ -13,6 +13,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../../src/backend/PredictionMarket.Infrastructure/PredictionMarket.Infrastructure.csproj" />
+    <ProjectReference Include="../../../src/backend/PredictionMarket.Worker/PredictionMarket.Worker.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

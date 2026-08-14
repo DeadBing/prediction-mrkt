@@ -25,7 +25,7 @@ namespace PredictionMarket.Infrastructure.Tests;
 /// </summary>
 public sealed class PostgresNaturalMarketSchemaTests
 {
-    private const string PreviousMigration = "20260813214041_EconomicReleaseResolvedEvidenceInvariant";
+    private const string PreviousMigration = "20260814091911_QuoteDisplayTicks";
     private const string NaturalMigration = "20260814101051_NaturalMarkets";
     private static readonly DateTimeOffset PeriodStart = new(2026, 4, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset PeriodEnd = new(2026, 5, 1, 0, 0, 0, TimeSpan.Zero);
