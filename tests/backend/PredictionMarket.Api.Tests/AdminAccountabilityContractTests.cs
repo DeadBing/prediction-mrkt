@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using PredictionMarket.Application;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;

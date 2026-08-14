@@ -182,6 +182,38 @@ public sealed class EconomicCalendarAdminContractTests
         Assert.Equal(beforeOutboxCount, await db.OutboxMessages.CountAsync());
     }
 
+    [Theory]
+    [InlineData("suspend")]
+    [InlineData("resume")]
+    public async Task Halt_rechecks_economic_release_containment_under_the_market_lock(string action)
+    {
+        await using var db = CreateDb();
+        var seeded = await SeedResolvedReleaseAsync(db);
+        var link = await db.EconomicReleaseMarkets.AsNoTracking()
+            .FirstAsync(candidate => candidate.ReleaseId == seeded.ReleaseId);
+        var beforeStatus = await db.Markets.AsNoTracking()
+            .Where(candidate => candidate.Id == link.MarketId)
+            .Select(candidate => candidate.Status)
+            .SingleAsync();
+        var beforeOutboxCount = await db.OutboxMessages.CountAsync();
+
+        var result = await AdminEndpoints.ApplyMarketHaltAsync(
+            link.MarketId, action, Guid.NewGuid(), "Linked economic halt must stay blocked",
+            db, TimeProvider.System, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status409Conflict,
+            Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(ConflictValue(result)));
+        Assert.Equal("economic_release_group_lifecycle_required",
+            json.RootElement.GetProperty("error").GetString());
+        db.ChangeTracker.Clear();
+        Assert.Equal(beforeStatus, await db.Markets.AsNoTracking()
+            .Where(candidate => candidate.Id == link.MarketId)
+            .Select(candidate => candidate.Status)
+            .SingleAsync());
+        Assert.Equal(beforeOutboxCount, await db.OutboxMessages.CountAsync());
+    }
+
     [Fact]
     public async Task Generic_admin_market_creation_cannot_create_an_orphan_economic_release_template()
     {

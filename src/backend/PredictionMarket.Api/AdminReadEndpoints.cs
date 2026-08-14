@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
+using PredictionMarket.Application;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Application.Automation;
 using PredictionMarket.Domain.Automation;

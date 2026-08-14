@@ -212,6 +212,7 @@ All routes below require the `Admin` role. Mutations also require CSRF.
 - Media: `POST /api/admin/events/{eventId}/image` (`multipart/form-data`, field `file`, JPEG/PNG/WebP/GIF, at most 5 MiB)
 - Lifecycle: `POST /api/admin/markets/{marketId}/lifecycle/{schedule|open|suspend|resume|close}`
 - `suspend` and `resume` re-read the market under the trading lock. `suspend` is a no-op when the market is already `Suspended` and returns `409 market_cannot_suspend` when it is not `Open`. `resume` is a no-op when the market is already `Open` and returns `409 market_cannot_resume` when it is not `Suspended` or when `now >= closesAt`, so a concurrent close cannot be overwritten back to `Open`.
+- Halt, staged close, resolution preview and confirmation are application-port commands (`IAdminMarketWorkflowService`). HTTP maps the result to the status codes and payloads above; it does not own the market lock, revalidation, or the audit/outbox write.
 - Resolution: preview and second-admin confirmation described above
 - Reconciliation: `GET /api/admin/markets/{marketId}/reconciliation`
 - Platform safe-stop: `GET /api/admin/platform-safety`, `POST /api/admin/platform-safety/recover`

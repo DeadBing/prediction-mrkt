@@ -222,6 +222,31 @@ public sealed class NaturalMarketAdminContractTests : IClassFixture<WebApplicati
             .Select(candidate => new { candidate.Id, candidate.Status }).ToListAsync());
     }
 
+    [Theory]
+    [InlineData("suspend")]
+    [InlineData("resume")]
+    public async Task Halt_rechecks_natural_market_containment_under_the_market_lock(string action)
+    {
+        await using var db = CreateDb();
+        var seeded = await SeedEarthquakeAsync(db);
+        var beforeStatuses = await db.Markets.AsNoTracking().OrderBy(candidate => candidate.Id)
+            .Select(candidate => new { candidate.Id, candidate.Status }).ToListAsync();
+        var beforeOutboxCount = await db.OutboxMessages.CountAsync();
+
+        var result = await AdminEndpoints.ApplyMarketHaltAsync(
+            seeded.MagnitudeMarketId, action, Guid.NewGuid(), "Linked natural halt must stay blocked",
+            db, TimeProvider.System, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status409Conflict,
+            Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(ConflictValue(result)));
+        Assert.Equal("natural_market_lifecycle_automation_only", json.RootElement.GetProperty("error").GetString());
+        db.ChangeTracker.Clear();
+        Assert.Equal(beforeStatuses, await db.Markets.AsNoTracking().OrderBy(candidate => candidate.Id)
+            .Select(candidate => new { candidate.Id, candidate.Status }).ToListAsync());
+        Assert.Equal(beforeOutboxCount, await db.OutboxMessages.CountAsync());
+    }
+
     [Fact]
     public async Task A_single_natural_market_cannot_be_resolved_by_hand()
     {

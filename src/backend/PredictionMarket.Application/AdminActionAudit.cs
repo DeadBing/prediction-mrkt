@@ -2,19 +2,19 @@ using System.Text.Json;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Integration;
 
-namespace PredictionMarket.Api;
+namespace PredictionMarket.Application;
 
-internal static class AdminActionAudit
+public static class AdminActionAudit
 {
-    internal const int MaxReasonLength = 500;
+    public const int MaxReasonLength = 500;
 
-    internal static bool TryNormalizeReason(string? value, out string reason)
+    public static bool TryNormalizeReason(string? value, out string reason)
     {
         reason = value?.Trim() ?? string.Empty;
         return reason.Length is >= 5 and <= MaxReasonLength && reason.Count(char.IsLetterOrDigit) >= 3;
     }
 
-    internal static OutboxMessage MarketLifecycle(
+    public static OutboxMessage MarketLifecycle(
         Guid actorId,
         Guid marketId,
         string action,
@@ -25,7 +25,7 @@ internal static class AdminActionAudit
         Create("admin.market-lifecycle-action", actorId, "market", marketId, action,
             before.ToString(), after.ToString(), reason, timestamp);
 
-    internal static OutboxMessage UserAccess(
+    public static OutboxMessage UserAccess(
         Guid actorId,
         Guid userId,
         string action,
@@ -36,7 +36,7 @@ internal static class AdminActionAudit
         Create("admin.user-access-action", actorId, "user", userId, action,
             beforeBlocked ? "blocked" : "active", afterBlocked ? "blocked" : "active", reason, timestamp);
 
-    internal static AdminAuditMetadata? ReadMetadata(string payloadJson)
+    public static AdminAuditMetadata? ReadMetadata(string payloadJson)
     {
         try
         {
@@ -93,7 +93,7 @@ internal static class AdminActionAudit
         }), timestamp);
 }
 
-internal sealed record AdminAuditMetadata(
+public sealed record AdminAuditMetadata(
     Guid ActorId,
     string EntityType,
     string EntityId,
