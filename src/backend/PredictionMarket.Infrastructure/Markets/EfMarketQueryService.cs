@@ -135,6 +135,37 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                          release.ActualValueRaw, release.Result, release.EpsilonUsed))
                 .ToDictionaryAsync(x => x.MarketId, cancellationToken)
             : [];
+        var naturalEarthquakes = markets.Any(x => x.Template == MarketTemplate.NaturalEarthquake)
+            ? await (from link in db.NaturalEarthquakeMarkets.AsNoTracking()
+                     join occurrence in db.NaturalEarthquakeOccurrences.AsNoTracking() on link.OccurrenceId equals occurrence.Id
+                     join country in db.NaturalEarthquakeCountries.AsNoTracking() on occurrence.CountryCode equals country.Code
+                     where ids.Contains(link.MarketId)
+                     select new NaturalEarthquakeProjection(link.MarketId, link.Kind, occurrence.CountryCode, country.NameEn,
+                         country.NameRu, occurrence.PeriodStart, occurrence.PeriodEnd, occurrence.CalculatedMagnitude,
+                         occurrence.CalculatedCount, occurrence.MinimumMagnitude, occurrence.MagnitudeRawProbabilityBps,
+                         occurrence.MagnitudeBaseProbabilityBps, occurrence.CountRawProbabilityBps,
+                         occurrence.CountBaseProbabilityBps, occurrence.MagnitudeThresholdSource,
+                         occurrence.CountThresholdSource, occurrence.HistoryMonths, occurrence.GeoVersion,
+                         occurrence.MagnitudeConditionMetAt, occurrence.CountConditionMetAt,
+                         occurrence.ObservedMaximumMagnitude, occurrence.ObservedCount, link.Result))
+                .ToDictionaryAsync(x => x.MarketId, cancellationToken)
+            : [];
+        var naturalWeather = markets.Any(x => x.Template == MarketTemplate.NaturalWeather)
+            ? await (from link in db.NaturalWeatherMarkets.AsNoTracking()
+                     join occurrence in db.NaturalWeatherOccurrences.AsNoTracking() on link.OccurrenceId equals occurrence.Id
+                     join city in db.NaturalWeatherCities.AsNoTracking() on occurrence.CityCode equals city.Code
+                     where ids.Contains(link.MarketId)
+                     select new NaturalWeatherProjection(link.MarketId, link.Kind, occurrence.CityCode, city.CityNameEn,
+                         city.CityNameRu, city.CountryCode, occurrence.TargetDate, occurrence.TimeZoneId,
+                         occurrence.MaximumThresholdCelsius, occurrence.MinimumThresholdCelsius,
+                         occurrence.ForecastMaximumCelsius, occurrence.ForecastMinimumCelsius,
+                         occurrence.MaximumRawProbabilityBps, occurrence.MaximumBaseProbabilityBps,
+                         occurrence.MinimumRawProbabilityBps, occurrence.MinimumBaseProbabilityBps,
+                         occurrence.ProbabilitySource, occurrence.FallbackReason, occurrence.EnsembleMembers,
+                         occurrence.EnsembleModel, occurrence.ActualMaximumCelsius, occurrence.ActualMinimumCelsius,
+                         link.Result))
+                .ToDictionaryAsync(x => x.MarketId, cancellationToken)
+            : [];
         var order = marketIds.Select((id, index) => (id, index)).ToDictionary(x => x.id, x => x.index);
 
         return markets.OrderBy(x => order[x.Id]).Select(market =>
@@ -149,7 +180,8 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                 var last = marketFills.FirstOrDefault(x => x.OutcomeId == outcome.Id);
                 var directBestAsk = outcomeOrders.Where(x => x.Side == OrderSide.Sell).Select(x => (int?)x.LimitPriceAtoms).Min();
                 int? impliedBestAsk = null;
-                if (market.Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection or MarketTemplate.EconomicRelease &&
+                if (market.Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection or MarketTemplate.EconomicRelease
+                        or MarketTemplate.NaturalEarthquake or MarketTemplate.NaturalWeather &&
                     marketOutcomes.Length == 2)
                 {
                     var oppositeBestParticipantBid = marketOrders
@@ -206,10 +238,16 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                     projection.EventType, projection.PublishTime, projection.ForecastValueRaw, projection.PreviousValueRaw,
                     projection.ActualValueRaw, projection.Result, frozenEpsilon)
                 : null;
+            var earthquake = naturalEarthquakes.TryGetValue(market.Id, out var earthquakeProjection)
+                ? earthquakeProjection.ToDto()
+                : null;
+            var weather = naturalWeather.TryGetValue(market.Id, out var weatherProjection)
+                ? weatherProjection.ToDto()
+                : null;
             return new MarketSummaryDto(market.Id, market.EventId, market.Slug, market.Title, market.Rules, market.Template,
                 market.Status, market.OpensAt, market.ClosesAt, market.TradingClosesAt, market.ExpectedResolutionAt, market.SourceProvider,
                 market.SourceSymbol, market.SourceInterval, market.StrikePrice, market.BookVersion, books, volume, traders, liquidity, recent,
-                publicResolution, economicRelease);
+                publicResolution, economicRelease, earthquake, weather);
         }).ToArray();
     }
 
@@ -225,4 +263,79 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
         string? ActualValueRaw,
         EconomicReleaseDirection? Result,
         decimal? Epsilon);
+
+    private sealed record NaturalEarthquakeProjection(
+        Guid MarketId,
+        NaturalEarthquakeMarketKind Kind,
+        string CountryCode,
+        string CountryNameEn,
+        string CountryNameRu,
+        DateTimeOffset PeriodStart,
+        DateTimeOffset PeriodEnd,
+        int CalculatedMagnitude,
+        int CalculatedCount,
+        decimal MinimumMagnitude,
+        int MagnitudeRawProbabilityBps,
+        int MagnitudeBaseProbabilityBps,
+        int CountRawProbabilityBps,
+        int CountBaseProbabilityBps,
+        NaturalThresholdSource MagnitudeThresholdSource,
+        NaturalThresholdSource CountThresholdSource,
+        int HistoryMonths,
+        string GeoVersion,
+        DateTimeOffset? MagnitudeConditionMetAt,
+        DateTimeOffset? CountConditionMetAt,
+        decimal? ObservedMaximumMagnitude,
+        int? ObservedCount,
+        bool? Result)
+    {
+        /// <summary>Projects only the facts belonging to this market's own question.</summary>
+        public NaturalEarthquakeMarketDto ToDto()
+        {
+            var isMagnitude = Kind == NaturalEarthquakeMarketKind.MaximumMagnitude;
+            return new NaturalEarthquakeMarketDto(Kind, CountryCode, CountryNameEn, CountryNameRu, PeriodStart, PeriodEnd,
+                isMagnitude ? CalculatedMagnitude : CalculatedCount, MinimumMagnitude,
+                isMagnitude ? MagnitudeRawProbabilityBps : CountRawProbabilityBps,
+                isMagnitude ? MagnitudeBaseProbabilityBps : CountBaseProbabilityBps,
+                isMagnitude ? MagnitudeThresholdSource : CountThresholdSource, HistoryMonths, GeoVersion,
+                isMagnitude ? MagnitudeConditionMetAt : CountConditionMetAt, ObservedMaximumMagnitude, ObservedCount, Result);
+        }
+    }
+
+    private sealed record NaturalWeatherProjection(
+        Guid MarketId,
+        NaturalWeatherMarketKind Kind,
+        string CityCode,
+        string CityNameEn,
+        string CityNameRu,
+        string CountryCode,
+        DateOnly TargetDate,
+        string TimeZoneId,
+        int MaximumThresholdCelsius,
+        int MinimumThresholdCelsius,
+        decimal ForecastMaximumCelsius,
+        decimal ForecastMinimumCelsius,
+        int MaximumRawProbabilityBps,
+        int MaximumBaseProbabilityBps,
+        int MinimumRawProbabilityBps,
+        int MinimumBaseProbabilityBps,
+        NaturalProbabilitySource ProbabilitySource,
+        string? FallbackReason,
+        int EnsembleMembers,
+        string EnsembleModel,
+        decimal? ActualMaximumCelsius,
+        decimal? ActualMinimumCelsius,
+        bool? Result)
+    {
+        public NaturalWeatherMarketDto ToDto()
+        {
+            var isMaximum = Kind == NaturalWeatherMarketKind.MaximumTemperature;
+            return new NaturalWeatherMarketDto(Kind, CityCode, CityNameEn, CityNameRu, CountryCode, TargetDate, TimeZoneId,
+                isMaximum ? MaximumThresholdCelsius : MinimumThresholdCelsius,
+                isMaximum ? ForecastMaximumCelsius : ForecastMinimumCelsius,
+                isMaximum ? MaximumRawProbabilityBps : MinimumRawProbabilityBps,
+                isMaximum ? MaximumBaseProbabilityBps : MinimumBaseProbabilityBps, ProbabilitySource, FallbackReason,
+                EnsembleMembers, EnsembleModel, isMaximum ? ActualMaximumCelsius : ActualMinimumCelsius, Result);
+        }
+    }
 }

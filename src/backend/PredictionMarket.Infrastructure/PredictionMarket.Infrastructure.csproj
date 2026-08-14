@@ -12,6 +12,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Country boundaries are shipped with the binary: assigning an epicentre to a country must never depend on a
+         network call, and the dataset version is part of every published earthquake market. -->
+    <EmbeddedResource Include="Automation/Geography/natural-earth-10m-countries-v1.json.gz" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.4">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>

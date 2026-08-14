@@ -164,6 +164,41 @@ public sealed class Market
         ExpectedResolutionAt = expectedResolutionAt;
     }
 
+    /// <summary>
+    /// Binds one earthquake market to the country-month occurrence it observes. The observation window is the whole
+    /// calendar month, so the resolution boundary is deliberately after <see cref="ClosesAt"/>: the provider is
+    /// queried again for the complete period before anything pays out.
+    /// </summary>
+    public void ConfigureNaturalEarthquake(string provider, string occurrenceKey, DateTimeOffset expectedResolutionAt)
+    {
+        if (Template != MarketTemplate.NaturalEarthquake || Status != MarketStatus.Draft)
+            throw new DomainException("An earthquake source can only be configured for a draft earthquake market.");
+        ConfigureNaturalSource(provider, ["usgs", "mock"], occurrenceKey, "month", expectedResolutionAt);
+    }
+
+    /// <summary>Binds one temperature market to the city-day occurrence it observes.</summary>
+    public void ConfigureNaturalWeather(string provider, string occurrenceKey, DateTimeOffset expectedResolutionAt)
+    {
+        if (Template != MarketTemplate.NaturalWeather || Status != MarketStatus.Draft)
+            throw new DomainException("A weather source can only be configured for a draft weather market.");
+        ConfigureNaturalSource(provider, ["openmeteo", "mock"], occurrenceKey, "day", expectedResolutionAt);
+    }
+
+    private void ConfigureNaturalSource(string provider, string[] supportedProviders, string occurrenceKey, string interval,
+        DateTimeOffset expectedResolutionAt)
+    {
+        var normalizedProvider = Category.Required(provider, 40).ToLowerInvariant();
+        if (!supportedProviders.Contains(normalizedProvider)) throw new DomainException("Natural-market source is not supported.");
+        var normalizedKey = Category.Required(occurrenceKey, 32);
+        if (normalizedKey.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not ('-' or '_')))
+            throw new DomainException("Natural-market occurrence key contains unsupported characters.");
+        if (expectedResolutionAt < ClosesAt) throw new DomainException("Expected resolution must be at or after market close.");
+        SourceProvider = normalizedProvider;
+        SourceSymbol = normalizedKey;
+        SourceInterval = interval;
+        ExpectedResolutionAt = expectedResolutionAt;
+    }
+
     private void ConfigureHourlyPriceSource(string provider, string symbol, string interval, DateTimeOffset? expectedResolutionAt, decimal? strikePrice)
     {
         if (Template != MarketTemplate.PriceDirection || Status != MarketStatus.Draft)
@@ -241,9 +276,13 @@ public sealed class Market
     {
         if (Outcomes.Count is < MarketConstants.MinOutcomes or > MarketConstants.MaxOutcomes) throw new DomainException("A market must have between 2 and 10 outcomes.");
         if (Outcomes.Sum(x => x.InitialProbabilityBps) != MarketConstants.ProbabilityBasisPoints) throw new DomainException("Initial probabilities must sum to 10,000 basis points.");
-        if (Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection or MarketTemplate.EconomicRelease && Outcomes.Count != 2) throw new DomainException("Binary templates require exactly two outcomes.");
+        if (Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection or MarketTemplate.EconomicRelease
+            or MarketTemplate.NaturalEarthquake or MarketTemplate.NaturalWeather && Outcomes.Count != 2) throw new DomainException("Binary templates require exactly two outcomes.");
         if (Template == MarketTemplate.PriceDirection && (SourceProvider is null || SourceSymbol is null || SourceInterval is null)) throw new DomainException("Price-direction market requires a source definition.");
         if (Template == MarketTemplate.EconomicRelease && (SourceProvider is null || SourceSymbol is null || ExpectedResolutionAt is null)) throw new DomainException("Economic-release market requires a source definition and a resolution boundary.");
+        if (Template is MarketTemplate.NaturalEarthquake or MarketTemplate.NaturalWeather &&
+            (SourceProvider is null || SourceSymbol is null || SourceInterval is null || ExpectedResolutionAt is null))
+            throw new DomainException("Natural market requires a source definition and a resolution boundary.");
     }
 }
 
