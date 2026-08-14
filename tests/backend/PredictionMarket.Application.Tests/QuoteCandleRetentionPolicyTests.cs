@@ -58,10 +58,10 @@ public sealed class QuoteCandleRetentionPolicyTests
     }
 
     [Theory]
-    [InlineData("15m", 40, true)]
-    [InlineData("15m", 39, false)]
-    [InlineData("1h", 90, true)]
-    [InlineData("1h", 89, false)]
+    [InlineData("15m", 41, true)]
+    [InlineData("15m", 40, false)]
+    [InlineData("1h", 91, true)]
+    [InlineData("1h", 90, false)]
     public void Expiry_uses_window_end_strictly_before_the_cutoff(
         string interval, int ageDays, bool expired)
     {

@@ -51,7 +51,7 @@ public sealed class QuoteCandleRetentionTests
         await using var db = InMemoryDb();
         db.QuoteCandles.AddRange(HourOfFifteens("EUR-USD", OldHour, 1.10m));
         db.QuoteCandles.Add(Fifteen("EUR-USD", Now.AddMinutes(-30), 1.17m));
-        db.QuoteCandles.Add(Daily("EUR-USD", Now.AddDays(-30), 1.12m));
+        db.QuoteCandles.Add(Daily("EUR-USD", new DateTimeOffset(2026, 7, 15, 0, 0, 0, TimeSpan.Zero), 1.12m));
         await db.SaveChangesAsync();
 
         var result = await Service(db, Now).RunCycleAsync();
