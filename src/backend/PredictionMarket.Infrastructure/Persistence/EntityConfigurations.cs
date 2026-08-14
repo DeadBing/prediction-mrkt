@@ -317,9 +317,11 @@ internal sealed class FillConfiguration : IEntityTypeConfiguration<Fill>
         b.HasKey(x => x.Id); b.Property(x => x.Kind).HasConversion<string>().HasMaxLength(30);
         b.HasIndex(x => new { x.OutcomeId, x.CreatedAt, x.MatchSequence, x.ExecutionIndex });
         b.HasIndex(x => new { x.MarketId, x.CreatedAt, x.MatchSequence, x.ExecutionIndex });
-        b.HasIndex(x => x.ExecutionGroupId); b.HasIndex(x => x.TakerOrderId);
+        b.HasIndex(x => new { x.ExecutionGroupId, x.ExecutionIndex }).IsUnique();
+        b.HasIndex(x => new { x.TakerOrderId, x.ExecutionIndex }).IsUnique();
         b.HasOne<Order>().WithMany().HasForeignKey(x => x.BuyOrderId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<Order>().WithMany().HasForeignKey(x => x.SellOrderId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<Order>().WithMany().HasForeignKey(x => x.TakerOrderId).OnDelete(DeleteBehavior.Restrict);
     }
 }
 

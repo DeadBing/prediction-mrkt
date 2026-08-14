@@ -107,7 +107,7 @@ ClickHouse на текущем масштабе не нужен: bounded Postgre
 ### P1 — до расширения пилота
 
 1. Versioned Binance `ReferenceCandle` и автоматический operator alert при позднем расхождении источника. Ручной append-only correction/compensation workflow уже реализован.
-2. Усиление fill schema: уникальность `(ExecutionGroupId, ExecutionIndex)` и `(TakerOrderId, ExecutionIndex)`, решение по foreign keys order references и preflight для orphan legacy rows перед upgrade-backfill.
+2. **Выполнено.** Fill schema: уникальность `(ExecutionGroupId, ExecutionIndex)` и `(TakerOrderId, ExecutionIndex)`, `TakerOrderId` FK Restrict, fail-closed preflight на duplicate/orphan legacy rows; `Down` не снимает уникальность.
 3. Завершённые позиции, payout/fee history, sellable quantity, cursor pagination и сохранение видимого realized PnL после settlement.
 4. Полные lifecycle states и operator recovery для repeated processing error, unreliable node time и provider-data wait.
 5. Нагрузочный тест history/book/realtime на ожидаемом объёме; ClickHouse вводить только по результатам измерения.
@@ -124,7 +124,7 @@ ClickHouse на текущем масштабе не нужен: bounded Postgre
 - `EXPLAIN` использует execution-order index.
 - три независимых Npgsql race-сценария: concurrent complementary place/place, cancel-vs-fill и reused expire service против intervening cancel; проверены единственный допустимый terminal outcome, collateral, reserves и balanced journals.
 
-Кроме того, перед production полезно добавить schema-уникальности для execution grouping/order references и preflight orphan rows перед backfill — эти остаточные риски перечислены в P1.
+Кроме того, уникальность execution grouping и `TakerOrderId` FK закрыты отдельной миграцией с fail-closed preflight; остаточные P1 относятся к history UX, полным lifecycle states и нагрузке.
 
 ## Критерий завершения текущей итерации
 

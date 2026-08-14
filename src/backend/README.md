@@ -226,4 +226,4 @@ Useful overrides: `ECONOMIC_CALENDAR_ENABLED`, `EconomicCalendar__PrimaryBaseUrl
 
 Manual market lifecycle changes and user block/unblock require a meaningful reason between 5 and 500 characters. Their system outbox audit payload records authenticated actor, entity, action, reason, before/after and timestamp. Resolution confirmation records both proposer and confirmer. Admin read models distinguish pending/retrying/success/dead-letter delivery.
 
-This is not a complete production audit system: not every admin mutation uses the same reason envelope, the lifecycle action and its audit record are not always one atomic transaction, role separation is coarse, and no WORM sink exists.
+This is not a complete production audit system: not every admin mutation uses the same reason envelope, staged close still expires remainders in a follow-up transaction before the terminal `Closed` write, role separation is coarse, and no WORM sink exists. Suspend, resume, resolution preview and confirmation now commit the action and its audit row in one locked transaction.

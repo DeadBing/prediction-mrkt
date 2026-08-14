@@ -200,6 +200,64 @@ public sealed class PostgresTradingRaceTests
     }
 
     [Fact]
+    public async Task Concurrent_close_and_resume_cannot_reopen_a_closed_market()
+    {
+        await using var database = await RaceDatabase.TryCreateAsync();
+        if (database is null) return;
+        var seeded = await database.SeedMarketAsync();
+        await using (var prepare = database.CreateDbContext())
+        {
+            var market = await prepare.Markets.SingleAsync(x => x.Id == seeded.MarketId);
+            market.Suspend(Now);
+            await prepare.SaveChangesAsync();
+        }
+
+        var start = NewStartSignal();
+        var closeTask = Task.Run(async () =>
+        {
+            await start.Task;
+            await using var db = database.CreateDbContext("close");
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await MarketTransactionLock.AcquireAsync(db, seeded.MarketId, CancellationToken.None);
+            var market = await MarketTransactionLock.LoadMarketAsync(db, seeded.MarketId, CancellationToken.None)
+                ?? throw new InvalidOperationException("Market was not found.");
+            if (market.Status is MarketStatus.Open or MarketStatus.Suspended)
+                market.BeginClosing(Now);
+            await db.SaveChangesAsync();
+            await transaction.CommitAsync();
+            db.ChangeTracker.Clear();
+            await using var completion = await db.Database.BeginTransactionAsync();
+            await MarketTransactionLock.AcquireAsync(db, seeded.MarketId, CancellationToken.None);
+            market = await MarketTransactionLock.LoadMarketAsync(db, seeded.MarketId, CancellationToken.None)
+                ?? throw new InvalidOperationException("Market was not found.");
+            if (market.Status == MarketStatus.Closing)
+                market.CompleteClosing(Now);
+            await db.SaveChangesAsync();
+            await completion.CommitAsync();
+        });
+        var resumeTask = Task.Run(async () =>
+        {
+            await start.Task;
+            await using var db = database.CreateDbContext("resume");
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await MarketTransactionLock.AcquireAsync(db, seeded.MarketId, CancellationToken.None);
+            var market = await MarketTransactionLock.LoadMarketAsync(db, seeded.MarketId, CancellationToken.None)
+                ?? throw new InvalidOperationException("Market was not found.");
+            if (market.Status == MarketStatus.Suspended && Now < market.ClosesAt)
+                market.Resume(Now);
+            await db.SaveChangesAsync();
+            await transaction.CommitAsync();
+        });
+
+        start.SetResult();
+        await Task.WhenAll(closeTask, resumeTask);
+
+        await using var verify = database.CreateDbContext();
+        var final = await verify.Markets.AsNoTracking().SingleAsync(x => x.Id == seeded.MarketId);
+        Assert.Equal(MarketStatus.Closed, final.Status);
+    }
+
+    [Fact]
     public async Task Economic_release_dispute_first_serializes_with_sibling_settlement()
     {
         await using var database = await RaceDatabase.TryCreateAsync();

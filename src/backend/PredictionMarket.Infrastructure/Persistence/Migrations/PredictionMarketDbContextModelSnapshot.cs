@@ -2478,11 +2478,13 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("BuyOrderId");
 
-                    b.HasIndex("ExecutionGroupId");
-
                     b.HasIndex("SellOrderId");
 
-                    b.HasIndex("TakerOrderId");
+                    b.HasIndex("ExecutionGroupId", "ExecutionIndex")
+                        .IsUnique();
+
+                    b.HasIndex("TakerOrderId", "ExecutionIndex")
+                        .IsUnique();
 
                     b.HasIndex("MarketId", "CreatedAt", "MatchSequence", "ExecutionIndex");
 
@@ -3269,6 +3271,12 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("SellOrderId")
                         .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PredictionMarket.Domain.Trading.Order", null)
+                        .WithMany()
+                        .HasForeignKey("TakerOrderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("PredictionMarket.Domain.Trading.MarketCollateral", b =>

@@ -70,6 +70,35 @@ public sealed class HourlyMarketAutomationResolutionTests
         Assert.Equal(winner.Id, resolution.WinningOutcomeId);
     }
 
+    [Fact]
+    public async Task Resolution_retry_does_not_overwrite_a_resolving_job()
+    {
+        await using var db = CreateDb();
+        var admin = User.Register("admin@premarex.test", "Admin", Start);
+        admin.PromoteToAdmin(Start);
+        var hourly = CreateClosedMarket(118_500m);
+        db.AddRange(admin, hourly.Market, hourly.Job);
+        await db.SaveChangesAsync();
+        var service = CreateService(db);
+        var settings = new HourlyAutomationSettings(true, ["BTC-USDT"], 1, 0, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+        var candle = new ReferenceCandleData("binance", "BTC-USDT", Start, Start.AddHours(1),
+            118_000m, 120_000m, Open: 119_200m, Close: 118_600m, 12m,
+            "https://primary.binance.test/kline", "https://verification.binance.test/kline");
+
+        await service.PersistResolutionAsync(hourly.Job.Id, admin.Id, candle, settings, Now, CancellationToken.None);
+        var resolved = await db.HourlyMarketJobs.AsNoTracking().SingleAsync();
+        Assert.Equal(HourlyMarketJobStatus.Resolving, resolved.Status);
+        var attempts = resolved.Attempts;
+
+        await service.ScheduleResolutionRetryAsync(hourly.Job.Id, "late provider timeout", TimeSpan.FromMinutes(1),
+            Now.AddSeconds(1), CancellationToken.None);
+
+        var afterRetry = await db.HourlyMarketJobs.AsNoTracking().SingleAsync();
+        Assert.Equal(HourlyMarketJobStatus.Resolving, afterRetry.Status);
+        Assert.Equal(attempts, afterRetry.Attempts);
+        Assert.Null(afterRetry.LastError);
+    }
+
     private static (Market Market, HourlyMarketJob Job) CreateClosedMarket(decimal strike)
     {
         var eventId = Guid.NewGuid();

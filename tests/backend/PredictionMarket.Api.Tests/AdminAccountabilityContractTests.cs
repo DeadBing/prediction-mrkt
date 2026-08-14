@@ -239,6 +239,149 @@ public sealed class AdminAccountabilityContractTests
         Assert.Equal(MarketStatus.Resolving, (await db.Markets.AsNoTracking().SingleAsync()).Status);
     }
 
+    [Fact]
+    public async Task Suspend_and_resume_re_read_the_market_under_the_trading_lock()
+    {
+        var now = new DateTimeOffset(2026, 8, 12, 16, 0, 0, TimeSpan.Zero);
+        await using var db = CreateDb("admin-halt");
+        var market = Market.Create(Guid.NewGuid(), "admin-halt", "Admin halt", "Immutable public rules",
+            MarketTemplate.ManualBinary, now.AddHours(-1), now.AddHours(2), now.AddHours(-2));
+        market.AddOutcome("yes", "Yes", 5_000, 0);
+        market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(now.AddMinutes(-10));
+        db.Markets.Add(market);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var actorId = Guid.NewGuid();
+        var clock = new FixedTimeProvider(now);
+
+        var suspended = await AdminEndpoints.ApplyMarketHaltAsync(market.Id, "suspend", actorId,
+            "Источник временно недоступен", db, clock, CancellationToken.None);
+        AssertResult(suspended, StatusCodes.Status200OK);
+        Assert.Equal(MarketStatus.Suspended, (await db.Markets.AsNoTracking().SingleAsync()).Status);
+
+        var suspendAgain = await AdminEndpoints.ApplyMarketHaltAsync(market.Id, "suspend", actorId,
+            "Повторная приостановка уже остановленного рынка", db, clock, CancellationToken.None);
+        AssertResult(suspendAgain, StatusCodes.Status200OK);
+
+        var resumed = await AdminEndpoints.ApplyMarketHaltAsync(market.Id, "resume", actorId,
+            "Источник снова доступен", db, clock, CancellationToken.None);
+        AssertResult(resumed, StatusCodes.Status200OK);
+        Assert.Equal(MarketStatus.Open, (await db.Markets.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task Resume_cannot_reopen_a_closed_market()
+    {
+        var now = new DateTimeOffset(2026, 8, 12, 16, 30, 0, TimeSpan.Zero);
+        await using var db = CreateDb("admin-resume-closed");
+        var market = Market.Create(Guid.NewGuid(), "admin-resume-closed", "Closed halt", "Immutable public rules",
+            MarketTemplate.ManualBinary, now.AddHours(-2), now.AddHours(1), now.AddHours(-3));
+        market.AddOutcome("yes", "Yes", 5_000, 0);
+        market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(now.AddHours(-1));
+        market.BeginClosing(now);
+        market.CompleteClosing(now);
+        db.Markets.Add(market);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var resumed = await AdminEndpoints.ApplyMarketHaltAsync(market.Id, "resume", Guid.NewGuid(),
+            "Попытка открыть уже закрытый рынок", db, new FixedTimeProvider(now), CancellationToken.None);
+
+        AssertResult(resumed, StatusCodes.Status409Conflict, "market_cannot_resume");
+        Assert.Equal(MarketStatus.Closed, (await db.Markets.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task Suspend_cannot_halt_a_closed_market()
+    {
+        var now = new DateTimeOffset(2026, 8, 12, 16, 45, 0, TimeSpan.Zero);
+        await using var db = CreateDb("admin-suspend-closed");
+        var market = Market.Create(Guid.NewGuid(), "admin-suspend-closed", "Closed halt", "Immutable public rules",
+            MarketTemplate.ManualBinary, now.AddHours(-2), now.AddHours(1), now.AddHours(-3));
+        market.AddOutcome("yes", "Yes", 5_000, 0);
+        market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(now.AddHours(-1));
+        market.BeginClosing(now);
+        market.CompleteClosing(now);
+        db.Markets.Add(market);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var suspended = await AdminEndpoints.ApplyMarketHaltAsync(market.Id, "suspend", Guid.NewGuid(),
+            "Попытка остановить уже закрытый рынок", db, new FixedTimeProvider(now), CancellationToken.None);
+
+        AssertResult(suspended, StatusCodes.Status409Conflict, "market_cannot_suspend");
+        Assert.Equal(MarketStatus.Closed, (await db.Markets.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task Duplicate_resolution_preview_returns_conflict_instead_of_a_second_row()
+    {
+        var now = new DateTimeOffset(2026, 8, 12, 17, 0, 0, TimeSpan.Zero);
+        await using var db = CreateDb("admin-duplicate-preview");
+        var market = Market.Create(Guid.NewGuid(), "admin-duplicate-preview", "Duplicate preview",
+            "Immutable public rules", MarketTemplate.ManualBinary, now.AddHours(-1), now.AddHours(1), now.AddHours(-2));
+        var winner = market.AddOutcome("yes", "Yes", 5_000, 0);
+        market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(now.AddMinutes(-30));
+        market.BeginClosing(now);
+        market.CompleteClosing(now);
+        db.Markets.Add(market);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var request = new ResolutionPreviewRequest(winner.Id, false, "{\"source\":\"official\"}",
+            "https://example.test/result");
+
+        var first = await AdminEndpoints.PreviewResolutionAsync(market.Id, request, db, Guid.NewGuid(), now,
+            CancellationToken.None);
+        var second = await AdminEndpoints.PreviewResolutionAsync(market.Id, request, db, Guid.NewGuid(), now,
+            CancellationToken.None);
+
+        AssertResult(first, StatusCodes.Status200OK);
+        AssertResult(second, StatusCodes.Status409Conflict, "resolution_already_exists");
+        Assert.Single(await db.MarketResolutions.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task Confirm_is_idempotent_after_the_first_successful_confirmation()
+    {
+        var now = new DateTimeOffset(2026, 8, 12, 17, 30, 0, TimeSpan.Zero);
+        await using var db = CreateDb("admin-confirm-idempotent");
+        var market = Market.Create(Guid.NewGuid(), "admin-confirm-idempotent", "Idempotent confirm",
+            "Immutable public rules", MarketTemplate.ManualBinary, now.AddHours(-1), now.AddHours(1), now.AddHours(-2));
+        var winner = market.AddOutcome("yes", "Yes", 5_000, 0);
+        market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(now.AddMinutes(-30));
+        market.BeginClosing(now);
+        market.CompleteClosing(now);
+        db.Markets.Add(market);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var proposingAdminId = Guid.NewGuid();
+        var preview = await AdminEndpoints.PreviewResolutionAsync(market.Id,
+            new ResolutionPreviewRequest(winner.Id, false, "{\"source\":\"official\"}", "https://example.test/result"),
+            db, proposingAdminId, now, CancellationToken.None);
+        AssertResult(preview, StatusCodes.Status200OK);
+        var resolution = await db.MarketResolutions.AsNoTracking().SingleAsync();
+        var confirmingAdminId = Guid.NewGuid();
+
+        var first = await AdminEndpoints.ConfirmResolutionAsync(resolution.Id, db, confirmingAdminId, now,
+            CancellationToken.None);
+        var second = await AdminEndpoints.ConfirmResolutionAsync(resolution.Id, db, confirmingAdminId, now,
+            CancellationToken.None);
+        var proposerRetry = await AdminEndpoints.ConfirmResolutionAsync(resolution.Id, db, proposingAdminId, now,
+            CancellationToken.None);
+
+        AssertResult(first, StatusCodes.Status200OK);
+        AssertResult(second, StatusCodes.Status200OK);
+        AssertResult(proposerRetry, StatusCodes.Status200OK);
+        Assert.Equal(ResolutionStatus.Confirmed, (await db.MarketResolutions.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal(MarketStatus.Resolving, (await db.Markets.AsNoTracking().SingleAsync()).Status);
+    }
+
     private static PredictionMarketDbContext CreateDb(string prefix) => new(
         new DbContextOptionsBuilder<PredictionMarketDbContext>()
             .UseInMemoryDatabase($"{prefix}-{Guid.NewGuid():N}").Options);

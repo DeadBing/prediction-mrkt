@@ -944,6 +944,8 @@ const english: Record<string, string> = {
   "Категория не найдена": "Category not found",
   "Событие не найдено": "Event not found",
   "Неизвестное lifecycle-действие": "Unknown lifecycle action",
+  "Рынок нельзя приостановить в текущем статусе": "The market cannot be suspended in its current status",
+  "Рынок нельзя возобновить в текущем статусе": "The market cannot be resumed in its current status",
   "Перед решением рынок должен быть закрыт": "The market must be closed before resolution",
   "Для рынка уже создано решение": "A resolution already exists for this market",
   "Выбран недопустимый победивший исход": "The selected winning outcome is invalid",

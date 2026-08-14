@@ -177,8 +177,8 @@ Twelve Data resolution separately requires the latest two adjacent non-empty ful
 
 Manual resolution is a two-person flow:
 
-1. `POST /api/admin/markets/{marketId}/resolution-preview` creates a proposed winner or equal void payout with evidence/source and records the proposing admin.
-2. `POST /api/admin/resolutions/{resolutionId}/confirm` requires a different authenticated admin. The proposing admin receives `409 second_admin_required` if attempting self-confirmation.
+1. `POST /api/admin/markets/{marketId}/resolution-preview` creates a proposed winner or equal void payout with evidence/source and records the proposing admin. The write takes the market lock and re-reads before insert. A concurrent second preview returns `409 resolution_already_exists` instead of a second row or a 500 unique-index failure.
+2. `POST /api/admin/resolutions/{resolutionId}/confirm` requires a different authenticated admin. The proposing admin receives `409 second_admin_required` if attempting self-confirmation of a still-proposed resolution. A retry against an already confirmed resolution returns 200 and, if the market is still `Closed`, advances it to `Resolving`.
 
 Settlement requires a confirmed resolution and cannot execute until at least five minutes after the applicable proposal/confirmation boundary. During that window an authenticated participant with a positive close-position may submit one bonded dispute per event. A pending or accepted dispute and its open resolution incident block payout. Rejected disputes forfeit the bond to Treasury; accepted disputes release it and require a new two-admin correction or reaffirmation before settlement can resume.
 
@@ -211,6 +211,7 @@ All routes below require the `Admin` role. Mutations also require CSRF.
 - CRUD commands: `POST|PUT /api/admin/categories`, `POST|PUT /api/admin/events`, `POST /api/admin/markets`
 - Media: `POST /api/admin/events/{eventId}/image` (`multipart/form-data`, field `file`, JPEG/PNG/WebP/GIF, at most 5 MiB)
 - Lifecycle: `POST /api/admin/markets/{marketId}/lifecycle/{schedule|open|suspend|resume|close}`
+- `suspend` and `resume` re-read the market under the trading lock. `suspend` is a no-op when the market is already `Suspended` and returns `409 market_cannot_suspend` when it is not `Open`. `resume` is a no-op when the market is already `Open` and returns `409 market_cannot_resume` when it is not `Suspended` or when `now >= closesAt`, so a concurrent close cannot be overwritten back to `Open`.
 - Resolution: preview and second-admin confirmation described above
 - Reconciliation: `GET /api/admin/markets/{marketId}/reconciliation`
 - Platform safe-stop: `GET /api/admin/platform-safety`, `POST /api/admin/platform-safety/recover`

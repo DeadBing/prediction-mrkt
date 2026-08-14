@@ -1,5 +1,7 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
@@ -109,24 +111,9 @@ public static class AdminEndpoints
                 return Results.Ok(new { Id = result.MarketId, result.Status });
             }
 
-            var market = await db.Markets.Include(x => x.Outcomes).SingleAsync(x => x.Id == id, ct);
-            var now = clock.GetUtcNow();
-            var changed = true;
-            switch (actionKey)
-            {
-                case "suspend":
-                    if (market.Status == MarketStatus.Suspended) changed = false; else market.Suspend(now);
-                    break;
-                case "resume":
-                    if (market.Status == MarketStatus.Open) changed = false; else market.Resume(now);
-                    break;
-                default: return Results.BadRequest(new { error = "unknown_lifecycle_action" });
-            }
-            if (changed)
-                db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.lifecycle-changed", market.Id,
-                    RealtimePayloadJson.Serialize(new { MarketId = market.Id, Status = market.Status.ToString(), Action = actionKey }), clock.GetUtcNow()));
-            db.OutboxMessages.Add(AdminActionAudit.MarketLifecycle(actorId, market.Id, actionKey, beforeStatus, market.Status, reason, clock.GetUtcNow()));
-            await db.SaveChangesAsync(ct); return Results.Ok(new { market.Id, market.Status });
+            if (actionKey is not ("suspend" or "resume"))
+                return Results.BadRequest(new { error = "unknown_lifecycle_action" });
+            return await ApplyMarketHaltAsync(id, actionKey, actorId, reason!, db, clock, ct);
         }).RequireAntiforgery();
 
         admin.MapPost("/markets/{id:guid}/resolution-preview", async (Guid id, ResolutionPreviewRequest request, PredictionMarketDbContext db,
@@ -375,48 +362,70 @@ public static class AdminEndpoints
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        var market = await db.Markets.Include(x => x.Outcomes)
-            .SingleOrDefaultAsync(x => x.Id == marketId, cancellationToken);
-        if (market is null) return Results.NotFound();
-        if (market.Status != MarketStatus.Closed)
-            return Results.Conflict(new { error = "market_must_be_closed" });
-        if (ExpectedResolutionIsPending(market, now, out var expectedResolutionAt))
-            return Results.Conflict(new { error = "resolution_not_due", expectedResolutionAt });
-        // An economic release resolves its three variant markets in one transaction so exactly one pays out.
-        // Resolving a single variant by hand would settle it while its siblings stay closed, and the automation
-        // would then retry forever against the mixed state.
-        if (await db.EconomicReleaseMarkets.AnyAsync(x => x.MarketId == marketId, cancellationToken))
-            return Results.Conflict(new
+        db.ChangeTracker.Clear();
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        try
+        {
+            await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+            var market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken);
+            if (market is null) return await CommitAsync(transaction, Results.NotFound(), cancellationToken);
+            await db.Entry(market).Collection(x => x.Outcomes).LoadAsync(cancellationToken);
+            if (market.Status != MarketStatus.Closed)
+                return await CommitAsync(transaction, Results.Conflict(new { error = "market_must_be_closed" }), cancellationToken);
+            if (ExpectedResolutionIsPending(market, now, out var expectedResolutionAt))
+                return await CommitAsync(transaction, Results.Conflict(new { error = "resolution_not_due", expectedResolutionAt }), cancellationToken);
+            // An economic release resolves its three variant markets in one transaction so exactly one pays out.
+            // Resolving a single variant by hand would settle it while its siblings stay closed, and the automation
+            // would then retry forever against the mixed state.
+            if (await db.EconomicReleaseMarkets.AnyAsync(x => x.MarketId == marketId, cancellationToken))
+                return await CommitAsync(transaction, Results.Conflict(new
+                {
+                    error = "economic_release_group_resolution_required",
+                    detail = "Рынок экономического релиза разрешается только целой группой из трёх вариантов."
+                }), cancellationToken);
+            var naturalResolutionGuard = await GuardNaturalMarketResolutionAsync(marketId, db, cancellationToken);
+            if (naturalResolutionGuard is not null)
+                return await CommitAsync(transaction, naturalResolutionGuard, cancellationToken);
+            if (await db.MarketResolutions.AnyAsync(x => x.MarketId == marketId, cancellationToken))
+                return await CommitAsync(transaction, Results.Conflict(new { error = "resolution_already_exists" }), cancellationToken);
+            if (!request.Void && (request.WinningOutcomeId is null || market.Outcomes.All(x => x.Id != request.WinningOutcomeId)))
+                return await CommitAsync(transaction, Results.BadRequest(new { error = "invalid_winner" }), cancellationToken);
+
+            var resolution = MarketResolution.Propose(marketId, request.Void ? ResolutionMethod.Void : ResolutionMethod.Manual,
+                request.Void ? null : request.WinningOutcomeId, proposingAdminId, request.EvidenceJson, request.SourceUrl, now);
+            if (request.Void)
             {
-                error = "economic_release_group_resolution_required",
-                detail = "Рынок экономического релиза разрешается только целой группой из трёх вариантов."
-            });
-        var naturalResolutionGuard = await GuardNaturalMarketResolutionAsync(marketId, db, cancellationToken);
-        if (naturalResolutionGuard is not null) return naturalResolutionGuard;
-        if (await db.MarketResolutions.AnyAsync(x => x.MarketId == marketId, cancellationToken))
+                var sorted = market.Outcomes.OrderBy(x => x.SortOrder).ToArray();
+                var each = MarketConstants.PayoutAtoms / sorted.Length;
+                var remainder = MarketConstants.PayoutAtoms % sorted.Length;
+                for (var index = 0; index < sorted.Length; index++)
+                    resolution.AddPayout(sorted[index].Id, each + (index < remainder ? 1 : 0));
+            }
+            else
+            {
+                foreach (var outcome in market.Outcomes)
+                    resolution.AddPayout(outcome.Id, outcome.Id == request.WinningOutcomeId ? MarketConstants.PayoutAtoms : 0);
+            }
+
+            db.MarketResolutions.Add(resolution);
+            await db.SaveChangesAsync(cancellationToken);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+            return Results.Ok(new { resolution.Id, resolution.Status, resolution.Payouts });
+        }
+        catch (DbUpdateException exception) when (IsUniqueConstraintViolation(exception))
+        {
+            if (transaction is not null) await transaction.RollbackAsync(CancellationToken.None);
+            db.ChangeTracker.Clear();
             return Results.Conflict(new { error = "resolution_already_exists" });
-        if (!request.Void && (request.WinningOutcomeId is null || market.Outcomes.All(x => x.Id != request.WinningOutcomeId)))
-            return Results.BadRequest(new { error = "invalid_winner" });
-
-        var resolution = MarketResolution.Propose(marketId, request.Void ? ResolutionMethod.Void : ResolutionMethod.Manual,
-            request.Void ? null : request.WinningOutcomeId, proposingAdminId, request.EvidenceJson, request.SourceUrl, now);
-        if (request.Void)
-        {
-            var sorted = market.Outcomes.OrderBy(x => x.SortOrder).ToArray();
-            var each = MarketConstants.PayoutAtoms / sorted.Length;
-            var remainder = MarketConstants.PayoutAtoms % sorted.Length;
-            for (var index = 0; index < sorted.Length; index++)
-                resolution.AddPayout(sorted[index].Id, each + (index < remainder ? 1 : 0));
         }
-        else
+        catch
         {
-            foreach (var outcome in market.Outcomes)
-                resolution.AddPayout(outcome.Id, outcome.Id == request.WinningOutcomeId ? MarketConstants.PayoutAtoms : 0);
+            if (transaction is not null) await transaction.RollbackAsync(CancellationToken.None);
+            db.ChangeTracker.Clear();
+            throw;
         }
-
-        db.MarketResolutions.Add(resolution);
-        await db.SaveChangesAsync(cancellationToken);
-        return Results.Ok(new { resolution.Id, resolution.Status, resolution.Payouts });
     }
 
     internal static async Task<IResult> ConfirmResolutionAsync(
@@ -426,34 +435,71 @@ public static class AdminEndpoints
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        var resolution = await db.MarketResolutions.Include(x => x.Payouts)
-            .SingleOrDefaultAsync(x => x.Id == resolutionId, cancellationToken);
-        if (resolution is null) return Results.NotFound();
-        if (resolution.ProposedByUserId == confirmingAdminId)
-            return Results.Conflict(new { error = "second_admin_required", detail = "Автор предварительного решения не может подтвердить его самостоятельно." });
+        db.ChangeTracker.Clear();
+        var marketId = await db.MarketResolutions.AsNoTracking()
+            .Where(x => x.Id == resolutionId)
+            .Select(x => (Guid?)x.MarketId)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (!marketId.HasValue) return Results.NotFound();
 
-        var market = await db.Markets.SingleAsync(x => x.Id == resolution.MarketId, cancellationToken);
-        if (ExpectedResolutionIsPending(market, now, out var expectedResolutionAt))
-            return Results.Conflict(new { error = "resolution_not_due", expectedResolutionAt });
-        // Guarded here too: a proposal that predates this rule must not be confirmable into a half-resolved group.
-        if (await db.EconomicReleaseMarkets.AnyAsync(x => x.MarketId == market.Id, cancellationToken))
-            return Results.Conflict(new
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        try
+        {
+            await MarketTransactionLock.AcquireAsync(db, marketId.Value, cancellationToken);
+            var market = await MarketTransactionLock.LoadMarketAsync(db, marketId.Value, cancellationToken)
+                ?? throw new DomainException("Market was not found.");
+            var resolution = await LoadResolutionForUpdateAsync(db, resolutionId, cancellationToken);
+            if (resolution is null) return await CommitAsync(transaction, Results.NotFound(), cancellationToken);
+            await db.Entry(resolution).Collection(x => x.Payouts).LoadAsync(cancellationToken);
+            if (resolution.Status == ResolutionStatus.Confirmed)
             {
-                error = "economic_release_group_resolution_required",
-                detail = "Рынок экономического релиза разрешается только целой группой из трёх вариантов."
-            });
-        // Guarded here too: a proposal that predates this rule must not be confirmable into a half-resolved occurrence.
-        var naturalResolutionGuard = await GuardNaturalMarketResolutionAsync(market.Id, db, cancellationToken);
-        if (naturalResolutionGuard is not null) return naturalResolutionGuard;
+                if (market.Status == MarketStatus.Closed) market.BeginResolving(now);
+                await db.SaveChangesAsync(cancellationToken);
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return Results.Ok(new { resolution.Id, ResolutionStatus = resolution.Status, MarketStatus = market.Status });
+            }
 
-        resolution.Confirm(now);
-        market.BeginResolving(now);
-        db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.resolution-confirmed", market.Id,
-            RealtimePayloadJson.Serialize(new { MarketId = market.Id, ResolutionId = resolution.Id, ConfirmedByUserId = confirmingAdminId }), now));
-        db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.resolution-confirmed",
-            JsonSerializer.Serialize(new { MarketId = market.Id, ResolutionId = resolution.Id, ActorUserId = confirmingAdminId, ProposedByUserId = resolution.ProposedByUserId }), now));
-        await db.SaveChangesAsync(cancellationToken);
-        return Results.Ok(new { resolution.Id, ResolutionStatus = resolution.Status, MarketStatus = market.Status });
+            if (resolution.ProposedByUserId == confirmingAdminId)
+                return await CommitAsync(transaction, Results.Conflict(new
+                {
+                    error = "second_admin_required",
+                    detail = "Автор предварительного решения не может подтвердить его самостоятельно."
+                }), cancellationToken);
+            if (ExpectedResolutionIsPending(market, now, out var expectedResolutionAt))
+                return await CommitAsync(transaction, Results.Conflict(new { error = "resolution_not_due", expectedResolutionAt }), cancellationToken);
+            // Guarded here too: a proposal that predates this rule must not be confirmable into a half-resolved group.
+            if (await db.EconomicReleaseMarkets.AnyAsync(x => x.MarketId == market.Id, cancellationToken))
+                return await CommitAsync(transaction, Results.Conflict(new
+                {
+                    error = "economic_release_group_resolution_required",
+                    detail = "Рынок экономического релиза разрешается только целой группой из трёх вариантов."
+                }), cancellationToken);
+            // Guarded here too: a proposal that predates this rule must not be confirmable into a half-resolved occurrence.
+            var naturalResolutionGuard = await GuardNaturalMarketResolutionAsync(market.Id, db, cancellationToken);
+            if (naturalResolutionGuard is not null)
+                return await CommitAsync(transaction, naturalResolutionGuard, cancellationToken);
+
+            if (resolution.Status != ResolutionStatus.Proposed)
+                return await CommitAsync(transaction, Results.Conflict(new { error = "resolution_not_proposed" }), cancellationToken);
+
+            resolution.Confirm(now);
+            market.BeginResolving(now);
+            db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.resolution-confirmed", market.Id,
+                RealtimePayloadJson.Serialize(new { MarketId = market.Id, ResolutionId = resolution.Id, ConfirmedByUserId = confirmingAdminId }), now));
+            db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.resolution-confirmed",
+                JsonSerializer.Serialize(new { MarketId = market.Id, ResolutionId = resolution.Id, ActorUserId = confirmingAdminId, ProposedByUserId = resolution.ProposedByUserId }), now));
+            await db.SaveChangesAsync(cancellationToken);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+            return Results.Ok(new { resolution.Id, ResolutionStatus = resolution.Status, MarketStatus = market.Status });
+        }
+        catch
+        {
+            if (transaction is not null) await transaction.RollbackAsync(CancellationToken.None);
+            db.ChangeTracker.Clear();
+            throw;
+        }
     }
 
     private static bool ExpectedResolutionIsPending(Market market, DateTimeOffset now, out DateTimeOffset? expectedResolutionAt)
@@ -461,6 +507,79 @@ public static class AdminEndpoints
         expectedResolutionAt = market.ExpectedResolutionAt;
         return expectedResolutionAt.HasValue && now < expectedResolutionAt.Value;
     }
+
+    internal static async Task<IResult> ApplyMarketHaltAsync(
+        Guid marketId,
+        string actionKey,
+        Guid actorId,
+        string reason,
+        PredictionMarketDbContext db,
+        TimeProvider clock,
+        CancellationToken cancellationToken)
+    {
+        db.ChangeTracker.Clear();
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        try
+        {
+            await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+            var market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken);
+            if (market is null) return await CommitAsync(transaction, Results.NotFound(), cancellationToken);
+            await db.Entry(market).Collection(x => x.Outcomes).LoadAsync(cancellationToken);
+            var beforeStatus = market.Status;
+            var now = clock.GetUtcNow();
+            var changed = true;
+            if (actionKey == "suspend")
+            {
+                if (market.Status == MarketStatus.Suspended) changed = false;
+                else if (market.Status != MarketStatus.Open)
+                    return await CommitAsync(transaction, Results.Conflict(new { error = "market_cannot_suspend" }), cancellationToken);
+                else market.Suspend(now);
+            }
+            else
+            {
+                if (market.Status == MarketStatus.Open) changed = false;
+                else if (market.Status != MarketStatus.Suspended || now >= market.ClosesAt)
+                    return await CommitAsync(transaction, Results.Conflict(new { error = "market_cannot_resume" }), cancellationToken);
+                else market.Resume(now);
+            }
+
+            if (changed)
+                db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.lifecycle-changed", market.Id,
+                    RealtimePayloadJson.Serialize(new { MarketId = market.Id, Status = market.Status.ToString(), Action = actionKey }), now));
+            db.OutboxMessages.Add(AdminActionAudit.MarketLifecycle(actorId, market.Id, actionKey, beforeStatus, market.Status, reason, now));
+            await db.SaveChangesAsync(cancellationToken);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+            return Results.Ok(new { market.Id, market.Status });
+        }
+        catch
+        {
+            if (transaction is not null) await transaction.RollbackAsync(CancellationToken.None);
+            db.ChangeTracker.Clear();
+            throw;
+        }
+    }
+
+    private static async Task<IResult> CommitAsync(
+        IDbContextTransaction? transaction,
+        IResult result,
+        CancellationToken cancellationToken)
+    {
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    private static Task<MarketResolution?> LoadResolutionForUpdateAsync(
+        PredictionMarketDbContext db,
+        Guid resolutionId,
+        CancellationToken cancellationToken) => db.Database.IsNpgsql()
+        ? db.MarketResolutions.FromSqlInterpolated($"SELECT * FROM market_resolutions WHERE \"Id\" = {resolutionId} FOR UPDATE")
+            .SingleOrDefaultAsync(cancellationToken)
+        : db.MarketResolutions.SingleOrDefaultAsync(x => x.Id == resolutionId, cancellationToken);
+
+    private static bool IsUniqueConstraintViolation(DbUpdateException exception) =>
+        exception.InnerException is PostgresException postgres && postgres.SqlState == PostgresErrorCodes.UniqueViolation;
 
     internal static async Task<AdminMarketCloseResult> CloseMarketAsync(
         Guid marketId,

@@ -93,7 +93,7 @@ Legacy rows are economic/audit history and must not be deleted merely to free an
 - Safe retirement atomically unwinds only system inventory, marks the market `Cancelled`, marks the job `Completed`, and retains both rows for audit.
 - The provider/symbol/window reference-candle index is non-unique so preserved legacy and live-v2 markets may independently store evidence for the same window. `JobId` and `MarketId` relationships remain unique.
 
-Cutover mutations follow the safety and locking protocol in `AGENTS.md`; rollout code must be compatible with the previous worker binary.
+Cutover mutations follow the safety and locking protocol in `AGENTS.md`; rollout code must be compatible with the previous worker binary. Hourly lifecycle status writes re-read the job `FOR UPDATE` and the market under `MarketTransactionLock` before an in-place change. Close and betting-cutoff expiration still use their own staged transactions after that decision commits, so the first lock is never nested. Resolution retry and operational-error writes take the same job row lock and no-op once the job is `Resolving` or `Completed`.
 
 ## Regression map
 
@@ -103,7 +103,7 @@ At minimum, preserve these suites when changing this contract:
 - domain strike/provider/job invariants: `HourlyAutomationEntityTests`;
 - current-only creation, deadline crossing, idempotency, safe-stop, and legacy cutover: `HourlyMarketAutomationProvisioningTests`;
 - betting cutoff, order expiry, and observation close: `HourlyMarketAutomationLifecycleTests`;
-- frozen strike and equality decision: `HourlyMarketAutomationResolutionTests`;
+- frozen strike, equality decision, and retry no-op after `Resolving`: `HourlyMarketAutomationResolutionTests`;
 - exact Binance parsing, period-start matching, final dual-host matching, and provider-level retryable failures: `BinanceKlineParserTests`;
 - resolution/admin/settlement boundaries: `AdminAccountabilityContractTests`, `AdminReadContractTests`, and `SettlementChallengeWindowTests`;
 - database constraints and reusable reference evidence: `ReferenceCandleConfigurationTests`;

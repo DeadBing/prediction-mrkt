@@ -582,58 +582,16 @@ internal sealed class EfHourlyMarketAutomationService(
             var jobId = due.JobId;
             try
             {
-                db.ChangeTracker.Clear();
-                var job = await db.HourlyMarketJobs.SingleAsync(x => x.Id == jobId, cancellationToken);
-                var market = await db.Markets.SingleAsync(x => x.Id == job.MarketId, cancellationToken);
-                await db.Entry(market).Collection(x => x.Outcomes).LoadAsync(cancellationToken);
-                if (market.Status is MarketStatus.Settled or MarketStatus.Cancelled)
+                var followUp = await ApplyLockedLifecycleAsync(jobId, now, cancellationToken);
+                if (followUp.Kind == LifecycleFollowUpKind.Opened) opened++;
+                else if (followUp.Kind == LifecycleFollowUpKind.ClosedUnopened) closed++;
+                else if (followUp.Kind == LifecycleFollowUpKind.Completed) completed++;
+                else if (followUp.Kind == LifecycleFollowUpKind.CloseTradeable)
                 {
-                    if (job.Status != HourlyMarketJobStatus.Completed) { job.MarkCompleted(now); await db.SaveChangesAsync(cancellationToken); completed++; }
-                    continue;
+                    if (await CloseTradeableMarketAsync(jobId, followUp.MarketId, now, cancellationToken)) closed++;
                 }
-                if (market.Status is MarketStatus.Resolving or MarketStatus.Settling)
-                {
-                    if (job.Status != HourlyMarketJobStatus.Resolving)
-                    {
-                        var resolutionId = await db.MarketResolutions.Where(x => x.MarketId == market.Id).Select(x => x.Id).SingleAsync(cancellationToken);
-                        job.MarkResolving(resolutionId, now, false); await db.SaveChangesAsync(cancellationToken);
-                    }
-                    continue;
-                }
-                if (market.Status == MarketStatus.Closed)
-                {
-                    if (job.Status != HourlyMarketJobStatus.AwaitingCandle) { job.MarkAwaitingCandle(now); await db.SaveChangesAsync(cancellationToken); }
-                    continue;
-                }
-                if (market.Status is MarketStatus.Draft or MarketStatus.Scheduled)
-                {
-                    if (now >= market.ClosesAt)
-                    {
-                        market.CloseUnopened(now); job.MarkAwaitingCandle(now); AddLifecycleEvent(market, job, "close", now);
-                        await db.SaveChangesAsync(cancellationToken); closed++;
-                    }
-                    else if (now >= market.OpensAt)
-                    {
-                        market.Open(now); job.MarkTrading(now); AddLifecycleEvent(market, job, "open", now);
-                        await db.SaveChangesAsync(cancellationToken); opened++;
-                    }
-                    continue;
-                }
-                if (market.Status == MarketStatus.Closing ||
-                    ((market.Status is MarketStatus.Open or MarketStatus.Suspended) && now >= market.ClosesAt))
-                {
-                    if (await CloseTradeableMarketAsync(job.Id, market.Id, now, cancellationToken)) closed++;
-                    continue;
-                }
-                if (market.Status is MarketStatus.Open or MarketStatus.Suspended && now >= market.BettingClosesAt)
-                {
-                    await ExpireRestingOrdersAsync(market.Id, now, cancellationToken);
-                    continue;
-                }
-                if (market.Status == MarketStatus.Open && job.Status != HourlyMarketJobStatus.Trading)
-                {
-                    job.MarkTrading(now); await db.SaveChangesAsync(cancellationToken);
-                }
+                else if (followUp.Kind == LifecycleFollowUpKind.ExpireResting)
+                    await ExpireRestingOrdersAsync(followUp.MarketId, now, cancellationToken);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -643,6 +601,124 @@ internal sealed class EfHourlyMarketAutomationService(
             }
         }
         return new LifecyclePassResult(opened, closed, completed, retried, failed);
+    }
+
+    /// <summary>
+    /// Re-reads the job and market under the established market lock before any in-place lifecycle write. Close and
+    /// betting-cutoff expiration keep their own staged transactions so this method never nests a second market lock.
+    /// </summary>
+    private async Task<LifecycleFollowUp> ApplyLockedLifecycleAsync(
+        Guid jobId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        db.ChangeTracker.Clear();
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        try
+        {
+            var job = await LoadHourlyJobForUpdateAsync(jobId, cancellationToken)
+                ?? throw new DomainException("Hourly automation job was not found.");
+            await MarketTransactionLock.AcquireAsync(db, job.MarketId, cancellationToken);
+            var market = await MarketTransactionLock.LoadMarketAsync(db, job.MarketId, cancellationToken)
+                ?? throw new DomainException("Market was not found.");
+            await db.Entry(market).Collection(x => x.Outcomes).LoadAsync(cancellationToken);
+
+            if (market.Status is MarketStatus.Settled or MarketStatus.Cancelled)
+            {
+                if (job.Status != HourlyMarketJobStatus.Completed)
+                {
+                    job.MarkCompleted(now);
+                    await db.SaveChangesAsync(cancellationToken);
+                    if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                    return new LifecycleFollowUp(LifecycleFollowUpKind.Completed, market.Id);
+                }
+
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return LifecycleFollowUp.None(market.Id);
+            }
+
+            if (market.Status is MarketStatus.Resolving or MarketStatus.Settling)
+            {
+                if (job.Status != HourlyMarketJobStatus.Resolving)
+                {
+                    var resolutionId = await db.MarketResolutions.Where(x => x.MarketId == market.Id)
+                        .Select(x => x.Id).SingleAsync(cancellationToken);
+                    job.MarkResolving(resolutionId, now, false);
+                    await db.SaveChangesAsync(cancellationToken);
+                }
+
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return LifecycleFollowUp.None(market.Id);
+            }
+
+            if (market.Status == MarketStatus.Closed)
+            {
+                if (job.Status != HourlyMarketJobStatus.AwaitingCandle)
+                {
+                    job.MarkAwaitingCandle(now);
+                    await db.SaveChangesAsync(cancellationToken);
+                }
+
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return LifecycleFollowUp.None(market.Id);
+            }
+
+            if (market.Status is MarketStatus.Draft or MarketStatus.Scheduled)
+            {
+                if (now >= market.ClosesAt)
+                {
+                    market.CloseUnopened(now);
+                    job.MarkAwaitingCandle(now);
+                    AddLifecycleEvent(market, job, "close", now);
+                    await db.SaveChangesAsync(cancellationToken);
+                    if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                    return new LifecycleFollowUp(LifecycleFollowUpKind.ClosedUnopened, market.Id);
+                }
+
+                if (now >= market.OpensAt)
+                {
+                    market.Open(now);
+                    job.MarkTrading(now);
+                    AddLifecycleEvent(market, job, "open", now);
+                    await db.SaveChangesAsync(cancellationToken);
+                    if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                    return new LifecycleFollowUp(LifecycleFollowUpKind.Opened, market.Id);
+                }
+
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return LifecycleFollowUp.None(market.Id);
+            }
+
+            if (market.Status == MarketStatus.Closing ||
+                ((market.Status is MarketStatus.Open or MarketStatus.Suspended) && now >= market.ClosesAt))
+            {
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return new LifecycleFollowUp(LifecycleFollowUpKind.CloseTradeable, market.Id);
+            }
+
+            if (market.Status is MarketStatus.Open or MarketStatus.Suspended && now >= market.BettingClosesAt)
+            {
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return new LifecycleFollowUp(LifecycleFollowUpKind.ExpireResting, market.Id);
+            }
+
+            if (market.Status == MarketStatus.Open && job.Status != HourlyMarketJobStatus.Trading)
+            {
+                job.MarkTrading(now);
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+            return LifecycleFollowUp.None(market.Id);
+        }
+        catch
+        {
+            if (transaction is not null) await transaction.RollbackAsync(CancellationToken.None);
+            db.ChangeTracker.Clear();
+            throw;
+        }
     }
 
     internal async Task<int> RetireUnopenedForwardMarketsAsync(DateTimeOffset now, CancellationToken cancellationToken)
@@ -958,20 +1034,11 @@ internal sealed class EfHourlyMarketAutomationService(
             : null;
         try
         {
-            HourlyMarketJob job;
-            Market market;
-            if (db.Database.IsNpgsql())
-            {
-                job = await db.HourlyMarketJobs.FromSqlInterpolated($"SELECT * FROM hourly_market_jobs WHERE \"Id\" = {jobId} FOR UPDATE")
-                    .SingleAsync(cancellationToken);
-                market = await db.Markets.FromSqlInterpolated($"SELECT * FROM markets WHERE \"Id\" = {job.MarketId} FOR UPDATE")
-                    .SingleAsync(cancellationToken);
-            }
-            else
-            {
-                job = await db.HourlyMarketJobs.SingleAsync(x => x.Id == jobId, cancellationToken);
-                market = await db.Markets.SingleAsync(x => x.Id == job.MarketId, cancellationToken);
-            }
+            var job = await LoadHourlyJobForUpdateAsync(jobId, cancellationToken)
+                ?? throw new DomainException("Hourly automation job was not found.");
+            await MarketTransactionLock.AcquireAsync(db, job.MarketId, cancellationToken);
+            var market = await MarketTransactionLock.LoadMarketAsync(db, job.MarketId, cancellationToken)
+                ?? throw new DomainException("Market was not found.");
             if (job.Status is HourlyMarketJobStatus.Resolving or HourlyMarketJobStatus.Completed)
             {
                 if (transaction is not null) await transaction.CommitAsync(cancellationToken); return PersistResolutionOutcome.AlreadyDone;
@@ -1061,12 +1128,32 @@ internal sealed class EfHourlyMarketAutomationService(
         }
     }
 
-    private async Task ScheduleResolutionRetryAsync(Guid jobId, string error, TimeSpan retryDelay,
+    internal async Task ScheduleResolutionRetryAsync(Guid jobId, string error, TimeSpan retryDelay,
         DateTimeOffset now, CancellationToken cancellationToken)
     {
-        db.ChangeTracker.Clear(); var job = await db.HourlyMarketJobs.SingleOrDefaultAsync(x => x.Id == jobId, cancellationToken);
-        if (job is null || job.Status is HourlyMarketJobStatus.Resolving or HourlyMarketJobStatus.Completed) return;
-        job.ScheduleRetry(error, now.Add(retryDelay), now); await db.SaveChangesAsync(cancellationToken);
+        db.ChangeTracker.Clear();
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        try
+        {
+            var job = await LoadHourlyJobForUpdateAsync(jobId, cancellationToken);
+            if (job is null || job.Status is HourlyMarketJobStatus.Resolving or HourlyMarketJobStatus.Completed)
+            {
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return;
+            }
+
+            job.ScheduleRetry(error, now.Add(retryDelay), now);
+            await db.SaveChangesAsync(cancellationToken);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        }
+        catch
+        {
+            if (transaction is not null) await transaction.RollbackAsync(CancellationToken.None);
+            db.ChangeTracker.Clear();
+            throw;
+        }
     }
 
     internal static ResolutionMethod ValidateResolutionProviderIdentity(
@@ -1103,13 +1190,39 @@ internal sealed class EfHourlyMarketAutomationService(
         return await referencePrices.FetchFinalAsync(symbol, period, start, end, cancellationToken);
     }
 
-    private async Task RecordOperationalErrorAsync(Guid jobId, string error, DateTimeOffset nextAttemptAt,
+    internal async Task RecordOperationalErrorAsync(Guid jobId, string error, DateTimeOffset nextAttemptAt,
         DateTimeOffset now, CancellationToken cancellationToken)
     {
-        db.ChangeTracker.Clear(); var job = await db.HourlyMarketJobs.SingleOrDefaultAsync(x => x.Id == jobId, cancellationToken);
-        if (job is null || job.Status is HourlyMarketJobStatus.Resolving or HourlyMarketJobStatus.Completed) return;
-        job.RecordOperationalError(error, nextAttemptAt, now); await db.SaveChangesAsync(cancellationToken);
+        db.ChangeTracker.Clear();
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        try
+        {
+            var job = await LoadHourlyJobForUpdateAsync(jobId, cancellationToken);
+            if (job is null || job.Status is HourlyMarketJobStatus.Resolving or HourlyMarketJobStatus.Completed)
+            {
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return;
+            }
+
+            job.RecordOperationalError(error, nextAttemptAt, now);
+            await db.SaveChangesAsync(cancellationToken);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        }
+        catch
+        {
+            if (transaction is not null) await transaction.RollbackAsync(CancellationToken.None);
+            db.ChangeTracker.Clear();
+            throw;
+        }
     }
+
+    private Task<HourlyMarketJob?> LoadHourlyJobForUpdateAsync(Guid jobId, CancellationToken cancellationToken) =>
+        db.Database.IsNpgsql()
+            ? db.HourlyMarketJobs.FromSqlInterpolated($"SELECT * FROM hourly_market_jobs WHERE \"Id\" = {jobId} FOR UPDATE")
+                .SingleOrDefaultAsync(cancellationToken)
+            : db.HourlyMarketJobs.SingleOrDefaultAsync(x => x.Id == jobId, cancellationToken);
 
     private void AddLifecycleEvent(Market market, HourlyMarketJob job, string action, DateTimeOffset now) =>
         db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.lifecycle-changed", market.Id, RealtimePayloadJson.Serialize(new
@@ -1160,6 +1273,13 @@ internal sealed class EfHourlyMarketAutomationService(
     internal sealed record LifecyclePassResult(int Opened, int Closed, int Completed, int Retried, int Failed);
     internal sealed record ResolutionPassResult(int Resolved, int Retried, int Failed);
     internal enum PersistResolutionOutcome { Created, Retry, AlreadyDone }
+
+    private enum LifecycleFollowUpKind { None, Opened, ClosedUnopened, Completed, CloseTradeable, ExpireResting }
+
+    private readonly record struct LifecycleFollowUp(LifecycleFollowUpKind Kind, Guid MarketId)
+    {
+        public static LifecycleFollowUp None(Guid marketId) => new(LifecycleFollowUpKind.None, marketId);
+    }
 }
 
 internal sealed record HourlyAutomationSettings(

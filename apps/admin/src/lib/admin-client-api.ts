@@ -39,6 +39,8 @@ const adminErrorMessages: Record<string, string> = {
   category_not_found: "Категория не найдена",
   event_not_found: "Событие не найдено",
   unknown_lifecycle_action: "Неизвестное lifecycle-действие",
+  market_cannot_suspend: "Рынок нельзя приостановить в текущем статусе",
+  market_cannot_resume: "Рынок нельзя возобновить в текущем статусе",
   market_must_be_closed: "Перед решением рынок должен быть закрыт",
   resolution_already_exists: "Для рынка уже создано решение",
   invalid_winner: "Выбран недопустимый победивший исход",
