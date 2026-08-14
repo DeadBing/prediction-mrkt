@@ -54,9 +54,16 @@ x-api-environment: &api-environment
   # Worker-only Twelve Data credential during API startup.
   ReferenceQuotes__Enabled: ${FOREX_AUTOMATION_ENABLED:-false}
 
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "3"
+
 services:
   postgres:
     image: postgres:18.4-alpine
+    logging: *default-logging
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-prediction_market}
       POSTGRES_USER: ${POSTGRES_USER:-prediction_market}
@@ -74,6 +81,7 @@ services:
 
   minio:
     image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    logging: *default-logging
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-prediction_market}
@@ -109,6 +117,7 @@ services:
 
   mailpit:
     image: axllent/mailpit:v1.27
+    logging: *default-logging
     ports:
       - "127.0.0.1:8025:8025"
     restart: unless-stopped
@@ -133,6 +142,7 @@ services:
       context: .
       dockerfile: src/backend/Dockerfile
       target: api-runtime
+    logging: *default-logging
     environment: *api-environment
     depends_on:
       migrator:
@@ -153,6 +163,7 @@ services:
       context: .
       dockerfile: src/backend/Dockerfile
       target: worker-runtime
+    logging: *default-logging
     environment:
       <<: *dotnet-environment
       ForexAutomation__Enabled: ${FOREX_AUTOMATION_ENABLED:-false}
@@ -171,6 +182,7 @@ services:
     build:
       context: ./tools/forex-factory-scrapper
       dockerfile: Dockerfile
+    logging: *default-logging
     environment:
       HOST: "0.0.0.0"
       PORT: "5000"
@@ -194,6 +206,7 @@ services:
     build:
       context: .
       dockerfile: apps/web/Dockerfile
+    logging: *default-logging
     environment:
       NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Premarex}
       NEXT_PUBLIC_API_BASE_URL: /api
@@ -213,6 +226,7 @@ services:
     build:
       context: .
       dockerfile: apps/admin/Dockerfile
+    logging: *default-logging
     environment:
       NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Premarex}
       NEXT_PUBLIC_API_BASE_URL: /api
@@ -231,6 +245,7 @@ services:
 
   gateway:
     image: nginx:1.28-alpine
+    logging: *default-logging
     ports:
       - "${GATEWAY_BIND_ADDRESS:-127.0.0.1}:${GATEWAY_PORT:-8080}:8080"
     volumes:
