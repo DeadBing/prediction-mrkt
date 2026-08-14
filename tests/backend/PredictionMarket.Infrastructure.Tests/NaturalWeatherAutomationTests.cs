@@ -797,10 +797,14 @@ public sealed class NaturalWeatherAutomationTests
             var aboveMaximum = MembersAtOrAboveMaximum ?? ValidEnsembleMembers;
             var belowMinimum = MembersAtOrBelowMinimum ?? ValidEnsembleMembers;
             var members = Enumerable.Range(0, ValidEnsembleMembers)
-                .Select(index => new NaturalEnsembleMember(
-                    $"member{index.ToString("00", System.Globalization.CultureInfo.InvariantCulture)}",
-                    index < aboveMaximum ? MaximumCelsius + 1m : MaximumCelsius - 5m,
-                    index < belowMinimum ? MinimumCelsius - 1m : MinimumCelsius + 5m))
+                .Select(index =>
+                {
+                    var maximum = index < aboveMaximum ? MaximumCelsius + 1m : MaximumCelsius - 5m;
+                    var minimum = index < belowMinimum ? MinimumCelsius - 1m : MinimumCelsius + 1m;
+                    return new NaturalEnsembleMember(
+                        $"member{index.ToString("00", System.Globalization.CultureInfo.InvariantCulture)}",
+                        maximum, minimum);
+                })
                 .ToArray();
             return Task.FromResult(NaturalEnsembleFetchResult.Available(members, "mock://ensemble"));
         }
