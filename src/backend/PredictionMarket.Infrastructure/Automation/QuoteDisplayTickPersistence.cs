@@ -11,6 +11,7 @@ namespace PredictionMarket.Infrastructure.Automation;
 public static class QuoteDisplayTickPersistence
 {
     public const int PruneBatchSize = 500;
+    public const int MaxPruneBatches = 100;
 
     public static async Task UpsertAsync(
         NpgsqlConnection connection,
@@ -36,6 +37,23 @@ public static class QuoteDisplayTickPersistence
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public static async Task<int> PruneExpiredAsync(
+        NpgsqlConnection connection,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        var total = 0;
+        for (var batch = 0; batch < MaxPruneBatches; batch++)
+        {
+            var deleted = await PruneAsync(connection, now, cancellationToken);
+            total += deleted;
+            if (deleted < PruneBatchSize)
+                return total;
+        }
+
+        return total;
+    }
+
     public static async Task<int> PruneAsync(
         NpgsqlConnection connection,
         DateTimeOffset now,
@@ -44,12 +62,12 @@ public static class QuoteDisplayTickPersistence
         ArgumentNullException.ThrowIfNull(connection);
         var cutoff = now.ToUniversalTime() - ReferenceHistoryPolicy.DisplayTickRetention;
         await using var command = connection.CreateCommand();
-        command.CommandText = """
+        command.CommandText = $"""
             DELETE FROM quote_display_ticks
             WHERE ctid IN (
                 SELECT ctid FROM quote_display_ticks
                 WHERE "At" < @cutoff
-                LIMIT 500
+                LIMIT {PruneBatchSize}
             )
             """;
         command.Parameters.AddWithValue("cutoff", cutoff);

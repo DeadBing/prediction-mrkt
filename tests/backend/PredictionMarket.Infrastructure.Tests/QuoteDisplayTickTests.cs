@@ -2,12 +2,15 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Worker;
 
 namespace PredictionMarket.Infrastructure.Tests;
 
@@ -118,6 +121,112 @@ public sealed class QuoteDisplayTickTests
         Assert.Empty(await read.QuoteCandles.AsNoTracking().ToListAsync());
     }
 
+    [Fact]
+    public async Task Postgres_prune_catch_up_deletes_more_than_one_batch_of_expired_rows()
+    {
+        if (string.IsNullOrWhiteSpace(PostgresDisplayTickDatabase.ConfiguredConnectionString)) return;
+
+        await using var database = await PostgresDisplayTickDatabase.CreateAsync();
+        await using (var db = database.CreateDbContext())
+            await db.Database.MigrateAsync();
+
+        await using var connection = await database.OpenAsync();
+        for (var index = 0; index < QuoteDisplayTickPersistence.PruneBatchSize + 12; index++)
+        {
+            await QuoteDisplayTickPersistence.UpsertAsync(connection,
+                new LiveReferenceQuote("twelvedata", "EUR-USD", At.AddHours(-27).AddSeconds(index), 1.10m));
+        }
+        await QuoteDisplayTickPersistence.UpsertAsync(connection,
+            new LiveReferenceQuote("twelvedata", "EUR-USD", At, 1.1734m));
+
+        Assert.Equal(QuoteDisplayTickPersistence.PruneBatchSize + 12,
+            await QuoteDisplayTickPersistence.PruneExpiredAsync(connection, At.AddHours(1)));
+
+        await using var read = database.CreateDbContext();
+        Assert.Equal(At, Assert.Single(await read.QuoteDisplayTicks.AsNoTracking().ToListAsync()).At);
+    }
+
+    [Fact]
+    public async Task Postgres_publisher_prunes_on_a_quiet_cycle_without_a_new_tick()
+    {
+        if (string.IsNullOrWhiteSpace(PostgresDisplayTickDatabase.ConfiguredConnectionString)) return;
+
+        await using var database = await PostgresDisplayTickDatabase.CreateAsync();
+        await using (var db = database.CreateDbContext())
+            await db.Database.MigrateAsync();
+
+        await using (var connection = await database.OpenAsync())
+        {
+            await QuoteDisplayTickPersistence.UpsertAsync(connection,
+                new LiveReferenceQuote("twelvedata", "XAU-USD", At.AddHours(-27), 3_300m));
+            await QuoteDisplayTickPersistence.UpsertAsync(connection,
+                new LiveReferenceQuote("twelvedata", "EUR-USD", At, 1.1734m));
+        }
+
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:Postgres"] = database.ConnectionString
+        }).Build();
+        var publisher = new PostgresLiveReferenceQuotePublisher(
+            LiveReferenceQuoteTransportOptions.Read(configuration),
+            new LiveReferenceQuoteBuffer(),
+            new FixedUtcTimeProvider(At.AddHours(1)),
+            NullLogger<PostgresLiveReferenceQuotePublisher>.Instance);
+
+        await publisher.RunOnceAsync(CancellationToken.None);
+        publisher.Dispose();
+
+        await using var read = database.CreateDbContext();
+        var remaining = Assert.Single(await read.QuoteDisplayTicks.AsNoTracking().ToListAsync());
+        Assert.Equal("EUR-USD", remaining.Symbol);
+        Assert.Equal(At, remaining.At);
+    }
+
+    [Fact]
+    public async Task Postgres_upgrade_from_previous_schema_keeps_existing_quote_candles()
+    {
+        if (string.IsNullOrWhiteSpace(PostgresDisplayTickDatabase.ConfiguredConnectionString)) return;
+
+        const string previous = "20260813142810_TwelveDataRestObservations";
+        await using var database = await PostgresDisplayTickDatabase.CreateAsync();
+        await using (var db = database.CreateDbContext())
+            await db.GetService<IMigrator>().MigrateAsync(previous);
+
+        var candleId = Guid.NewGuid();
+        await using (var connection = await database.OpenAsync())
+        await using (var command = new NpgsqlCommand(
+            """
+            INSERT INTO quote_candles
+                ("Id", "Provider", "Symbol", "Interval", "WindowStart", "WindowEnd", "Open", "High", "Low",
+                 "Close", "Volume", "Source", "RetrievedAt")
+            VALUES
+                (@id, 'twelvedata', 'EUR-USD', '15m', TIMESTAMPTZ '2026-08-13 12:00:00+00',
+                 TIMESTAMPTZ '2026-08-13 12:15:00+00', 1.1, 1.2, 1.0, 1.15, NULL, 'websocket',
+                 TIMESTAMPTZ '2026-08-13 12:16:00+00')
+            """, connection))
+        {
+            command.Parameters.AddWithValue("id", candleId);
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await using (var db = database.CreateDbContext())
+            await db.Database.MigrateAsync();
+
+        await using var upgraded = await database.OpenAsync();
+        await QuoteDisplayTickPersistence.UpsertAsync(upgraded,
+            new LiveReferenceQuote("twelvedata", "EUR-USD", At, 1.1734m));
+
+        await using var read = database.CreateDbContext();
+        Assert.Equal(candleId, Assert.Single(await read.QuoteCandles.AsNoTracking().ToListAsync()).Id);
+        Assert.Equal(At, Assert.Single(await read.QuoteDisplayTicks.AsNoTracking().ToListAsync()).At);
+        Assert.True(await read.QuoteDisplayTicks.AsNoTracking().AnyAsync());
+    }
+
+    private sealed class FixedUtcTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
+    }
+
     private static PredictionMarketDbContext ModelOnlyDb() => new(
         new DbContextOptionsBuilder<PredictionMarketDbContext>()
             .UseNpgsql("Host=localhost;Database=model_only;Username=model_only;Password=model_only")
@@ -129,6 +238,7 @@ public sealed class QuoteDisplayTickTests
         string databaseName) : IAsyncDisposable
     {
         private const string Prefix = "prediction_market_display_tick_";
+        public string ConnectionString => connectionString;
 
         public static string? ConfiguredConnectionString =>
             Environment.GetEnvironmentVariable("ConnectionStrings__Postgres")
