@@ -10,6 +10,7 @@ import {
   parseReferencePriceStreamEvent,
   referencePriceStreamUrl,
   shouldPollBackendReferenceHistory,
+  REFERENCE_PRICE_FRESHNESS_MS,
   type ReferencePriceCandle,
   type ReferencePricePoint,
   type ReferencePriceRange,
@@ -144,12 +145,14 @@ export function buildChartModel(
   const rawMin = Math.min(...extrema);
   const rawMax = Math.max(...extrema);
   const rawSpan = rawMax - rawMin;
-  // Both floors are relative to the quote. A fixed 0.01 floor is invisible on a crypto quote but is an order of
-  // magnitude wider than an hour of EUR/USD movement, which flattened every Forex trace into a straight line.
-  const padding = Math.max(rawMax * 0.0004, rawSpan * 0.12);
+  // Padding is relative to the quote. A fixed 0.01 floor is invisible on a crypto quote but is an order of magnitude
+  // wider than an hour of EUR/USD movement, which flattened every Forex trace into a straight line. It is scaled by
+  // a close price rather than an OHLC extreme because only the close prices are validated positive above, which is
+  // what keeps the padding, and therefore the span, greater than zero.
+  const padding = Math.max(Math.max(...prices) * 0.0004, rawSpan * 0.12);
   const min = rawMin - padding;
   const max = rawMax + padding;
-  const ySpan = Math.max(rawMax * 1e-6, max - min);
+  const ySpan = max - min;
   const coordinates = points.map((point, index) => ({
     point,
     atMs: times[index],
@@ -180,8 +183,18 @@ export function buildChartModel(
     ? coordinates.findLast((coordinate) => coordinate.atMs < provisionalTrace[0].atMs)
     : undefined;
   const provisionalPath = provisionalAnchor ? [provisionalAnchor, ...provisionalTrace] : provisionalTrace;
+  const firstObserved = provisionalAnchor ? 1 : 0;
   const provisionalLine = provisionalPath.length > 1
-    ? provisionalPath.map((coordinate, index) => `${index === 0 ? "M" : "L"}${coordinate.x.toFixed(1)},${coordinate.y.toFixed(1)}`).join(" ")
+    ? provisionalPath
+      .map((coordinate, index) => {
+        // A lapse in observation longer than the freshness window is not movement, so the path breaks rather than
+        // drawing a straight line across minutes nothing was observed. The anchor segment is deliberate: it joins
+        // the newest completed candle to the first observed tick.
+        const lapsed = index > firstObserved
+          && coordinate.atMs - provisionalPath[index - 1].atMs > REFERENCE_PRICE_FRESHNESS_MS;
+        return `${index === 0 || lapsed ? "M" : "L"}${coordinate.x.toFixed(1)},${coordinate.y.toFixed(1)}`;
+      })
+      .join(" ")
     : "";
 
   return {
@@ -205,7 +218,7 @@ export function ReferencePriceChart({
   symbol,
   observationEndsAt,
   livePoint = null,
-  liveTrace = [],
+  liveTrace = emptyTrace,
   realtimeState = "disabled",
 }: {
   marketId?: string;
@@ -391,7 +404,9 @@ export function ReferencePriceChart({
       : referenceRealtimeEnabled && realtimeState === "connected" && isFresh
         ? t(`live · предварительная цена · обновлено ${timeReady ? formatTime(lastUpdateAt!, localeTag) : "—"}`, `live · provisional price · updated ${timeReady ? formatTime(lastUpdateAt!, localeTag) : "—"}`)
         : referenceRealtimeEnabled && realtimeState === "connected"
-          ? t("поток подключён · ждём новую цену", "stream connected · waiting for a new price")
+          ? latestKnownAt
+            ? t(`поток подключён · ждём новую цену · данные на ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`, `stream connected · waiting for a new price · data as of ${timeReady ? formatTime(latestKnownAt, localeTag) : "—"}`)
+            : t("поток подключён · ждём новую цену", "stream connected · waiting for a new price")
           : referenceRealtimeEnabled && (realtimeState === "connecting" || realtimeState === "reconnecting")
             ? t("подключаем серверный realtime", "connecting server realtime")
             : referenceRealtimeEnabled && realtimeState === "disconnected"

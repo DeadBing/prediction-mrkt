@@ -119,7 +119,7 @@ assert.throws(() => appendReferencePriceTick([], first, 0), /Invalid reference p
 // Every observed tick stays on the chart as a provisional trace, so a Forex market shows intra-candle movement
 // instead of a single marker that replaces itself.
 const traceStart = Date.parse("2026-08-13T12:15:00.000Z");
-let trace: ReferencePricePoint[] = [];
+let trace: readonly ReferencePricePoint[] = [];
 for (let index = 1; index <= 45; index++) {
   trace = appendReferencePriceTick(trace, {
     at: new Date(traceStart + index * 1_000).toISOString(),
@@ -137,6 +137,42 @@ assert.equal(traceModel.provisionalLine.match(/L/g)?.length, 45);
 assert.equal(traceModel.provisionalLine.startsWith("M"), true);
 assert.equal(traceModel.currentPrice, trace[44].price);
 assert.notEqual(traceModel.currentPrice, traceModel.firstPrice);
+
+// A lapse in observation is not movement: the provisional path breaks instead of bridging minutes the browser
+// never observed, while the segment from the newest completed candle to the first observed tick is kept.
+let gapped: readonly ReferencePricePoint[] = [];
+for (const offsetSeconds of [0, 1, 2, 600, 601, 602]) {
+  gapped = appendReferencePriceTick(gapped, {
+    at: new Date(Date.parse("2026-08-13T12:15:00.000Z") + offsetSeconds * 1_000).toISOString(),
+    price: 1.167 + offsetSeconds * 0.000001,
+  });
+}
+assert.equal(gapped.length, 6);
+const gapModel = buildChartModel([persistedCandle], gapped, "1h", null, true);
+assert.ok(gapModel);
+assert.equal(gapModel.provisionalTrace.length, 6);
+assert.equal(gapModel.provisionalLine.match(/M/g)?.length, 2);
+assert.equal(gapModel.provisionalLine.match(/L/g)?.length, 5);
+
+const contiguous = buildChartModel([persistedCandle], gapped.slice(0, 3), "1h", null, true);
+assert.ok(contiguous);
+assert.equal(contiguous.provisionalLine.match(/M/g)?.length, 1);
+assert.equal(contiguous.provisionalLine.match(/L/g)?.length, 3);
+
+// The plot span stays positive even for a candle whose OHLC extrema are degenerate, so no coordinate becomes NaN.
+const degenerateCandle: ReferencePriceCandle = {
+  at: "2026-08-13T12:00:00.000Z",
+  price: 1.167,
+  open: 0,
+  high: 0,
+  low: 0,
+  close: 0,
+};
+const degenerate = buildChartModel([degenerateCandle], [], "1h", null, true);
+assert.ok(degenerate);
+assert.ok(degenerate.candles.every((candle) =>
+  [candle.openY, candle.highY, candle.lowY, candle.closeY].every(Number.isFinite)));
+assert.ok(degenerate.ticks.every(Number.isFinite));
 
 // The vertical scale is relative to the quote: an hour of EUR/USD movement must fill the plot instead of being
 // flattened by a fixed 0.01 floor that only ever mattered to crypto-sized quotes.

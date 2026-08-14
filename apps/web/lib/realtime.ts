@@ -60,7 +60,7 @@ type RealtimeRecentTrade = RecentTrade & {
 
 const reconnectDelays = [0, 2_000, 5_000, 10_000, 30_000];
 // A stable identity keeps consumers from re-deriving a chart model while no tick has arrived.
-const noReferencePriceTrace: ReferencePricePoint[] = [];
+const noReferencePriceTrace: readonly ReferencePricePoint[] = [];
 const maxRecentTrades = 50;
 
 function createConnection(): HubConnection {
@@ -188,7 +188,7 @@ export function useMarketRealtime({
     marketId: string;
     symbol: RealtimeReferencePriceSymbol;
     point: ReferencePricePoint;
-    trace: ReferencePricePoint[];
+    trace: readonly ReferencePricePoint[];
   } | null>(null);
   const [connectionState, setConnectionState] = useState<RealtimeConnectionState>(enabled ? "connecting" : "disabled");
   const [referenceConnectionState, setReferenceConnectionState] = useState<RealtimeConnectionState>(

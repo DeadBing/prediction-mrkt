@@ -246,17 +246,17 @@ export function appendReferencePriceTick(
   trace: readonly ReferencePricePoint[],
   point: ReferencePricePoint,
   limit = REFERENCE_PRICE_TRACE_LIMIT,
-): ReferencePricePoint[] {
+): readonly ReferencePricePoint[] {
   if (!Number.isSafeInteger(limit) || limit < 1) throw new ReferencePriceError("Invalid reference price trace limit.");
   const at = Date.parse(point.at);
-  if (!Number.isFinite(at) || !Number.isFinite(point.price) || point.price <= 0) return trace as ReferencePricePoint[];
+  if (!Number.isFinite(at) || !Number.isFinite(point.price) || point.price <= 0) return trace;
 
   const last = trace.at(-1);
   if (last) {
     const lastAt = Date.parse(last.at);
-    if (at < lastAt) return trace as ReferencePricePoint[];
+    if (at < lastAt) return trace;
     if (at === lastAt) {
-      if (last.price === point.price) return trace as ReferencePricePoint[];
+      if (last.price === point.price) return trace;
       return [...trace.slice(0, -1), point];
     }
   }
