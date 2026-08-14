@@ -119,15 +119,9 @@ The participant order path independently checks the same invariant under the mar
 
 ## Economic-calendar automation
 
-Automated `EconomicRelease` markets are disabled by default (`EconomicCalendar:Enabled=false`). The Worker reads a ForexFactoryScrapper-shaped host one New York calendar day at a time from `GET /api/forex/daily?day&month&year`. Production also needs written Forex Factory permission, a reachable scraper, and the remaining group lifecycle/correction work in `docs/economic-calendar-contract.md`. Enabling the flag without those is not an activation approval.
+Automated `EconomicRelease` markets are created by the Worker from `GET /api/forex/daily?day&month&year`. The process default is `EconomicCalendar:Enabled=false`. Compose starts `economic-calendar` (the in-repo scraper-shaped adapter) and sets `EconomicCalendar__Enabled=true`, so `docker compose up` publishes high-impact USD CPI y/y and EUR Unemployment Rate rows on Monday, Wednesday and Friday as one event with three binary markets each. A high-impact Trade Balance row without a forecast stays `Discovered`. The adapter never contacts Forex Factory; a licensed live scraper and the remaining group lifecycle/correction work in `docs/economic-calendar-contract.md` are still required before calling this a live calendar feed.
 
-For a local demonstration of the same HTTP path, start the in-repo fixture (it never contacts Forex Factory) and enable the Worker against it:
-
-```sh
-COMPOSE_PROFILES=calendar-demo ECONOMIC_CALENDAR_ENABLED=true docker compose up --build
-```
-
-The fixture listens as compose service `economic-calendar` on `http://127.0.0.1:5055`. High-impact USD CPI y/y and EUR Unemployment Rate rows on Monday, Wednesday and Friday become one event with three binary markets each. A high-impact Trade Balance row without a forecast stays `Discovered`. Default `docker compose up` does not start the fixture and keeps the automation paused.
+The fixture listens as compose service `economic-calendar` on `http://127.0.0.1:5055`.
 
 Useful overrides: `EconomicCalendar__Enabled`, `EconomicCalendar__Mode` (`ForexFactory` or `Mock`), `EconomicCalendar__PrimaryBaseUrl`, `EconomicCalendar__VerificationBaseUrl`, `EconomicCalendar__SyncHorizonDays`.
 

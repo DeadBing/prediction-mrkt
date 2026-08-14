@@ -27,7 +27,9 @@ x-dotnet-environment: &dotnet-environment
   PriceProvider__BinanceVerificationBaseUrl: ${BINANCE_VERIFICATION_API_BASE_URL:-https://data-api.binance.vision}
   HourlyAutomation__Enabled: ${HOURLY_AUTOMATION_ENABLED:-true}
   HourlyAutomation__CompleteSets: ${HOURLY_AUTOMATION_COMPLETE_SETS:-0}
-  EconomicCalendar__Enabled: ${ECONOMIC_CALENDAR_ENABLED:-false}
+  # Forced on so a stale production .env ECONOMIC_CALENDAR_ENABLED=false cannot hide
+  # the adapter after deploy. This is the in-repo scraper-shaped feed, not live Forex Factory.
+  EconomicCalendar__Enabled: "true"
   EconomicCalendar__Mode: ${ECONOMIC_CALENDAR_MODE:-ForexFactory}
   EconomicCalendar__PrimaryBaseUrl: ${ECONOMIC_CALENDAR_PRIMARY_BASE_URL:-http://economic-calendar:5000}
   EconomicCalendar__VerificationBaseUrl: ${ECONOMIC_CALENDAR_VERIFICATION_BASE_URL:-http://economic-calendar:5000}
@@ -150,13 +152,14 @@ services:
         condition: service_completed_successfully
       api:
         condition: service_healthy
+      economic-calendar:
+        condition: service_healthy
     restart: unless-stopped
 
-  # Local ForexFactoryScrapper-shaped adapter. Off by default: production activation
-  # still requires EconomicCalendar:Enabled, a real scraper, group lifecycle/correction,
-  # and reviewed Forex Factory permission. This service never contacts forexfactory.com.
+  # ForexFactoryScrapper-shaped adapter used by the Worker. It never contacts
+  # forexfactory.com. Replace the image/command with a licensed live scraper when
+  # that feed and group lifecycle/correction are approved.
   economic-calendar:
-    profiles: ["calendar-demo"]
     image: python:3.12-alpine
     working_dir: /opt/fixture
     command: ["python", "-u", "server.py"]

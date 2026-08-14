@@ -20,8 +20,7 @@ Qanta — локальная demo-платформа часовых рынков
 1. Скопируйте `.env.example` в `.env` и обязательно замените оба `replace-with-...` пароля уникальными секретами (не менее 16 символов, верхний/нижний регистр, цифра и символ).
 2. Выполните `docker compose up --build`.
 3. Откройте `http://localhost:8080`; админка доступна по `http://localhost:8080/admin`.
-4. Чтобы локально увидеть события экономического календаря из скрейпер-контракта (без обращения к Forex Factory): `COMPOSE_PROFILES=calendar-demo ECONOMIC_CALENDAR_ENABLED=true docker compose up --build`. Автоматизация в production по умолчанию выключена.
-5. Тестовые письма видны в Mailpit по `http://localhost:8025`, консоль MinIO — `http://localhost:9001`.
+4. Тестовые письма видны в Mailpit по `http://localhost:8025`, консоль MinIO — `http://localhost:9001`. Экономический календарь поднимается вместе со стеком: Worker читает in-repo адаптер с контрактом скрейпера и публикует события CPI / Unemployment. Это не живой Forex Factory.
 
 Все опубликованные порты привязаны к `127.0.0.1`. При включённом seeding валидатор откажется запускаться с пустым, публичным примерным или слабым паролем, а также с одинаковыми admin/demo email или паролями. При изменении `SEED_ADMIN_PASSWORD`/`SEED_DEMO_PASSWORD` следующий запуск синхронизирует хэш уже существующей seed-учётки, поэтому так выполняется ротация. Секреты получает только одноразовый migrator-контейнер; при `SEED_ENABLED=false` их можно не задавать. Для shared-host контура также обязателен TLS.
 
@@ -55,7 +54,6 @@ npm run lint
 npm run typecheck
 npm run build:frontends
 docker compose --env-file .env.example config --quiet
-docker compose --env-file .env.example --profile calendar-demo config --quiet
 ```
 
 Экономическая модель и фактический HTTP/realtime-контракт описаны в `docs/adr/0001-trading-and-collateral.md` и `docs/api-contract.md`. Нормативная временная модель автоматических рынков находится в `docs/hourly-market-contract.md`, а обязательные инженерные правила для новых задач и ревью — в корневом `AGENTS.md`.
