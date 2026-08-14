@@ -38,6 +38,7 @@ public static class AuthEndpoints
     internal const string GoogleReturnUrlProperty = "google_return_url";
     internal const string GoogleSourceProperty = "google_source";
     internal const string CredentialVersionClaim = "premarex:credential_version";
+    internal const string LegacyCredentialVersionClaim = "qanta:credential_version";
     internal const string GoogleRegisterSource = "register";
     internal const string GoogleLoginSource = "login";
     internal const string LegacyGoogleIntentProperty = "google_intent";
@@ -395,12 +396,39 @@ public static class AuthEndpoints
         if (!Guid.TryParse(context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier), out var id)) { context.RejectPrincipal(); return; }
         var db = context.HttpContext.RequestServices.GetRequiredService<PredictionMarketDbContext>();
         var user = await db.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id);
-        var credentialVersion = context.Principal?.FindFirstValue(CredentialVersionClaim);
+        var credentialVersion = ReadCredentialVersion(context.Principal);
         if (user is null || user.IsBlocked || context.Principal?.FindFirstValue(ClaimTypes.Role) != user.Role.ToString() ||
             !CredentialVersionMatches(user, credentialVersion))
         {
             context.RejectPrincipal(); await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+            return;
         }
+
+        if (AdoptLegacyCredentialVersion(context.Principal) is { } adopted)
+        {
+            context.ReplacePrincipal(adopted);
+            context.ShouldRenew = true;
+        }
+    }
+
+    internal static string? ReadCredentialVersion(ClaimsPrincipal? principal) =>
+        principal?.FindFirstValue(CredentialVersionClaim)
+        ?? principal?.FindFirstValue(LegacyCredentialVersionClaim);
+
+    internal static ClaimsPrincipal? AdoptLegacyCredentialVersion(ClaimsPrincipal? principal)
+    {
+        if (principal?.FindFirst(CredentialVersionClaim) is not null)
+            return null;
+        if (principal?.FindFirst(LegacyCredentialVersionClaim) is not { } legacy)
+            return null;
+        if (principal.Identity is not ClaimsIdentity identity)
+            return null;
+
+        var adopted = new ClaimsIdentity(identity);
+        foreach (var claim in adopted.FindAll(LegacyCredentialVersionClaim).ToList())
+            adopted.RemoveClaim(claim);
+        adopted.AddClaim(new Claim(CredentialVersionClaim, legacy.Value));
+        return new ClaimsPrincipal(adopted);
     }
 
     internal static string CredentialVersion(User user)

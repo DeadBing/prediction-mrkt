@@ -2,9 +2,7 @@ import "server-only";
 
 import { cookies } from "next/headers";
 import {
-  ADMIN_LOCALE_COOKIE,
-  DEFAULT_ADMIN_LOCALE,
-  isAdminLocale,
+  readAdminLocaleCookie,
   translateAdmin,
   type AdminLocale,
   type TranslationValues,
@@ -12,8 +10,7 @@ import {
 
 export async function getAdminLocale(): Promise<AdminLocale> {
   const cookieStore = await cookies();
-  const value = cookieStore.get(ADMIN_LOCALE_COOKIE)?.value;
-  return isAdminLocale(value) ? value : DEFAULT_ADMIN_LOCALE;
+  return readAdminLocaleCookie((name) => cookieStore.get(name)?.value);
 }
 
 export async function getAdminI18n() {

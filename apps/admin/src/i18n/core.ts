@@ -1,4 +1,5 @@
 export const ADMIN_LOCALE_COOKIE = "premarex_locale";
+export const ADMIN_LEGACY_LOCALE_COOKIE = "qanta_locale";
 export const ADMIN_LOCALES = ["ru", "en"] as const;
 
 export type AdminLocale = (typeof ADMIN_LOCALES)[number];
@@ -8,6 +9,16 @@ export const DEFAULT_ADMIN_LOCALE: AdminLocale = "ru";
 
 export const isAdminLocale = (value: string | null | undefined): value is AdminLocale =>
   value === "ru" || value === "en";
+
+export const readAdminLocaleCookie = (getCookie: (name: string) => string | undefined | null): AdminLocale => {
+  const value = getCookie(ADMIN_LOCALE_COOKIE) ?? getCookie(ADMIN_LEGACY_LOCALE_COOKIE);
+  return isAdminLocale(value) ? value : DEFAULT_ADMIN_LOCALE;
+};
+
+export const writeAdminLocaleCookie = (locale: AdminLocale) => {
+  document.cookie = `${ADMIN_LOCALE_COOKIE}=${locale}; Path=/; Max-Age=31536000; SameSite=Lax`;
+  document.cookie = `${ADMIN_LEGACY_LOCALE_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`;
+};
 
 export const localeTag = (locale: AdminLocale) => locale === "en" ? "en-US" : "ru-RU";
 
