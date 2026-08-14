@@ -38,7 +38,7 @@ export default async function PublicProfilePage({ params }: ProfilePageProps) {
       </header>
 
       <div className="profile-context-row">
-        <span><CalendarDays size={15} /> {pick(locale, "В Qanta с", "On Qanta since")} <LocalDateTime value={profile.joinedAt} options={{ day: "numeric", month: "short", year: "numeric" }} /></span>
+        <span><CalendarDays size={15} /> {pick(locale, "В Premarex с", "On Premarex since")} <LocalDateTime value={profile.joinedAt} options={{ day: "numeric", month: "short", year: "numeric" }} /></span>
         <span><Layers3 size={15} /> {pick(locale, "Завершено рынков", "Markets settled")}: {profile.marketsTraded.toLocaleString(localeTag(locale))}</span>
       </div>
 

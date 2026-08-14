@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
-import { localeCookieName, type Locale } from "@/lib/locale";
+import { writeLocaleCookie, type Locale } from "@/lib/locale";
 import { useI18n } from "./i18n-provider";
 
 export function LanguageSwitch({ mobile = false }: { mobile?: boolean }) {
@@ -12,8 +12,12 @@ export function LanguageSwitch({ mobile = false }: { mobile?: boolean }) {
   const [selected, setSelected] = useState(locale);
 
   useEffect(() => {
+    writeLocaleCookie(locale);
+  }, [locale]);
+
+  useEffect(() => {
     if (selected === locale) return;
-    document.cookie = `${localeCookieName}=${selected}; Path=/; Max-Age=31536000; SameSite=Lax`;
+    writeLocaleCookie(selected);
     document.documentElement.lang = selected;
     startTransition(() => router.refresh());
   }, [locale, router, selected]);

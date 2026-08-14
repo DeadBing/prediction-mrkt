@@ -310,7 +310,7 @@ public sealed class EventGroupingProvisioningTests
 
     private static async Task SeedPlatformAsync(PredictionMarketDbContext db)
     {
-        var admin = User.RegisterExternal("admin@qanta.test", "Admin", WithinGrace);
+        var admin = User.RegisterExternal("admin@premarex.test", "Admin", WithinGrace);
         admin.PromoteToAdmin(WithinGrace);
         db.Users.Add(admin);
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "System MM", WithinGrace));

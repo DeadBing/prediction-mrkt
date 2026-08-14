@@ -437,7 +437,7 @@ public sealed class PostgresNaturalMarketSchemaTests
     private static async Task SeedPlatformAsync(PredictionMarketDbContext db)
     {
         if (await db.Users.AnyAsync(x => x.Role == UserRole.Admin)) return;
-        var admin = User.Register("admin@qanta.test", "Admin", Now);
+        var admin = User.Register("admin@premarex.test", "Admin", Now);
         // PostgreSQL requires a credential on every local account, which the in-memory provider does not enforce.
         admin.SetPasswordHash("test-password-hash", Now);
         admin.PromoteToAdmin(Now);

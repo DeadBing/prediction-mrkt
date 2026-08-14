@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ChangeEvent, FormEvent, KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Check, Clock3, Eye, ImageUp, Layers3, LockKeyhole, MoreHorizontal, Plus, Radio, Save, TrendingUp, UserRound, WalletCards, X } from "lucide-react";
+import { sessionChangedEvent } from "@/lib/brand";
 import { BrowserApiError, cancelAccountOrder, updateAccountProfile, uploadAccountAvatar } from "@/lib/browser-api";
 import { formatContractPrice, formatPoints, formatProbability, formatSignedPoints } from "@/lib/format";
 import { usePrivateRealtime, type RealtimeConnectionState } from "@/lib/realtime";
@@ -122,7 +123,7 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
       replaceAvatarPreview(result.avatarUrl);
       setAvatarFeedbackTone("success");
       setAvatarFeedback(t("Фото профиля обновлено.", "Profile photo updated."));
-      window.dispatchEvent(new Event("qanta:session-changed"));
+      window.dispatchEvent(new Event(sessionChangedEvent));
       router.refresh();
     } catch (error) {
       setAvatarFeedbackTone("error");
@@ -172,7 +173,7 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
       setDisplayName(normalizedName);
       setBio((value) => value.trim());
       setProfileFeedback(liveMode ? t("Профиль сохранён.", "Profile saved.") : t("Изменения сохранены локально в mock-режиме.", "Changes saved locally in mock mode."));
-      if (liveMode) window.dispatchEvent(new Event("qanta:session-changed"));
+      if (liveMode) window.dispatchEvent(new Event(sessionChangedEvent));
     } catch (error) {
       setProfileFeedback(error instanceof BrowserApiError ? error.message : t("Не удалось сохранить профиль. Попробуйте ещё раз.", "Could not save the profile. Try again."));
     } finally {

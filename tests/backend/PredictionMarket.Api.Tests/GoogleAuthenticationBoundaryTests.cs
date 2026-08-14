@@ -67,7 +67,7 @@ public sealed class GoogleAuthenticationBoundaryTests : IClassFixture<WebApplica
         Assert.Equal("accounts.google.com", location.Host);
         var query = QueryHelpers.ParseQuery(location.Query);
         Assert.Equal("google-client-id", query["client_id"].ToString());
-        Assert.Equal("https://qanta.example/api/auth/google/callback", query["redirect_uri"].ToString());
+        Assert.Equal("https://premarex.example/api/auth/google/callback", query["redirect_uri"].ToString());
         Assert.Equal("code", query["response_type"].ToString());
         Assert.Contains("openid", query["scope"].ToString().Split(' '));
         Assert.Equal("S256", query["code_challenge_method"].ToString());
@@ -385,7 +385,7 @@ public sealed class GoogleAuthenticationBoundaryTests : IClassFixture<WebApplica
     private static HttpClient Client(WebApplicationFactory<Program> factory) => factory.CreateClient(
         new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
 
-    private WebApplicationFactory<Program> ConfiguredFactory(string publicUrl = "https://qanta.example") =>
+    private WebApplicationFactory<Program> ConfiguredFactory(string publicUrl = "https://premarex.example") =>
         _factory.WithWebHostBuilder(builder => builder
         .UseSetting("Auth:Google:ClientId", "google-client-id")
         .UseSetting("Auth:Google:ClientSecret", "google-client-secret")

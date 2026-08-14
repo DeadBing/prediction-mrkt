@@ -1,5 +1,5 @@
 import type { OrderSide, OrderTimeInForce } from "./types";
-import { localeCookieName, parseLocale, pick, type Locale } from "./locale";
+import { pick, readPrefixedCookie, readStoredLocale, type Locale } from "./locale";
 
 const browserApiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL?.trim() || "/api").replace(/\/+$/, "");
 
@@ -93,8 +93,7 @@ export class BrowserApiError extends Error {
 
 function browserLocale(): Locale {
   if (typeof document === "undefined") return "ru";
-  const value = document.cookie.split("; ").find((part) => part.startsWith(`${localeCookieName}=`))?.split("=")[1];
-  return parseLocale(value);
+  return readStoredLocale((name) => readPrefixedCookie(document.cookie, name));
 }
 
 function localizedServerDetail(detail: string | undefined, locale: Locale): string | undefined {

@@ -21,7 +21,7 @@ export default async function HomePage() {
         <div className="hero-copy">
           <span className="hero-label"><span className="live-ping" /> {isLiveApiConfigured ? pick(locale, "Live-стакан и сделки — внутри каждого рынка", "Live order book and trades inside every market") : pick(locale, "Закрытый пилот · демонстрационные данные", "Closed pilot · demo data")}</span>
           <h1>{pick(locale, "Выше или ниже", "Higher or lower")}<br /><em>{pick(locale, "к концу периода?", "by period end?")}</em></h1>
-          <p>{pick(locale, "Qanta — автоматические рынки криптовалют, Forex, CFD, экономических релизов и природных событий. Цена контракта показывает оценку участников, а результат подтверждается по опубликованному источнику данных.", "Qanta offers automatic cryptocurrency, Forex, CFD, economic-release, and natural-event markets. Contract prices reflect participants’ estimates, and outcomes are verified against the published data source.")}</p>
+          <p>{pick(locale, "Premarex — автоматические рынки криптовалют, Forex, CFD, экономических релизов и природных событий. Цена контракта показывает оценку участников, а результат подтверждается по опубликованному источнику данных.", "Premarex offers automatic cryptocurrency, Forex, CFD, economic-release, and natural-event markets. Contract prices reflect participants’ estimates, and outcomes are verified against the published data source.")}</p>
           <div className="hero-actions">
             <Link className="button button-primary" href={featuredMarket ? `/markets/id/${featuredMarket.id}` : "/register"}>
               {pick(locale, "Открыть ближайший рынок", "Open the nearest market")} <ArrowRight size={18} />
@@ -59,9 +59,9 @@ export default async function HomePage() {
         </div> : <div className="hero-market hero-market-empty" aria-label={pick(locale, "Рынки готовятся", "Markets are being prepared")}><span className="section-kicker">{pick(locale, "Каталог обновляется", "Catalog updating")}</span><h2>{pick(locale, "Первый рынок появится здесь после публикации.", "The first market will appear here after publication.")}</h2><p>{pick(locale, "Администратор ещё готовит книгу заявок.", "The order book is still being prepared.")}</p></div>}
       </section>
 
-      <section className="market-pulse" aria-label={pick(locale, "Текущие оценки Qanta", "Current Qanta estimates")}>
+      <section className="market-pulse" aria-label={pick(locale, "Текущие оценки Premarex", "Current Premarex estimates")}>
         <div className="shell pulse-inner">
-          <span className="pulse-title"><Flame size={17} /> {pick(locale, "Сейчас в Qanta", "Now on Qanta")}</span>
+          <span className="pulse-title"><Flame size={17} /> {pick(locale, "Сейчас в Premarex", "Now on Premarex")}</span>
           <div className="pulse-items">
             {data.pulse.map((item) => (
               <Link href={`/markets/id/${item.id}`} key={item.id}>
@@ -91,7 +91,7 @@ export default async function HomePage() {
 
         <aside className="home-sidebar" aria-label={pick(locale, "Сводка сообщества", "Community summary")}>
           <section className="sidebar-panel stats-panel">
-            <span className="section-kicker">{pick(locale, "Сегодня в Qanta", "Today on Qanta")}</span>
+            <span className="section-kicker">{pick(locale, "Сегодня в Premarex", "Today on Premarex")}</span>
             <div className="platform-stat"><span>{pick(locale, "Объём за 24 часа", "24-hour volume")}</span><strong>{data.platformStats.volume24h === null ? pick(locale, "Нет данных", "No data") : formatCompactPoints(data.platformStats.volume24h, locale)}</strong></div>
             <div className="platform-stat"><span>{pick(locale, "Открытых рынков", "Open markets")}</span><strong><OpenMarketsCount markets={data.markets} /></strong></div>
             <div className="platform-stat"><span>{pick(locale, "Сейчас онлайн", "Online now")}</span><strong className={data.platformStats.tradersOnline === null ? undefined : "online-stat"}>{data.platformStats.tradersOnline === null ? pick(locale, "Нет данных", "No data") : <><i />{data.platformStats.tradersOnline.toLocaleString(localeTag(locale))}</>}</strong></div>

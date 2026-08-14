@@ -1,16 +1,21 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { ADMIN_LOCALE_COOKIE, type AdminLocale } from "@/i18n/core";
+import { useEffect } from "react";
+import { writeAdminLocaleCookie, type AdminLocale } from "@/i18n/core";
 import { useAdminI18n } from "@/i18n/provider";
 
 export function LocaleSwitch({ standalone = false }: { standalone?: boolean }) {
   const { locale, t } = useAdminI18n();
   const router = useRouter();
 
+  useEffect(() => {
+    writeAdminLocaleCookie(locale);
+  }, [locale]);
+
   const select = (nextLocale: AdminLocale) => {
     if (nextLocale === locale) return;
-    document.cookie = `${ADMIN_LOCALE_COOKIE}=${nextLocale}; Path=/; Max-Age=31536000; SameSite=Lax`;
+    writeAdminLocaleCookie(nextLocale);
     router.refresh();
   };
 

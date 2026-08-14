@@ -1,4 +1,5 @@
-export const ADMIN_LOCALE_COOKIE = "qanta_locale";
+export const ADMIN_LOCALE_COOKIE = "premarex_locale";
+export const ADMIN_LEGACY_LOCALE_COOKIE = "qanta_locale";
 export const ADMIN_LOCALES = ["ru", "en"] as const;
 
 export type AdminLocale = (typeof ADMIN_LOCALES)[number];
@@ -8,6 +9,16 @@ export const DEFAULT_ADMIN_LOCALE: AdminLocale = "ru";
 
 export const isAdminLocale = (value: string | null | undefined): value is AdminLocale =>
   value === "ru" || value === "en";
+
+export const readAdminLocaleCookie = (getCookie: (name: string) => string | undefined | null): AdminLocale => {
+  const value = getCookie(ADMIN_LOCALE_COOKIE) ?? getCookie(ADMIN_LEGACY_LOCALE_COOKIE);
+  return isAdminLocale(value) ? value : DEFAULT_ADMIN_LOCALE;
+};
+
+export const writeAdminLocaleCookie = (locale: AdminLocale) => {
+  document.cookie = `${ADMIN_LOCALE_COOKIE}=${locale}; Path=/; Max-Age=31536000; SameSite=Lax`;
+  document.cookie = `${ADMIN_LEGACY_LOCALE_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`;
+};
 
 export const localeTag = (locale: AdminLocale) => locale === "en" ? "en-US" : "ru-RU";
 
@@ -66,7 +77,7 @@ const english: Record<string, string> = {
   // Login
   "Защищённый контур": "Secure boundary",
   "Рынок под контролем,\nрешения — с evidence.": "Markets under control,\ndecisions backed by evidence.",
-  "Операционная панель часовых рынков Qanta.": "Qanta hourly-market operations console.",
+  "Операционная панель часовых рынков Premarex.": "Premarex hourly-market operations console.",
   "Система доступна": "System available",
   "Cookie-сессия · CSRF-защита · системный журнал": "Cookie session · CSRF protection · system log",
   "Операционная панель": "Operations console",
@@ -91,7 +102,7 @@ const english: Record<string, string> = {
   "Не удалось проверить сессию": "Could not verify the session",
   "Не удалось получить CSRF-токен": "Could not obtain a CSRF token",
   "Вход": "Sign in",
-  "Вход в операционную панель Qanta": "Sign in to the Qanta operations console",
+  "Вход в операционную панель Premarex": "Sign in to the Premarex operations console",
 
   // Common UI
   "Назад": "Back",
@@ -693,7 +704,7 @@ const english: Record<string, string> = {
   "Не удалось изменить kill switch": "Could not change the kill switch",
   "System MM": "System MM",
   "System MM · будущий этап": "System MM · future phase",
-  "На запуске Qanta не выставляет собственные заявки": "Qanta does not place its own orders at launch",
+  "На запуске Premarex не выставляет собственные заявки": "Premarex does not place its own orders at launch",
   "Функция физически отключена конфигурацией запуска": "The feature is disabled by the launch configuration",
   "Включить System MM": "Enable System MM",
   "Целевой спред": "Target spread",

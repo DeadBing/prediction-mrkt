@@ -1,8 +1,9 @@
 import "server-only";
 
 import { cookies } from "next/headers";
-import { localeCookieName, parseLocale, type Locale } from "./locale";
+import { readStoredLocale, type Locale } from "./locale";
 
 export async function getServerLocale(): Promise<Locale> {
-  return parseLocale((await cookies()).get(localeCookieName)?.value);
+  const store = await cookies();
+  return readStoredLocale((name) => store.get(name)?.value);
 }

@@ -45,4 +45,47 @@ public sealed class PasswordAndClaimsTests
         Assert.False(AuthEndpoints.CredentialVersionMatches(user, cookieVersion));
         Assert.True(AuthEndpoints.CredentialVersionMatches(user, AuthEndpoints.CredentialVersion(user)));
     }
+
+    [Fact]
+    public void Credential_version_reader_prefers_current_claim_and_accepts_legacy_qanta_claim()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var user = User.Register("legacy@example.com", "legacy_test", "Legacy Test", now);
+        user.SetPasswordHash("password-hash", now);
+        var version = AuthEndpoints.CredentialVersion(user);
+        var stale = AuthEndpoints.CredentialVersion(User.Register("other@example.com", "other", now));
+
+        var legacyOnly = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(AuthEndpoints.LegacyCredentialVersionClaim, version)], "test"));
+        Assert.Equal(version, AuthEndpoints.ReadCredentialVersion(legacyOnly));
+        Assert.True(AuthEndpoints.CredentialVersionMatches(user, AuthEndpoints.ReadCredentialVersion(legacyOnly)));
+
+        var both = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim(AuthEndpoints.CredentialVersionClaim, version),
+            new Claim(AuthEndpoints.LegacyCredentialVersionClaim, stale)
+        ], "test"));
+        Assert.Equal(version, AuthEndpoints.ReadCredentialVersion(both));
+
+        Assert.Null(AuthEndpoints.ReadCredentialVersion(new ClaimsPrincipal(new ClaimsIdentity("test"))));
+    }
+
+    [Fact]
+    public void Legacy_credential_claim_is_adopted_onto_the_current_claim_type()
+    {
+        var version = AuthEndpoints.CredentialVersion(User.Register("adopt@example.com", "adopt", DateTimeOffset.UtcNow));
+        var legacy = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()),
+            new Claim(AuthEndpoints.LegacyCredentialVersionClaim, version)
+        ], "test"));
+
+        var adopted = Assert.IsType<ClaimsPrincipal>(AuthEndpoints.AdoptLegacyCredentialVersion(legacy));
+        Assert.Equal(version, adopted.FindFirstValue(AuthEndpoints.CredentialVersionClaim));
+        Assert.Null(adopted.FindFirst(AuthEndpoints.LegacyCredentialVersionClaim));
+
+        var current = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(AuthEndpoints.CredentialVersionClaim, version)], "test"));
+        Assert.Null(AuthEndpoints.AdoptLegacyCredentialVersion(current));
+    }
 }
