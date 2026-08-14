@@ -10,7 +10,6 @@ import {
   parseReferencePriceStreamEvent,
   referencePriceStreamUrl,
   shouldPollBackendReferenceHistory,
-  REFERENCE_PRICE_FRESHNESS_MS,
   type ReferencePriceCandle,
   type ReferencePricePoint,
   type ReferencePriceRange,
@@ -74,7 +73,6 @@ interface ChartModel {
   lastPricePoint?: ChartCoordinate;
   provisionalTrace: ChartCoordinate[];
   provisional?: ChartCoordinate;
-  provisionalLine: string;
 }
 
 function priceFractionDigits(symbol: string): number {
@@ -128,19 +126,28 @@ function pathCommands(points: readonly ChartCoordinate[], maxGapMs: number): str
   }).join(" ");
 }
 
-function lastContiguousSegment(points: readonly ChartCoordinate[], maxGapMs: number): ChartCoordinate[] {
-  if (!points.length) return [];
-  let start = 0;
-  for (let index = 1; index < points.length; index++) {
-    if (points[index].atMs - points[index - 1].atMs > maxGapMs) start = index;
-  }
-  return points.slice(start);
-}
-
 function areaFrom(points: readonly ChartCoordinate[]): string {
   if (!points.length) return "";
   const line = points.map((point, index) => `${index === 0 ? "M" : "L"}${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(" ");
   return `${line} L${points[points.length - 1].x.toFixed(1)},${CHART_HEIGHT} L${points[0].x.toFixed(1)},${CHART_HEIGHT} Z`;
+}
+
+function splitSegments(points: readonly ChartCoordinate[], maxGapMs: number): ChartCoordinate[][] {
+  const segments: ChartCoordinate[][] = [];
+  let current: ChartCoordinate[] = [];
+  for (const point of points) {
+    if (current.length && point.atMs - current[current.length - 1].atMs > maxGapMs) {
+      segments.push(current);
+      current = [];
+    }
+    current.push(point);
+  }
+  if (current.length) segments.push(current);
+  return segments;
+}
+
+function areasFrom(points: readonly ChartCoordinate[], maxGapMs: number): string {
+  return splitSegments(points, maxGapMs).map(areaFrom).filter(Boolean).join(" ");
 }
 
 function lastPriceCoordinates(
@@ -151,21 +158,21 @@ function lastPriceCoordinates(
   max: number,
   ySpan: number,
 ): ChartCoordinate[] {
-  const byTime = new Map<number, ChartCoordinate>();
   // Close is plotted at the end of the completed 15-minute window so the last-price line meets the next live tick
-  // instead of jumping from the candle's start stamp. A tick at that exact instant is the next window's first
-  // price and keeps the live last-price; collision at the candle's own start stamp is handled separately.
-  for (const candle of candles) {
+  // instead of jumping from the candle's start stamp. A tick at that exact instant is kept after the close so the
+  // completed price remains the first-price/delta basis and the live price still updates.
+  const closes = candles.map((candle) => {
     const atMs = candle.atMs + CANDLE_INTERVAL_MS;
-    byTime.set(atMs, {
-      point: { at: new Date(atMs).toISOString(), price: candle.point.close },
+    return {
+      point: candle.point,
       atMs,
       x: plotX(atMs, xStart, xSpan),
       y: plotY(candle.point.close, max, ySpan),
-    });
-  }
-  for (const tick of ticks) byTime.set(tick.atMs, tick);
-  return [...byTime.entries()].sort(([left], [right]) => left - right).map(([, point]) => point);
+    };
+  });
+  return [...closes, ...ticks].sort((left, right) =>
+    left.atMs - right.atMs
+    || Number(isReferencePriceCandle(right.point)) - Number(isReferencePriceCandle(left.point)));
 }
 
 export function buildChartModel(
@@ -185,9 +192,14 @@ export function buildChartModel(
   if (!ordered.length) return null;
 
   const latestAt = ordered[ordered.length - 1][0];
-  // A completed candle is stamped with the start of the 15 minutes it covers, so the window keeps the candle that
-  // contains the cutoff. Cutting on the raw cutoff drops the newest candle as soon as a live tick moves past it.
-  const rawCutoff = latestAt - rangeDurations[range];
+  // Last-price closes sit at the end of each 15-minute window. Cut the visible range from that plot end so a 1h
+  // picker stays an hour instead of growing by a trailing empty bucket. Flooring still keeps the candle that
+  // contains the cutoff, so a live tick cannot push the newest bar out of view.
+  const lastOrderedCandleEnd = candlesticks
+    ? ordered.reduce((end, [at, point]) => isReferencePriceCandle(point) ? Math.max(end, at + CANDLE_INTERVAL_MS) : end, latestAt)
+    : latestAt;
+  const plotEnd = candlesticks ? Math.max(latestAt, lastOrderedCandleEnd) : latestAt;
+  const rawCutoff = plotEnd - rangeDurations[range];
   const cutoff = candlesticks ? Math.floor(rawCutoff / CANDLE_INTERVAL_MS) * CANDLE_INTERVAL_MS : rawCutoff;
   const visible = ordered.filter(([at]) => at >= cutoff);
   const points = visible.map(([, point]) => point);
@@ -196,10 +208,6 @@ export function buildChartModel(
   const firstAt = times[0];
   const lastAt = times[times.length - 1];
   const candlePoints = candlesticks ? points.filter(isReferencePriceCandle) : [];
-  const lastCandleEnd = candlePoints.length
-    ? Math.max(...candlePoints.map((point) => Date.parse(point.at) + CANDLE_INTERVAL_MS))
-    : lastAt;
-  const plotEnd = candlesticks ? Math.max(lastAt, lastCandleEnd) : lastAt;
   const xStart = candlesticks ? cutoff : firstAt === lastAt ? lastAt - rangeDurations[range] : firstAt;
   const xSpan = Math.max(1, plotEnd - xStart);
   const extrema = candlesticks
@@ -247,28 +255,12 @@ export function buildChartModel(
     ? pathCommands(lastPrice, SESSION_GAP_MS)
     : lastPrice.map((coordinate, index) => `${index === 0 ? "M" : "L"}${coordinate.x.toFixed(1)},${coordinate.y.toFixed(1)}`).join(" ");
   const area = candlesticks
-    ? areaFrom(lastContiguousSegment(lastPrice, SESSION_GAP_MS))
+    ? areasFrom(lastPrice, SESSION_GAP_MS)
     : `${line} L${coordinates[coordinates.length - 1].x.toFixed(1)},${CHART_HEIGHT} L${coordinates[0].x.toFixed(1)},${CHART_HEIGHT} Z`;
-  const provisionalAnchor = provisional
-    ? coordinates.findLast((coordinate) => coordinate.atMs < provisionalTrace[0].atMs)
-    : undefined;
-  const provisionalPath = provisionalAnchor ? [provisionalAnchor, ...provisionalTrace] : provisionalTrace;
-  const firstObserved = provisionalAnchor ? 1 : 0;
-  const provisionalLine = provisionalPath.length > 1
-    ? provisionalPath
-      .map((coordinate, index) => {
-        // A lapse in observation longer than the freshness window is not movement, so the observed-only path
-        // breaks rather than drawing a straight line across minutes nothing was observed. The last-price line
-        // above uses the wider session gap instead, so a quiet Forex minute still follows the line.
-        const lapsed = index > firstObserved
-          && coordinate.atMs - provisionalPath[index - 1].atMs > REFERENCE_PRICE_FRESHNESS_MS;
-        return `${index === 0 || lapsed ? "M" : "L"}${coordinate.x.toFixed(1)},${coordinate.y.toFixed(1)}`;
-      })
-      .join(" ")
-    : "";
 
   return {
-    coordinates,
+    // Hover and keyboard follow the drawn last-price path, not the candle-start stamps used only to place bodies.
+    coordinates: lastPrice,
     candles,
     line,
     area,
@@ -279,7 +271,6 @@ export function buildChartModel(
     lastPricePoint: lastPrice.at(-1),
     provisionalTrace,
     provisional,
-    provisionalLine,
   };
 }
 
@@ -616,7 +607,7 @@ export function ReferencePriceChart({
             {hovered && <div className={`chart-tooltip ${hovered.x < 125 ? "align-left" : hovered.x > 595 ? "align-right" : ""}`} style={{ left: `${(hovered.x / CHART_WIDTH) * 100}%`, top: `${Math.max(8, Math.min(78, (hovered.y / CHART_HEIGHT) * 100))}%` }} role="status">
               <span>{providerLabel} · {symbol.replace("-", "/")}</span>
               <strong>{formatPrice(hovered.point.price, localeTag, symbol)}</strong>
-              <time dateTime={hovered.point.at}>{timeReady ? formatTime(hovered.atMs, localeTag) : "—"}</time>
+              <time dateTime={new Date(hovered.atMs).toISOString()}>{timeReady ? formatTime(hovered.atMs, localeTag) : "—"}</time>
               {isReferencePriceCandle(hovered.point) && <em>
                 O {formatPrice(hovered.point.open, localeTag, symbol)} · H {formatPrice(hovered.point.high, localeTag, symbol)}<br />
                 L {formatPrice(hovered.point.low, localeTag, symbol)} · C {formatPrice(hovered.point.close, localeTag, symbol)}
