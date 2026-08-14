@@ -114,6 +114,18 @@ function plotX(atMs: number, xStart: number, xSpan: number): number {
   return ((atMs - xStart) / xSpan) * CHART_WIDTH;
 }
 
+function candleLayout(atMs: number, xStart: number, xSpan: number): { x: number; width: number } {
+  // Pinning the body to the window-start stamp left a thin orphan at the left of a 15-minute gap while the
+  // last-price line started at the close. The body occupies the UTC [start, end) bucket so it meets that close.
+  const startX = plotX(atMs, xStart, xSpan);
+  const endX = plotX(atMs + CANDLE_INTERVAL_MS, xStart, xSpan);
+  const spanPx = Math.max(0, endX - startX);
+  return {
+    x: (startX + endX) / 2,
+    width: Math.max(3, Math.min(spanPx * 0.72, Math.max(3, spanPx - 2))),
+  };
+}
+
 function plotY(price: number, max: number, ySpan: number): number {
   return ((max - price) / ySpan) * CHART_HEIGHT;
 }
@@ -230,18 +242,20 @@ export function buildChartModel(
     x: plotX(times[index], xStart, xSpan),
     y: plotY(point.price, max, ySpan),
   }));
-  const coordinateByTime = new Map(coordinates.map((coordinate) => [coordinate.atMs, coordinate]));
-  const candleWidth = Math.max(3, Math.min(18, (CHART_WIDTH / Math.max(2, candlePoints.length)) * 0.55));
-  const candles = candlePoints.map((point) => ({
-    point,
-    atMs: Date.parse(point.at),
-    x: coordinateByTime.get(Date.parse(point.at))!.x,
-    width: candleWidth,
-    openY: plotY(point.open, max, ySpan),
-    highY: plotY(point.high, max, ySpan),
-    lowY: plotY(point.low, max, ySpan),
-    closeY: plotY(point.close, max, ySpan),
-  }));
+  const candles = candlePoints.map((point) => {
+    const atMs = Date.parse(point.at);
+    const layout = candleLayout(atMs, xStart, xSpan);
+    return {
+      point,
+      atMs,
+      x: layout.x,
+      width: layout.width,
+      openY: plotY(point.open, max, ySpan),
+      highY: plotY(point.high, max, ySpan),
+      lowY: plotY(point.low, max, ySpan),
+      closeY: plotY(point.close, max, ySpan),
+    };
+  });
   // Every observed tick stays on the chart as a provisional trace: it keeps its non-OHLC shape and never becomes
   // an in-progress candle. The visible last-price line is the crypto-style path through candle closes plus ticks.
   const provisionalTrace = candlesticks

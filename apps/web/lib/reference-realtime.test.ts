@@ -235,6 +235,16 @@ const fifteenMinuteModel = buildChartModel(
 assert.ok(fifteenMinuteModel);
 assert.deepEqual(fifteenMinuteModel.candles.map((candle) => candle.point), [persistedCandle]);
 assert.equal(fifteenMinuteModel.xTicks[0], Date.parse(persistedCandle.at));
+const fifteenMinuteCandle = fifteenMinuteModel.candles[0];
+const fifteenMinuteClose = fifteenMinuteModel.coordinates[0];
+assert.equal(fifteenMinuteClose.atMs, Date.parse(persistedCandle.at) + 15 * 60 * 1_000);
+// The body sits in the 15-minute bucket. A pin on the start stamp is the orphan candle that appeared on a
+// 15M Forex view while the last-price line continued from the close.
+assert.ok(fifteenMinuteCandle.x > 0);
+assert.ok(fifteenMinuteCandle.x < fifteenMinuteClose.x);
+assert.ok(fifteenMinuteCandle.width > fifteenMinuteClose.x * 0.5);
+assert.ok(fifteenMinuteCandle.x - fifteenMinuteCandle.width / 2 >= -1);
+assert.ok(fifteenMinuteCandle.x + fifteenMinuteCandle.width / 2 <= fifteenMinuteClose.x + 1);
 
 // A reload seeds the last-price line from persisted display ticks before any new live event arrives.
 const reloadedTicks = [0, 1, 2, 3, 4].map((index) => ({
