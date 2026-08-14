@@ -78,15 +78,40 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            // Rolling this back would drop uniqueness and the TakerOrderId FK. That cannot restore a safe
-            // invariant: later binaries would accept duplicate or orphan fill history.
+            // An empty database can walk back through this migration so older rollback tests still reach their
+            // own guards. Once fill history exists, dropping uniqueness or the TakerOrderId FK would reopen
+            // duplicate or orphan legs against immutable economic rows.
             migrationBuilder.Sql(
                 """
                 DO $$
                 BEGIN
-                    RAISE EXCEPTION 'Cannot roll back FillExecutionUniqueness: dropping fill execution uniqueness or the TakerOrderId foreign key would reopen duplicate or orphan fill history.';
+                    IF EXISTS (SELECT 1 FROM fills) THEN
+                        RAISE EXCEPTION 'Cannot roll back FillExecutionUniqueness: dropping fill execution uniqueness or the TakerOrderId foreign key would reopen duplicate or orphan fill history.';
+                    END IF;
                 END $$;
                 """);
+
+            migrationBuilder.DropForeignKey(
+                name: "FK_fills_orders_TakerOrderId",
+                table: "fills");
+
+            migrationBuilder.DropIndex(
+                name: "IX_fills_ExecutionGroupId_ExecutionIndex",
+                table: "fills");
+
+            migrationBuilder.DropIndex(
+                name: "IX_fills_TakerOrderId_ExecutionIndex",
+                table: "fills");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_fills_ExecutionGroupId",
+                table: "fills",
+                column: "ExecutionGroupId");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_fills_TakerOrderId",
+                table: "fills",
+                column: "TakerOrderId");
         }
     }
 }

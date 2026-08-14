@@ -103,14 +103,23 @@ public sealed class PostgresFillExecutionSchemaTests
     }
 
     [Fact]
-    public async Task Downgrade_fails_closed_and_keeps_uniqueness()
+    public async Task Downgrade_fails_closed_once_fill_history_exists()
     {
         await using var database = await FillDatabase.TryCreateAsync();
         if (database is null) return;
-        await using var db = database.CreateDbContext();
+        var seeded = await SeedTradeableMarketAsync(database);
+        await using (var placeDb = database.CreateDbContext())
+        {
+            await PlaceAsync(placeDb, seeded, seeded.YesOutcomeId, 5_200, seeded.FirstWalletId,
+                OrderTimeInForce.GoodTillCancelled);
+            await PlaceAsync(placeDb, seeded, seeded.NoOutcomeId, 4_800, seeded.SecondWalletId,
+                OrderTimeInForce.ImmediateOrCancel);
+        }
 
+        await using var db = database.CreateDbContext();
         var exception = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(PreviousMigration));
         Assert.Contains("Cannot roll back FillExecutionUniqueness", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(2, await db.Fills.CountAsync(x => x.MarketId == seeded.MarketId));
 
         await using var connection = database.OpenConnection();
         await connection.OpenAsync();
