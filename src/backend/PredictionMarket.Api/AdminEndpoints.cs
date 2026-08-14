@@ -47,6 +47,8 @@ public static class AdminEndpoints
             if (!await db.Events.AnyAsync(x => x.Id == request.EventId, ct)) return Results.BadRequest(new { error = "event_not_found" });
             var economicReleaseGuard = GuardEconomicReleaseCreation(request.Template);
             if (economicReleaseGuard is not null) return economicReleaseGuard;
+            var naturalGuard = GuardNaturalMarketCreation(request.Template);
+            if (naturalGuard is not null) return naturalGuard;
             var now = clock.GetUtcNow();
             var market = Market.Create(request.EventId, request.Slug, request.Title, request.Rules, request.Template, request.OpensAt, request.ClosesAt, now);
             foreach (var outcome in request.Outcomes.OrderBy(x => x.SortOrder)) market.AddOutcome(outcome.Slug, outcome.Title, outcome.InitialProbabilityBps, outcome.SortOrder);
@@ -73,6 +75,8 @@ public static class AdminEndpoints
             var actorId = principal.GetUserId();
             var economicReleaseGuard = await GuardEconomicReleaseLifecycleAsync(id, actionKey, db, ct);
             if (economicReleaseGuard is not null) return economicReleaseGuard;
+            var naturalLifecycleGuard = await GuardNaturalMarketLifecycleAsync(id, actionKey, db, ct);
+            if (naturalLifecycleGuard is not null) return naturalLifecycleGuard;
             if (actionKey is "schedule" or "open")
             {
                 var publication = actionKey == "schedule"
@@ -193,7 +197,89 @@ public static class AdminEndpoints
             config.SetKillSwitch(request.Active, clock.GetUtcNow()); await db.SaveChangesAsync(ct); db.ChangeTracker.Clear();
             return Results.Ok(await service.RefreshMarketAsync(id, ct));
         }).RequireAntiforgery();
+
+        // Activation only decides whether the next occurrence opens. Occurrences that already exist keep running to
+        // settlement, because turning a country or city off must never strand participant exposure.
+        admin.MapPut("/natural/countries/{code}", async (string code, NaturalActivationRequest request,
+            PredictionMarketDbContext db, System.Security.Claims.ClaimsPrincipal principal, TimeProvider clock,
+            CancellationToken ct) =>
+        {
+            if (!AdminActionAudit.TryNormalizeReason(request.Reason, out var reason))
+                return Results.BadRequest(new
+                {
+                    error = "admin_reason_required",
+                    detail = $"Укажите содержательную причину длиной от 5 до {AdminActionAudit.MaxReasonLength} символов."
+                });
+            var normalized = code?.Trim().ToUpperInvariant() ?? string.Empty;
+            var country = await db.NaturalEarthquakeCountries.SingleOrDefaultAsync(x => x.Code == normalized, ct);
+            if (country is null) return Results.NotFound();
+            var before = country.IsActive;
+            var now = clock.GetUtcNow();
+            country.SetActive(request.IsActive, now);
+            db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.natural-country-activation", JsonSerializer.Serialize(new
+            {
+                actorId = principal.GetUserId(),
+                entityType = "natural-earthquake-country",
+                entityId = country.Id,
+                action = request.IsActive ? "activate" : "deactivate",
+                reason,
+                before = before ? "active" : "inactive",
+                after = country.IsActive ? "active" : "inactive",
+                timestamp = now
+            }), now));
+            await db.SaveChangesAsync(ct);
+            return Results.Ok(new { country.Code, country.IsActive });
+        }).RequireAntiforgery();
+
+        admin.MapPut("/natural/cities/{code}", async (string code, NaturalActivationRequest request,
+            PredictionMarketDbContext db, System.Security.Claims.ClaimsPrincipal principal, TimeProvider clock,
+            CancellationToken ct) =>
+        {
+            if (!AdminActionAudit.TryNormalizeReason(request.Reason, out var reason))
+                return Results.BadRequest(new
+                {
+                    error = "admin_reason_required",
+                    detail = $"Укажите содержательную причину длиной от 5 до {AdminActionAudit.MaxReasonLength} символов."
+                });
+            var normalized = code?.Trim().ToLowerInvariant() ?? string.Empty;
+            var city = await db.NaturalWeatherCities.SingleOrDefaultAsync(x => x.Code == normalized, ct);
+            if (city is null) return Results.NotFound();
+            // A city whose time zone this host cannot resolve would create markets with an unusable local calendar.
+            if (request.IsActive && !TryResolveTimeZone(city.TimeZoneId))
+                return Results.Conflict(new
+                {
+                    error = "natural_city_time_zone_unavailable",
+                    detail = $"Часовой пояс {city.TimeZoneId} недоступен на этом хосте, город нельзя активировать."
+                });
+            var before = city.IsActive;
+            var now = clock.GetUtcNow();
+            city.SetActive(request.IsActive, now);
+            db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.natural-city-activation", JsonSerializer.Serialize(new
+            {
+                actorId = principal.GetUserId(),
+                entityType = "natural-weather-city",
+                entityId = city.Id,
+                action = request.IsActive ? "activate" : "deactivate",
+                reason,
+                before = before ? "active" : "inactive",
+                after = city.IsActive ? "active" : "inactive",
+                timestamp = now
+            }), now));
+            await db.SaveChangesAsync(ct);
+            return Results.Ok(new { city.Code, city.IsActive });
+        }).RequireAntiforgery();
         return endpoints;
+    }
+
+    private static bool TryResolveTimeZone(string timeZoneId)
+    {
+        try
+        {
+            TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
+            return true;
+        }
+        catch (TimeZoneNotFoundException) { return false; }
+        catch (InvalidTimeZoneException) { return false; }
     }
 
     internal static IResult? GuardEconomicReleaseCreation(MarketTemplate template) =>
@@ -204,6 +290,62 @@ public static class AdminEndpoints
                 detail = "Рынки экономического релиза создаются только автоматикой как целая группа из трёх вариантов."
             })
             : null;
+
+    /// <summary>
+    /// A natural market's threshold, probability, title and boundaries are derived from provider evidence and frozen at
+    /// publication. Creating one by hand would produce a market with no occurrence behind it and nothing to settle it.
+    /// </summary>
+    internal static IResult? GuardNaturalMarketCreation(MarketTemplate template) =>
+        template is MarketTemplate.NaturalEarthquake or MarketTemplate.NaturalWeather
+            ? Results.Conflict(new
+            {
+                error = "natural_market_automation_only",
+                detail = "Природные рынки создаются только автоматикой на основе рассчитанных условий источника."
+            })
+            : null;
+
+    /// <summary>
+    /// Lifecycle of a natural market is owned by its automation cycle, which also has to release resting orders at the
+    /// betting boundary. A manual transition would desynchronise the occurrence from its markets.
+    /// </summary>
+    internal static async Task<IResult?> GuardNaturalMarketLifecycleAsync(
+        Guid marketId,
+        string action,
+        PredictionMarketDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var actionKey = action.Trim().ToLowerInvariant();
+        if (actionKey is not ("schedule" or "open" or "suspend" or "resume" or "close")) return null;
+        if (!await IsNaturalMarketAsync(marketId, db, cancellationToken)) return null;
+        return Results.Conflict(new
+        {
+            error = "natural_market_lifecycle_automation_only",
+            detail = "Жизненным циклом природного рынка управляет только автоматика; наблюдение идёт до конца периода."
+        });
+    }
+
+    /// <summary>
+    /// Both markets of a natural occurrence are resolved in one transaction from a confirmed provider reading, and the
+    /// occurrence row records the evidence. Resolving one by hand would leave the occurrence unresolved forever.
+    /// </summary>
+    internal static async Task<IResult?> GuardNaturalMarketResolutionAsync(
+        Guid marketId,
+        PredictionMarketDbContext db,
+        CancellationToken cancellationToken) =>
+        await IsNaturalMarketAsync(marketId, db, cancellationToken)
+            ? Results.Conflict(new
+            {
+                error = "natural_market_resolution_automation_only",
+                detail = "Природный рынок разрешается только автоматикой по подтверждённым данным источника."
+            })
+            : null;
+
+    private static async Task<bool> IsNaturalMarketAsync(
+        Guid marketId,
+        PredictionMarketDbContext db,
+        CancellationToken cancellationToken) =>
+        await db.NaturalEarthquakeMarkets.AsNoTracking().AnyAsync(link => link.MarketId == marketId, cancellationToken) ||
+        await db.NaturalWeatherMarkets.AsNoTracking().AnyAsync(link => link.MarketId == marketId, cancellationToken);
 
     internal static async Task<IResult?> GuardEconomicReleaseLifecycleAsync(
         Guid marketId,
@@ -249,6 +391,8 @@ public static class AdminEndpoints
                 error = "economic_release_group_resolution_required",
                 detail = "Рынок экономического релиза разрешается только целой группой из трёх вариантов."
             });
+        var naturalResolutionGuard = await GuardNaturalMarketResolutionAsync(marketId, db, cancellationToken);
+        if (naturalResolutionGuard is not null) return naturalResolutionGuard;
         if (await db.MarketResolutions.AnyAsync(x => x.MarketId == marketId, cancellationToken))
             return Results.Conflict(new { error = "resolution_already_exists" });
         if (!request.Void && (request.WinningOutcomeId is null || market.Outcomes.All(x => x.Id != request.WinningOutcomeId)))
@@ -298,6 +442,9 @@ public static class AdminEndpoints
                 error = "economic_release_group_resolution_required",
                 detail = "Рынок экономического релиза разрешается только целой группой из трёх вариантов."
             });
+        // Guarded here too: a proposal that predates this rule must not be confirmable into a half-resolved occurrence.
+        var naturalResolutionGuard = await GuardNaturalMarketResolutionAsync(market.Id, db, cancellationToken);
+        if (naturalResolutionGuard is not null) return naturalResolutionGuard;
 
         resolution.Confirm(now);
         market.BeginResolving(now);
@@ -415,3 +562,4 @@ public sealed record AdminActionRequest(string Reason);
 public sealed record MarketMakerConfigRequest(Guid SystemAccountId, bool Enabled, int SpreadAtoms = 200, int Levels = 3,
     int LevelSpacingAtoms = 100, long QuoteSize = 10, long MaxCashBudgetAtoms = 10_000_000, long MaxInventoryPerOutcome = 1_000);
 public sealed record KillSwitchRequest(bool Active);
+public sealed record NaturalActivationRequest(bool IsActive, string Reason);
