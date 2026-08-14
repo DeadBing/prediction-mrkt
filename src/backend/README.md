@@ -119,9 +119,9 @@ The participant order path independently checks the same invariant under the mar
 
 ## Economic-calendar automation
 
-Automated `EconomicRelease` markets are created by the Worker from `GET /api/forex/daily?day&month&year`. The process default is `EconomicCalendar:Enabled=false`. Compose starts `economic-calendar` (the in-repo scraper-shaped adapter) and sets `EconomicCalendar__Enabled=true`, so `docker compose up` publishes high-impact USD CPI y/y and EUR Unemployment Rate rows on Monday, Wednesday and Friday as one event with three binary markets each. A high-impact Trade Balance row without a forecast stays `Discovered`. The adapter never contacts Forex Factory; a licensed live scraper and the remaining group lifecycle/correction work in `docs/economic-calendar-contract.md` are still required before calling this a live calendar feed.
+Automated `EconomicRelease` markets are created by the Worker from `GET /api/forex/daily?day&month&year`. The process default is `EconomicCalendar:Enabled=false`. Compose builds the live [ForexFactoryScrapper](https://github.com/AtaCanYmc/ForexFactoryScrapper) image (`tools/forex-factory-scrapper/Dockerfile`, pinned `v2.0.0`), starts it as `economic-calendar`, and sets `EconomicCalendar__Enabled=true`. That container fetches `https://www.forexfactory.com/calendar` through `forex-pytory` and exposes the daily JSON the Worker already parses. High-impact releases with numeric forecast and previous become one event with three binary markets. The in-repo fixture stays for tests only.
 
-The fixture listens as compose service `economic-calendar` on `http://127.0.0.1:5055`.
+The scraper listens on `http://127.0.0.1:5055` on the host and `http://economic-calendar:5000` on the compose network. If Forex Factory returns 403/5xx, discovery stays retryable and does not invent a winner.
 
 Useful overrides: `EconomicCalendar__Enabled`, `EconomicCalendar__Mode` (`ForexFactory` or `Mock`), `EconomicCalendar__PrimaryBaseUrl`, `EconomicCalendar__VerificationBaseUrl`, `EconomicCalendar__SyncHorizonDays`.
 

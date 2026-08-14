@@ -28,7 +28,7 @@ x-dotnet-environment: &dotnet-environment
   HourlyAutomation__Enabled: ${HOURLY_AUTOMATION_ENABLED:-true}
   HourlyAutomation__CompleteSets: ${HOURLY_AUTOMATION_COMPLETE_SETS:-0}
   # Forced on so a stale production .env ECONOMIC_CALENDAR_ENABLED=false cannot hide
-  # the adapter after deploy. This is the in-repo scraper-shaped feed, not live Forex Factory.
+  # the Worker after deploy. The calendar host is the live ForexFactoryScrapper service.
   EconomicCalendar__Enabled: "true"
   EconomicCalendar__Mode: ${ECONOMIC_CALENDAR_MODE:-ForexFactory}
   EconomicCalendar__PrimaryBaseUrl: ${ECONOMIC_CALENDAR_PRIMARY_BASE_URL:-http://economic-calendar:5000}
@@ -156,18 +156,16 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # ForexFactoryScrapper-shaped adapter used by the Worker. It never contacts
-  # forexfactory.com. Replace the image/command with a licensed live scraper when
-  # that feed and group lifecycle/correction are approved.
+  # Live ForexFactoryScrapper. Worker reads only GET /api/forex/daily; this
+  # container fetches https://www.forexfactory.com/calendar via forex-pytory.
   economic-calendar:
-    image: python:3.12-alpine
-    working_dir: /opt/fixture
-    command: ["python", "-u", "server.py"]
+    build:
+      context: ./tools/forex-factory-scrapper
+      dockerfile: Dockerfile
     environment:
-      BIND: "0.0.0.0"
+      HOST: "0.0.0.0"
       PORT: "5000"
-    volumes:
-      - ./tools/economic-calendar-scraper-fixture:/opt/fixture:ro
+      DEBUG: "false"
     ports:
       - "127.0.0.1:5055:5000"
     healthcheck:
@@ -176,10 +174,10 @@ services:
           "CMD",
           "python",
           "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/health', timeout=2)",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/health', timeout=3)",
         ]
-      interval: 5s
-      timeout: 3s
+      interval: 10s
+      timeout: 5s
       retries: 10
     restart: unless-stopped
 
