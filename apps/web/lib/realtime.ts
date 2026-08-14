@@ -8,6 +8,7 @@ import {
 } from "@microsoft/signalr";
 import { useEffect, useRef, useState } from "react";
 import {
+  appendReferencePriceTick,
   parseRealtimeReferencePriceEvent,
   realtimeReferencePriceSymbol,
   type ReferencePricePoint,
@@ -58,6 +59,8 @@ type RealtimeRecentTrade = RecentTrade & {
 };
 
 const reconnectDelays = [0, 2_000, 5_000, 10_000, 30_000];
+// A stable identity keeps consumers from re-deriving a chart model while no tick has arrived.
+const noReferencePriceTrace: ReferencePricePoint[] = [];
 const maxRecentTrades = 50;
 
 function createConnection(): HubConnection {
@@ -185,6 +188,7 @@ export function useMarketRealtime({
     marketId: string;
     symbol: RealtimeReferencePriceSymbol;
     point: ReferencePricePoint;
+    trace: ReferencePricePoint[];
   } | null>(null);
   const [connectionState, setConnectionState] = useState<RealtimeConnectionState>(enabled ? "connecting" : "disabled");
   const [referenceConnectionState, setReferenceConnectionState] = useState<RealtimeConnectionState>(
@@ -269,10 +273,13 @@ export function useMarketRealtime({
     const onReferencePriceEvent = (event: unknown) => {
       if (!validatedReferenceSymbol) return;
       try {
-        setReferencePriceUpdate({
-          marketId,
-          symbol: validatedReferenceSymbol,
-          point: parseRealtimeReferencePriceEvent(event, validatedReferenceSymbol),
+        const point = parseRealtimeReferencePriceEvent(event, validatedReferenceSymbol);
+        setReferencePriceUpdate((current) => {
+          const owned = current?.marketId === marketId && current.symbol === validatedReferenceSymbol;
+          const trace = appendReferencePriceTick(owned ? current.trace : [], point);
+          const latest = trace.at(-1);
+          if (!latest) return current;
+          return { marketId, symbol: validatedReferenceSymbol, point: latest, trace };
         });
       } catch {
         // Ignore malformed or mismatched public quotes at the client trust boundary.
@@ -405,6 +412,11 @@ export function useMarketRealtime({
       && referencePriceUpdate.symbol === validatedReferenceSymbol
       ? referencePriceUpdate.point
       : null,
+    referencePriceTrace: enabled
+      && referencePriceUpdate?.marketId === marketId
+      && referencePriceUpdate.symbol === validatedReferenceSymbol
+      ? referencePriceUpdate.trace
+      : noReferencePriceTrace,
     lastSequence,
     lastTradeSequence,
     historyRefreshRevision,

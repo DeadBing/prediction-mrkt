@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { RefreshCw } from "lucide-react";
 import {
-  appendReferencePriceTick,
   fetchBackendReferencePriceHistory,
   fetchReferencePriceHistory,
   isFreshReferencePricePoint,
@@ -25,6 +24,7 @@ const CHART_HEIGHT = 240;
 const reconnectDelays = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
 const FINAL_CANDLE_GRACE_MS = 3 * 60 * 1_000;
 const CANDLE_INTERVAL_MS = 15 * 60 * 1_000;
+const emptyTrace: readonly ReferencePricePoint[] = [];
 const rangeDurations: Record<ReferencePriceRange, number> = {
   "15m": 15 * 60 * 1_000,
   "1h": 60 * 60 * 1_000,
@@ -109,8 +109,8 @@ function formatAxisTime(value: number, range: ReferencePriceRange, localeTag: "r
 }
 
 export function buildChartModel(
-  history: ReferencePricePoint[],
-  live: ReferencePricePoint[],
+  history: readonly ReferencePricePoint[],
+  live: readonly ReferencePricePoint[],
   range: ReferencePriceRange,
   endTime: number | null,
   candlesticks = false,
@@ -205,6 +205,7 @@ export function ReferencePriceChart({
   symbol,
   observationEndsAt,
   livePoint = null,
+  liveTrace = [],
   realtimeState = "disabled",
 }: {
   marketId?: string;
@@ -212,6 +213,7 @@ export function ReferencePriceChart({
   symbol: string;
   observationEndsAt: string | null;
   livePoint?: ReferencePricePoint | null;
+  liveTrace?: readonly ReferencePricePoint[];
   realtimeState?: RealtimeConnectionState;
 }) {
   const { localeTag, t } = useI18n();
@@ -242,7 +244,16 @@ export function ReferencePriceChart({
     && (observationEnd === null || Date.parse(livePoint.at) < observationEnd)
     ? livePoint
     : null;
-  const lastObservedTick = backendMode && !observationComplete ? livePoints.at(-1) : undefined;
+  // The relay owns tick ordering and retention; the chart only drops what falls outside the observation period.
+  const backendTrace = useMemo(
+    () => !backendMode || observationComplete
+      ? emptyTrace
+      : observationEnd === null
+        ? liveTrace
+        : liveTrace.filter((point) => Date.parse(point.at) < observationEnd),
+    [backendMode, liveTrace, observationComplete, observationEnd],
+  );
+  const lastObservedTick = backendTrace.at(-1);
   const lastUpdateAt = backendMode
     ? backendLivePoint
       ? Date.parse(backendLivePoint.at)
@@ -253,12 +264,6 @@ export function ReferencePriceChart({
     const timer = window.setInterval(() => setClock(Date.now()), 1_000);
     return () => window.clearInterval(timer);
   }, []);
-
-  useEffect(() => {
-    if (!backendMode || !backendLivePoint) return;
-    // A rejected or duplicate tick returns the current array, so React bails out instead of scheduling a render.
-    setLivePoints((current) => appendReferencePriceTick(current, backendLivePoint));
-  }, [backendMode, backendLivePoint]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -360,11 +365,11 @@ export function ReferencePriceChart({
   const activeSnapshot = snapshot?.range === range && snapshot.symbol === symbol && snapshot.endTime === historyEndTime ? snapshot : null;
   const model = useMemo(
     () => backendMode
-      ? buildChartModel(activeSnapshot?.points ?? [], observationComplete ? [] : livePoints, range, historyEndTime, true)
+      ? buildChartModel(activeSnapshot?.points ?? [], backendTrace, range, historyEndTime, true)
       : activeSnapshot
         ? buildChartModel(activeSnapshot.points, livePoints, range, historyEndTime)
         : null,
-    [activeSnapshot, backendMode, historyEndTime, livePoints, observationComplete, range],
+    [activeSnapshot, backendMode, backendTrace, historyEndTime, livePoints, range],
   );
   const hovered = hoverIndex === null || !model ? undefined : model.coordinates[Math.min(hoverIndex, model.coordinates.length - 1)];
   const delta = model ? model.currentPrice - model.firstPrice : 0;
