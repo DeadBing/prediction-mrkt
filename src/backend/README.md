@@ -117,6 +117,20 @@ The Worker still invokes the MM safety service when the runtime is disabled. It 
 
 The participant order path independently checks the same invariant under the market lock. If stale MM liquidity exists, it suspends and commits the incident before rejecting the participant command; no new reservation or cross occurs. Dormant MM planning/admin code remains for a separately approved future phase and must not be enabled without dedicated risk capital and maker/checker approval.
 
+## Economic-calendar automation
+
+Automated `EconomicRelease` markets are disabled by default (`EconomicCalendar:Enabled=false`). The Worker reads a ForexFactoryScrapper-shaped host one New York calendar day at a time from `GET /api/forex/daily?day&month&year`. Production also needs written Forex Factory permission, a reachable scraper, and the remaining group lifecycle/correction work in `docs/economic-calendar-contract.md`. Enabling the flag without those is not an activation approval.
+
+For a local demonstration of the same HTTP path, start the in-repo fixture (it never contacts Forex Factory) and enable the Worker against it:
+
+```sh
+COMPOSE_PROFILES=calendar-demo ECONOMIC_CALENDAR_ENABLED=true docker compose up --build
+```
+
+The fixture listens as compose service `economic-calendar` on `http://127.0.0.1:5055`. High-impact USD CPI y/y and EUR Unemployment Rate rows on Monday, Wednesday and Friday become one event with three binary markets each. A high-impact Trade Balance row without a forecast stays `Discovered`. Default `docker compose up` does not start the fixture and keeps the automation paused.
+
+Useful overrides: `EconomicCalendar__Enabled`, `EconomicCalendar__Mode` (`ForexFactory` or `Mock`), `EconomicCalendar__PrimaryBaseUrl`, `EconomicCalendar__VerificationBaseUrl`, `EconomicCalendar__SyncHorizonDays`.
+
 ## Admin accountability boundary
 
 Manual market lifecycle changes and user block/unblock require a meaningful reason between 5 and 500 characters. Their system outbox audit payload records authenticated actor, entity, action, reason, before/after and timestamp. Resolution confirmation records both proposer and confirmer. Admin read models distinguish pending/retrying/success/dead-letter delivery.

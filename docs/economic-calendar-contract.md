@@ -18,6 +18,7 @@ activation approval.
 - A parsed row must belong to the requested New York calendar date. Rows leaked from the previous or next page are dropped and counted; the comparison is against the provider date, not the UTC date, so `23:59` New York remains valid even when it is already the next UTC day.
 - An entry whose local time is invalid (spring-forward gap) or ambiguous (fall-back overlap) is not convertible to a single UTC instant and is rejected as unparsable.
 - `Mock` mode exists for development and tests and is valid only when the configured provider mode and the stored release provider are both `mock`.
+- Local compose profile `calendar-demo` starts `tools/economic-calendar-scraper-fixture`, which implements the same `/api/health` and `/api/forex/daily` envelope. It does not contact Forex Factory and is not an activation approval. The Worker still uses `ForexFactoryCalendarProvider` and stores provider `forexfactory`. Keep `EconomicCalendar:Enabled=false` unless that profile (or another reachable scraper) is running.
 
 Provider timeout, transport failure, malformed payload, identity mismatch, or disagreement between the two confirmations is retryable. It never selects a direction and never becomes an automatic void.
 
@@ -266,7 +267,9 @@ At minimum, preserve these suites when changing this contract:
 - migration chain application on real PostgreSQL: `PostgresTradingRaceTests` with `ConnectionStrings__Postgres` set.
 - sibling dispute/incident/correction settlement containment: `SettlementChallengeWindowTests`; both lock-order outcomes
   of concurrent sibling dispute submission versus settlement on real PostgreSQL: `PostgresTradingRaceTests` with
-  `ConnectionStrings__Postgres` set.
+  `ConnectionStrings__Postgres` set;
+- scraper HTTP envelope to grouped event creation on real PostgreSQL: `EconomicCalendarScraperFixtureTests` with
+  `ConnectionStrings__Postgres` set and `python3` available.
 
 `LiveEconomicCalendarEndToEndTests` runs the whole pipeline against a real ForexFactoryScrapper instance and a real PostgreSQL database. It is opt-in through `ECONOMIC_CALENDAR_E2E_BASE_URL` and is reported as skipped—not passed—when that URL or the PostgreSQL connection is absent. It is not live CI coverage because it depends on third-party data. Run it after any change to the provider, the filters or the resolution path:
 

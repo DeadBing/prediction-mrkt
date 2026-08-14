@@ -152,6 +152,34 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # Local ForexFactoryScrapper-shaped adapter. Off by default: production activation
+  # still requires EconomicCalendar:Enabled, a real scraper, group lifecycle/correction,
+  # and reviewed Forex Factory permission. This service never contacts forexfactory.com.
+  economic-calendar:
+    profiles: ["calendar-demo"]
+    image: python:3.12-alpine
+    working_dir: /opt/fixture
+    command: ["python", "-u", "server.py"]
+    environment:
+      BIND: "0.0.0.0"
+      PORT: "5000"
+    volumes:
+      - ./tools/economic-calendar-scraper-fixture:/opt/fixture:ro
+    ports:
+      - "127.0.0.1:5055:5000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/health', timeout=2)",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
   web:
     build:
       context: .
