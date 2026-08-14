@@ -1,4 +1,5 @@
 using System.Globalization;
+using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Common;
 
 namespace PredictionMarket.Application.Automation;
@@ -295,7 +296,12 @@ public static class NaturalWeatherPlanner
 /// <summary>One ensemble member's daily extremes. A member missing either value is not counted as valid.</summary>
 public sealed record NaturalEnsembleMember(string Name, decimal? MaximumCelsius, decimal? MinimumCelsius)
 {
-    public bool IsValid => MaximumCelsius.HasValue && MinimumCelsius.HasValue;
+    public bool IsValid =>
+        MaximumCelsius is { } maximum &&
+        MinimumCelsius is { } minimum &&
+        maximum is >= NaturalMarketLimits.MinimumTemperatureCelsius and <= NaturalMarketLimits.MaximumTemperatureCelsius &&
+        minimum is >= NaturalMarketLimits.MinimumTemperatureCelsius and <= NaturalMarketLimits.MaximumTemperatureCelsius &&
+        minimum <= maximum;
 }
 
 /// <summary>The two ensemble probabilities of one weather occurrence.</summary>

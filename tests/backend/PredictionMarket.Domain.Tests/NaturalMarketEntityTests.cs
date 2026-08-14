@@ -103,6 +103,27 @@ public sealed class NaturalMarketEntityTests
         Assert.Throws<DomainException>(() => Observation("bad id with spaces", 5m));
     }
 
+    [Fact]
+    public void A_long_place_is_truncated_so_the_quake_is_still_stored()
+    {
+        var place = new string('x', NaturalMarketLimits.MaximumPlaceLength + 40);
+        var observation = NaturalEarthquakeObservation.Create("usgs", "us7000abcd", "JP", PeriodStart.AddDays(1),
+            5.4m, 35m, 139m, 10m, place, null, "natural-earth-10m-v1", Now);
+
+        Assert.Equal(NaturalMarketLimits.MaximumPlaceLength, observation.Place!.Length);
+    }
+
+    [Fact]
+    public void A_revision_refuses_coordinates_outside_the_earth()
+    {
+        var observation = Observation("us7000abcd", 5.4m);
+
+        Assert.Throws<DomainException>(() => observation.ApplyRevision("JP", PeriodStart.AddDays(3), 6.1m, 91m, 140m,
+            12m, "revised", Now.AddDays(2), "natural-earth-10m-v1", Now.AddDays(2)));
+        Assert.Throws<DomainException>(() => observation.ApplyRevision("JP", PeriodStart.AddDays(3), 6.1m, 36m, 181m,
+            12m, "revised", Now.AddDays(2), "natural-earth-10m-v1", Now.AddDays(2)));
+    }
+
     // ---------------------------------------------------------------- ingestion ledger
 
     /// <summary>

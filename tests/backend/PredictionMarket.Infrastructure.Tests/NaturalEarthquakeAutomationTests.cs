@@ -165,6 +165,38 @@ public sealed class NaturalEarthquakeAutomationTests
     }
 
     /// <summary>
+    /// A readable quake that the domain then rejects must not complete the window. Completing it would let a later
+    /// median or count be computed as if that event had never existed.
+    /// </summary>
+    [Fact]
+    public async Task A_partially_applied_window_stays_incomplete()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(JustAfterMonthStart);
+        var rejectedMonth = PeriodStart.AddMonths(-1);
+        var catalogue = new StubCatalogue
+        {
+            Readings =
+            [
+                .. HistoryFor("JP", 6.4m, 8),
+                Quake("us-kept", 5.4m, rejectedMonth.AddDays(10), JapanLatitude, JapanLongitude),
+                Quake("us bad id", 5.4m, rejectedMonth.AddDays(11), JapanLatitude, JapanLongitude)
+            ]
+        };
+
+        await CreateService(db, catalogue, clock, Settings(("NaturalEarthquake:MaxWindowsPerCycle", "40")))
+            .RunIngestionCycleAsync();
+
+        var row = await db.NaturalEarthquakeIngestions.AsNoTracking()
+            .SingleAsync(x => x.WindowStart == rejectedMonth);
+        Assert.False(row.IsComplete);
+        Assert.Contains("partial apply", row.LastError, StringComparison.Ordinal);
+        Assert.True(await db.NaturalEarthquakeObservations.AnyAsync(x => x.ExternalId == "us-kept"));
+        Assert.False(await db.NaturalEarthquakeObservations.AnyAsync(x => x.ExternalId == "us bad id"));
+    }
+
+    /// <summary>
     /// A month the catalogue refuses for exceeding its result limit is halved until it fits, so history can still
     /// become complete.
     /// </summary>
@@ -529,6 +561,31 @@ public sealed class NaturalEarthquakeAutomationTests
         Assert.Equal("us-first", occurrence.MagnitudeTriggerEventId);
     }
 
+    [Fact]
+    public async Task The_count_condition_is_met_at_the_nth_qualifying_quake()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(JustAfterMonthStart);
+        var catalogue = await CreateOccurrenceAsync(db, clock);
+
+        catalogue.Readings =
+        [
+            .. catalogue.Readings,
+            .. Enumerable.Range(0, 8).Select(index => Quake($"us-count{index}", 3.5m,
+                PeriodStart.AddDays(index + 1), JapanLatitude, JapanLongitude))
+        ];
+        clock.Set(PeriodStart.AddDays(10));
+        await CreateService(db, catalogue, clock, Settings(("NaturalEarthquake:MaxWindowsPerCycle", "40"))).RunIngestionCycleAsync();
+        await CreateService(db, catalogue, clock).RunMarketCycleAsync();
+
+        var occurrence = await db.NaturalEarthquakeOccurrences.AsNoTracking().SingleAsync(x => x.PeriodStart == PeriodStart);
+        Assert.Equal(PeriodStart.AddDays(8), occurrence.CountConditionMetAt);
+        Assert.Null(occurrence.MagnitudeConditionMetAt);
+        Assert.Null(occurrence.MagnitudeTriggerEventId);
+        Assert.NotEqual(NaturalOccurrenceStatus.Resolved, occurrence.Status);
+    }
+
     // ---------------------------------------------------------------- lifecycle and resolution
 
     [Fact]
@@ -734,6 +791,7 @@ public sealed class NaturalEarthquakeAutomationTests
         var result = await CreateService(db, catalogue, clock).RunMarketCycleAsync();
 
         Assert.Equal(0, result.OccurrencesResolved);
+        Assert.Equal(1, result.OccurrencesStalled);
         var occurrence = await db.NaturalEarthquakeOccurrences.AsNoTracking().SingleAsync(x => x.PeriodStart == PeriodStart);
         Assert.Equal(NaturalOccurrenceStatus.Stalled, occurrence.Status);
         Assert.Null(occurrence.MagnitudeResult);
@@ -766,6 +824,15 @@ public sealed class NaturalEarthquakeAutomationTests
         Assert.Equal(0, result.OccurrencesResolved);
         var reloaded = await db.NaturalEarthquakeOccurrences.AsNoTracking().SingleAsync(x => x.PeriodStart == PeriodStart);
         Assert.Contains("boundary dataset", reloaded.LastError, StringComparison.Ordinal);
+        Assert.Equal(NaturalOccurrenceStatus.AwaitingObservation, reloaded.Status);
+        Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
+
+        clock.Set(ResolutionBoundary.AddDays(3));
+        var stalledPass = await CreateService(db, catalogue, clock).RunMarketCycleAsync();
+
+        Assert.Equal(1, stalledPass.OccurrencesStalled);
+        Assert.Equal(NaturalOccurrenceStatus.Stalled,
+            (await db.NaturalEarthquakeOccurrences.AsNoTracking().SingleAsync(x => x.PeriodStart == PeriodStart)).Status);
         Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
     }
 

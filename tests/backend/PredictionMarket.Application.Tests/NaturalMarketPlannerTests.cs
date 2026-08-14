@@ -374,6 +374,23 @@ public sealed class NaturalMarketPlannerTests
     }
 
     [Fact]
+    public void An_implausible_or_inconsistent_member_is_not_counted()
+    {
+        var members = new[]
+        {
+            new NaturalEnsembleMember("member00", 35m, 20m),
+            new NaturalEnsembleMember("member01", 120m, 20m),
+            new NaturalEnsembleMember("member02", 35m, -120m),
+            new NaturalEnsembleMember("member03", 20m, 35m)
+        };
+
+        var probabilities = NaturalWeatherProbabilities.FromEnsemble(members, 34, 24);
+
+        Assert.Equal(1, probabilities.ValidMembers);
+        Assert.Equal(10_000, probabilities.MaximumRawBps);
+    }
+
+    [Fact]
     public void An_ensemble_without_a_single_valid_member_produces_no_probability() =>
         Assert.Throws<DomainException>(() => NaturalWeatherProbabilities.FromEnsemble(
             [new NaturalEnsembleMember("member00", null, null)], 34, 24));

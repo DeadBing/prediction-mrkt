@@ -326,9 +326,18 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                 }
             }
 
-            // A window is only recorded as read when every reading in it was stored; otherwise a later count could be
-            // computed from a partially applied window.
-            row.RecordSuccess(stored, now);
+            // A window is only recorded as read when every in-country reading was stored. Completing a partial apply
+            // would let a later count or median be computed from a missing event.
+            if (stored != located.Length)
+            {
+                row.RecordFailure(
+                    $"Stored {stored} of {located.Length} in-country readings; the window stays incomplete so a later count cannot be computed from a partial apply.",
+                    now.Add(settings.RetryDelay), now);
+            }
+            else
+            {
+                row.RecordSuccess(stored, now);
+            }
             await db.SaveChangesAsync(cancellationToken);
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
             db.ChangeTracker.Clear();
@@ -652,6 +661,15 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                 return false;
             }
 
+            // History completeness is re-read under the creation transaction. A window that finished after the outer
+            // pass decided on a fallback must not freeze LastKnownGood or Default for the month.
+            if (thresholds.Source != NaturalThresholdSource.History &&
+                await IsHistoryCompleteAsync(period, settings, cancellationToken))
+            {
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return false;
+            }
+
             var eventSlug = NaturalEarthquakePlanner.EventSlug(catalogue.Name, country.Code, period.PeriodStart);
             if (await db.Events.AnyAsync(x => x.Slug == eventSlug, cancellationToken))
             {
@@ -939,6 +957,7 @@ internal sealed class EfNaturalEarthquakeAutomationService(
 
                     var outcome = await PersistResolutionAsync(occurrence.Id, adminId!.Value, fetch, settings, cancellationToken);
                     if (outcome == ResolutionOutcome.Created) resolved++;
+                    else if (outcome == ResolutionOutcome.Stalled) stalled++;
                     else if (outcome == ResolutionOutcome.Retry) retried++;
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
@@ -956,7 +975,7 @@ internal sealed class EfNaturalEarthquakeAutomationService(
         return new ResolutionPassResult(resolved, stalled, retried, failed);
     }
 
-    internal enum ResolutionOutcome { Created, Retry, AlreadyDone }
+    internal enum ResolutionOutcome { Created, Retry, AlreadyDone, Stalled }
 
     /// <summary>
     /// Resolves both markets of one occurrence in a single transaction, so an occurrence can never be left with one
@@ -1066,7 +1085,7 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                 await db.SaveChangesAsync(cancellationToken);
                 if (transaction is not null) await transaction.CommitAsync(cancellationToken);
                 db.ChangeTracker.Clear();
-                return ResolutionOutcome.Retry;
+                return ResolutionOutcome.Stalled;
             }
 
             occurrence.RecordFinalObservation(observedMaximum, observedCount, fetch.SourceUrl, fetch.VerificationSourceUrl, now);
@@ -1222,6 +1241,19 @@ internal sealed class EfNaturalEarthquakeAutomationService(
     {
         occurrence.MarkAwaitingObservation(now);
         occurrence.ScheduleRetry(error, now.Add(settings.RetryDelay), now);
+        if (now >= occurrence.PeriodEnd.Add(settings.FinalSettlementDelay).Add(settings.StallAfter) &&
+            occurrence.Status != NaturalOccurrenceStatus.Stalled)
+        {
+            occurrence.MarkStalled(now);
+            logger.LogWarning(
+                "Earthquake occurrence {OccurrenceId} ({Country} {Period:yyyy-MM}) is still unresolved after the stall boundary; it stays on retry and is never voided automatically.",
+                occurrence.Id, occurrence.CountryCode, occurrence.PeriodStart);
+            await db.SaveChangesAsync(cancellationToken);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+            db.ChangeTracker.Clear();
+            return ResolutionOutcome.Stalled;
+        }
+
         await db.SaveChangesAsync(cancellationToken);
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         db.ChangeTracker.Clear();

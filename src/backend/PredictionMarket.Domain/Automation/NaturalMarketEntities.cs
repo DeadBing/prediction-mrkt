@@ -232,10 +232,10 @@ public sealed class NaturalEarthquakeObservation
         CountryCode = NaturalMarketLimits.NormalizeCountryCode(countryCode);
         OccurredAt = NaturalMarketLimits.RequireUtc(occurredAt, "Earthquake time must be stored in UTC.");
         Magnitude = RequireMagnitude(magnitude);
-        Latitude = latitude is >= -90m and <= 90m ? latitude : throw new DomainException("Latitude must be between -90 and 90 degrees.");
-        Longitude = longitude is >= -180m and <= 180m ? longitude : throw new DomainException("Longitude must be between -180 and 180 degrees.");
+        Latitude = RequireLatitude(latitude);
+        Longitude = RequireLongitude(longitude);
         DepthKm = depthKm;
-        Place = NaturalMarketLimits.Optional(place, NaturalMarketLimits.MaximumPlaceLength, "Earthquake place is too long.");
+        Place = TruncatePlace(place);
         SourceUpdatedAt = sourceUpdatedAt?.ToUniversalTime();
         GeoVersion = NaturalMarketLimits.Text(geoVersion, NaturalMarketLimits.MaximumGeoVersionLength, "Geography version is invalid.");
         FirstSeenAt = now;
@@ -276,10 +276,10 @@ public sealed class NaturalEarthquakeObservation
         CountryCode = NaturalMarketLimits.NormalizeCountryCode(countryCode);
         OccurredAt = NaturalMarketLimits.RequireUtc(occurredAt, "Earthquake time must be stored in UTC.");
         Magnitude = RequireMagnitude(magnitude);
-        Latitude = latitude;
-        Longitude = longitude;
+        Latitude = RequireLatitude(latitude);
+        Longitude = RequireLongitude(longitude);
         DepthKm = depthKm;
-        Place = NaturalMarketLimits.Optional(place, NaturalMarketLimits.MaximumPlaceLength, "Earthquake place is too long.");
+        Place = TruncatePlace(place);
         SourceUpdatedAt = sourceUpdatedAt?.ToUniversalTime();
         GeoVersion = NaturalMarketLimits.Text(geoVersion, NaturalMarketLimits.MaximumGeoVersionLength, "Geography version is invalid.");
         UpdatedAt = now;
@@ -296,6 +296,21 @@ public sealed class NaturalEarthquakeObservation
 
     private static decimal RequireMagnitude(decimal value) =>
         value is >= -2m and <= 12m ? value : throw new DomainException("Earthquake magnitude is out of range.");
+
+    private static decimal RequireLatitude(decimal value) =>
+        value is >= -90m and <= 90m ? value : throw new DomainException("Latitude must be between -90 and 90 degrees.");
+
+    private static decimal RequireLongitude(decimal value) =>
+        value is >= -180m and <= 180m ? value : throw new DomainException("Longitude must be between -180 and 180 degrees.");
+
+    /// <summary>
+    /// Place is display and audit only. A long USGS string must never drop a deciding magnitude or count.
+    /// </summary>
+    private static string? TruncatePlace(string? place)
+    {
+        var text = NaturalMarketLimits.Trim(place ?? string.Empty, NaturalMarketLimits.MaximumPlaceLength);
+        return string.IsNullOrEmpty(text) ? null : text;
+    }
 }
 
 /// <summary>
