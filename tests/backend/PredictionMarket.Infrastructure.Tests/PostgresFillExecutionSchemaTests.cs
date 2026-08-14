@@ -30,15 +30,20 @@ public sealed class PostgresFillExecutionSchemaTests
         var seeded = await SeedTradeableMarketAsync(database);
 
         await using var placeDb = database.CreateDbContext();
-        var first = await PlaceAsync(placeDb, seeded, seeded.YesOutcomeId, 5_200, seeded.FirstWalletId);
-        var second = await PlaceAsync(placeDb, seeded, seeded.NoOutcomeId, 4_800, seeded.SecondWalletId);
-        Assert.Equal(OrderStatus.Filled, first.Status);
+        var first = await PlaceAsync(placeDb, seeded, seeded.YesOutcomeId, 5_200, seeded.FirstWalletId,
+            OrderTimeInForce.GoodTillCancelled);
+        Assert.Equal(OrderStatus.Open, first.Status);
+        var second = await PlaceAsync(placeDb, seeded, seeded.NoOutcomeId, 4_800, seeded.SecondWalletId,
+            OrderTimeInForce.ImmediateOrCancel);
         Assert.Equal(OrderStatus.Filled, second.Status);
 
         await using var verify = database.CreateDbContext();
+        var orders = await verify.Orders.AsNoTracking().Where(x => x.MarketId == seeded.MarketId).ToListAsync();
+        Assert.Equal(2, orders.Count);
+        Assert.All(orders, order => Assert.Equal(OrderStatus.Filled, order.Status));
         var fills = await verify.Fills.AsNoTracking().Where(x => x.MarketId == seeded.MarketId).ToListAsync();
         Assert.Equal(2, fills.Count);
-        Assert.Equal(1, fills.Select(x => x.ExecutionGroupId).Distinct().Count());
+        Assert.Single(fills.Select(x => x.ExecutionGroupId).Distinct());
         Assert.Equal([0, 1], fills.Select(x => x.ExecutionIndex).OrderBy(x => x).ToArray());
 
         await using var connection = database.OpenConnection();
@@ -118,11 +123,12 @@ public sealed class PostgresFillExecutionSchemaTests
         SeededMarket seeded,
         Guid outcomeId,
         int priceAtoms,
-        Guid walletId) =>
+        Guid walletId,
+        OrderTimeInForce timeInForce) =>
         new EfOrderCommandService(db, new OrderMatchingEngine(), new FixedClock(Now),
             new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build())
             .PlaceAsync(new PlaceOrderCommand(
-                walletId, seeded.MarketId, outcomeId, OrderSide.Buy, OrderTimeInForce.ImmediateOrCancel,
+                walletId, seeded.MarketId, outcomeId, OrderSide.Buy, timeInForce,
                 OrderSource.Limit, priceAtoms, 1, Guid.NewGuid()));
 
     private static async Task<SeededMarket> SeedTradeableMarketAsync(FillDatabase database)
