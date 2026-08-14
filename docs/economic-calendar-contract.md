@@ -10,16 +10,18 @@ The only calendar provider is a reachable [ForexFactoryScrapper](https://github.
 
 The scraper's open-source licence covers its code, not the right to copy or republish the calendar feed.
 Compose deploys a live [ForexFactoryScrapper](https://github.com/AtaCanYmc/ForexFactoryScrapper) instance as
-`economic-calendar` and enables the Worker against it. Keep feed-republication permission in force for that
-host. `tools/economic-calendar-scraper-fixture` is a test-only HTTP stand-in and must not be the production
-calendar service.
+`economic-calendar` and enables the Worker against it when `ECONOMIC_CALENDAR_ENABLED` is unset or `true`.
+Set `ECONOMIC_CALENDAR_ENABLED=false` in `.env` to pause discovery and resolution. Compose pins
+`EconomicCalendar:Mode` to `ForexFactory`. The Worker does not wait for scraper health. Keep
+feed-republication permission in force for that host. `tools/economic-calendar-scraper-fixture` is a
+test-only HTTP stand-in and must not be the production calendar service.
 
 - One request per calendar day against `GET /api/forex/daily?day&month&year`. `/api/bundle` is deliberately not used: it swallows per-day failures and returns `HTTP 200` with a silently shortened list, which would be indistinguishable from "no events that day".
 - The `day`/`month`/`year` parameters address a ForexFactory page, whose calendar day and clock are `America/New_York`. The provider therefore iterates New York calendar dates and converts each `Time` field from `dd/MM/yyyy HH:mm` in `America/New_York` to UTC.
 - A parsed row must belong to the requested New York calendar date. Rows leaked from the previous or next page are dropped and counted; the comparison is against the provider date, not the UTC date, so `23:59` New York remains valid even when it is already the next UTC day.
 - An entry whose local time is invalid (spring-forward gap) or ambiguous (fall-back overlap) is not convertible to a single UTC instant and is rejected as unparsable.
 - `Mock` mode exists for development and tests and is valid only when the configured provider mode and the stored release provider are both `mock`.
-- Compose service `economic-calendar` is the live ForexFactoryScrapper. The Worker uses `ForexFactoryCalendarProvider` and stores provider `forexfactory`. The process-level setting still defaults to disabled so a bare `dotnet run` without that host does not create markets. The in-repo fixture remains for CI and `EconomicCalendarScraperFixtureTests` only.
+- Compose service `economic-calendar` is the live ForexFactoryScrapper. The Worker uses `ForexFactoryCalendarProvider` and stores provider `forexfactory`. The process-level setting still defaults to disabled so a bare `dotnet run` without that host does not create markets. Compose defaults `ECONOMIC_CALENDAR_ENABLED` to `true` when the variable is absent. The in-repo fixture remains for CI and `EconomicCalendarScraperFixtureTests` only.
 
 Provider timeout, transport failure, malformed payload, identity mismatch, or disagreement between the two confirmations is retryable. It never selects a direction and never becomes an automatic void.
 

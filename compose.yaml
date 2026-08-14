@@ -27,10 +27,11 @@ x-dotnet-environment: &dotnet-environment
   PriceProvider__BinanceVerificationBaseUrl: ${BINANCE_VERIFICATION_API_BASE_URL:-https://data-api.binance.vision}
   HourlyAutomation__Enabled: ${HOURLY_AUTOMATION_ENABLED:-true}
   HourlyAutomation__CompleteSets: ${HOURLY_AUTOMATION_COMPLETE_SETS:-0}
-  # Forced on so a stale production .env ECONOMIC_CALENDAR_ENABLED=false cannot hide
-  # the Worker after deploy. The calendar host is the live ForexFactoryScrapper service.
-  EconomicCalendar__Enabled: "true"
-  EconomicCalendar__Mode: ${ECONOMIC_CALENDAR_MODE:-ForexFactory}
+  # Default on. ECONOMIC_CALENDAR_ENABLED=false pauses discovery/resolution; group
+  # close of existing markets still runs. Mode is pinned so a stale Mock .env cannot
+  # settle live-looking rows from the in-process mock provider.
+  EconomicCalendar__Enabled: ${ECONOMIC_CALENDAR_ENABLED:-true}
+  EconomicCalendar__Mode: ForexFactory
   EconomicCalendar__PrimaryBaseUrl: ${ECONOMIC_CALENDAR_PRIMARY_BASE_URL:-http://economic-calendar:5000}
   EconomicCalendar__VerificationBaseUrl: ${ECONOMIC_CALENDAR_VERIFICATION_BASE_URL:-http://economic-calendar:5000}
   DataProtection__KeysPath: /var/lib/prediction-market/keys
@@ -151,8 +152,6 @@ services:
       migrator:
         condition: service_completed_successfully
       api:
-        condition: service_healthy
-      economic-calendar:
         condition: service_healthy
     restart: unless-stopped
 
