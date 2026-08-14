@@ -18,82 +18,97 @@ public sealed class PostgresLiveReferenceQuotePublisher(
     internal static readonly TimeSpan PublishInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaximumReconnectDelay = TimeSpan.FromSeconds(30);
     private DateTimeOffset nextPruneAt = DateTimeOffset.MinValue;
+    private DateTimeOffset nextConnectAt = DateTimeOffset.MinValue;
+    private TimeSpan reconnectDelay = TimeSpan.FromSeconds(1);
+    private NpgsqlConnection? connection;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        NpgsqlConnection? connection = null;
-        var reconnectDelay = TimeSpan.FromSeconds(1);
-        var nextConnectAt = DateTimeOffset.MinValue;
         using var timer = new PeriodicTimer(PublishInterval, clock);
         try
         {
             while (await timer.WaitForNextTickAsync(stoppingToken))
-            {
-                var batch = quotes.Drain();
-                if (batch.Count == 0) continue;
-                if (clock.GetUtcNow() < nextConnectAt)
-                {
-                    quotes.Restore(batch);
-                    continue;
-                }
-
-                var index = 0;
-                try
-                {
-                    if (connection is null || connection.FullState != System.Data.ConnectionState.Open)
-                    {
-                        if (connection is not null) await connection.DisposeAsync();
-                        connection = new NpgsqlConnection(options.ConnectionString);
-                        await connection.OpenAsync(stoppingToken);
-                    }
-
-                    for (; index < batch.Count; index++)
-                    {
-                        if (!LiveReferenceQuoteFreshness.IsCurrent(batch[index], clock.GetUtcNow()))
-                            continue;
-                        await PersistDisplayTickAsync(connection, batch[index], stoppingToken);
-                        await NotifyAsync(connection, batch[index], stoppingToken);
-                    }
-
-                    await PruneDisplayTicksAsync(connection, stoppingToken);
-                    reconnectDelay = TimeSpan.FromSeconds(1);
-                    nextConnectAt = DateTimeOffset.MinValue;
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception exception)
-                {
-                    quotes.Restore(batch, index);
-                    if (connection is not null)
-                    {
-                        await connection.DisposeAsync();
-                        connection = null;
-                    }
-                    nextConnectAt = clock.GetUtcNow() + reconnectDelay;
-                    logger.LogWarning(exception,
-                        "Live reference quote relay publish failed; reconnecting in {DelaySeconds} seconds",
-                        reconnectDelay.TotalSeconds);
-                    reconnectDelay = TimeSpan.FromSeconds(Math.Min(
-                        MaximumReconnectDelay.TotalSeconds, reconnectDelay.TotalSeconds * 2));
-                }
-            }
+                await RunOnceAsync(stoppingToken);
         }
         finally
         {
-            if (connection is not null) await connection.DisposeAsync();
+            if (connection is not null)
+            {
+                await connection.DisposeAsync();
+                connection = null;
+            }
         }
     }
 
+    internal async Task RunOnceAsync(CancellationToken stoppingToken)
+    {
+        var now = clock.GetUtcNow();
+        var batch = quotes.Drain();
+        var pruneDue = now >= nextPruneAt;
+        if (batch.Count == 0 && !pruneDue)
+            return;
+        if (now < nextConnectAt)
+        {
+            if (batch.Count > 0)
+                quotes.Restore(batch);
+            return;
+        }
+
+        var index = 0;
+        try
+        {
+            await EnsureOpenAsync(stoppingToken);
+            for (; index < batch.Count; index++)
+            {
+                if (!LiveReferenceQuoteFreshness.IsCurrent(batch[index], now))
+                    continue;
+                await PersistDisplayTickAsync(connection!, batch[index], stoppingToken);
+                await NotifyAsync(connection!, batch[index], stoppingToken);
+            }
+
+            if (pruneDue)
+                await PruneDisplayTicksAsync(connection!, stoppingToken);
+            reconnectDelay = TimeSpan.FromSeconds(1);
+            nextConnectAt = DateTimeOffset.MinValue;
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            quotes.Restore(batch, index);
+            if (connection is not null)
+            {
+                await connection.DisposeAsync();
+                connection = null;
+            }
+            nextConnectAt = clock.GetUtcNow() + reconnectDelay;
+            logger.LogWarning(exception,
+                "Live reference quote relay publish failed; reconnecting in {DelaySeconds} seconds",
+                reconnectDelay.TotalSeconds);
+            reconnectDelay = TimeSpan.FromSeconds(Math.Min(
+                MaximumReconnectDelay.TotalSeconds, reconnectDelay.TotalSeconds * 2));
+        }
+    }
+
+    private async Task EnsureOpenAsync(CancellationToken stoppingToken)
+    {
+        if (connection is not null && connection.FullState == System.Data.ConnectionState.Open)
+            return;
+        if (connection is not null) await connection.DisposeAsync();
+        connection = new NpgsqlConnection(options.ConnectionString);
+        await connection.OpenAsync(stoppingToken);
+    }
+
     private async Task PersistDisplayTickAsync(
-        NpgsqlConnection connection,
+        NpgsqlConnection openConnection,
         LiveReferenceQuote quote,
         CancellationToken cancellationToken)
     {
         try
         {
-            await QuoteDisplayTickPersistence.UpsertAsync(connection, quote, cancellationToken);
+            await QuoteDisplayTickPersistence.UpsertAsync(openConnection, quote, cancellationToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -102,13 +117,13 @@ public sealed class PostgresLiveReferenceQuotePublisher(
         }
     }
 
-    private async Task PruneDisplayTicksAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    private async Task PruneDisplayTicksAsync(NpgsqlConnection openConnection, CancellationToken cancellationToken)
     {
         var now = clock.GetUtcNow().ToUniversalTime();
         if (now < nextPruneAt) return;
         try
         {
-            await QuoteDisplayTickPersistence.PruneAsync(connection, now, cancellationToken);
+            await QuoteDisplayTickPersistence.PruneExpiredAsync(openConnection, now, cancellationToken);
             nextPruneAt = now + TimeSpan.FromMinutes(1);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -118,12 +133,19 @@ public sealed class PostgresLiveReferenceQuotePublisher(
         }
     }
 
+    public override void Dispose()
+    {
+        connection?.Dispose();
+        connection = null;
+        base.Dispose();
+    }
+
     private static async Task NotifyAsync(
-        NpgsqlConnection connection,
+        NpgsqlConnection openConnection,
         LiveReferenceQuote quote,
         CancellationToken cancellationToken)
     {
-        await using var command = connection.CreateCommand();
+        await using var command = openConnection.CreateCommand();
         command.CommandText = "SELECT pg_notify(@channel, @payload)";
         command.Parameters.AddWithValue("channel", LiveReferenceQuoteTransportOptions.ChannelName);
         command.Parameters.AddWithValue("payload", LiveReferenceQuoteProtocol.Serialize(quote));
