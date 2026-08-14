@@ -877,7 +877,7 @@ internal sealed class EfNaturalEarthquakeAutomationService(
             .Select(x => new PeriodObservation(x.ExternalId, x.OccurredAt, x.Magnitude))
             .ToListAsync(cancellationToken);
 
-    private readonly record struct PeriodObservation(string ExternalId, DateTimeOffset OccurredAt, decimal Magnitude);
+    private sealed record PeriodObservation(string ExternalId, DateTimeOffset OccurredAt, decimal Magnitude);
 
     // ---------------------------------------------------------------- resolution
 
