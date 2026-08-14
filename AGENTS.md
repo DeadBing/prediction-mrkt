@@ -78,6 +78,7 @@ Treat the following as defects unless the change proves a safe exception:
 - a rolling-deploy identity change without compatibility/adoption logic;
 - an automated market published with a derived threshold or probability whose source is not recorded and stated in its rules;
 - resolving an automated market against a reference dataset version other than the one it was published with;
+- an earthquake month published when the history median rounds below 1, or a weather observation window inferred from the betting boundary instead of the reported local day;
 - frontend status, mock, or localization behavior diverging from the live API contract.
 
 Review for correctness and regressions first. Leave formatting and style enforcement to the repository tools unless formatting itself changes behavior.

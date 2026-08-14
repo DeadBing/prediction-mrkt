@@ -307,6 +307,7 @@ const earthquakeFactsBase = {
   countryCode: "JP",
   countryNameEn: "Japan",
   countryNameRu: "Япония",
+  countryLocativeRu: "в Японии",
   periodStart: isoAt(monthStartMs),
   periodEnd: isoAt(monthEndMs),
   minimumMagnitude: 3,
@@ -393,11 +394,17 @@ const weatherFactsBase = {
   cityCode: "tokyo",
   cityNameEn: "Tokyo",
   cityNameRu: "Токио",
+  cityLocativeRu: "в Токио",
   countryCode: "JP",
+  countryNameEn: "Japan",
+  countryNameRu: "Япония",
   targetDate: weatherTargetDate,
   timeZoneId: "Asia/Tokyo",
+  localDayStart: isoAt(weatherDayStartMs),
+  localDayEnd: isoAt(weatherDayEndMs),
   probabilitySource: "Ensemble" as const,
-  fallbackReason: null,
+  fallbackReason: "None" as const,
+  fallbackDetail: null,
   ensembleMembers: 31,
   ensembleModel: "gfs_seamless",
 } satisfies Omit<
@@ -501,8 +508,8 @@ const naturalDetails: Record<string, MarketDetail> = Object.fromEntries(naturalS
     reference: earthquake
       ? { provider: "usgs", symbol: "JP", interval: "1mo" }
       : { provider: "open-meteo", symbol: "tokyo", interval: "1d" },
-    observationStartsAt: earthquake ? earthquake.periodStart : market.tradingClosesAt ?? market.opensAt,
-    observationEndsAt: earthquake ? earthquake.periodEnd : market.closesAt,
+    observationStartsAt: earthquake ? earthquake.periodStart : weather!.localDayStart,
+    observationEndsAt: earthquake ? earthquake.periodEnd : weather!.localDayEnd,
     challengeWindowMinutes: 5,
     resolvedAt,
     resolution: winner ? {

@@ -126,6 +126,7 @@ interface BackendNaturalEarthquake {
   countryCode: string;
   countryNameEn: string;
   countryNameRu: string;
+  countryLocativeRu: string;
   periodStart: string;
   periodEnd: string;
   threshold: number;
@@ -147,15 +148,21 @@ interface BackendNaturalWeather {
   cityCode: string;
   cityNameEn: string;
   cityNameRu: string;
+  cityLocativeRu: string;
   countryCode: string;
+  countryNameEn: string;
+  countryNameRu: string;
   targetDate: string;
   timeZoneId: string;
+  localDayStart: string;
+  localDayEnd: string;
   thresholdCelsius: number;
   forecastCelsius: number;
   rawProbabilityBps: number;
   baseProbabilityBps: number;
-  probabilitySource: "History" | "Ensemble" | "Fallback";
-  fallbackReason: string | null;
+  probabilitySource: "Ensemble" | "Fallback";
+  fallbackReason: "None" | "EnsembleUnavailable" | "EnsembleInsufficientMembers";
+  fallbackDetail: string | null;
   ensembleMembers: number;
   ensembleModel: string;
   actualCelsius: number | null;
@@ -815,12 +822,9 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
     const naturalDescription = earthquake
       ? naturalEarthquakeDescription(earthquake, locale)
       : weather ? naturalWeatherDescription(weather, locale) : null;
-    // Earthquakes observe the whole traded month. A temperature market observes the target local day, whose start is
-    // the betting boundary five minutes earlier; the exact local midnight is not part of the public contract.
-    const naturalObservationStartsAt = earthquake
-      ? earthquake.periodStart
-      : weather ? rawMarket.tradingClosesAt ?? rawMarket.opensAt : null;
-    const naturalObservationEndsAt = earthquake ? earthquake.periodEnd : weather ? rawMarket.closesAt : null;
+    // Earthquakes observe the whole traded month; a temperature market observes the local day the API reports.
+    const naturalObservationStartsAt = earthquake ? earthquake.periodStart : weather?.localDayStart ?? null;
+    const naturalObservationEndsAt = earthquake ? earthquake.periodEnd : weather?.localDayEnd ?? null;
 
     let resolutionEvidence: Record<string, unknown> = {};
     if (rawMarket.resolution?.evidenceJson) {

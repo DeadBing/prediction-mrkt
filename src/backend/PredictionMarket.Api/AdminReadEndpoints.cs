@@ -617,7 +617,8 @@ public static class AdminReadEndpoints
                 x.MinimumRawProbabilityBps,
                 x.MinimumBaseProbabilityBps,
                 ProbabilitySource = x.ProbabilitySource.ToString(),
-                x.FallbackReason,
+                FallbackReason = x.FallbackReason.ToString(),
+                x.FallbackDetail,
                 x.EnsembleMembers,
                 Status = x.Status.ToString(),
                 x.PredictionEventId,
@@ -649,7 +650,17 @@ public static class AdminReadEndpoints
         PredictionMarketDbContext db,
         INaturalCountryLocator locator,
         CancellationToken ct) =>
-        Results.Ok(new
+        Results.Ok(await LoadNaturalConfigAsync(db, locator, ct));
+
+    /// <summary>
+    /// The coverage tables an operator can toggle, plus the running binary's boundary-dataset identity. Locative
+    /// phrases stay off this payload: they are authored into market copy and are not an activation control.
+    /// </summary>
+    internal static async Task<object> LoadNaturalConfigAsync(
+        PredictionMarketDbContext db,
+        INaturalCountryLocator locator,
+        CancellationToken ct) =>
+        new
         {
             locator.GeoVersion,
             Countries = await db.NaturalEarthquakeCountries.AsNoTracking()
@@ -665,7 +676,7 @@ public static class AdminReadEndpoints
                     x.UpdatedAt
                 })
                 .ToListAsync(ct)
-        });
+        };
 
     internal static async Task<object> LoadEconomicCalendarAsync(
         PredictionMarketDbContext db,

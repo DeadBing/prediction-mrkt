@@ -31,6 +31,7 @@ A natural market carries its structured facts so a client localises its own copy
 | --- | --- | --- |
 | `kind` | `MaximumMagnitude` \| `EarthquakeCount` | which question this market asks |
 | `countryCode`, `countryNameEn`, `countryNameRu` | string | ISO-3166 alpha-2 and both display names |
+| `countryLocativeRu` | string | the complete Russian «в …»/«на …» phrase, so a client never inflects the country name |
 | `periodStart`, `periodEnd` | UTC ISO-8601 | the traded month, half-open `[start, end)` |
 | `threshold` | integer | the frozen magnitude or event count the market resolves at or above |
 | `minimumMagnitude` | decimal | the catalogue magnitude filter both history and settlement used |
@@ -48,14 +49,18 @@ Both observed values are reported on both kinds, because one confirmed reading o
 | Field | Type | Notes |
 | --- | --- | --- |
 | `kind` | `MaximumTemperature` \| `MinimumTemperature` | which question this market asks |
-| `cityCode`, `cityNameEn`, `cityNameRu`, `countryCode` | string | the frozen location identity |
+| `cityCode`, `cityNameEn`, `cityNameRu` | string | the frozen city identity |
+| `cityLocativeRu` | string | the complete Russian «в …» phrase, so a client never inflects the city name |
+| `countryCode`, `countryNameEn`, `countryNameRu` | string | the city's country, for display only |
 | `targetDate` | `yyyy-MM-dd` | a plain calendar date in the city's zone, not a timestamp |
 | `timeZoneId` | IANA string | the zone that defines the local day |
+| `localDayStart`, `localDayEnd` | UTC ISO-8601 | the observed local day, half-open `[start, end)`; never inferred from the betting boundary |
 | `thresholdCelsius` | integer | the rounded, frozen threshold, in °C |
 | `forecastCelsius` | decimal | the unrounded forecast the threshold was rounded from |
 | `rawProbabilityBps`, `baseProbabilityBps` | integer basis points | the ensemble share and the same value clamped to `500..9500` |
-| `probabilitySource` | `History` \| `Ensemble` \| `Fallback` | the weather automation writes only `Ensemble` or `Fallback`; `Fallback` means no ensemble evidence backs the published probability |
-| `fallbackReason` | string, nullable | why the ensemble was unusable; non-null exactly when `probabilitySource` is `Fallback` |
+| `probabilitySource` | `Ensemble` \| `Fallback` | `Fallback` means no ensemble evidence backs the published probability |
+| `fallbackReason` | `None` \| `EnsembleUnavailable` \| `EnsembleInsufficientMembers` | `None` on an ensemble probability; a stable code so a client can localise it |
+| `fallbackDetail` | string, nullable | the provider diagnostic behind a fallback; English prose, never localised and never a contract value |
 | `ensembleMembers` | integer | valid members counted, `0` for a fallback |
 | `ensembleModel` | string | the frozen ensemble model identifier |
 | `actualCelsius` | decimal, nullable | the **unrounded** settlement reading; null before resolution |
@@ -235,7 +240,7 @@ The resolution-correction routes are deliberately **not** refused, exactly as fo
 
 `GET /api/admin/natural/earthquakes?status={NaturalOccurrenceStatus}&limit={1..500}` returns `occurrences` ordered by period start descending, the 30 newest `ingestion` ledger windows, and the total `observationCount`. Each occurrence carries provider and country identity, the traded period, both thresholds with the magnitude filter, the raw and published probability of each question, both threshold sources, the history window and month count, `geoVersion`, status, event id, both condition-met timestamps with the magnitude trigger event id, the confirmed observed maximum and count, both results, both confirmation URLs, creation and resolution timestamps, and retry accounting with the last error. Each ingestion row carries its window, `geoVersion`, magnitude filter, events stored, completion and last-success timestamps, attempts, next attempt and last error.
 
-`GET /api/admin/natural/weather?status={NaturalOccurrenceStatus}&limit={1..500}` returns `occurrences` ordered by target date descending. Each carries provider and city identity, the target date with its time zone and local day bounds, the frozen point (latitude, longitude, elevation, cell selection, temperature unit, ensemble model), both forecasts and both rounded thresholds, the raw and published probability of each question, the probability source with its fallback reason and valid member count, status, event id, both actual readings with their observation time, both results, the forecast/ensemble/settlement/verification URLs, creation and resolution timestamps, and retry accounting.
+`GET /api/admin/natural/weather?status={NaturalOccurrenceStatus}&limit={1..500}` returns `occurrences` ordered by target date descending. Each carries provider and city identity, the target date with its time zone and local day bounds, the frozen point (latitude, longitude, elevation, cell selection, temperature unit, ensemble model), both forecasts and both rounded thresholds, the raw and published probability of each question, the probability source, the `fallbackReason` code (`None` on an ensemble probability), the untranslated `fallbackDetail` diagnostic, the valid member count, status, event id, both actual readings with their observation time, both results, the forecast/ensemble/settlement/verification URLs, creation and resolution timestamps, and retry accounting.
 
 Both accept `MarketsCreated`, `AwaitingObservation`, `Stalled` and `Resolved`; an unknown status returns `400 unknown_occurrence_status`. `GET /api/admin/natural/config` returns the running binary's `geoVersion` plus the two coverage tables an operator can toggle: countries with code, both display names, active flag and sort order, and cities with code, both city and country display names, country code, the Open-Meteo location id, latitude, longitude, elevation, time zone, active flag and sort order.
 

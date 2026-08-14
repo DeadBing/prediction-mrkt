@@ -6,9 +6,9 @@ Usage:
     python3 scripts/build_polygons.py <admin-0-countries.geojson> <output.json.gz> <version>
 
 The input is a Natural Earth Admin 0 countries GeoJSON (public domain). The shipped dataset was built
-from the 1:10m file; the ``source`` string written below is a fixed literal that still names 1:50m and
-does not follow the file you pass, so update it in the same change if you regenerate from a different
-resolution. The script keeps only the countries in ``WANTED``, rounds coordinates to ``PRECISION``
+from the 1:10m file. The recorded ``source`` string is derived from the input file name (``10m`` vs
+``50m``), so a regeneration from a different resolution updates provenance automatically. The script
+keeps only the countries in ``WANTED``, rounds coordinates to ``PRECISION``
 decimals (about 11 m), drops consecutively repeated points, strips the repeated closing point of each
 ring because the reader closes rings implicitly, preserves holes, and precomputes a bounding box per
 polygon and per country for the reader's grid index.
@@ -52,10 +52,10 @@ WANTED = {
     "NP": "Nepal",
 }
 PRECISION = 4
-# Derived from the dataset version so the recorded provenance can never disagree with the geometry.
-SOURCE_LABEL = ""
-
-SOURCE_LABEL = f"Natural Earth {'1:10m' if '10m' in sys.argv[3] else '1:50m'} Admin 0 Countries (public domain)"
+# Derived from the input file name so the recorded provenance matches the geometry that was actually read.
+_input_name = sys.argv[1].lower()
+_scale = "1:10m" if "10m" in _input_name else "1:50m" if "50m" in _input_name else "Admin 0"
+SOURCE_LABEL = f"Natural Earth {_scale} Admin 0 Countries (public domain)"
 source = json.load(open(sys.argv[1]))
 by_code = {}
 for feature in source["features"]:

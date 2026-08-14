@@ -83,7 +83,7 @@ Country attribution uses a boundary dataset embedded in the Infrastructure assem
 | `FallbackMagnitude` | `5` | clamp `1..12` |
 | `FallbackCount` | `5` | clamp `1..100000` |
 
-Both USGS clients accept a 48 MB response body, because a busy global month at M3.0 is a large GeoJSON document.
+Both USGS clients accept a 48 MB response body, because a busy global month at M3.0 is a large GeoJSON document. A window that comes back at the provider's 20 000-event result limit is halved and re-read (up to six times) rather than stored as a complete month. A history whose rounded median magnitude or count falls below `1` does not open a market for that country-month.
 
 ### `NaturalWeather:*`
 

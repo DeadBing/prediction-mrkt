@@ -1,6 +1,7 @@
 import type {
   EventStatus,
   MarketStatus,
+  NaturalFallbackReason,
   NaturalOccurrenceStatus,
   NaturalProbabilitySource,
   NaturalThresholdSource,
@@ -91,13 +92,25 @@ export const translatedNaturalThresholdSource = (source: NaturalThresholdSource,
   t(naturalThresholdSourceLabels[source] ?? source);
 
 const naturalProbabilitySourceLabels: Record<NaturalProbabilitySource, string> = {
-  History: "По истории",
   Ensemble: "По ансамблю",
   Fallback: "Резервная вероятность",
 };
 
 export const translatedNaturalProbabilitySource = (source: NaturalProbabilitySource, t: Translate) =>
   t(naturalProbabilitySourceLabels[source] ?? source);
+
+const naturalFallbackReasonLabels: Record<NaturalFallbackReason, string> = {
+  None: "Резерв не использовался",
+  EnsembleUnavailable: "Ансамбль недоступен",
+  EnsembleInsufficientMembers: "Недостаточно валидных членов ансамбля",
+};
+
+/**
+ * The localised reason code. The provider's own diagnostic lives in `fallbackDetail` and is shown untranslated next to
+ * this label, never in place of it.
+ */
+export const translatedNaturalFallbackReason = (reason: NaturalFallbackReason, t: Translate) =>
+  t(naturalFallbackReasonLabels[reason] ?? reason);
 
 /** A published probability arrives in basis points; the percentage is only produced where it is displayed. */
 export const formatProbabilityBps = (bps: number, locale: AdminLocale = "ru") =>

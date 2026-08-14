@@ -491,7 +491,9 @@ export interface JobSummary {
 /** Lifecycle of one automated natural occurrence, as reported by `GET /admin/natural/*`. */
 export type NaturalOccurrenceStatus = "MarketsCreated" | "AwaitingObservation" | "Stalled" | "Resolved";
 export type NaturalThresholdSource = "History" | "LastKnownGood" | "Default";
-export type NaturalProbabilitySource = "History" | "Ensemble" | "Fallback";
+export type NaturalProbabilitySource = "Ensemble" | "Fallback";
+/** Why a published probability is a fallback. A stable code, so the console localises it instead of provider prose. */
+export type NaturalFallbackReason = "None" | "EnsembleUnavailable" | "EnsembleInsufficientMembers";
 
 /**
  * One country-month earthquake occurrence. Both markets of the occurrence live in this row, so the thresholds,
@@ -584,7 +586,10 @@ export interface NaturalWeatherOccurrence {
   minimumRawProbabilityBps: number;
   minimumBaseProbabilityBps: number;
   probabilitySource: NaturalProbabilitySource;
-  fallbackReason: string | null;
+  /** `None` whenever the probability came from the ensemble. */
+  fallbackReason: NaturalFallbackReason;
+  /** The provider diagnostic behind the code: English prose, shown as diagnostic detail and never translated. */
+  fallbackDetail: string | null;
   ensembleMembers: number;
   status: NaturalOccurrenceStatus;
   predictionEventId: string | null;

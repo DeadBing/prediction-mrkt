@@ -12,6 +12,7 @@ import {
   formatMagnitude,
   formatNumber,
   formatProbabilityBps,
+  translatedNaturalFallbackReason,
   translatedNaturalOccurrenceStatus,
   translatedNaturalProbabilitySource,
   translatedNaturalThresholdSource,
@@ -49,6 +50,22 @@ export default async function NaturalPage() {
     + weather.occurrences.filter(needsAttention).length
     + earthquakes.ingestion.filter((window) => Boolean(window.lastError)).length;
   const fallbacks = weather.occurrences.filter((occurrence) => occurrence.probabilitySource === "Fallback").length;
+
+  // An active country legitimately has no window when its history yields no threshold of at least 1, so the month is
+  // skipped instead of publishing a clamped question. That is an expected state and must not read as a failure.
+  const now = new Date();
+  const currentPeriodStartMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+  const countriesWithCurrentWindow = new Set(earthquakes.occurrences
+    .filter((occurrence) => Date.parse(occurrence.periodStart) >= currentPeriodStartMs)
+    .map((occurrence) => occurrence.countryCode));
+  const countriesWithoutCurrentWindow = config.countries
+    .filter((country) => country.isActive && !countriesWithCurrentWindow.has(country.code))
+    .map((country) => locale === "en" ? country.nameEn : country.nameRu);
+  const namedCountries = countriesWithoutCurrentWindow.slice(0, 8);
+  const unnamedCountryCount = countriesWithoutCurrentWindow.length - namedCountries.length;
+  const uncoveredCountryList = unnamedCountryCount > 0
+    ? t("{countries} и ещё {rest}", { countries: namedCountries.join(", "), rest: formatNumber(unnamedCountryCount, locale) })
+    : namedCountries.join(", ");
 
   const conditionMet = (at: string | null) => at
     ? <span className="natural-condition-met"><Icon name="zap" width={12} height={12} /> <LocalDateTime value={at} /></span>
@@ -130,7 +147,17 @@ export default async function NaturalPage() {
         <td>
           <div className="natural-stack">
             <span>{translatedNaturalProbabilitySource(occurrence.probabilitySource, t)} · {t("{count} членов", { count: formatNumber(occurrence.ensembleMembers, locale) })}</span>
-            {occurrence.fallbackReason ? <span className="natural-error" title={occurrence.fallbackReason}>{occurrence.fallbackReason}</span> : <span className="muted-value">{occurrence.ensembleModel}</span>}
+            {occurrence.fallbackReason === "None"
+              ? <span className="muted-value">{occurrence.ensembleModel}</span>
+              : (
+                <span className="natural-stack">
+                  <span className="natural-error">{translatedNaturalFallbackReason(occurrence.fallbackReason, t)}</span>
+                  {/* The provider diagnostic is source prose: shown as detail, never translated and never a contract value. */}
+                  {occurrence.fallbackDetail
+                    ? <small className="muted-value" title={occurrence.fallbackDetail} lang="en">{occurrence.fallbackDetail}</small>
+                    : null}
+                </span>
+              )}
           </div>
         </td>
         <td>
@@ -189,6 +216,16 @@ export default async function NaturalPage() {
             {!earthquakes.occurrences.length ? <tbody><tr><td colSpan={10}><div className="table-empty"><strong>{t("Окон по землетрясениям нет")}</strong><span>{t("Автоматика создаст рынки на следующий календарный месяц по активным странам.")}</span></div></td></tr></tbody> : null}
           </table>
         </div>
+        {countriesWithoutCurrentWindow.length ? (
+          <div className="table-footer">
+            <span>{t("Без окна на текущий месяц · {count} из {total}: {countries}", {
+              count: formatNumber(countriesWithoutCurrentWindow.length, locale),
+              total: formatNumber(activeCountries, locale),
+              countries: uncoveredCountryList,
+            })}</span>
+            <span>{t("Это штатное состояние, пока автоматика выключена, окно создания уже прошло, история ещё неполная или медиана истории округляется ниже 1.")}</span>
+          </div>
+        ) : null}
       </section>
 
       <section className="panel panel--flush" aria-labelledby="natural-ingestion-heading">

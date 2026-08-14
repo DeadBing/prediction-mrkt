@@ -129,13 +129,16 @@ const philippines = earthquake({
   countryNameRu: "Филиппины",
   countryLocativeRu: "на Филиппинах",
 });
+const philippinesRules = naturalEarthquakeRules(philippines, { closesAt: periodEnd, expectedResolutionAt }, "ru");
 for (const text of [
   naturalEarthquakeTitle(philippines, "ru"),
   naturalEarthquakeEventTitle(philippines, "ru"),
   naturalEarthquakeDescription(philippines, "ru"),
-  ...naturalEarthquakeRules(philippines, { closesAt: periodEnd, expectedResolutionAt }, "ru"),
+  philippinesRules[0],
 ]) {
   assert.ok(text.includes("на Филиппинах"), "the stored «на …» phrase is used verbatim");
+}
+for (const text of [...philippinesRules, naturalEarthquakeDescription(philippines, "ru")]) {
   assert.ok(!text.includes("в на Филиппинах"), "the preposition of the stored phrase is never duplicated");
   assert.ok(!text.includes("Филиппины"), "the nominative country name never reaches Russian copy");
 }
@@ -283,13 +286,17 @@ for (const locale of ["ru", "en"] as const) {
   assert.ok(description.includes("Asia/Tokyo"), "the description names the local time zone");
   assert.ok(description.includes("58%"), "the description states the published probability");
   assert.ok(description.includes("33.6") || description.includes("33,6"), "the description states the forecast");
+  assert.ok(
+    description.includes(locale === "en" ? "Japan" : "Япония"),
+    "the description names the country of the city",
+  );
 
   const rules = naturalWeatherRules(
     weather(),
     { tradingClosesAt, closesAt: localDayEnd, expectedResolutionAt: weatherResolutionAt },
     locale,
   );
-  assert.equal(rules.length, 6);
+  assert.equal(rules.length, 7);
   assert.ok(rules.every((rule) => rule.trim().length > 0));
   assert.ok(rules.some((rule) => rule.includes("gfs_seamless")), "the rules name the ensemble model");
   assert.ok(
@@ -297,19 +304,54 @@ for (const locale of ["ru", "en"] as const) {
     "the rules say the settlement reading is not rounded",
   );
   assert.ok(rules.some((rule) => rule.includes("14:55 UTC")), "the rules state when order acceptance ends");
-
-  // A fallback probability must never be presented as an ensemble estimate.
-  const fallbackRules = naturalWeatherRules(
-    weather({ probabilitySource: "Fallback", fallbackReason: "ensemble_unavailable", ensembleMembers: 0 }),
-    { tradingClosesAt, closesAt: localDayEnd, expectedResolutionAt: null },
-    locale,
+  // The observed local day is quoted from the reported window, never inferred from the betting boundary.
+  assert.ok(
+    rules.some((rule) => rule.includes("15:00 UTC") && !rule.includes("14:55 UTC")),
+    "the rules quote the reported local-day window",
   );
-  assert.ok(fallbackRules.some((rule) => rule.includes("ensemble_unavailable")));
-  assert.ok(fallbackRules.some((rule) => /not an ensemble estimate|не ансамблевая оценка/.test(rule)));
+  assert.ok(
+    rules.every((rule) => !/five minutes|пять минут|пяти минут/.test(rule)),
+    "the rules no longer approximate the local day from the betting boundary",
+  );
+
+  // A fallback probability must never be presented as an ensemble estimate, and its code is localised.
+  for (const reason of ["EnsembleUnavailable", "EnsembleInsufficientMembers"] as const) {
+    const fallback = weather({
+      probabilitySource: "Fallback",
+      fallbackReason: reason,
+      fallbackDetail: "ensemble endpoint returned HTTP 503",
+      ensembleMembers: 0,
+    });
+    const fallbackRules = naturalWeatherRules(
+      fallback,
+      { tradingClosesAt, closesAt: localDayEnd, expectedResolutionAt: null },
+      locale,
+    );
+    const label = naturalFallbackReasonLabel(reason, locale)!;
+    assert.ok(fallbackRules.some((rule) => rule.includes(label)), "the rules localise the fallback reason code");
+    assert.ok(fallbackRules.some((rule) => /declared fallback|резервное значение/.test(rule)));
+    assert.ok(
+      fallbackRules.every((rule) => !rule.includes(reason) && !rule.includes("HTTP 503")),
+      "neither the raw code nor the provider diagnostic is shown to a reader",
+    );
+    const fallbackDescription = naturalWeatherDescription(fallback, locale);
+    assert.ok(fallbackDescription.includes(label), "the description says why the probability is a fallback");
+    assert.ok(!fallbackDescription.includes("HTTP 503"), "the provider diagnostic stays out of reader copy");
+  }
 }
 
 assert.equal(naturalProbabilitySourceLabel("Fallback", "ru"), "Резервное значение");
 assert.equal(naturalProbabilitySourceLabel("Ensemble", "en"), "Ensemble");
+
+// `None` has no reader-facing wording: an ensemble probability is simply not a fallback.
+assert.equal(naturalFallbackReasonLabel("None", "ru"), null);
+assert.equal(naturalFallbackReasonLabel("None", "en"), null);
+assert.equal(naturalFallbackReasonLabel("EnsembleUnavailable", "ru"), "ансамбль был недоступен");
+assert.equal(naturalFallbackReasonLabel("EnsembleInsufficientMembers", "en"), "the ensemble returned too few valid members");
+assert.ok(
+  !naturalWeatherDescription(weather(), "en").includes("fallback"),
+  "an ensemble probability is never described as a fallback",
+);
 
 // ---------------------------------------------------------------- event description selection
 

@@ -10,7 +10,7 @@ namespace PredictionMarket.Infrastructure.Automation;
 /// <summary>
 /// Assigns an epicentre to a country from country boundaries embedded in the binary.
 /// <para>
-/// The dataset is Natural Earth 1:50m/1:10m Admin 0 (public domain), trimmed to the supported countries and stored
+/// The dataset is Natural Earth 1:10m Admin 0 (public domain), trimmed to the supported countries and stored
 /// with its version in <see cref="GeoVersion"/>. Both history and settlement classify with the same version, so a
 /// published market stays reproducible even if a future release ships different boundaries.
 /// </para>

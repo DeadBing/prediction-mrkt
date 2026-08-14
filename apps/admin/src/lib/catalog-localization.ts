@@ -214,49 +214,51 @@ const RU_MONTHS_GENITIVE = ["января", "февраля", "марта", "а�
 const EN_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 /**
- * The natural automation stores the country and city names it authored titles from, but the admin market rows only
- * carry the Russian title. Both lists are the seeded coverage, so a name is translated by lookup rather than parsed.
+ * The natural automation composes its Russian titles from the stored locative phrase, so a title carries the inflected
+ * place with its own preposition — «в Японии», but «на Филиппинах». Admin market and event rows carry only that title,
+ * so the English name is recovered by looking the whole phrase up instead of inflecting or trimming anything. Both
+ * lists are the seeded coverage.
  */
-const RU_TO_EN_COUNTRY: Record<string, string> = {
-  "Япония": "Japan",
-  "Индонезия": "Indonesia",
-  "Чили": "Chile",
-  "Мексика": "Mexico",
-  "Турция": "Turkey",
-  "Филиппины": "Philippines",
-  "США": "United States",
-  "Перу": "Peru",
-  "Китай": "China",
-  "Иран": "Iran",
-  "Греция": "Greece",
-  "Италия": "Italy",
-  "Новая Зеландия": "New Zealand",
-  "Эквадор": "Ecuador",
-  "Индия": "India",
-  "Непал": "Nepal",
+const RU_LOCATIVE_TO_EN_COUNTRY: Record<string, string> = {
+  "в Японии": "Japan",
+  "в Индонезии": "Indonesia",
+  "в Чили": "Chile",
+  "в Мексике": "Mexico",
+  "в Турции": "Turkey",
+  "на Филиппинах": "Philippines",
+  "в США": "United States",
+  "в Перу": "Peru",
+  "в Китае": "China",
+  "в Иране": "Iran",
+  "в Греции": "Greece",
+  "в Италии": "Italy",
+  "в Новой Зеландии": "New Zealand",
+  "в Эквадоре": "Ecuador",
+  "в Индии": "India",
+  "в Непале": "Nepal",
 };
 
-const RU_TO_EN_CITY: Record<string, string> = {
-  "Пекин": "Beijing",
-  "Нью-Дели": "New Delhi",
-  "Вашингтон": "Washington, D.C.",
-  "Джакарта": "Jakarta",
-  "Исламабад": "Islamabad",
-  "Абуджа": "Abuja",
-  "Бразилиа": "Brasília",
-  "Дакка": "Dhaka",
-  "Москва": "Moscow",
-  "Мехико": "Mexico City",
-  "Токио": "Tokyo",
-  "Манила": "Manila",
-  "Аддис-Абеба": "Addis Ababa",
-  "Каир": "Cairo",
-  "Ханой": "Hanoi",
-  "Киншаса": "Kinshasa",
-  "Анкара": "Ankara",
-  "Тегеран": "Tehran",
-  "Берлин": "Berlin",
-  "Бангкок": "Bangkok",
+const RU_LOCATIVE_TO_EN_CITY: Record<string, string> = {
+  "в Пекине": "Beijing",
+  "в Нью-Дели": "New Delhi",
+  "в Вашингтоне": "Washington, D.C.",
+  "в Джакарте": "Jakarta",
+  "в Исламабаде": "Islamabad",
+  "в Абудже": "Abuja",
+  "в Бразилиа": "Brasília",
+  "в Дакке": "Dhaka",
+  "в Москве": "Moscow",
+  "в Мехико": "Mexico City",
+  "в Токио": "Tokyo",
+  "в Маниле": "Manila",
+  "в Аддис-Абебе": "Addis Ababa",
+  "в Каире": "Cairo",
+  "в Ханое": "Hanoi",
+  "в Киншасе": "Kinshasa",
+  "в Анкаре": "Ankara",
+  "в Тегеране": "Tehran",
+  "в Берлине": "Berlin",
+  "в Бангкоке": "Bangkok",
 };
 
 function englishMonthYear(russianMonth: string, months: string[], year: string): string | null {
@@ -276,27 +278,27 @@ function englishFullDate(day: string, russianMonth: string, year: string): strin
 function englishNaturalQuestion(market: MarketLabelSource): string | null {
   const authored = /^Исходная формулировка: (.+)$/m.exec(market.rules ?? "")?.[1]?.trim();
   if (authored) return authored;
-  const magnitude = /^Произойдёт ли в (.+?) землетрясение магнитудой (-?\d+) или выше в ([а-яё]+) (\d{4})\?$/.exec(market.title.trim());
+  const magnitude = /^Произойдёт ли ((?:в|на) .+?) землетрясение магнитудой (-?\d+) или выше в ([а-яё]+) (\d{4})\?$/.exec(market.title.trim());
   if (magnitude) {
-    const country = RU_TO_EN_COUNTRY[magnitude[1]];
+    const country = RU_LOCATIVE_TO_EN_COUNTRY[magnitude[1]];
     const period = englishMonthYear(magnitude[3], RU_MONTHS_PREPOSITIONAL, magnitude[4]);
     return country && period ? `Will an earthquake of magnitude ${magnitude[2]} or higher occur in ${country} in ${period}?` : null;
   }
-  const count = /^Произойдёт ли в (.+?) (-?\d+) или больше землетрясений в ([а-яё]+) (\d{4})\?$/.exec(market.title.trim());
+  const count = /^Произойдёт ли ((?:в|на) .+?) (-?\d+) или больше землетрясений в ([а-яё]+) (\d{4})\?$/.exec(market.title.trim());
   if (count) {
-    const country = RU_TO_EN_COUNTRY[count[1]];
+    const country = RU_LOCATIVE_TO_EN_COUNTRY[count[1]];
     const period = englishMonthYear(count[3], RU_MONTHS_PREPOSITIONAL, count[4]);
     return country && period ? `Will ${count[2]} or more earthquakes occur in ${country} in ${period}?` : null;
   }
-  const maximum = /^Достигнет ли максимальная температура в (.+?) (-?\d+) °C или выше (\d{1,2}) ([а-яё]+) (\d{4})\?$/.exec(market.title.trim());
+  const maximum = /^Достигнет ли максимальная температура ((?:в|на) .+?) (-?\d+) °C или выше (\d{1,2}) ([а-яё]+) (\d{4})\?$/.exec(market.title.trim());
   if (maximum) {
-    const city = RU_TO_EN_CITY[maximum[1]];
+    const city = RU_LOCATIVE_TO_EN_CITY[maximum[1]];
     const date = englishFullDate(maximum[3], maximum[4], maximum[5]);
     return city && date ? `Will the maximum temperature in ${city} reach ${maximum[2]}°C or higher on ${date}?` : null;
   }
-  const minimum = /^Опустится ли минимальная температура в (.+?) до (-?\d+) °C или ниже (\d{1,2}) ([а-яё]+) (\d{4})\?$/.exec(market.title.trim());
+  const minimum = /^Опустится ли минимальная температура ((?:в|на) .+?) до (-?\d+) °C или ниже (\d{1,2}) ([а-яё]+) (\d{4})\?$/.exec(market.title.trim());
   if (minimum) {
-    const city = RU_TO_EN_CITY[minimum[1]];
+    const city = RU_LOCATIVE_TO_EN_CITY[minimum[1]];
     const date = englishFullDate(minimum[3], minimum[4], minimum[5]);
     return city && date ? `Will the minimum temperature in ${city} fall to ${minimum[2]}°C or lower on ${date}?` : null;
   }
@@ -304,15 +306,15 @@ function englishNaturalQuestion(market: MarketLabelSource): string | null {
 }
 
 function englishNaturalEventTitle(title: string): string | null {
-  const earthquakes = /^Землетрясения в (.+?) — ([а-яё]+) (\d{4})$/.exec(title.trim());
+  const earthquakes = /^Землетрясения ((?:в|на) .+?) — ([а-яё]+) (\d{4})$/.exec(title.trim());
   if (earthquakes) {
-    const country = RU_TO_EN_COUNTRY[earthquakes[1]];
+    const country = RU_LOCATIVE_TO_EN_COUNTRY[earthquakes[1]];
     const period = englishMonthYear(earthquakes[2], RU_MONTHS_NOMINATIVE, earthquakes[3]);
     return country && period ? `Earthquakes in ${country} — ${period}` : null;
   }
-  const temperature = /^Температура в (.+?) — (\d{1,2}) ([а-яё]+) (\d{4})$/.exec(title.trim());
+  const temperature = /^Температура ((?:в|на) .+?) — (\d{1,2}) ([а-яё]+) (\d{4})$/.exec(title.trim());
   if (temperature) {
-    const city = RU_TO_EN_CITY[temperature[1]];
+    const city = RU_LOCATIVE_TO_EN_CITY[temperature[1]];
     const date = englishFullDate(temperature[2], temperature[3], temperature[4]);
     return city && date ? `${city} Temperature — ${date}` : null;
   }
