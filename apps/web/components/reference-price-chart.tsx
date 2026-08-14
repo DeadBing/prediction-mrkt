@@ -50,20 +50,8 @@ interface ChartCoordinate {
   y: number;
 }
 
-interface CandleCoordinate {
-  point: ReferencePriceCandle;
-  atMs: number;
-  x: number;
-  width: number;
-  openY: number;
-  highY: number;
-  lowY: number;
-  closeY: number;
-}
-
 interface ChartModel {
   coordinates: ChartCoordinate[];
-  candles: CandleCoordinate[];
   line: string;
   area: string;
   ticks: number[];
@@ -114,18 +102,6 @@ function plotX(atMs: number, xStart: number, xSpan: number): number {
   return ((atMs - xStart) / xSpan) * CHART_WIDTH;
 }
 
-function candleLayout(atMs: number, xStart: number, xSpan: number): { x: number; width: number } {
-  // Pinning the body to the window-start stamp left a thin orphan at the left of a 15-minute gap while the
-  // last-price line started at the close. The body occupies the UTC [start, end) bucket so it meets that close.
-  const startX = plotX(atMs, xStart, xSpan);
-  const endX = plotX(atMs + CANDLE_INTERVAL_MS, xStart, xSpan);
-  const spanPx = Math.max(0, endX - startX);
-  return {
-    x: (startX + endX) / 2,
-    width: Math.max(3, Math.min(spanPx * 0.72, Math.max(3, spanPx - 2))),
-  };
-}
-
 function plotY(price: number, max: number, ySpan: number): number {
   return ((max - price) / ySpan) * CHART_HEIGHT;
 }
@@ -163,7 +139,7 @@ function areasFrom(points: readonly ChartCoordinate[], maxGapMs: number): string
 }
 
 function lastPriceCoordinates(
-  candles: readonly CandleCoordinate[],
+  candlePoints: readonly ReferencePriceCandle[],
   ticks: readonly ChartCoordinate[],
   xStart: number,
   xSpan: number,
@@ -173,13 +149,13 @@ function lastPriceCoordinates(
   // Close is plotted at the end of the completed 15-minute window so the last-price line meets the next live tick
   // instead of jumping from the candle's start stamp. A tick at that exact instant is kept after the close so the
   // completed price remains the first-price/delta basis and the live price still updates.
-  const closes = candles.map((candle) => {
-    const atMs = candle.atMs + CANDLE_INTERVAL_MS;
+  const closes = candlePoints.map((point) => {
+    const atMs = Date.parse(point.at) + CANDLE_INTERVAL_MS;
     return {
-      point: candle.point,
+      point,
       atMs,
       x: plotX(atMs, xStart, xSpan),
-      y: plotY(candle.point.close, max, ySpan),
+      y: plotY(point.close, max, ySpan),
     };
   });
   return [...closes, ...ticks].sort((left, right) =>
@@ -206,7 +182,7 @@ export function buildChartModel(
   const latestAt = ordered[ordered.length - 1][0];
   // Last-price closes sit at the end of each 15-minute window. Cut the visible range from that plot end so a 1h
   // picker stays an hour instead of growing by a trailing empty bucket. Flooring still keeps the candle that
-  // contains the cutoff, so a live tick cannot push the newest bar out of view.
+  // contains the cutoff, so a live tick cannot push the newest close out of view.
   const lastOrderedCandleEnd = candlesticks
     ? ordered.reduce((end, [at, point]) => isReferencePriceCandle(point) ? Math.max(end, at + CANDLE_INTERVAL_MS) : end, latestAt)
     : latestAt;
@@ -222,11 +198,10 @@ export function buildChartModel(
   const candlePoints = candlesticks ? points.filter(isReferencePriceCandle) : [];
   const xStart = candlesticks ? cutoff : firstAt === lastAt ? lastAt - rangeDurations[range] : firstAt;
   const xSpan = Math.max(1, plotEnd - xStart);
-  const extrema = candlesticks
-    ? points.flatMap((point) => isReferencePriceCandle(point) ? [point.low, point.high] : [point.price])
-    : prices;
-  const rawMin = Math.min(...extrema);
-  const rawMax = Math.max(...extrema);
+  // Scale the last-price line on close and tick prices only. High/low from persisted OHLC is not drawn and must
+  // not flatten or stretch the path around a wick the viewer never sees.
+  const rawMin = Math.min(...prices);
+  const rawMax = Math.max(...prices);
   const rawSpan = rawMax - rawMin;
   // Padding is relative to the quote. A fixed 0.01 floor is invisible on a crypto quote but is an order of magnitude
   // wider than an hour of EUR/USD movement, which flattened every Forex trace into a straight line. It is scaled by
@@ -242,20 +217,6 @@ export function buildChartModel(
     x: plotX(times[index], xStart, xSpan),
     y: plotY(point.price, max, ySpan),
   }));
-  const candles = candlePoints.map((point) => {
-    const atMs = Date.parse(point.at);
-    const layout = candleLayout(atMs, xStart, xSpan);
-    return {
-      point,
-      atMs,
-      x: layout.x,
-      width: layout.width,
-      openY: plotY(point.open, max, ySpan),
-      highY: plotY(point.high, max, ySpan),
-      lowY: plotY(point.low, max, ySpan),
-      closeY: plotY(point.close, max, ySpan),
-    };
-  });
   // Every observed tick stays on the chart as a provisional trace: it keeps its non-OHLC shape and never becomes
   // an in-progress candle. The visible last-price line is the crypto-style path through candle closes plus ticks.
   const provisionalTrace = candlesticks
@@ -263,7 +224,7 @@ export function buildChartModel(
     : [];
   const provisional = provisionalTrace.at(-1);
   const lastPrice = candlesticks
-    ? lastPriceCoordinates(candles, provisionalTrace, xStart, xSpan, max, ySpan)
+    ? lastPriceCoordinates(candlePoints, provisionalTrace, xStart, xSpan, max, ySpan)
     : coordinates;
   const line = candlesticks
     ? pathCommands(lastPrice, SESSION_GAP_MS)
@@ -273,9 +234,8 @@ export function buildChartModel(
     : `${line} L${coordinates[coordinates.length - 1].x.toFixed(1)},${CHART_HEIGHT} L${coordinates[0].x.toFixed(1)},${CHART_HEIGHT} Z`;
 
   return {
-    // Hover and keyboard follow the drawn last-price path, not the candle-start stamps used only to place bodies.
+    // Hover and keyboard follow the drawn last-price path, not the candle-start stamps of the source OHLC rows.
     coordinates: lastPrice,
-    candles,
     line,
     area,
     ticks: Array.from({ length: 4 }, (_, index) => max - (ySpan * index) / 3),
@@ -609,17 +569,6 @@ export function ReferencePriceChart({
               {backendMode ? <>
                 {model.area && <path d={model.area} fill={`url(#${gradientId})`} />}
                 {model.line && <path d={model.line} fill="none" className="reference-price-line" vectorEffect="non-scaling-stroke" />}
-                {model.candles.map((candle) => {
-                  const bodyTop = Math.min(candle.openY, candle.closeY);
-                  const bodyHeight = Math.max(1.5, Math.abs(candle.openY - candle.closeY));
-                  return <g
-                    key={candle.point.at}
-                    className={`reference-candle reference-candle-backdrop ${candle.point.close >= candle.point.open ? "up" : "down"}`}
-                  >
-                    <line x1={candle.x} x2={candle.x} y1={candle.highY} y2={candle.lowY} />
-                    <rect x={candle.x - candle.width / 2} y={bodyTop - (bodyHeight === 1.5 ? 0.75 : 0)} width={candle.width} height={bodyHeight} rx="1" />
-                  </g>;
-                })}
                 {model.lastPricePoint && <circle cx={model.lastPricePoint.x} cy={model.lastPricePoint.y} r={model.provisional ? 5 : 4} className="reference-live-point" />}
               </> : <>
                 <path d={model.area} fill={`url(#${gradientId})`} />
@@ -636,10 +585,6 @@ export function ReferencePriceChart({
               <span>{providerLabel} · {symbol.replace("-", "/")}</span>
               <strong>{formatPrice(hovered.point.price, localeTag, symbol)}</strong>
               <time dateTime={new Date(hovered.atMs).toISOString()}>{timeReady ? formatTime(hovered.atMs, localeTag) : "—"}</time>
-              {isReferencePriceCandle(hovered.point) && <em>
-                O {formatPrice(hovered.point.open, localeTag, symbol)} · H {formatPrice(hovered.point.high, localeTag, symbol)}<br />
-                L {formatPrice(hovered.point.low, localeTag, symbol)} · C {formatPrice(hovered.point.close, localeTag, symbol)}
-              </em>}
               {backendMode && !isReferencePriceCandle(hovered.point) && <em>{t("Предварительная live-цена — не завершённая свеча", "Provisional live price — not a completed candle")}</em>}
             </div>}
             {isRefreshing && <span className="chart-refreshing" role="status"><RefreshCw size={12} /> {t("обновляем", "refreshing")}</span>}

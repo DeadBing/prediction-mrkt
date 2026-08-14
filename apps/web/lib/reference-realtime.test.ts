@@ -82,7 +82,6 @@ const persistedCandle: ReferencePriceCandle = {
 const liveTick = { at: "2026-08-13T12:15:00.000Z", price: 1.171 };
 const liveModel = buildChartModel([persistedCandle], [liveTick], "1h", null, true);
 assert.ok(liveModel);
-assert.deepEqual(liveModel.candles.map((candle) => candle.point), [persistedCandle]);
 assert.equal(liveModel.provisional?.point, liveTick);
 assert.equal(liveModel.coordinates.filter((coordinate) => coordinate.point === liveTick).length, 1);
 assert.equal(liveModel.coordinates[0].point, persistedCandle);
@@ -97,7 +96,6 @@ assert.equal(liveModel.line.match(/L/g)?.length, 1);
 const collidingTick = { at: persistedCandle.at, price: 9.999 };
 const collisionModel = buildChartModel([persistedCandle], [collidingTick], "1h", null, true);
 assert.ok(collisionModel);
-assert.deepEqual(collisionModel.candles.map((candle) => candle.point), [persistedCandle]);
 assert.equal(collisionModel.coordinates[0].point, persistedCandle);
 assert.equal(collisionModel.coordinates[0].atMs, Date.parse(persistedCandle.at) + 15 * 60 * 1_000);
 assert.equal(collisionModel.provisional, undefined);
@@ -140,7 +138,6 @@ for (let index = 1; index <= 45; index++) {
 assert.equal(trace.length, 45);
 const traceModel = buildChartModel([persistedCandle], trace, "1h", null, true);
 assert.ok(traceModel);
-assert.deepEqual(traceModel.candles.map((candle) => candle.point), [persistedCandle]);
 assert.equal(traceModel.provisionalTrace.length, 45);
 assert.equal(traceModel.provisional?.point, trace[44]);
 assert.equal(traceModel.currentPrice, trace[44].price);
@@ -188,8 +185,8 @@ const degenerateCandle: ReferencePriceCandle = {
 };
 const degenerate = buildChartModel([degenerateCandle], [], "1h", null, true);
 assert.ok(degenerate);
-assert.ok(degenerate.candles.every((candle) =>
-  [candle.openY, candle.highY, candle.lowY, candle.closeY].every(Number.isFinite)));
+assert.ok(degenerate.coordinates.every((coordinate) =>
+  [coordinate.x, coordinate.y].every(Number.isFinite)));
 assert.ok(degenerate.ticks.every(Number.isFinite));
 
 // The vertical scale is relative to the quote: an hour of EUR/USD movement must fill the plot instead of being
@@ -204,12 +201,12 @@ const forexCandles: ReferencePriceCandle[] = [0, 1, 2, 3].map((index) => ({
 }));
 const forexScale = buildChartModel(forexCandles, [], "1h", null, true);
 assert.ok(forexScale);
-const forexDataSpan = 1.1552 - 1.1536;
+const forexDataSpan = 1.1550 - 1.1538;
 const forexAxisSpan = forexScale.ticks[0] - forexScale.ticks[3];
 assert.ok(forexAxisSpan < forexDataSpan * 3, `Forex axis span ${forexAxisSpan} flattens a ${forexDataSpan} move`);
-const forexDrawn = Math.max(...forexScale.candles.map((candle) => candle.lowY))
-  - Math.min(...forexScale.candles.map((candle) => candle.highY));
-assert.ok(forexDrawn > 240 * 0.4, `Forex candles use only ${forexDrawn} of 240 plot pixels`);
+const forexDrawn = Math.max(...forexScale.coordinates.map((coordinate) => coordinate.y))
+  - Math.min(...forexScale.coordinates.map((coordinate) => coordinate.y));
+assert.ok(forexDrawn > 240 * 0.4, `Forex last-price line uses only ${forexDrawn} of 240 plot pixels`);
 
 // A crypto-sized quote keeps the 0.04% padding that already dominated its scale.
 const cryptoScale = buildChartModel(
@@ -233,18 +230,14 @@ const fifteenMinuteModel = buildChartModel(
   true,
 );
 assert.ok(fifteenMinuteModel);
-assert.deepEqual(fifteenMinuteModel.candles.map((candle) => candle.point), [persistedCandle]);
 assert.equal(fifteenMinuteModel.xTicks[0], Date.parse(persistedCandle.at));
-const fifteenMinuteCandle = fifteenMinuteModel.candles[0];
 const fifteenMinuteClose = fifteenMinuteModel.coordinates[0];
+assert.equal(fifteenMinuteClose.point, persistedCandle);
 assert.equal(fifteenMinuteClose.atMs, Date.parse(persistedCandle.at) + 15 * 60 * 1_000);
-// The body sits in the 15-minute bucket. A pin on the start stamp is the orphan candle that appeared on a
-// 15M Forex view while the last-price line continued from the close.
-assert.ok(fifteenMinuteCandle.x > 0);
-assert.ok(fifteenMinuteCandle.x < fifteenMinuteClose.x);
-assert.ok(fifteenMinuteCandle.width > fifteenMinuteClose.x * 0.5);
-assert.ok(fifteenMinuteCandle.x - fifteenMinuteCandle.width / 2 >= -1);
-assert.ok(fifteenMinuteCandle.x + fifteenMinuteCandle.width / 2 <= fifteenMinuteClose.x + 1);
+// The 15M view is a last-price line from the completed close. A candle body next to that line is not drawn,
+// and the close sits at the right of the window rather than as a pin on the start stamp.
+assert.equal(fifteenMinuteModel.coordinates.filter((coordinate) => coordinate.point === persistedCandle).length, 1);
+assert.ok(fifteenMinuteClose.x > 700);
 
 // A reload seeds the last-price line from persisted display ticks before any new live event arrives.
 const reloadedTicks = [0, 1, 2, 3, 4].map((index) => ({
