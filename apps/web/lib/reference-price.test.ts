@@ -52,6 +52,7 @@ async function main() {
       { at: new Date(openTime).toISOString(), price: 120001 },
       { at: new Date(openTime + 1_000).toISOString(), price: 120002 },
     ]);
+    assert.deepEqual(snapshot.ticks, []);
 
     historyPayload = [candle(openTime, "120001.00"), candle(openTime + 2_000, "120002.00")];
     await assert.rejects(

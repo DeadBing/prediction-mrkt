@@ -30,6 +30,7 @@ export interface ReferencePriceSnapshot {
   intervalSeconds: number;
   asOf: string;
   points: ReferencePricePoint[];
+  ticks: ReferencePricePoint[];
 }
 
 export function shouldPollBackendReferenceHistory(observationEnd: number | null, asOf: string | null): boolean {
@@ -185,6 +186,7 @@ export async function fetchReferencePriceHistory(
     intervalSeconds: config.intervalSeconds,
     asOf: points[points.length - 1].at,
     points,
+    ticks: [],
   };
 }
 
@@ -271,6 +273,16 @@ export function isReferencePriceCandle(point: ReferencePricePoint): point is Ref
     && typeof candle.close === "number";
 }
 
+function parseBackendTick(value: unknown, index: number): ReferencePricePoint {
+  const point = record(value, `Invalid backend reference tick: ${index}.`);
+  const at = backendUtc(point.at, `ticks[${index}].at`).text;
+  const price = backendDecimal(point.price, `ticks[${index}].price`);
+  if (point.open !== undefined || point.high !== undefined || point.low !== undefined || point.close !== undefined) {
+    throw new ReferencePriceError(`Backend reference tick ${index} must not carry OHLC fields.`);
+  }
+  return { at, price };
+}
+
 function parseBackendPoint(value: unknown, index: number): BackendReferencePricePoint {
   const point = record(value, `Invalid backend reference candle: ${index}.`);
   const at = backendUtc(point.at, `points[${index}].at`).text;
@@ -345,6 +357,9 @@ export async function fetchBackendReferencePriceHistory(
   if (snapshot.interval !== "15m" || !Array.isArray(snapshot.points)) {
     throw new ReferencePriceError("Reference history backend returned an invalid interval or point list.");
   }
+  if (snapshot.ticks !== undefined && !Array.isArray(snapshot.ticks)) {
+    throw new ReferencePriceError("Reference history backend returned an invalid tick list.");
+  }
   const asOf = backendUtc(snapshot.asOf, "asOf");
   const candles = snapshot.points.map(parseBackendPoint);
   let previousAt: number | undefined;
@@ -354,6 +369,15 @@ export async function fetchBackendReferencePriceHistory(
       throw new ReferencePriceError("Reference history backend returned out-of-range or unordered candles.");
     }
     previousAt = at;
+  }
+  const ticks = (snapshot.ticks ?? []).map(parseBackendTick);
+  let previousTickAt: number | undefined;
+  for (const [index, tick] of ticks.entries()) {
+    const at = backendUtc(tick.at, `ticks[${index}].at`).milliseconds;
+    if (at < fromTime || at >= effectiveTo || (previousTickAt !== undefined && at <= previousTickAt)) {
+      throw new ReferencePriceError("Reference history backend returned out-of-range or unordered ticks.");
+    }
+    previousTickAt = at;
   }
 
   return {
@@ -370,6 +394,7 @@ export async function fetchBackendReferencePriceHistory(
       low: point.low,
       close: point.close,
     })),
+    ticks,
   };
 }
 

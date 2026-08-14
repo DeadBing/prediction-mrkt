@@ -37,7 +37,67 @@ public sealed class ReferenceHistoryQueryServiceTests
         Assert.Equal("EUR-USD", result.Symbol);
         Assert.Equal([start, start.AddMinutes(15)], result.Points.Select(x => x.At));
         Assert.Equal([1.10m, 1.11m], result.Points.Select(x => x.Close));
+        Assert.Empty(result.Ticks);
         Assert.Equal(start.AddMinutes(30), result.AsOf);
+    }
+
+    [Fact]
+    public async Task Returns_display_ticks_without_turning_them_into_ohlc_points()
+    {
+        await using var db = new PredictionMarketDbContext(new DbContextOptionsBuilder<PredictionMarketDbContext>()
+            .UseInMemoryDatabase($"reference-history-ticks-{Guid.NewGuid():N}").Options);
+        var start = new DateTimeOffset(2026, 8, 13, 12, 0, 0, TimeSpan.Zero);
+        var market = Market.Create(Guid.NewGuid(), "eur-usd-ticks", "EUR/USD", "Immutable rules",
+            MarketTemplate.PriceDirection, start, start.AddHours(1), start, start.AddMinutes(42));
+        market.ConfigureTwelveData("EUR-USD", "1h", start.AddHours(1), 1.1m);
+        market.AddOutcome("yes", "YES", 5_000, 0);
+        market.AddOutcome("no", "NO", 5_000, 1);
+        market.Open(start);
+        db.Markets.Add(market);
+        db.QuoteCandles.Add(Candle("EUR-USD", start, 1.10m));
+        db.QuoteDisplayTicks.AddRange(
+            QuoteDisplayTick.Create("twelvedata", "EUR-USD", start.AddMinutes(1), 1.101m),
+            QuoteDisplayTick.Create("twelvedata", "EUR-USD", start.AddMinutes(2), 1.102m),
+            QuoteDisplayTick.Create("twelvedata", "XAU-USD", start.AddMinutes(1), 3_350m),
+            QuoteDisplayTick.Create("twelvedata", "EUR-USD", start.AddHours(-1), 1.09m));
+        await db.SaveChangesAsync();
+
+        var result = await new EfReferenceHistoryQueryService(db).GetAsync(
+            market.Id, "15m", start, start.AddHours(1), CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal([start], result!.Points.Select(x => x.At));
+        Assert.Equal([1.10m], result.Points.Select(x => x.Close));
+        Assert.Equal(
+            [start.AddMinutes(1), start.AddMinutes(2)],
+            result.Ticks.Select(x => x.At));
+        Assert.Equal([1.101m, 1.102m], result.Ticks.Select(x => x.Price));
+        Assert.Equal(start.AddMinutes(15), result.AsOf);
+    }
+
+    [Fact]
+    public async Task Tick_only_history_uses_the_last_display_tick_as_as_of()
+    {
+        await using var db = new PredictionMarketDbContext(new DbContextOptionsBuilder<PredictionMarketDbContext>()
+            .UseInMemoryDatabase($"reference-history-tick-only-{Guid.NewGuid():N}").Options);
+        var start = new DateTimeOffset(2026, 8, 13, 12, 0, 0, TimeSpan.Zero);
+        var market = Market.Create(Guid.NewGuid(), "eur-usd-tick-only", "EUR/USD", "Immutable rules",
+            MarketTemplate.PriceDirection, start, start.AddHours(1), start, start.AddMinutes(42));
+        market.ConfigureTwelveData("EUR-USD", "1h", start.AddHours(1), 1.1m);
+        market.AddOutcome("yes", "YES", 5_000, 0);
+        market.AddOutcome("no", "NO", 5_000, 1);
+        market.Open(start);
+        db.Markets.Add(market);
+        db.QuoteDisplayTicks.Add(QuoteDisplayTick.Create("twelvedata", "EUR-USD", start.AddMinutes(8), 1.104m));
+        await db.SaveChangesAsync();
+
+        var result = await new EfReferenceHistoryQueryService(db).GetAsync(
+            market.Id, "15m", start, start.AddHours(1), CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Empty(result!.Points);
+        Assert.Equal(1.104m, Assert.Single(result.Ticks).Price);
+        Assert.Equal(start.AddMinutes(8), result.AsOf);
     }
 
     [Fact]

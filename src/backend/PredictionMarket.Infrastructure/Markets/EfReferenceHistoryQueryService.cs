@@ -24,7 +24,7 @@ internal sealed class EfReferenceHistoryQueryService(PredictionMarketDbContext d
         var boundedFrom = from < market.OpensAt ? market.OpensAt : from;
         var boundedTo = to > market.ClosesAt ? market.ClosesAt : to;
         if (boundedTo <= boundedFrom)
-            return new ReferenceHistoryDto(market.Id, market.Provider, market.Symbol, interval, boundedFrom, []);
+            return new ReferenceHistoryDto(market.Id, market.Provider, market.Symbol, interval, boundedFrom, [], []);
 
         var candles = await db.QuoteCandles.AsNoTracking()
             .Where(x => x.Provider == market.Provider && x.Symbol == market.Symbol && x.Interval == interval &&
@@ -40,8 +40,20 @@ internal sealed class EfReferenceHistoryQueryService(PredictionMarketDbContext d
         if (candles.Count > ReferenceHistoryPolicy.MaxPoints)
             throw new DomainException("Reference history range contains too many points; request a larger interval.");
 
-        var asOf = candles.Count == 0 ? boundedFrom : candles[^1].WindowEnd;
+        var rawTicks = await db.QuoteDisplayTicks.AsNoTracking()
+            .Where(x => x.Provider == market.Provider && x.Symbol == market.Symbol &&
+                        x.At >= boundedFrom && x.At < boundedTo)
+            .OrderBy(x => x.At)
+            .Select(x => new ReferenceTickDto(x.At, x.Price))
+            .ToListAsync(cancellationToken);
+        var ticks = ReferenceHistoryPolicy.SampleTicks(rawTicks, boundedTo - boundedFrom);
+
+        var lastCandleEnd = candles.Count == 0 ? (DateTimeOffset?)null : candles[^1].WindowEnd;
+        var lastTickAt = ticks.Count == 0 ? (DateTimeOffset?)null : ticks[^1].At;
+        var asOf = lastCandleEnd is { } candleEnd && lastTickAt is { } tickAt
+            ? (tickAt > candleEnd ? tickAt : candleEnd)
+            : lastCandleEnd ?? lastTickAt ?? boundedFrom;
         return new ReferenceHistoryDto(market.Id, market.Provider, market.Symbol, interval, asOf,
-            candles.Select(x => x.Point).ToArray());
+            candles.Select(x => x.Point).ToArray(), ticks);
     }
 }

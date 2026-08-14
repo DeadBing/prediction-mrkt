@@ -236,6 +236,19 @@ assert.ok(fifteenMinuteModel);
 assert.deepEqual(fifteenMinuteModel.candles.map((candle) => candle.point), [persistedCandle]);
 assert.equal(fifteenMinuteModel.xTicks[0], Date.parse(persistedCandle.at));
 
+// A reload seeds the last-price line from persisted display ticks before any new live event arrives.
+const reloadedTicks = [0, 1, 2, 3, 4].map((index) => ({
+  at: new Date(Date.parse("2026-08-13T12:15:01.000Z") + index * 1_000).toISOString(),
+  price: 1.1671 + index * 0.0001,
+}));
+const reloaded = buildChartModel([persistedCandle], reloadedTicks, "1h", null, true);
+assert.ok(reloaded);
+assert.equal(reloaded.provisionalTrace.length, 5);
+assert.equal(reloaded.line.match(/M/g)?.length, 1);
+assert.ok((reloaded.line.match(/L/g)?.length ?? 0) >= 5);
+assert.equal(reloaded.currentPrice, reloadedTicks[4].price);
+assert.equal(reloaded.firstPrice, persistedCandle.close);
+
 // Completed closes alone already draw a last-price line, so a Forex market is not a set of disconnected candles.
 const closeLine = buildChartModel(forexCandles, [], "1h", null, true);
 assert.ok(closeLine);

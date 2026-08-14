@@ -329,10 +329,15 @@ export function ReferencePriceChart({
     [backendMode, liveTrace, observationComplete, observationEnd],
   );
   const lastObservedTick = backendTrace.at(-1);
+  const lastPersistedTick = snapshot?.ticks.at(-1);
   const lastUpdateAt = backendMode
     ? backendLivePoint
       ? Date.parse(backendLivePoint.at)
-      : lastObservedTick ? Date.parse(lastObservedTick.at) : null
+      : lastObservedTick
+        ? Date.parse(lastObservedTick.at)
+        : lastPersistedTick
+          ? Date.parse(lastPersistedTick.at)
+          : null
     : binanceLastUpdateAt;
 
   useEffect(() => {
@@ -440,7 +445,13 @@ export function ReferencePriceChart({
   const activeSnapshot = snapshot?.range === range && snapshot.symbol === symbol && snapshot.endTime === historyEndTime ? snapshot : null;
   const model = useMemo(
     () => backendMode
-      ? buildChartModel(activeSnapshot?.points ?? [], backendTrace, range, historyEndTime, true)
+      ? buildChartModel(
+        activeSnapshot?.points ?? [],
+        [...(activeSnapshot?.ticks ?? emptyTrace), ...backendTrace],
+        range,
+        historyEndTime,
+        true,
+      )
       : activeSnapshot
         ? buildChartModel(activeSnapshot.points, livePoints, range, historyEndTime)
         : null,
@@ -450,7 +461,10 @@ export function ReferencePriceChart({
   const delta = model ? model.currentPrice - model.firstPrice : 0;
   const deltaPercent = model && model.firstPrice > 0 ? (delta / model.firstPrice) * 100 : 0;
   const isLoading = requestState === "loading" && !model;
-  const isWaitingForCandles = requestState === "ready" && activeSnapshot?.points.length === 0;
+  const isWaitingForCandles = requestState === "ready"
+    && (activeSnapshot?.points.length ?? 0) === 0
+    && (activeSnapshot?.ticks.length ?? 0) === 0
+    && backendTrace.length === 0;
   const isRefreshing = requestState === "refreshing";
   const updateAge = lastUpdateAt === null ? null : clock - lastUpdateAt;
   const isFresh = backendMode

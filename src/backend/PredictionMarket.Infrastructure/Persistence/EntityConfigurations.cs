@@ -176,6 +176,21 @@ internal sealed class QuoteCandleConfiguration : IEntityTypeConfiguration<QuoteC
     }
 }
 
+internal sealed class QuoteDisplayTickConfiguration : IEntityTypeConfiguration<QuoteDisplayTick>
+{
+    public void Configure(EntityTypeBuilder<QuoteDisplayTick> b)
+    {
+        b.ToTable("quote_display_ticks", t =>
+            t.HasCheckConstraint("ck_quote_display_ticks_price", "\"Price\" > 0"));
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Provider).HasMaxLength(40).IsRequired();
+        b.Property(x => x.Symbol).HasMaxLength(32).IsRequired();
+        b.Property(x => x.Price).HasPrecision(38, 18);
+        b.HasIndex(x => new { x.Provider, x.Symbol, x.At }).IsUnique();
+        b.HasIndex(x => new { x.Symbol, x.At });
+    }
+}
+
 internal sealed class TwelveDataDailyCreditUsageConfiguration : IEntityTypeConfiguration<TwelveDataDailyCreditUsage>
 {
     public void Configure(EntityTypeBuilder<TwelveDataDailyCreditUsage> b)
