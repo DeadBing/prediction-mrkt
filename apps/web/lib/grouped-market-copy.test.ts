@@ -6,6 +6,7 @@ import {
   marketOutcomeHref,
 } from "./grouped-market-copy";
 import type { EconomicReleaseFacts } from "./economic-release-copy";
+import { homeSnapshot } from "./mock-data";
 import type { NaturalEarthquakeFacts, NaturalWeatherFacts } from "./natural-copy";
 
 const release: EconomicReleaseFacts = {
@@ -151,6 +152,17 @@ const earthquakeSearch = {
 };
 assert.equal(discoveryMarketMatchesQuery(earthquakeSearch, "Магнитуда", "ru"), true);
 assert.equal(discoveryMarketMatchesQuery(earthquakeSearch, "Magnitude", "en"), true);
+
+const mockIncrease = homeSnapshot.markets.find((market) => market.id === "m-econ-increase");
+const mockMagnitude = homeSnapshot.markets.find((market) => market.naturalEarthquake?.kind === "MaximumMagnitude");
+assert.ok(mockIncrease, "the mock CPI increase market exists");
+assert.ok(mockMagnitude, "the mock magnitude market exists");
+assert.equal(discoveryMarketMatchesQuery(mockIncrease, "Вырастет", "ru"), true);
+assert.equal(discoveryMarketMatchesQuery(mockIncrease, "2.4%", "ru"), true);
+assert.equal(discoveryMarketMatchesQuery(mockMagnitude, "Магнитуда", "ru"), true);
+assert.equal(groupedEventEyebrow(mockIncrease, "ru"), "Экономика · Экономический релиз");
+assert.ok(!groupedEventEyebrow(mockIncrease, "ru").includes("Рост"));
+assert.equal(groupedEventEyebrow(mockMagnitude, "ru"), "Природа · Землетрясения");
 
 assert.equal(marketOutcomeHref("m-econ-increase", "m-econ-increase-yes"), "/markets/id/m-econ-increase?outcome=m-econ-increase-yes");
 assert.equal(
