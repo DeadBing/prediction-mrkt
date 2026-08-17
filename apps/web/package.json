@@ -8,7 +8,7 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "tsx lib/reference-price.test.ts && tsx lib/reference-history.test.ts && tsx lib/reference-realtime.test.ts && tsx lib/price-direction-copy.test.ts && tsx lib/market-trading.test.ts && tsx lib/discovery-grouping.test.ts && tsx lib/home-discovery-copy.test.ts && tsx lib/economic-release-copy.test.ts && tsx lib/natural-copy.test.ts && tsx lib/grouped-market-copy.test.ts && tsx lib/outcome-copy.test.ts && tsx lib/theme.test.ts && tsx lib/brand.test.ts && tsx lib/locale.test.ts"
+    "test": "tsx lib/reference-price.test.ts && tsx lib/reference-history.test.ts && tsx lib/reference-realtime.test.ts && tsx lib/price-direction-copy.test.ts && tsx lib/market-trading.test.ts && tsx lib/discovery-grouping.test.ts && tsx lib/home-discovery-copy.test.ts && tsx lib/economic-release-copy.test.ts && tsx lib/natural-copy.test.ts && tsx lib/grouped-market-copy.test.ts && tsx lib/format.test.ts && tsx lib/outcome-copy.test.ts && tsx lib/theme.test.ts && tsx lib/brand.test.ts && tsx lib/locale.test.ts"
   },
   "dependencies": {
     "@microsoft/signalr": "^10.0.11",

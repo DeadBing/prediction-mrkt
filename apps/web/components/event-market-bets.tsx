@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { formatContractPrice } from "@/lib/format";
+import { formatContractPrice, formatContractPriceNumber } from "@/lib/format";
 import { marketOutcomeHref } from "@/lib/grouped-market-copy";
 import { displayOutcomeTitle } from "@/lib/outcome-copy";
 import type { MarketSummary, Outcome } from "@/lib/types";
@@ -13,8 +13,8 @@ function betLabel(outcome: Outcome, locale: "ru" | "en"): string {
 }
 
 /**
- * Yes/No links that open the market ticket on that side. Closed markets stay clickable so a reader can still
- * open the book; they just stop looking like a live buy.
+ * Quiet Yes/No chips in the Polymarket/Kalshi register: a tinted wash, not a solid fill. The chip shows the
+ * contract number only; the accessible name still carries the VUSD unit. Closed markets stay clickable.
  */
 export function EventMarketBets({
   market,
@@ -38,7 +38,7 @@ export function EventMarketBets({
           aria-label={`${action} «${betLabel(yes, locale)}» · ${rowLabel} · ${formatContractPrice(yes.probability / 100, locale)}`}
         >
           <span>{betLabel(yes, locale)}</span>
-          <strong>{formatContractPrice(yes.probability / 100, locale)}</strong>
+          <strong>{formatContractPriceNumber(yes.probability / 100, locale)}</strong>
         </Link>
       ) : null}
       {no ? (
@@ -48,7 +48,7 @@ export function EventMarketBets({
           aria-label={`${action} «${betLabel(no, locale)}» · ${rowLabel} · ${formatContractPrice(no.probability / 100, locale)}`}
         >
           <span>{betLabel(no, locale)}</span>
-          <strong>{formatContractPrice(no.probability / 100, locale)}</strong>
+          <strong>{formatContractPriceNumber(no.probability / 100, locale)}</strong>
         </Link>
       ) : null}
     </div>
