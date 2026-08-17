@@ -1,10 +1,10 @@
 import Link from "next/link";
-import { ArrowRight, Clock3, Flame, ShieldCheck, Sparkles, TrendingUp } from "lucide-react";
+import { ArrowRight, Clock3, Flame } from "lucide-react";
 import { HomeDiscovery } from "@/components/home-discovery";
-import { MarketTradingStatus, OpenMarketsCount } from "@/components/market-trading-status";
+import { OpenMarketsCount } from "@/components/market-trading-status";
 import { UserAvatar } from "@/components/user-avatar";
-import { formatCompactPoints, formatContractPrice, formatSignedPoints } from "@/lib/format";
-import { isLiveApiConfigured, predictionMarketApi } from "@/lib/api";
+import { formatCompactPoints, formatSignedPoints } from "@/lib/format";
+import { predictionMarketApi } from "@/lib/api";
 import { localeTag, pick } from "@/lib/locale";
 import { getServerLocale } from "@/lib/server-locale";
 
@@ -13,52 +13,9 @@ export const dynamic = "force-dynamic";
 export default async function HomePage() {
   const locale = await getServerLocale();
   const data = await predictionMarketApi.getHome();
-  const featuredMarket = data.markets[0];
 
   return (
     <>
-      <section className="hero shell">
-        <div className="hero-copy">
-          <span className="hero-label"><span className="live-ping" /> {isLiveApiConfigured ? pick(locale, "Live-стакан и сделки — внутри каждого рынка", "Live order book and trades inside every market") : pick(locale, "Закрытый пилот · демонстрационные данные", "Closed pilot · demo data")}</span>
-          <h1>{pick(locale, "Выше или ниже", "Higher or lower")}<br /><em>{pick(locale, "к концу периода?", "by period end?")}</em></h1>
-          <p>{pick(locale, "Premarex — автоматические рынки криптовалют, Forex, CFD, экономических релизов и природных событий. Цена контракта показывает оценку участников, а результат подтверждается по опубликованному источнику данных.", "Premarex offers automatic cryptocurrency, Forex, CFD, economic-release, and natural-event markets. Contract prices reflect participants’ estimates, and outcomes are verified against the published data source.")}</p>
-          <div className="hero-actions">
-            <Link className="button button-primary" href={featuredMarket ? `/markets/id/${featuredMarket.id}` : "/register"}>
-              {pick(locale, "Открыть ближайший рынок", "Open the nearest market")} <ArrowRight size={18} />
-            </Link>
-            <Link className="button button-ghost" href="/register">{pick(locale, "Получить 10 000 VUSD", "Get 10,000 VUSD")}</Link>
-          </div>
-          <div className="trust-row">
-            <span><ShieldCheck size={16} /> {pick(locale, "VUSD · без денежной стоимости", "VUSD · No cash value")}</span>
-            <span><TrendingUp size={16} /> {pick(locale, "Сделки между участниками", "Participant-to-participant trading")}</span>
-          </div>
-        </div>
-
-        {featuredMarket ? <div className="hero-market" aria-label={pick(locale, "Главный рынок", "Featured market")}>
-          <div className="hero-market-glow" />
-          <div className="hero-card-header">
-            <span><Sparkles size={15} /> {pick(locale, "ближайшее окно", "nearest window")}</span>
-            <span className="open-label"><MarketTradingStatus market={featuredMarket} /></span>
-          </div>
-          <p className="hero-card-kicker">{featuredMarket.eyebrow}</p>
-          <h2>{featuredMarket.title}</h2>
-          <div className="hero-outcomes">
-            {featuredMarket.outcomes.map((outcome) => (
-              <Link href={`/markets/id/${featuredMarket.id}`} key={outcome.id} className="hero-outcome-row">
-                <span className="hero-outcome-label"><i style={{ background: outcome.color }} />{outcome.shortLabel}</span>
-                <span className="probability-track"><i style={{ width: `${outcome.probability}%`, background: outcome.color }} /></span>
-                <strong>{outcome.probability.toLocaleString(localeTag(locale))}% <small>{formatContractPrice(outcome.probability / 100, locale)}</small></strong>
-              </Link>
-            ))}
-          </div>
-          <div className="hero-market-footer">
-            <div><span>{pick(locale, "Объём", "Volume")}</span><strong>{formatCompactPoints(featuredMarket.volume, locale)}</strong></div>
-            <div title={pick(locale, "Пользователи, подавшие заявку", "Users who submitted an order")}><span>{pick(locale, "Участников", "Participants")}</span><strong>{featuredMarket.traders.toLocaleString(localeTag(locale))}</strong></div>
-            <Link href={`/markets/id/${featuredMarket.id}`} aria-label={pick(locale, "Перейти к главному рынку", "Open featured market")}><ArrowRight /></Link>
-          </div>
-        </div> : <div className="hero-market hero-market-empty" aria-label={pick(locale, "Рынки готовятся", "Markets are being prepared")}><span className="section-kicker">{pick(locale, "Каталог обновляется", "Catalog updating")}</span><h2>{pick(locale, "Первый рынок появится здесь после публикации.", "The first market will appear here after publication.")}</h2><p>{pick(locale, "Администратор ещё готовит книгу заявок.", "The order book is still being prepared.")}</p></div>}
-      </section>
-
       <section className="market-pulse" aria-label={pick(locale, "Текущие оценки Premarex", "Current Premarex estimates")}>
         <div className="shell pulse-inner">
           <span className="pulse-title"><Flame size={17} /> {pick(locale, "Сейчас в Premarex", "Now on Premarex")}</span>
