@@ -50,6 +50,7 @@ const adminErrorMessages: Record<string, string> = {
   natural_market_lifecycle_automation_only: "Жизненным циклом рынков природных событий управляет только автоматика",
   natural_market_resolution_automation_only: "Рынки природных событий рассчитываются только автоматикой по данным источника",
   natural_city_time_zone_unavailable: "Часовой пояс города недоступен на этом хосте, город нельзя активировать",
+  unknown_event_type: "Неизвестный тип события",
   market_maker_runtime_disabled: "System MM отключён конфигурацией запуска",
   system_market_maker_account_required: "Требуется системный аккаунт маркет-мейкера",
   system_account_is_immutable: "Системный аккаунт этой конфигурации изменить нельзя",

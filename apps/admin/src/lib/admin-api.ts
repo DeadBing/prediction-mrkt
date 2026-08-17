@@ -31,14 +31,16 @@ import {
   resolutionRows,
   userRows,
 } from "./mock-data";
+import { eventTypeOf } from "./catalog-localization";
 
 class MockAdminApi implements AdminApi {
   async getDashboard(): Promise<DashboardData> {
     return dashboardData;
   }
 
-  async getEvents(): Promise<EventSummary[]> {
-    return eventRows;
+  async getEvents(options?: { type?: string }): Promise<EventSummary[]> {
+    const type = options?.type && options.type !== "all" ? options.type : null;
+    return type ? eventRows.filter((event) => eventTypeOf(event) === type) : eventRows;
   }
 
   async getEvent(id: string): Promise<EventSummary | null> {
@@ -216,8 +218,11 @@ class HttpAdminApi implements AdminApi {
     return this.request<DashboardData>("/admin/dashboard");
   }
 
-  getEvents() {
-    return this.request<EventSummary[]>("/admin/events");
+  getEvents(options?: { type?: string }) {
+    const query = new URLSearchParams();
+    if (options?.type && options.type !== "all") query.set("type", options.type);
+    const suffix = query.size ? `?${query.toString()}` : "";
+    return this.request<EventSummary[]>(`/admin/events${suffix}`);
   }
 
   getEvent(id: string) {

@@ -692,7 +692,7 @@ export interface DashboardData {
 
 export interface AdminApi {
   getDashboard(): Promise<DashboardData>;
-  getEvents(): Promise<EventSummary[]>;
+  getEvents(options?: { type?: string }): Promise<EventSummary[]>;
   getEvent(id: string): Promise<EventSummary | null>;
   getMarket(id: string, options?: { openOrdersPage?: number; openOrdersPageSize?: number }): Promise<MarketMonitor>;
   getResolutions(): Promise<ResolutionCandidate[]>;

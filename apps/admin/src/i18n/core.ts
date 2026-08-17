@@ -249,6 +249,11 @@ const english: Record<string, string> = {
   "Требуют ревью правил": "Require rules review",
   "Оборот каталога": "Catalog volume",
   "Статус события": "Event status",
+  "Тип события": "Event type",
+  "Все типы": "All types",
+  "Часовые": "Hourly",
+  "Forex и CFD": "Forex & CFDs",
+  "Ручные": "Manual",
   "Запланированы": "Scheduled",
   "Завершены": "Finished",
   "Поиск событий": "Search events",
@@ -275,6 +280,7 @@ const english: Record<string, string> = {
   "Назад к событию": "Back to event",
   "Со сделками · {count}": "Traded · {count}",
   "Измените статус или поисковый запрос.": "Change the status filter or search query.",
+  "Измените статус, тип или поисковый запрос.": "Change the status filter, event type, or search query.",
 
   // Market monitor
   "Цены исходов": "Outcome prices",
@@ -955,6 +961,7 @@ const english: Record<string, string> = {
   "Жизненным циклом рынков природных событий управляет только автоматика": "Only automation manages the lifecycle of natural-event markets",
   "Рынки природных событий рассчитываются только автоматикой по данным источника": "Natural-event markets are settled only by automation from source data",
   "Часовой пояс города недоступен на этом хосте, город нельзя активировать": "The city's time zone is unavailable on this host, so the city cannot be activated",
+  "Неизвестный тип события": "Unknown event type",
   "System MM отключён конфигурацией запуска": "System MM is disabled by launch configuration",
   "Требуется системный аккаунт маркет-мейкера": "A system market-maker account is required",
   "Системный аккаунт этой конфигурации изменить нельзя": "The system account for this configuration cannot be changed",
