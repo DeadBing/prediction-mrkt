@@ -2,17 +2,19 @@
 
 import Link from "next/link";
 import { ArrowUpRight, Clock3, Layers, UsersRound } from "lucide-react";
-import { formatCompactPoints, formatContractPrice } from "@/lib/format";
+import { formatCompactPoints } from "@/lib/format";
 import { groupTotals } from "@/lib/discovery-grouping";
 import { economicReleaseEventTitle } from "@/lib/economic-release-copy";
+import { groupedMarketRowLabel } from "@/lib/grouped-market-copy";
 import { localizedNaturalEventTitle, naturalConditionMetBadge } from "@/lib/natural-copy";
 import type { DiscoveryEvent, MarketSummary } from "@/lib/types";
+import { EventMarketBets } from "./event-market-bets";
 import { useI18n } from "./i18n-provider";
 import { LocalDateTime } from "./local-date-time";
 
 /**
- * One card for an event that owns several markets. Each market keeps its own book, so every row links to the
- * market it belongs to and the card only aggregates what is genuinely additive.
+ * One card for an event that owns several markets. Each market keeps its own book, so every row names only the
+ * variant and offers Yes/No links into that market's ticket. The card only aggregates what is genuinely additive.
  */
 export function EventCard({
   event,
@@ -53,22 +55,23 @@ export function EventCard({
           : t("Несколько независимых вопросов одного события.", "Several independent questions of one event.")}
       </p>
 
-      <div className="outcome-list" aria-label={t("Рынки события", "Event markets")}>
+      <div className="event-outcome-list" aria-label={t("Рынки события", "Event markets")}>
         {markets.map((market) => {
           const yes = market.outcomes[0];
+          const rowLabel = groupedMarketRowLabel(market, locale);
           const conditionMet = naturalConditionMetBadge(market.naturalEarthquake, locale);
           return (
-            <Link key={market.id} href={`/markets/id/${market.id}`} className="outcome-row">
-              <span className="outcome-name">
-                <span className="outcome-dot" style={{ backgroundColor: yes.color }} />
-                {/* The chip leads the row because the question itself is truncated when the card is narrow. */}
+            <div key={market.id} className="event-outcome-row">
+              <Link href={`/markets/id/${market.id}`} className="event-outcome-main" title={market.title}>
+                <span className="outcome-dot" style={{ backgroundColor: yes?.color }} />
                 {conditionMet ? <span className="condition-met-chip">{conditionMet}</span> : null}
-                <span className="outcome-label">{market.title}</span>
-              </span>
-              <span className="outcome-buy">
-                <strong>{yes.probability.toLocaleString(localeTag)}%</strong> {formatContractPrice(yes.probability / 100, locale)}
-              </span>
-            </Link>
+                <span className="event-outcome-label">{rowLabel}</span>
+                {yes ? (
+                  <span className="event-outcome-chance">{yes.probability.toLocaleString(localeTag)}%</span>
+                ) : null}
+              </Link>
+              <EventMarketBets market={market} rowLabel={rowLabel} />
+            </div>
           );
         })}
       </div>

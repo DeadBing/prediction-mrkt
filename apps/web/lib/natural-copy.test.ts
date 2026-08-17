@@ -14,6 +14,7 @@ import {
   naturalEarthquakeEventTitle,
   naturalEarthquakeEvidence,
   naturalEarthquakeEyebrow,
+  naturalEarthquakeRowLabel,
   naturalEarthquakeRules,
   naturalEarthquakeTitle,
   naturalEvidence,
@@ -24,6 +25,7 @@ import {
   naturalWeatherEventTitle,
   naturalWeatherEvidence,
   naturalWeatherEyebrow,
+  naturalWeatherRowLabel,
   naturalWeatherRules,
   naturalWeatherTitle,
   type NaturalEarthquakeFacts,
@@ -185,6 +187,14 @@ assert.equal(naturalEarthquakeEventTitle(philippines, "ru"), "Землетряс
 assert.equal(naturalEarthquakeEventTitle(earthquake(), "en"), "Earthquakes in Japan — April 2026");
 assert.equal(naturalEarthquakeEventTitle(earthquake(), "ru"), "Землетрясения в Японии — апрель 2026");
 
+// Grouped rows drop the country and month the event heading already shows.
+assert.equal(naturalEarthquakeRowLabel(earthquake(), "en"), "Magnitude 7 or higher");
+assert.equal(naturalEarthquakeRowLabel(earthquake({ kind: "EarthquakeCount", threshold: 12 }), "en"), "12 or more earthquakes");
+assert.equal(naturalEarthquakeRowLabel(earthquake(), "ru"), "Магнитуда 7 или выше");
+assert.equal(naturalEarthquakeRowLabel(earthquake({ kind: "EarthquakeCount", threshold: 12 }), "ru"), "12 или больше землетрясений");
+assert.ok(!naturalEarthquakeRowLabel(earthquake(), "en").includes("Japan"));
+assert.ok(!naturalEarthquakeRowLabel(earthquake(), "ru").includes("Япон"));
+
 assert.equal(naturalEarthquakeEyebrow(earthquake(), "ru"), "Землетрясения · магнитуда");
 assert.equal(naturalEarthquakeEyebrow(earthquake({ kind: "EarthquakeCount" }), "en"), "Earthquakes · event count");
 
@@ -273,6 +283,14 @@ assert.equal(naturalWeatherEventTitle(frost, "ru"), "Температура в �
 
 assert.equal(naturalWeatherEventTitle(weather(), "en"), "Tokyo Temperature — August 5, 2026");
 assert.equal(naturalWeatherEventTitle(weather(), "ru"), "Температура в Токио — 5 августа 2026");
+
+assert.equal(naturalWeatherRowLabel(weather(), "en"), "Maximum 34°C or higher");
+assert.equal(naturalWeatherRowLabel(weather({ kind: "MinimumTemperature", thresholdCelsius: 25 }), "en"), "Minimum 25°C or lower");
+assert.equal(naturalWeatherRowLabel(weather(), "ru"), "Максимум 34 °C или выше");
+assert.equal(naturalWeatherRowLabel(weather({ kind: "MinimumTemperature", thresholdCelsius: 25 }), "ru"), "Минимум 25 °C или ниже");
+assert.equal(naturalWeatherRowLabel(frost, "en"), "Minimum -3°C or lower");
+assert.ok(!naturalWeatherRowLabel(weather(), "en").includes("Tokyo"));
+assert.ok(!naturalWeatherRowLabel(weather(), "ru").includes("Токио"));
 
 assert.equal(naturalWeatherEyebrow(weather(), "ru"), "Температура · максимум");
 assert.equal(naturalWeatherEyebrow(weather({ kind: "MinimumTemperature" }), "en"), "Temperature · minimum");

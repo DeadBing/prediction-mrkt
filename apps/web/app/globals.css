@@ -1093,10 +1093,42 @@ h1, h2, h3, p { margin-top: 0; }
 /* Grouped events: one card for an event that owns several markets, plus its dedicated page. */
 .event-card-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted-bright); font-size: 10px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
 .event-card-hint { margin: 0 0 12px; color: var(--muted-bright); font-size: 11px; line-height: 1.5; }
-/* A long question has to give way to the price column instead of pushing it out of the card. */
-.event-card .outcome-name { flex: 1 1 auto; min-width: 0; overflow: hidden; }
-.event-card .outcome-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.event-card .outcome-buy strong { margin-right: 6px; color: var(--text); }
+.event-card .market-title-link { margin-bottom: 8px; }
+/* Featured market cards split outcomes into two columns; a grouped event keeps one Yes/No row per market. */
+.event-card.market-card-featured .event-outcome-list { grid-template-columns: minmax(0, 1fr); }
+.event-outcome-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: auto; }
+.event-outcome-row { display: flex; min-width: 0; min-height: 48px; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 6px 8px 6px 10px; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--inset); }
+.event-outcome-row:hover { border-color: var(--line-hover); }
+.event-outcome-main { display: flex; min-width: 0; flex: 1 1 140px; align-items: center; gap: 8px; }
+.event-outcome-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 650; }
+.event-outcome-chance { flex: none; margin-left: auto; color: var(--muted-bright); font-size: 12px; font-weight: 750; font-variant-numeric: tabular-nums; }
+.event-card.market-card-featured .event-outcome-label { font-size: 15px; }
+.event-bets { display: flex; flex: none; margin-left: auto; gap: 6px; }
+.event-bet {
+  display: inline-flex;
+  min-height: 34px;
+  min-width: 74px;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 750;
+  line-height: 1;
+  transition: background .2s ease, border-color .2s ease, color .2s ease, transform .2s ease;
+}
+.event-bet strong { font-variant-numeric: tabular-nums; }
+.event-bet:hover { transform: translateY(-1px); }
+.event-bet-yes { color: var(--on-accent); background: var(--lime); }
+.event-bet-yes:hover { background: var(--lime-hover); }
+.event-bet-no { color: #fff8f8; background: color-mix(in srgb, var(--red) 88%, #6a1d1d); }
+.event-bet-no:hover { background: color-mix(in srgb, var(--red) 100%, #6a1d1d); }
+.event-bet.is-closed { color: var(--muted-bright); background: var(--surface-mute); border-color: var(--line-soft); }
+.event-bet.is-closed:hover { color: var(--text); border-color: var(--line-hover); background: var(--surface-mute-hover); }
+html[data-theme="light"] .event-bet-no:not(.is-closed) { color: #fff8f8; background: #c53d3d; }
+html[data-theme="light"] .event-bet-no:not(.is-closed):hover { background: #b42323; }
 
 .event-page { display: grid; gap: 24px; padding-top: 28px; padding-bottom: 56px; }
 .event-page-header { display: grid; gap: 12px; padding: 25px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
@@ -1110,12 +1142,13 @@ h1, h2, h3, p { margin-top: 0; }
 .event-market-row { display: grid; grid-template-columns: minmax(0, 1fr) 160px auto; align-items: center; gap: 18px; padding: 18px 25px; border-top: 1px solid var(--line-soft); }
 .event-market-row:first-child { border-top: none; }
 .event-market-main { display: grid; gap: 5px; min-width: 0; }
-.event-market-main h2 { margin: 0; font-size: 15px; font-weight: 620; line-height: 1.4; }
+.event-market-main .market-title-link { margin: 0; }
+.event-market-main h2 { margin: 0; font-size: 16px; font-weight: 620; line-height: 1.4; }
 .event-market-status { color: var(--muted-bright); font-size: 10px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; }
 .event-market-prices { display: grid; gap: 6px; justify-items: end; }
 .event-market-prices strong { font-size: 15px; font-weight: 700; }
 .event-market-actions { display: flex; align-items: center; gap: 8px; }
-.event-market-actions .button { padding: 8px 14px; font-size: 12px; }
+.event-market-actions .event-bet { min-height: 38px; min-width: 88px; padding: 0 12px; font-size: 12px; }
 
 /* A natural market whose Yes answer is already determined: the payout still waits for the final period check. */
 .condition-met-chip { display: inline-flex; align-items: center; margin-left: 8px; padding: 2px 7px; border: 1px solid color-mix(in srgb, var(--lime-text) 42%, var(--line)); border-radius: 999px; color: var(--lime-text); font-size: 9px; font-weight: 750; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
@@ -1128,4 +1161,6 @@ h1, h2, h3, p { margin-top: 0; }
 @media (max-width: 760px) {
   .event-market-row { grid-template-columns: minmax(0, 1fr); }
   .event-market-prices { justify-items: start; }
+  .event-market-actions { flex-wrap: wrap; }
+  .event-bets { margin-left: 0; }
 }

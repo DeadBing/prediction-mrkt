@@ -89,6 +89,21 @@ export function economicReleaseEventTitle(facts: EconomicReleaseFacts, locale: E
   return locale === "en" ? `${label} — released ${date}` : `${label} — публикация ${date}`;
 }
 
+/**
+ * The row label inside a grouped event. The event heading already names the indicator and date, so the row only
+ * states this variant's Yes condition against the frozen previous value.
+ */
+export function economicReleaseRowLabel(facts: EconomicReleaseFacts, locale: EconomicReleaseLocale): string {
+  if (locale === "en") {
+    if (facts.variant === "Increase") return `Rise above ${facts.previousValueRaw}`;
+    if (facts.variant === "Decrease") return `Fall below ${facts.previousValueRaw}`;
+    return `Stay equal to ${facts.previousValueRaw}`;
+  }
+  if (facts.variant === "Increase") return `Вырастет относительно ${facts.previousValueRaw}`;
+  if (facts.variant === "Decrease") return `Снизится относительно ${facts.previousValueRaw}`;
+  return `Не изменится относительно ${facts.previousValueRaw}`;
+}
+
 export function economicReleaseDescription(facts: EconomicReleaseFacts, locale: EconomicReleaseLocale): string {
   const label = economicReleaseIndicatorLabel(facts);
   return locale === "en"

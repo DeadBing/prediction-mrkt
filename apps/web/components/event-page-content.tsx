@@ -2,11 +2,13 @@
 
 import Link from "next/link";
 import { ArrowUpRight, Clock3, Layers, UsersRound } from "lucide-react";
-import { formatCompactPoints, formatContractPrice } from "@/lib/format";
+import { formatCompactPoints } from "@/lib/format";
 import { groupTotals } from "@/lib/discovery-grouping";
 import { economicReleaseEventTitle } from "@/lib/economic-release-copy";
+import { groupedMarketRowLabel } from "@/lib/grouped-market-copy";
 import { localizedNaturalEventTitle, naturalConditionMetBadge, naturalConditionMetNote } from "@/lib/natural-copy";
 import type { EventDetail } from "@/lib/types";
+import { EventMarketBets } from "./event-market-bets";
 import { useI18n } from "./i18n-provider";
 import { LocalDateTime } from "./local-date-time";
 import { useMarketAcceptsOrders } from "./market-trading-status";
@@ -63,43 +65,36 @@ function EventMarketRow({ market }: { market: EventDetail["markets"][number] }) 
   const { locale, localeTag, t } = useI18n();
   const tradeable = useMarketAcceptsOrders(market);
   const yes = market.outcomes[0];
-  const no = market.outcomes[1];
+  const rowLabel = groupedMarketRowLabel(market, locale);
   const conditionMet = naturalConditionMetBadge(market.naturalEarthquake, locale);
-  const conditionMetNote = naturalConditionMetNote(market.naturalEarthquake, locale);
+  const conditionNote = naturalConditionMetNote(market.naturalEarthquake, locale);
 
   return (
     <li className="event-market-row">
       <div className="event-market-main">
-        <Link href={`/markets/id/${market.id}`} className="market-title-link">
-          <h2>{market.title}</h2>
+        <Link href={`/markets/id/${market.id}`} className="market-title-link" title={market.title}>
+          <h2>{rowLabel}</h2>
         </Link>
         <span className="event-market-status">
           {tradeable ? t("Приём заявок открыт", "Order acceptance is open") : t("Приём заявок закрыт", "Order acceptance is closed")}
         </span>
         {conditionMet ? (
-          <span className="condition-met-note" title={conditionMetNote ?? undefined}>
+          <span className="condition-met-note" title={conditionNote ?? undefined}>
             <span className="condition-met-chip">{conditionMet}</span>
-            {conditionMetNote}
+            {conditionNote}
           </span>
         ) : null}
       </div>
 
       <div className="event-market-prices">
         <span className="probability-track" aria-hidden="true">
-          <i style={{ width: `${yes.probability}%`, background: yes.color }} />
+          <i style={{ width: `${yes?.probability ?? 0}%`, background: yes?.color }} />
         </span>
-        <strong>{yes.probability.toLocaleString(localeTag)}%</strong>
+        <strong>{(yes?.probability ?? 0).toLocaleString(localeTag)}%</strong>
       </div>
 
       <div className="event-market-actions">
-        <Link href={`/markets/id/${market.id}?outcome=${encodeURIComponent(yes.id)}`} className="button button-primary">
-          {yes.shortLabel} {formatContractPrice(yes.probability / 100, locale)}
-        </Link>
-        {no ? (
-          <Link href={`/markets/id/${market.id}?outcome=${encodeURIComponent(no.id)}`} className="button button-ghost">
-            {no.shortLabel} {formatContractPrice(no.probability / 100, locale)}
-          </Link>
-        ) : null}
+        <EventMarketBets market={market} rowLabel={rowLabel} />
         <Link href={`/markets/id/${market.id}`} className="market-arrow" aria-label={t(`Открыть рынок: ${market.title}`, `Open market: ${market.title}`)}>
           <ArrowUpRight size={18} />
         </Link>

@@ -6,6 +6,7 @@ import {
   economicReleaseEventTitle,
   economicReleaseEyebrow,
   economicReleaseIndicatorLabel,
+  economicReleaseRowLabel,
   economicReleaseRules,
   economicReleaseTitle,
   economicReleaseVariantLabel,
@@ -84,6 +85,20 @@ assert.equal(economicReleaseEyebrow(facts(), "en"), "Economic release · Increas
 
 assert.equal(economicReleaseEventTitle(facts(), "ru"), "US PPI m/m — публикация 13 авг 2026");
 assert.equal(economicReleaseEventTitle(facts(), "en"), "US PPI m/m — released 13 Aug 2026");
+
+// A grouped event already names the indicator and date, so the row only states this variant's Yes condition.
+assert.equal(economicReleaseRowLabel(facts({ variant: "Increase" }), "ru"), "Вырастет относительно -0.4%");
+assert.equal(economicReleaseRowLabel(facts({ variant: "Decrease" }), "ru"), "Снизится относительно -0.4%");
+assert.equal(economicReleaseRowLabel(facts({ variant: "Unchanged" }), "ru"), "Не изменится относительно -0.4%");
+assert.equal(economicReleaseRowLabel(facts({ variant: "Increase" }), "en"), "Rise above -0.4%");
+assert.equal(economicReleaseRowLabel(facts({ variant: "Decrease" }), "en"), "Fall below -0.4%");
+assert.equal(economicReleaseRowLabel(facts({ variant: "Unchanged" }), "en"), "Stay equal to -0.4%");
+for (const locale of ["ru", "en"] as const) {
+  const row = economicReleaseRowLabel(facts(), locale);
+  assert.ok(!row.includes("PPI"), "the grouped row does not repeat the indicator");
+  assert.ok(!row.includes("13"), "the grouped row does not repeat the publication date");
+  assert.ok(row.includes("-0.4%"), "the grouped row still names the frozen previous value");
+}
 
 for (const locale of ["ru", "en"] as const) {
   const description = economicReleaseDescription(facts(), locale);
