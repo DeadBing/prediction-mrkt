@@ -82,21 +82,28 @@ export function EventCard({
 }
 
 function EventCardMarketRow({ market }: { market: MarketSummary }) {
-  const { locale, localeTag } = useI18n();
+  const { locale, localeTag, t } = useI18n();
   const tradeable = useMarketAcceptsOrders(market);
   const { yes } = binaryYesNoOutcomes(market.outcomes);
   const chance = yes?.probability ?? 0;
   const rowLabel = groupedMarketRowLabel(market, locale);
   const conditionMet = naturalConditionMetBadge(market.naturalEarthquake, locale);
+  const marketHref = `/markets/id/${encodeURIComponent(market.id)}`;
 
   return (
     <div className="event-outcome-row" style={{ "--chance": `${chance}%` } as CSSProperties}>
-      <Link href={`/markets/id/${encodeURIComponent(market.id)}`} className="event-outcome-main" title={market.title}>
+      <Link href={marketHref} className="event-outcome-main" title={market.title}>
         {conditionMet ? <span className="condition-met-chip">{conditionMet}</span> : null}
         <span className="event-outcome-label">{rowLabel}</span>
         <span className="event-outcome-track" aria-hidden="true"><i /></span>
       </Link>
-      <span className="event-outcome-chance">{chance.toLocaleString(localeTag)}%</span>
+      <Link
+        href={marketHref}
+        className="event-outcome-chance"
+        aria-label={t(`Открыть рынок: ${market.title}`, `Open market: ${market.title}`)}
+      >
+        {chance.toLocaleString(localeTag)}%
+      </Link>
       <EventMarketBets market={market} rowLabel={rowLabel} tradeable={tradeable} />
     </div>
   );

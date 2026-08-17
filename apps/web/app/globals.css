@@ -1063,6 +1063,7 @@ h1, h2, h3, p { margin-top: 0; }
 .event-outcome-track { display: block; flex: 1 1 100%; height: 3px; border-radius: 3px; background: var(--track); overflow: hidden; }
 .event-outcome-track i { display: block; width: var(--chance, 0%); height: 100%; border-radius: inherit; background: color-mix(in srgb, var(--lime-text) 38%, var(--track)); }
 .event-outcome-chance { color: var(--muted-bright); font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
+.event-outcome-chance:hover { color: var(--text); }
 .event-card.market-card-featured .event-outcome-label { font-size: 15px; }
 .event-bets { display: flex; flex: none; gap: 5px; }
 .event-bet {
