@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { groupedMarketRowLabel, marketOutcomeHref } from "./grouped-market-copy";
+import {
+  discoveryMarketMatchesQuery,
+  groupedEventEyebrow,
+  groupedMarketRowLabel,
+  marketOutcomeHref,
+} from "./grouped-market-copy";
 import type { EconomicReleaseFacts } from "./economic-release-copy";
 import type { NaturalEarthquakeFacts, NaturalWeatherFacts } from "./natural-copy";
 
@@ -82,10 +87,67 @@ assert.equal(
   "Will the committee confirm the nominee?",
 );
 
+assert.equal(
+  groupedEventEyebrow({
+    eyebrow: "Экономика · Экономический релиз · Рост",
+    category: "economy",
+    economicRelease: release,
+  }, "en"),
+  "Economy · Economic release",
+);
+assert.equal(
+  groupedEventEyebrow({
+    eyebrow: "Экономика · Экономический релиз · Рост",
+    category: "economy",
+    economicRelease: { ...release, variant: "Decrease" },
+  }, "ru"),
+  "Экономика · Экономический релиз",
+);
+assert.ok(!groupedEventEyebrow({
+  eyebrow: "Экономика · Экономический релиз · Рост",
+  category: "economy",
+  economicRelease: release,
+}, "ru").includes("Рост"));
+
+assert.equal(
+  groupedEventEyebrow({
+    eyebrow: "Природа · Землетрясения · магнитуда",
+    category: "natural",
+    naturalEarthquake: earthquake,
+  }, "en"),
+  "Natural · Earthquakes",
+);
+assert.equal(
+  groupedEventEyebrow({
+    eyebrow: "Природа · Температура · максимум",
+    category: "natural",
+    naturalWeather: weather,
+  }, "ru"),
+  "Природа · Температура",
+);
+assert.equal(
+  groupedEventEyebrow({
+    eyebrow: "Politics · Confirmation",
+    category: "politics",
+  }, "en"),
+  "Politics · Confirmation",
+);
+
+const searchable = {
+  title: "US PPI m/m, 13 Aug 2026: will the reading rise above -0.4%?",
+  eyebrow: "Economy · Economic release · Increase",
+  economicRelease: release,
+};
+assert.equal(discoveryMarketMatchesQuery(searchable, "", "en"), true);
+assert.equal(discoveryMarketMatchesQuery(searchable, "PPI", "en"), true);
+assert.equal(discoveryMarketMatchesQuery(searchable, "Rise above", "en"), true);
+assert.equal(discoveryMarketMatchesQuery(searchable, "вырастет относительно", "ru"), true);
+assert.equal(discoveryMarketMatchesQuery(searchable, "earthquake", "en"), false);
+
 assert.equal(marketOutcomeHref("m-econ-increase", "m-econ-increase-yes"), "/markets/id/m-econ-increase?outcome=m-econ-increase-yes");
 assert.equal(
   marketOutcomeHref("m 1", "yes & no"),
-  "/markets/id/m 1?outcome=yes%20%26%20no",
+  "/markets/id/m%201?outcome=yes%20%26%20no",
 );
 
 console.log("grouped-market-copy tests passed");

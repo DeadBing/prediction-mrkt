@@ -5,6 +5,7 @@ import {
   economicReleaseDescription,
   economicReleaseEventTitle,
   economicReleaseEyebrow,
+  economicReleaseFamilyEyebrow,
   economicReleaseIndicatorLabel,
   economicReleaseRowLabel,
   economicReleaseRules,
@@ -80,6 +81,8 @@ assert.equal(economicReleaseVariantLabel("Increase", "ru"), "Рост");
 assert.equal(economicReleaseVariantLabel("Decrease", "en"), "Decrease");
 assert.equal(economicReleaseVariantLabel("Unchanged", "ru"), "Без изменений");
 
+assert.equal(economicReleaseFamilyEyebrow("ru"), "Экономический релиз");
+assert.equal(economicReleaseFamilyEyebrow("en"), "Economic release");
 assert.equal(economicReleaseEyebrow(facts(), "ru"), "Экономический релиз · Рост");
 assert.equal(economicReleaseEyebrow(facts(), "en"), "Economic release · Increase");
 

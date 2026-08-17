@@ -77,10 +77,14 @@ export function economicReleaseTitle(facts: EconomicReleaseFacts, locale: Econom
   return `${label}, ${date}: показатель ${movement} относительно ${facts.previousValueRaw}?`;
 }
 
+/** The family name without a variant, used on a grouped event that lists every variant as its own row. */
+export function economicReleaseFamilyEyebrow(locale: EconomicReleaseLocale): string {
+  return locale === "en" ? "Economic release" : "Экономический релиз";
+}
+
 /** The eyebrow shown above the title in lists and on the market page. */
 export function economicReleaseEyebrow(facts: EconomicReleaseFacts, locale: EconomicReleaseLocale): string {
-  const variant = economicReleaseVariantLabel(facts.variant, locale);
-  return locale === "en" ? `Economic release · ${variant}` : `Экономический релиз · ${variant}`;
+  return `${economicReleaseFamilyEyebrow(locale)} · ${economicReleaseVariantLabel(facts.variant, locale)}`;
 }
 
 export function economicReleaseEventTitle(facts: EconomicReleaseFacts, locale: EconomicReleaseLocale): string {

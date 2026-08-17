@@ -224,15 +224,22 @@ export function naturalFallbackReasonLabel(reason: NaturalFallbackReason, locale
     : "ансамбль вернул слишком мало валидных членов";
 }
 
+/** The family name without a kind, used on a grouped event that lists both questions as rows. */
+export function naturalEarthquakeFamilyEyebrow(locale: NaturalLocale): string {
+  return locale === "en" ? "Earthquakes" : "Землетрясения";
+}
+
+export function naturalWeatherFamilyEyebrow(locale: NaturalLocale): string {
+  return locale === "en" ? "Temperature" : "Температура";
+}
+
 /** The eyebrow shown above the title in lists and on the market page. */
 export function naturalEarthquakeEyebrow(facts: NaturalEarthquakeFacts, locale: NaturalLocale): string {
-  const kind = naturalEarthquakeKindLabel(facts.kind, locale);
-  return locale === "en" ? `Earthquakes · ${kind}` : `Землетрясения · ${kind}`;
+  return `${naturalEarthquakeFamilyEyebrow(locale)} · ${naturalEarthquakeKindLabel(facts.kind, locale)}`;
 }
 
 export function naturalWeatherEyebrow(facts: NaturalWeatherFacts, locale: NaturalLocale): string {
-  const kind = naturalWeatherKindLabel(facts.kind, locale);
-  return locale === "en" ? `Temperature · ${kind}` : `Температура · ${kind}`;
+  return `${naturalWeatherFamilyEyebrow(locale)} · ${naturalWeatherKindLabel(facts.kind, locale)}`;
 }
 
 /** The English wording is the product specification's question and must stay byte-identical to it. */

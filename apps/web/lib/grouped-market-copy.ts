@@ -1,12 +1,20 @@
-import { economicReleaseRowLabel } from "./economic-release-copy";
-import { naturalEarthquakeRowLabel, naturalWeatherRowLabel } from "./natural-copy";
-import type { Locale } from "./locale";
+import { localizedCategoryLabel } from "./category-copy";
+import { economicReleaseFamilyEyebrow, economicReleaseRowLabel } from "./economic-release-copy";
+import { localeTag, type Locale } from "./locale";
+import { naturalEarthquakeFamilyEyebrow, naturalEarthquakeRowLabel, naturalWeatherFamilyEyebrow, naturalWeatherRowLabel } from "./natural-copy";
 import type { MarketSummary } from "./types";
 
 export type GroupedMarketLabelSource = Pick<
   MarketSummary,
   "title" | "economicRelease" | "naturalEarthquake" | "naturalWeather"
 >;
+
+export type GroupedEventEyebrowSource = Pick<
+  MarketSummary,
+  "eyebrow" | "category" | "economicRelease" | "naturalEarthquake" | "naturalWeather"
+>;
+
+export type DiscoverySearchMarket = Pick<MarketSummary, "title" | "eyebrow"> & GroupedMarketLabelSource;
 
 /**
  * The short name of one market when it sits inside a grouped event. The event heading already carries the shared
@@ -21,7 +29,39 @@ export function groupedMarketRowLabel(market: GroupedMarketLabelSource, locale: 
   return market.title;
 }
 
+/**
+ * The event-level eyebrow names the family, not the first market's variant or kind. A CPI card therefore reads
+ * "Economy · Economic release" even when the first row is Increase.
+ */
+export function groupedEventEyebrow(market: GroupedEventEyebrowSource, locale: Locale): string {
+  const family = market.economicRelease
+    ? economicReleaseFamilyEyebrow(locale)
+    : market.naturalEarthquake
+      ? naturalEarthquakeFamilyEyebrow(locale)
+      : market.naturalWeather
+        ? naturalWeatherFamilyEyebrow(locale)
+        : null;
+  if (!family) return market.eyebrow;
+  const category = localizedCategoryLabel(market.category, locale);
+  return category ? `${category} · ${family}` : family;
+}
+
+/** Title, market eyebrow, and the short row the card actually shows — so a search for the visible label hits. */
+export function discoveryMarketHaystack(market: DiscoverySearchMarket, locale: Locale): string {
+  return `${market.title} ${market.eyebrow} ${groupedMarketRowLabel(market, locale)}`;
+}
+
+export function discoveryMarketMatchesQuery(
+  market: DiscoverySearchMarket,
+  query: string,
+  locale: Locale,
+): boolean {
+  const normalized = query.trim().toLocaleLowerCase(localeTag(locale));
+  if (!normalized) return true;
+  return discoveryMarketHaystack(market, locale).toLocaleLowerCase(localeTag(locale)).includes(normalized);
+}
+
 /** Opens the market ticket on the quoted side. An unknown outcome id is ignored by the market page. */
 export function marketOutcomeHref(marketId: string, outcomeId: string): string {
-  return `/markets/id/${marketId}?outcome=${encodeURIComponent(outcomeId)}`;
+  return `/markets/id/${encodeURIComponent(marketId)}?outcome=${encodeURIComponent(outcomeId)}`;
 }

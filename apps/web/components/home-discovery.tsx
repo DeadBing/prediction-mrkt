@@ -3,6 +3,7 @@
 import { Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import { buildDiscoveryCards } from "@/lib/discovery-grouping";
+import { discoveryMarketMatchesQuery } from "@/lib/grouped-market-copy";
 import { homeDiscoveryCopy } from "@/lib/home-discovery-copy";
 import type { Category, DiscoveryEvent, MarketSummary } from "@/lib/types";
 import { useI18n } from "./i18n-provider";
@@ -18,19 +19,17 @@ export function HomeDiscovery({
   markets: MarketSummary[];
   events: DiscoveryEvent[];
 }) {
-  const { locale, localeTag, t } = useI18n();
+  const { locale, t } = useI18n();
   const heading = homeDiscoveryCopy(locale);
   const [category, setCategory] = useState("all");
   const [query, setQuery] = useState("");
 
   const visibleMarkets = useMemo(() => {
-    const normalizedQuery = query.trim().toLocaleLowerCase(localeTag);
     return markets.filter((market) => {
       const categoryMatches = category === "all" || market.category === category;
-      const queryMatches = !normalizedQuery || `${market.title} ${market.eyebrow}`.toLocaleLowerCase(localeTag).includes(normalizedQuery);
-      return categoryMatches && queryMatches;
+      return categoryMatches && discoveryMarketMatchesQuery(market, query, locale);
     });
-  }, [category, localeTag, markets, query]);
+  }, [category, locale, markets, query]);
 
   // Grouping runs after filtering so a search that matches one variant still shows it inside its event.
   const cards = useMemo(() => buildDiscoveryCards(visibleMarkets, events), [events, visibleMarkets]);

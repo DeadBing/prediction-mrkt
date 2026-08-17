@@ -3,10 +3,9 @@
 import Link from "next/link";
 import { formatContractPrice, formatContractPriceNumber } from "@/lib/format";
 import { marketOutcomeHref } from "@/lib/grouped-market-copy";
-import { displayOutcomeTitle } from "@/lib/outcome-copy";
+import { binaryYesNoOutcomes, displayOutcomeTitle } from "@/lib/outcome-copy";
 import type { MarketSummary, Outcome } from "@/lib/types";
 import { useI18n } from "./i18n-provider";
-import { useMarketAcceptsOrders } from "./market-trading-status";
 
 function betLabel(outcome: Outcome, locale: "ru" | "en"): string {
   return displayOutcomeTitle(outcome.shortLabel, locale);
@@ -15,18 +14,19 @@ function betLabel(outcome: Outcome, locale: "ru" | "en"): string {
 /**
  * Quiet Yes/No chips in the Polymarket/Kalshi register: a tinted wash, not a solid fill. The chip shows the
  * contract number only; the accessible name still carries the VUSD unit. Closed markets stay clickable.
+ * Tradeability is passed in so a parent row can share one clock with its status text.
  */
 export function EventMarketBets({
   market,
   rowLabel,
+  tradeable,
 }: {
   market: MarketSummary;
   rowLabel: string;
+  tradeable: boolean;
 }) {
   const { locale, t } = useI18n();
-  const tradeable = useMarketAcceptsOrders(market);
-  const yes = market.outcomes[0];
-  const no = market.outcomes[1];
+  const { yes, no } = binaryYesNoOutcomes(market.outcomes);
   const action = tradeable ? t("Купить", "Buy") : t("Открыть", "Open");
 
   return (

@@ -14,6 +14,7 @@ import {
   naturalEarthquakeEventTitle,
   naturalEarthquakeEvidence,
   naturalEarthquakeEyebrow,
+  naturalEarthquakeFamilyEyebrow,
   naturalEarthquakeRowLabel,
   naturalEarthquakeRules,
   naturalEarthquakeTitle,
@@ -25,6 +26,7 @@ import {
   naturalWeatherEventTitle,
   naturalWeatherEvidence,
   naturalWeatherEyebrow,
+  naturalWeatherFamilyEyebrow,
   naturalWeatherRowLabel,
   naturalWeatherRules,
   naturalWeatherTitle,
@@ -195,6 +197,8 @@ assert.equal(naturalEarthquakeRowLabel(earthquake({ kind: "EarthquakeCount", thr
 assert.ok(!naturalEarthquakeRowLabel(earthquake(), "en").includes("Japan"));
 assert.ok(!naturalEarthquakeRowLabel(earthquake(), "ru").includes("Япон"));
 
+assert.equal(naturalEarthquakeFamilyEyebrow("ru"), "Землетрясения");
+assert.equal(naturalEarthquakeFamilyEyebrow("en"), "Earthquakes");
 assert.equal(naturalEarthquakeEyebrow(earthquake(), "ru"), "Землетрясения · магнитуда");
 assert.equal(naturalEarthquakeEyebrow(earthquake({ kind: "EarthquakeCount" }), "en"), "Earthquakes · event count");
 
@@ -292,6 +296,8 @@ assert.equal(naturalWeatherRowLabel(frost, "en"), "Minimum -3°C or lower");
 assert.ok(!naturalWeatherRowLabel(weather(), "en").includes("Tokyo"));
 assert.ok(!naturalWeatherRowLabel(weather(), "ru").includes("Токио"));
 
+assert.equal(naturalWeatherFamilyEyebrow("ru"), "Температура");
+assert.equal(naturalWeatherFamilyEyebrow("en"), "Temperature");
 assert.equal(naturalWeatherEyebrow(weather(), "ru"), "Температура · максимум");
 assert.equal(naturalWeatherEyebrow(weather({ kind: "MinimumTemperature" }), "en"), "Temperature · minimum");
 

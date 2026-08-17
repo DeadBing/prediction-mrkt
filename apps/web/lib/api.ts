@@ -4,6 +4,7 @@ import { cookies } from "next/headers";
 import { activeSeason, homeSnapshot, leaderboardEntries, marketDetails, portfolio, profiles } from "./mock-data";
 import { localeTag, pick, type Locale } from "./locale";
 import { getServerLocale } from "./server-locale";
+import { localizedCategoryLabel } from "./category-copy";
 import { displayOutcomeTitle } from "./outcome-copy";
 import {
   displaySourceSymbol,
@@ -492,12 +493,7 @@ function displaySymbol(market: Pick<BackendMarket, "sourceSymbol" | "slug">): st
 }
 
 function localizedCategoryTitle(category: BackendCategory | undefined, locale: Locale): string | undefined {
-  if (!category) return undefined;
-  if (category.slug === "crypto") return pick(locale, "Криптовалюты", "Cryptocurrency");
-  if (category.slug === "forex") return pick(locale, "Forex и CFD", "Forex & CFDs");
-  if (category.slug === "economy") return pick(locale, "Экономика", "Economy");
-  if (category.slug === "natural") return pick(locale, "Природа", "Natural");
-  return category.title;
+  return category ? localizedCategoryLabel(category.slug, locale, category.title) : undefined;
 }
 
 function localizedAutomaticTitle(market: Pick<BackendMarket, "template" | "sourceSymbol" | "slug" | "title" | "strikePrice" | "opensAt" | "expectedResolutionAt" | "economicRelease" | "naturalEarthquake" | "naturalWeather">, locale: Locale): string {

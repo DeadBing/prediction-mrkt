@@ -5,8 +5,9 @@ import { ArrowUpRight, Clock3, Layers, UsersRound } from "lucide-react";
 import { formatCompactPoints } from "@/lib/format";
 import { groupTotals } from "@/lib/discovery-grouping";
 import { economicReleaseEventTitle } from "@/lib/economic-release-copy";
-import { groupedMarketRowLabel } from "@/lib/grouped-market-copy";
+import { groupedEventEyebrow, groupedMarketRowLabel } from "@/lib/grouped-market-copy";
 import { localizedNaturalEventTitle, naturalConditionMetBadge, naturalConditionMetNote } from "@/lib/natural-copy";
+import { binaryYesNoOutcomes } from "@/lib/outcome-copy";
 import type { EventDetail } from "@/lib/types";
 import { EventMarketBets } from "./event-market-bets";
 import { useI18n } from "./i18n-provider";
@@ -18,7 +19,7 @@ export function EventPageContent({ event }: { event: EventDetail }) {
   const totals = groupTotals(event.markets);
   const mutuallyExclusive = event.grouping === "mutually_exclusive";
   const first = event.markets[0];
-  const yesTotal = event.markets.reduce((sum, market) => sum + (market.outcomes[0]?.probability ?? 0), 0);
+  const yesTotal = event.markets.reduce((sum, market) => sum + (binaryYesNoOutcomes(market.outcomes).yes?.probability ?? 0), 0);
   const heading = first.economicRelease
     ? economicReleaseEventTitle(first.economicRelease, locale)
     : localizedNaturalEventTitle(first.naturalEarthquake, first.naturalWeather, event.title, locale);
@@ -26,7 +27,7 @@ export function EventPageContent({ event }: { event: EventDetail }) {
   return (
     <div className="shell event-page">
       <header className="event-page-header">
-        <span className="eyebrow">{first.eyebrow}</span>
+        <span className="eyebrow">{groupedEventEyebrow(first, locale)}</span>
         <h1>{heading}</h1>
         {event.description ? <p className="event-page-description">{event.description}</p> : null}
         <div className="event-page-meta">
@@ -64,7 +65,7 @@ export function EventPageContent({ event }: { event: EventDetail }) {
 function EventMarketRow({ market }: { market: EventDetail["markets"][number] }) {
   const { locale, localeTag, t } = useI18n();
   const tradeable = useMarketAcceptsOrders(market);
-  const yes = market.outcomes[0];
+  const { yes } = binaryYesNoOutcomes(market.outcomes);
   const rowLabel = groupedMarketRowLabel(market, locale);
   const conditionMet = naturalConditionMetBadge(market.naturalEarthquake, locale);
   const conditionNote = naturalConditionMetNote(market.naturalEarthquake, locale);
@@ -72,7 +73,7 @@ function EventMarketRow({ market }: { market: EventDetail["markets"][number] }) 
   return (
     <li className="event-market-row">
       <div className="event-market-main">
-        <Link href={`/markets/id/${market.id}`} className="market-title-link" title={market.title}>
+        <Link href={`/markets/id/${encodeURIComponent(market.id)}`} className="market-title-link" title={market.title}>
           <h2>{rowLabel}</h2>
         </Link>
         <span className="event-market-status">
@@ -88,14 +89,14 @@ function EventMarketRow({ market }: { market: EventDetail["markets"][number] }) 
 
       <div className="event-market-prices">
         <span className="probability-track" aria-hidden="true">
-          <i style={{ width: `${yes?.probability ?? 0}%`, background: yes?.color }} />
+          <i style={{ width: `${yes?.probability ?? 0}%` }} />
         </span>
         <strong>{(yes?.probability ?? 0).toLocaleString(localeTag)}%</strong>
       </div>
 
       <div className="event-market-actions">
-        <EventMarketBets market={market} rowLabel={rowLabel} />
-        <Link href={`/markets/id/${market.id}`} className="market-arrow" aria-label={t(`Открыть рынок: ${market.title}`, `Open market: ${market.title}`)}>
+        <EventMarketBets market={market} rowLabel={rowLabel} tradeable={tradeable} />
+        <Link href={`/markets/id/${encodeURIComponent(market.id)}`} className="market-arrow" aria-label={t(`Открыть рынок: ${market.title}`, `Open market: ${market.title}`)}>
           <ArrowUpRight size={18} />
         </Link>
       </div>
