@@ -1103,6 +1103,12 @@ h1, h2, h3, p { margin-top: 0; }
 .event-outcome-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 650; }
 .event-outcome-chance { flex: none; margin-left: auto; color: var(--muted-bright); font-size: 12px; font-weight: 750; font-variant-numeric: tabular-nums; }
 .event-card.market-card-featured .event-outcome-label { font-size: 15px; }
+/* A two-column discovery card is too narrow for label + two priced buttons on one line. */
+.event-card .event-outcome-row { display: grid; grid-template-columns: minmax(0, 1fr); align-items: stretch; gap: 8px; padding: 10px; }
+.event-card .event-outcome-main { flex: none; width: 100%; }
+.event-card .event-outcome-label { white-space: normal; overflow: visible; text-overflow: unset; }
+.event-card .event-bets { margin-left: 0; width: 100%; }
+.event-card .event-bet { flex: 1 1 0; min-width: 0; }
 .event-bets { display: flex; flex: none; margin-left: auto; gap: 6px; }
 .event-bet {
   display: inline-flex;
