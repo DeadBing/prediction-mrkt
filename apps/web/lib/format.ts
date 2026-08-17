@@ -21,8 +21,12 @@ export function formatSignedPoints(value: number, locale: Locale): string {
   return `${sign}${vusdFormatter(locale).format(value)} VUSD`;
 }
 
+export function formatContractPriceNumber(value: number, locale: Locale): string {
+  return new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
+}
+
 export function formatContractPrice(value: number, locale: Locale): string {
-  return `${new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)} VUSD`;
+  return `${formatContractPriceNumber(value, locale)} VUSD`;
 }
 
 export function formatProbability(value: number): string {

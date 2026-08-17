@@ -224,15 +224,22 @@ export function naturalFallbackReasonLabel(reason: NaturalFallbackReason, locale
     : "ансамбль вернул слишком мало валидных членов";
 }
 
+/** The family name without a kind, used on a grouped event that lists both questions as rows. */
+export function naturalEarthquakeFamilyEyebrow(locale: NaturalLocale): string {
+  return locale === "en" ? "Earthquakes" : "Землетрясения";
+}
+
+export function naturalWeatherFamilyEyebrow(locale: NaturalLocale): string {
+  return locale === "en" ? "Temperature" : "Температура";
+}
+
 /** The eyebrow shown above the title in lists and on the market page. */
 export function naturalEarthquakeEyebrow(facts: NaturalEarthquakeFacts, locale: NaturalLocale): string {
-  const kind = naturalEarthquakeKindLabel(facts.kind, locale);
-  return locale === "en" ? `Earthquakes · ${kind}` : `Землетрясения · ${kind}`;
+  return `${naturalEarthquakeFamilyEyebrow(locale)} · ${naturalEarthquakeKindLabel(facts.kind, locale)}`;
 }
 
 export function naturalWeatherEyebrow(facts: NaturalWeatherFacts, locale: NaturalLocale): string {
-  const kind = naturalWeatherKindLabel(facts.kind, locale);
-  return locale === "en" ? `Temperature · ${kind}` : `Температура · ${kind}`;
+  return `${naturalWeatherFamilyEyebrow(locale)} · ${naturalWeatherKindLabel(facts.kind, locale)}`;
 }
 
 /** The English wording is the product specification's question and must stay byte-identical to it. */
@@ -275,6 +282,36 @@ export function naturalWeatherEventTitle(facts: NaturalWeatherFacts, locale: Nat
   return locale === "en"
     ? `${facts.cityNameEn} Temperature — ${formatNaturalCalendarDate(facts.targetDate, "en")}`
     : `Температура ${facts.cityLocativeRu} — ${formatNaturalCalendarDate(facts.targetDate, "ru")}`;
+}
+
+/**
+ * The row label inside a grouped earthquake event. The event heading already names the country and month, so the
+ * row only states this market's threshold.
+ */
+export function naturalEarthquakeRowLabel(facts: NaturalEarthquakeFacts, locale: NaturalLocale): string {
+  if (locale === "en") {
+    return facts.kind === "MaximumMagnitude"
+      ? `Magnitude ${facts.threshold} or higher`
+      : `${facts.threshold} or more earthquakes`;
+  }
+  return facts.kind === "MaximumMagnitude"
+    ? `Магнитуда ${facts.threshold} или выше`
+    : `${facts.threshold} или больше землетрясений`;
+}
+
+/**
+ * The row label inside a grouped temperature event. The event heading already names the city and day, so the row
+ * only states this market's threshold.
+ */
+export function naturalWeatherRowLabel(facts: NaturalWeatherFacts, locale: NaturalLocale): string {
+  if (locale === "en") {
+    return facts.kind === "MaximumTemperature"
+      ? `Maximum ${facts.thresholdCelsius}°C or higher`
+      : `Minimum ${facts.thresholdCelsius}°C or lower`;
+  }
+  return facts.kind === "MaximumTemperature"
+    ? `Максимум ${facts.thresholdCelsius} °C или выше`
+    : `Минимум ${facts.thresholdCelsius} °C или ниже`;
 }
 
 /** The event heading for whichever natural family the event's first market belongs to. */

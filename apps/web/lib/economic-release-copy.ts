@@ -77,16 +77,35 @@ export function economicReleaseTitle(facts: EconomicReleaseFacts, locale: Econom
   return `${label}, ${date}: показатель ${movement} относительно ${facts.previousValueRaw}?`;
 }
 
+/** The family name without a variant, used on a grouped event that lists every variant as its own row. */
+export function economicReleaseFamilyEyebrow(locale: EconomicReleaseLocale): string {
+  return locale === "en" ? "Economic release" : "Экономический релиз";
+}
+
 /** The eyebrow shown above the title in lists and on the market page. */
 export function economicReleaseEyebrow(facts: EconomicReleaseFacts, locale: EconomicReleaseLocale): string {
-  const variant = economicReleaseVariantLabel(facts.variant, locale);
-  return locale === "en" ? `Economic release · ${variant}` : `Экономический релиз · ${variant}`;
+  return `${economicReleaseFamilyEyebrow(locale)} · ${economicReleaseVariantLabel(facts.variant, locale)}`;
 }
 
 export function economicReleaseEventTitle(facts: EconomicReleaseFacts, locale: EconomicReleaseLocale): string {
   const label = economicReleaseIndicatorLabel(facts);
   const date = formatEconomicReleaseDate(facts.publishTime, locale);
   return locale === "en" ? `${label} — released ${date}` : `${label} — публикация ${date}`;
+}
+
+/**
+ * The row label inside a grouped event. The event heading already names the indicator and date, so the row only
+ * states this variant's Yes condition against the frozen previous value.
+ */
+export function economicReleaseRowLabel(facts: EconomicReleaseFacts, locale: EconomicReleaseLocale): string {
+  if (locale === "en") {
+    if (facts.variant === "Increase") return `Rise above ${facts.previousValueRaw}`;
+    if (facts.variant === "Decrease") return `Fall below ${facts.previousValueRaw}`;
+    return `Stay equal to ${facts.previousValueRaw}`;
+  }
+  if (facts.variant === "Increase") return `Вырастет относительно ${facts.previousValueRaw}`;
+  if (facts.variant === "Decrease") return `Снизится относительно ${facts.previousValueRaw}`;
+  return `Не изменится относительно ${facts.previousValueRaw}`;
 }
 
 export function economicReleaseDescription(facts: EconomicReleaseFacts, locale: EconomicReleaseLocale): string {

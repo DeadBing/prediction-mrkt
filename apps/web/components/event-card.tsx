@@ -1,18 +1,23 @@
 "use client";
 
+import type { CSSProperties } from "react";
 import Link from "next/link";
 import { ArrowUpRight, Clock3, Layers, UsersRound } from "lucide-react";
-import { formatCompactPoints, formatContractPrice } from "@/lib/format";
+import { formatCompactPoints } from "@/lib/format";
 import { groupTotals } from "@/lib/discovery-grouping";
 import { economicReleaseEventTitle } from "@/lib/economic-release-copy";
+import { groupedEventEyebrow, groupedMarketRowLabel } from "@/lib/grouped-market-copy";
 import { localizedNaturalEventTitle, naturalConditionMetBadge } from "@/lib/natural-copy";
+import { binaryYesNoOutcomes } from "@/lib/outcome-copy";
 import type { DiscoveryEvent, MarketSummary } from "@/lib/types";
+import { EventMarketBets } from "./event-market-bets";
 import { useI18n } from "./i18n-provider";
 import { LocalDateTime } from "./local-date-time";
+import { useMarketAcceptsOrders } from "./market-trading-status";
 
 /**
- * One card for an event that owns several markets. Each market keeps its own book, so every row links to the
- * market it belongs to and the card only aggregates what is genuinely additive.
+ * One card for an event that owns several markets. The heading names the occurrence; each row is a compact
+ * Polymarket-style line: short condition, a quiet chance track, and tinted Yes/No chips into that market's ticket.
  */
 export function EventCard({
   event,
@@ -36,7 +41,7 @@ export function EventCard({
   return (
     <article className={`market-card event-card ${featured ? "market-card-featured" : ""}`}>
       <div className="market-card-topline">
-        <span className="eyebrow">{first.eyebrow}</span>
+        <span className="eyebrow">{groupedEventEyebrow(first, locale)}</span>
         <span className="event-card-badge">
           <Layers size={13} aria-hidden="true" />
           {markets.length.toLocaleString(localeTag)} {t("рынка", "markets")}
@@ -49,28 +54,14 @@ export function EventCard({
 
       <p className="event-card-hint">
         {mutuallyExclusive
-          ? t("Ровно один вариант получает «Да»: варианты исключают друг друга.", "Exactly one option settles as Yes: the options exclude each other.")
-          : t("Несколько независимых вопросов одного события.", "Several independent questions of one event.")}
+          ? t("Взаимоисключающие варианты", "Mutually exclusive options")
+          : t("Независимые вопросы", "Independent questions")}
       </p>
 
-      <div className="outcome-list" aria-label={t("Рынки события", "Event markets")}>
-        {markets.map((market) => {
-          const yes = market.outcomes[0];
-          const conditionMet = naturalConditionMetBadge(market.naturalEarthquake, locale);
-          return (
-            <Link key={market.id} href={`/markets/id/${market.id}`} className="outcome-row">
-              <span className="outcome-name">
-                <span className="outcome-dot" style={{ backgroundColor: yes.color }} />
-                {/* The chip leads the row because the question itself is truncated when the card is narrow. */}
-                {conditionMet ? <span className="condition-met-chip">{conditionMet}</span> : null}
-                <span className="outcome-label">{market.title}</span>
-              </span>
-              <span className="outcome-buy">
-                <strong>{yes.probability.toLocaleString(localeTag)}%</strong> {formatContractPrice(yes.probability / 100, locale)}
-              </span>
-            </Link>
-          );
-        })}
+      <div className="event-outcome-list" aria-label={t("Рынки события", "Event markets")}>
+        {markets.map((market) => (
+          <EventCardMarketRow key={market.id} market={market} />
+        ))}
       </div>
 
       <footer className="market-card-footer">
@@ -87,5 +78,33 @@ export function EventCard({
         </Link>
       </footer>
     </article>
+  );
+}
+
+function EventCardMarketRow({ market }: { market: MarketSummary }) {
+  const { locale, localeTag, t } = useI18n();
+  const tradeable = useMarketAcceptsOrders(market);
+  const { yes } = binaryYesNoOutcomes(market.outcomes);
+  const chance = yes?.probability ?? 0;
+  const rowLabel = groupedMarketRowLabel(market, locale);
+  const conditionMet = naturalConditionMetBadge(market.naturalEarthquake, locale);
+  const marketHref = `/markets/id/${encodeURIComponent(market.id)}`;
+
+  return (
+    <div className="event-outcome-row" style={{ "--chance": `${chance}%` } as CSSProperties}>
+      <Link href={marketHref} className="event-outcome-main" title={market.title}>
+        {conditionMet ? <span className="condition-met-chip">{conditionMet}</span> : null}
+        <span className="event-outcome-label">{rowLabel}</span>
+        <span className="event-outcome-track" aria-hidden="true"><i /></span>
+      </Link>
+      <Link
+        href={marketHref}
+        className="event-outcome-chance"
+        aria-label={t(`Открыть рынок: ${market.title}`, `Open market: ${market.title}`)}
+      >
+        {chance.toLocaleString(localeTag)}%
+      </Link>
+      <EventMarketBets market={market} rowLabel={rowLabel} tradeable={tradeable} />
+    </div>
   );
 }
