@@ -31,7 +31,7 @@ export function HomeDiscovery({
     });
   }, [category, locale, markets, query]);
 
-  // Grouping runs after filtering so a search that matches one variant still shows it inside its event.
+  // Filter first, then fold. A query that hits one variant of a grouped event collapses to that market card.
   const cards = useMemo(() => buildDiscoveryCards(visibleMarkets, events), [events, visibleMarkets]);
 
   return (

@@ -144,6 +144,14 @@ assert.equal(discoveryMarketMatchesQuery(searchable, "Rise above", "en"), true);
 assert.equal(discoveryMarketMatchesQuery(searchable, "вырастет относительно", "ru"), true);
 assert.equal(discoveryMarketMatchesQuery(searchable, "earthquake", "en"), false);
 
+const earthquakeSearch = {
+  title: "Произойдёт ли в Японии землетрясение магнитудой 7 или выше в апреле 2026?",
+  eyebrow: "Природа · Землетрясения · магнитуда",
+  naturalEarthquake: earthquake,
+};
+assert.equal(discoveryMarketMatchesQuery(earthquakeSearch, "Магнитуда", "ru"), true);
+assert.equal(discoveryMarketMatchesQuery(earthquakeSearch, "Magnitude", "en"), true);
+
 assert.equal(marketOutcomeHref("m-econ-increase", "m-econ-increase-yes"), "/markets/id/m-econ-increase?outcome=m-econ-increase-yes");
 assert.equal(
   marketOutcomeHref("m 1", "yes & no"),
