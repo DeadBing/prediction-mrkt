@@ -294,17 +294,24 @@ public sealed class LiveReferenceQuoteRelayTests
         SequenceSink sink,
         CancellationToken cancellationToken)
     {
-        var received = sink.ReadAsync(cancellationToken).AsTask();
-        while (!received.IsCompleted)
+        // The listener drains on a one-second timer and the notify loop can deliver the previous quote more
+        // than once. After a reconnect that leftover must not be mistaken for the new tick.
+        while (true)
         {
-            await using var command = connection.CreateCommand();
-            command.CommandText = "SELECT pg_notify(@channel, @payload)";
-            command.Parameters.AddWithValue("channel", LiveReferenceQuoteTransportOptions.ChannelName);
-            command.Parameters.AddWithValue("payload", LiveReferenceQuoteProtocol.Serialize(quote));
-            await command.ExecuteNonQueryAsync(cancellationToken);
-            await Task.WhenAny(received, Task.Delay(250, cancellationToken));
+            var received = sink.ReadAsync(cancellationToken).AsTask();
+            while (!received.IsCompleted)
+            {
+                await using var command = connection.CreateCommand();
+                command.CommandText = "SELECT pg_notify(@channel, @payload)";
+                command.Parameters.AddWithValue("channel", LiveReferenceQuoteTransportOptions.ChannelName);
+                command.Parameters.AddWithValue("payload", LiveReferenceQuoteProtocol.Serialize(quote));
+                await command.ExecuteNonQueryAsync(cancellationToken);
+                await Task.WhenAny(received, Task.Delay(250, cancellationToken));
+            }
+
+            var actual = await received;
+            if (actual == quote) return actual;
         }
-        return await received;
     }
 
     private sealed class RecordingSink : ILiveReferenceQuoteSink
