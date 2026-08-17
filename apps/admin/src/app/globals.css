@@ -373,6 +373,7 @@ svg { display: block; }
 .stat--danger { border-bottom-color: #eeb2b7; }
 .stat--info { border-bottom-color: #b5b6eb; }
 .list-toolbar { display: flex; min-height: 66px; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 17px; border-bottom: 1px solid var(--line); }
+.list-toolbar__filters { display: flex; min-width: 0; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: 8px; }
 .segmented-control { display: flex; align-items: center; gap: 3px; padding: 3px; background: #f3f4f7; border-radius: 9px; }
 .segmented-control button, .segmented-control > a { display: flex; height: 31px; align-items: center; gap: 6px; padding: 0 10px; color: var(--muted); background: transparent; border: 0; border-radius: 7px; font-size: 9px; font-weight: 600; text-decoration: none; cursor: pointer; white-space: nowrap; }
 .segmented-control button b, .segmented-control > a b { display: grid; min-width: 18px; height: 18px; padding: 0 5px; place-items: center; color: #7f8798; background: #e8eaf0; border-radius: 9px; font-size: 8px; }
@@ -905,6 +906,7 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8
   .dashboard-columns { grid-template-columns: 1fr; }
   .summary-row { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .list-toolbar { align-items: stretch; flex-direction: column; }
+  .list-toolbar__filters { flex-direction: column; align-items: stretch; }
   .segmented-control { overflow-x: auto; }
   .toolbar-actions { justify-content: space-between; }
   .compact-search { flex: 1; width: auto; }

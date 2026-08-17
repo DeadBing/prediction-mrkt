@@ -163,8 +163,16 @@ public static class AdminReadEndpoints
         });
     }
 
-    private static async Task<IResult> GetEventsAsync(PredictionMarketDbContext db, CancellationToken ct) =>
-        Results.Ok(await LoadEventsAsync(db, ct));
+    /// <summary>
+    /// The admin catalog is a bounded newest-first snapshot. Hourly windows would otherwise crowd out every other
+    /// family, so <paramref name="type"/> selects the matching events before the 200-row cap is applied.
+    /// </summary>
+    internal static async Task<IResult> GetEventsAsync(string? type, PredictionMarketDbContext db, CancellationToken ct)
+    {
+        if (!TryParseAdminEventType(type, out var typeFilter))
+            return Results.BadRequest(new { error = "unknown_event_type" });
+        return Results.Ok(await LoadEventsAsync(db, ct, type: typeFilter));
+    }
 
     private static async Task<IResult> GetEventAsync(Guid id, PredictionMarketDbContext db, CancellationToken ct)
     {
@@ -836,12 +844,78 @@ public static class AdminReadEndpoints
         }));
     }
 
-    internal static async Task<List<object>> LoadEventsAsync(PredictionMarketDbContext db, CancellationToken ct, Guid? onlyId = null)
+    internal enum AdminEventType
+    {
+        Hourly,
+        Forex,
+        Economic,
+        Natural,
+        Manual
+    }
+
+    /// <summary>
+    /// Accepts the catalog family token, <c>all</c>, or an omitted value. Unknown tokens fail closed so a typo cannot
+    /// silently return the unfiltered hourly-heavy snapshot.
+    /// </summary>
+    internal static bool TryParseAdminEventType(string? type, out AdminEventType? parsed)
+    {
+        if (string.IsNullOrWhiteSpace(type))
+        {
+            parsed = null;
+            return true;
+        }
+
+        var token = type.Trim();
+        if (token.Equals("all", StringComparison.OrdinalIgnoreCase))
+        {
+            parsed = null;
+            return true;
+        }
+        if (Enum.TryParse<AdminEventType>(token, ignoreCase: true, out var value) &&
+            Enum.IsDefined(value) &&
+            !int.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+        {
+            parsed = value;
+            return true;
+        }
+
+        parsed = null;
+        return false;
+    }
+
+    internal static async Task<List<object>> LoadEventsAsync(
+        PredictionMarketDbContext db,
+        CancellationToken ct,
+        Guid? onlyId = null,
+        AdminEventType? type = null)
     {
         var eventsQuery = from predictionEvent in db.Events.AsNoTracking()
                           join category in db.Categories.AsNoTracking() on predictionEvent.CategoryId equals category.Id
                           select new { predictionEvent, category };
         if (onlyId.HasValue) eventsQuery = eventsQuery.Where(row => row.predictionEvent.Id == onlyId.Value);
+        // Family filter is applied before the newest-200 cap so a finished natural or economic event is still
+        // reachable after days of hourly windows.
+        eventsQuery = type switch
+        {
+            AdminEventType.Hourly => eventsQuery.Where(row =>
+                db.Markets.Any(market => market.EventId == row.predictionEvent.Id &&
+                    market.Template == MarketTemplate.PriceDirection && market.SourceInterval == "1h")),
+            AdminEventType.Forex => eventsQuery.Where(row =>
+                db.Markets.Any(market => market.EventId == row.predictionEvent.Id &&
+                    market.Template == MarketTemplate.PriceDirection && market.SourceInterval != "1h")),
+            AdminEventType.Economic => eventsQuery.Where(row =>
+                db.Markets.Any(market => market.EventId == row.predictionEvent.Id &&
+                    market.Template == MarketTemplate.EconomicRelease)),
+            AdminEventType.Natural => eventsQuery.Where(row =>
+                db.Markets.Any(market => market.EventId == row.predictionEvent.Id &&
+                    (market.Template == MarketTemplate.NaturalEarthquake ||
+                     market.Template == MarketTemplate.NaturalWeather))),
+            AdminEventType.Manual => eventsQuery.Where(row =>
+                db.Markets.Any(market => market.EventId == row.predictionEvent.Id &&
+                    (market.Template == MarketTemplate.ManualBinary ||
+                     market.Template == MarketTemplate.MutuallyExclusive))),
+            _ => eventsQuery
+        };
         var rows = await eventsQuery.OrderByDescending(row => row.predictionEvent.CreatedAt).Take(200).ToListAsync(ct);
         var ids = rows.Select(x => x.predictionEvent.Id).ToArray();
         var markets = await db.Markets.AsNoTracking().Where(x => ids.Contains(x.EventId)).ToListAsync(ct);

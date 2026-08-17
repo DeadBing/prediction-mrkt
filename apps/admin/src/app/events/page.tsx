@@ -7,7 +7,13 @@ import { getAdminApi } from "@/lib/admin-api";
 import { formatNumber, formatVusdFromAtoms, translatedEventStatus } from "@/lib/format";
 import { getAdminI18n } from "@/i18n/server";
 import { localeTag } from "@/i18n/core";
-import { localizedCategoryTitle, localizedEventTitle } from "@/lib/catalog-localization";
+import {
+  ADMIN_EVENT_TYPES,
+  adminEventTypeLabel,
+  isAdminEventType,
+  localizedCategoryTitle,
+  localizedEventTitle,
+} from "@/lib/catalog-localization";
 
 export async function generateMetadata(): Promise<Metadata> {
   const { t } = await getAdminI18n();
@@ -23,17 +29,28 @@ const statusTabs = [
   { value: "finished", label: "Завершены" },
 ] as const;
 
-export default async function EventsPage({ searchParams }: { searchParams: Promise<{ status?: string; q?: string }> }) {
+function catalogHref(status: string, type: string, search: string) {
+  const params = new URLSearchParams();
+  if (status !== "all") params.set("status", status);
+  if (type !== "all") params.set("type", type);
+  if (search) params.set("q", search);
+  const query = params.toString();
+  return query ? `?${query}` : "?";
+}
+
+export default async function EventsPage({ searchParams }: { searchParams: Promise<{ status?: string; type?: string; q?: string }> }) {
   const { locale, t } = await getAdminI18n();
-  const events = await getAdminApi().getEvents();
   const query = await searchParams;
   const activeStatus = statusTabs.some((tab) => tab.value === query.status) ? query.status! : "all";
-  const search = query.q?.trim().toLocaleLowerCase(localeTag(locale)) ?? "";
+  const activeType = isAdminEventType(query.type) ? query.type : "all";
+  const events = await getAdminApi().getEvents({ type: activeType });
+  const search = query.q?.trim() ?? "";
+  const searchNeedle = search.toLocaleLowerCase(localeTag(locale));
   const live = events.filter((event) => event.status === "live");
   const drafts = events.filter((event) => event.status === "draft");
   const visibleEvents = events.filter((event) =>
     (activeStatus === "all" || event.status === activeStatus) &&
-    (!search || `${event.title} ${localizedEventTitle(event, locale)} ${event.id} ${event.category} ${localizedCategoryTitle(event.category, event.categorySlug, locale)}`.toLocaleLowerCase(localeTag(locale)).includes(search)));
+    (!searchNeedle || `${event.title} ${localizedEventTitle(event, locale)} ${event.id} ${event.category} ${localizedCategoryTitle(event.category, event.categorySlug, locale)}`.toLocaleLowerCase(localeTag(locale)).includes(searchNeedle)));
 
   return (
     <div className="page-stack">
@@ -53,13 +70,20 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
 
       <section className="panel panel--flush">
         <div className="list-toolbar">
-          <div className="segmented-control" aria-label={t("Статус события")}>
-            {statusTabs.map((tab) => <a className={activeStatus === tab.value ? "segmented-control__active" : ""} href={`?status=${tab.value}${search ? `&q=${encodeURIComponent(search)}` : ""}`} key={tab.value}>{t(tab.label)} <b>{formatNumber(tab.value === "all" ? events.length : events.filter((event) => event.status === tab.value).length, locale)}</b></a>)}
+          <div className="list-toolbar__filters">
+            <div className="segmented-control" aria-label={t("Статус события")}>
+              {statusTabs.map((tab) => <a className={activeStatus === tab.value ? "segmented-control__active" : ""} href={catalogHref(tab.value, activeType, search)} key={tab.value}>{t(tab.label)} <b>{formatNumber(tab.value === "all" ? events.length : events.filter((event) => event.status === tab.value).length, locale)}</b></a>)}
+            </div>
+            <div className="segmented-control" aria-label={t("Тип события")}>
+              <a className={activeType === "all" ? "segmented-control__active" : ""} href={catalogHref(activeStatus, "all", search)}>{t("Все типы")}</a>
+              {ADMIN_EVENT_TYPES.map((type) => <a className={activeType === type ? "segmented-control__active" : ""} href={catalogHref(activeStatus, type, search)} key={type}>{t(adminEventTypeLabel[type])}</a>)}
+            </div>
           </div>
           <div className="toolbar-actions">
             <form className="compact-search" action="/admin/events">
               <Icon name="search" width={16} height={16} />
               <input type="hidden" name="status" value={activeStatus} />
+              {activeType !== "all" ? <input type="hidden" name="type" value={activeType} /> : null}
               <input name="q" defaultValue={query.q ?? ""} aria-label={t("Поиск событий")} placeholder={t("Название или ID · Enter")} />
             </form>
           </div>
@@ -91,7 +115,7 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
                   <td><Link className="table-arrow" href={`/events/${event.id}`} aria-label={t("Открыть событие")}><Icon name="arrow-right" width={17} height={17} /></Link></td>
                 </tr>
               })}
-              {!visibleEvents.length ? <tr><td colSpan={7}><div className="table-empty"><strong>{t("События не найдены")}</strong><span>{t("Измените статус или поисковый запрос.")}</span></div></td></tr> : null}
+              {!visibleEvents.length ? <tr><td colSpan={7}><div className="table-empty"><strong>{t("События не найдены")}</strong><span>{t("Измените статус, тип или поисковый запрос.")}</span></div></td></tr> : null}
             </tbody>
           </table>
         </div>

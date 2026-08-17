@@ -243,6 +243,122 @@ public sealed class AdminReadContractTests
         Assert.Equal("finished", json.RootElement.GetProperty("Status").GetString());
     }
 
+    [Theory]
+    [InlineData(null, true, null)]
+    [InlineData("", true, null)]
+    [InlineData("all", true, null)]
+    [InlineData("hourly", true, "Hourly")]
+    [InlineData("Natural", true, "Natural")]
+    [InlineData("0", false, null)]
+    [InlineData("priceDirection", false, null)]
+    public void Event_type_tokens_are_the_named_catalog_families(string? type, bool accepted, string? expected)
+    {
+        Assert.Equal(accepted, AdminReadEndpoints.TryParseAdminEventType(type, out var parsed));
+        Assert.Equal(expected, parsed?.ToString());
+    }
+
+    [Fact]
+    public async Task Unknown_event_type_is_rejected()
+    {
+        await using var db = CreateDb();
+        var result = await AdminReadEndpoints.GetEventsAsync("hourly-crypto", db, CancellationToken.None);
+        var payload = Assert.IsAssignableFrom<IValueHttpResult>(result).Value;
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(payload));
+
+        Assert.Equal(400, result is IStatusCodeHttpResult status ? status.StatusCode : 0);
+        Assert.Equal("unknown_event_type", json.RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Event_type_filter_selects_the_matching_automation_family()
+    {
+        await using var db = CreateDb();
+        var hourly = AddTypedEvent(db, "crypto", "hourly-btc", MarketTemplate.PriceDirection, "1h");
+        var forex = AddTypedEvent(db, "forex", "forex-eurusd-1d", MarketTemplate.PriceDirection, "1d");
+        var economic = AddTypedEvent(db, "economy", "econ-cpi", MarketTemplate.EconomicRelease, "release");
+        var natural = AddTypedEvent(db, "natural", "natural-eq-jp", MarketTemplate.NaturalEarthquake, "month");
+        var manual = AddTypedEvent(db, "science", "manual-binary", MarketTemplate.ManualBinary, null);
+        await db.SaveChangesAsync();
+
+        Assert.Equal([hourly], await LoadEventSlugsAsync(db, AdminReadEndpoints.AdminEventType.Hourly));
+        Assert.Equal([forex], await LoadEventSlugsAsync(db, AdminReadEndpoints.AdminEventType.Forex));
+        Assert.Equal([economic], await LoadEventSlugsAsync(db, AdminReadEndpoints.AdminEventType.Economic));
+        Assert.Equal([natural], await LoadEventSlugsAsync(db, AdminReadEndpoints.AdminEventType.Natural));
+        Assert.Equal([manual], await LoadEventSlugsAsync(db, AdminReadEndpoints.AdminEventType.Manual));
+        Assert.Equal(5, (await AdminReadEndpoints.LoadEventsAsync(db, CancellationToken.None)).Count);
+    }
+
+    [Fact]
+    public async Task Event_type_filter_is_applied_before_the_newest_200_cap()
+    {
+        await using var db = CreateDb();
+        var natural = AddTypedEvent(db, "natural", "natural-eq-jp-old", MarketTemplate.NaturalEarthquake, "month",
+            Now.AddDays(-30));
+        for (var index = 0; index < 201; index++)
+            AddTypedEvent(db, "crypto", $"hourly-{index:D3}", MarketTemplate.PriceDirection, "1h", Now.AddMinutes(index));
+        await db.SaveChangesAsync();
+
+        var unfiltered = await AdminReadEndpoints.LoadEventsAsync(db, CancellationToken.None);
+        var filtered = await AdminReadEndpoints.LoadEventsAsync(db, CancellationToken.None,
+            type: AdminReadEndpoints.AdminEventType.Natural);
+
+        Assert.Equal(200, unfiltered.Count);
+        Assert.DoesNotContain(unfiltered, row => EventSlug(row) == natural);
+        Assert.Equal([natural], filtered.Select(EventSlug).ToArray());
+    }
+
+    private static async Task<string[]> LoadEventSlugsAsync(
+        PredictionMarketDbContext db,
+        AdminReadEndpoints.AdminEventType type) =>
+        (await AdminReadEndpoints.LoadEventsAsync(db, CancellationToken.None, type: type))
+        .Select(EventSlug)
+        .ToArray();
+
+    private static string EventSlug(object row)
+    {
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(row));
+        return json.RootElement.GetProperty("Slug").GetString()!;
+    }
+
+    private static string AddTypedEvent(
+        PredictionMarketDbContext db,
+        string categorySlug,
+        string eventSlug,
+        MarketTemplate template,
+        string? sourceInterval,
+        DateTimeOffset? createdAt = null)
+    {
+        var created = createdAt ?? Now;
+        var category = db.Categories.Local.FirstOrDefault(row => row.Slug == categorySlug)
+            ?? Category.Create(categorySlug, categorySlug);
+        if (db.Entry(category).State == EntityState.Detached) db.Categories.Add(category);
+        var predictionEvent = PredictionEvent.Create(category.Id, eventSlug, eventSlug, null, created);
+        var opensAt = created;
+        var closesAt = created.AddHours(1);
+        var market = Market.Create(predictionEvent.Id, $"{eventSlug}-market", eventSlug, "Immutable rules", template,
+            opensAt, closesAt, created, template == MarketTemplate.PriceDirection && sourceInterval == "1h"
+                ? opensAt.AddMinutes(42)
+                : null);
+        if (template == MarketTemplate.PriceDirection && sourceInterval == "1h")
+            market.ConfigureBinance("BTC-USDT", "1h", closesAt, 118_500m);
+        else if (template == MarketTemplate.PriceDirection)
+            market.ConfigureTwelveData("EUR-USD", sourceInterval ?? "1d", closesAt, 1.08m);
+        else if (template == MarketTemplate.EconomicRelease)
+            market.ConfigureEconomicRelease("forexfactory", "148387", closesAt);
+        else if (template == MarketTemplate.NaturalEarthquake)
+            market.ConfigureNaturalEarthquake("usgs", "jp-202604", closesAt);
+        else if (template == MarketTemplate.NaturalWeather)
+            market.ConfigureNaturalWeather("openmeteo", "tokyo-20260805", closesAt);
+        market.AddOutcome("yes", "Yes", 5_000, 0);
+        market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(opensAt.AddMinutes(1));
+        market.BeginClosing(closesAt);
+        market.CompleteClosing(closesAt);
+        db.Events.Add(predictionEvent);
+        db.Markets.Add(market);
+        return eventSlug;
+    }
+
     private static PredictionMarketDbContext CreateDb()
     {
         var options = new DbContextOptionsBuilder<PredictionMarketDbContext>()

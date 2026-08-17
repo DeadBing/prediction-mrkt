@@ -208,6 +208,37 @@ function isNaturalTemplate(template: string | null | undefined): boolean {
   return Boolean(template && NATURAL_TEMPLATES.has(template));
 }
 
+/** Admin catalog families. Matches `GET /api/admin/events?type=` so the finished list can hide hourly windows. */
+export const ADMIN_EVENT_TYPES = ["hourly", "forex", "economic", "natural", "manual"] as const;
+export type AdminEventType = (typeof ADMIN_EVENT_TYPES)[number];
+
+export const isAdminEventType = (value: string | null | undefined): value is AdminEventType =>
+  Boolean(value && (ADMIN_EVENT_TYPES as readonly string[]).includes(value));
+
+function isHourlyInterval(interval: string | null | undefined): boolean {
+  return interval?.trim().toLocaleLowerCase("en") === "1h";
+}
+
+export function eventTypeOf(event: {
+  markets?: readonly { template?: string | null; sourceInterval?: string | null }[];
+}): AdminEventType | null {
+  const markets = event.markets ?? [];
+  if (markets.some((market) => isNaturalTemplate(market.template))) return "natural";
+  if (markets.some((market) => market.template === "EconomicRelease")) return "economic";
+  if (markets.some((market) => market.template === "PriceDirection" && isHourlyInterval(market.sourceInterval))) return "hourly";
+  if (markets.some((market) => market.template === "PriceDirection")) return "forex";
+  if (markets.some((market) => market.template === "ManualBinary" || market.template === "MutuallyExclusive")) return "manual";
+  return null;
+}
+
+export const adminEventTypeLabel: Record<AdminEventType, string> = {
+  hourly: "Часовые",
+  forex: "Forex и CFD",
+  economic: "Экономика",
+  natural: "Природа",
+  manual: "Ручные",
+};
+
 const RU_MONTHS_NOMINATIVE = ["январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"];
 const RU_MONTHS_PREPOSITIONAL = ["январе", "феврале", "марте", "апреле", "мае", "июне", "июле", "августе", "сентябре", "октябре", "ноябре", "декабре"];
 const RU_MONTHS_GENITIVE = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
