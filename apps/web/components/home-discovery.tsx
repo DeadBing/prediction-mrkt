@@ -1,7 +1,7 @@
 "use client";
 
 import { Search } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { buildDiscoveryCards } from "@/lib/discovery-grouping";
 import { discoveryMarketMatchesQuery } from "@/lib/grouped-market-copy";
 import { homeDiscoveryCopy } from "@/lib/home-discovery-copy";
@@ -14,10 +14,12 @@ export function HomeDiscovery({
   categories,
   markets,
   events,
+  children,
 }: {
   categories: Category[];
   markets: MarketSummary[];
   events: DiscoveryEvent[];
+  children?: ReactNode;
 }) {
   const { locale, t } = useI18n();
   const heading = homeDiscoveryCopy(locale);
@@ -69,22 +71,25 @@ export function HomeDiscovery({
         </div>
       </div>
 
-      {cards.length > 0 ? (
-        <div className="market-grid">
-          {cards.map((card, index) => {
-            const featured = index === 0 && category === "all" && !query;
-            return card.kind === "event"
-              ? <EventCard key={card.key} event={card.event} markets={card.markets} featured={featured} />
-              : <MarketCard key={card.key} market={card.market} featured={featured} />;
-          })}
-        </div>
-      ) : (
-        <div className="empty-state">
-          <strong>{t("Рынки не найдены", "No markets found")}</strong>
-          <p>{t("Попробуйте изменить запрос или выбрать другую категорию.", "Try a different search or category.")}</p>
-          <button type="button" onClick={() => { setQuery(""); setCategory("all"); }}>{t("Сбросить фильтры", "Reset filters")}</button>
-        </div>
-      )}
+      <div className="home-body">
+        {cards.length > 0 ? (
+          <div className="market-grid">
+            {cards.map((card, index) => {
+              const featured = index === 0 && category === "all" && !query;
+              return card.kind === "event"
+                ? <EventCard key={card.key} event={card.event} markets={card.markets} featured={featured} />
+                : <MarketCard key={card.key} market={card.market} featured={featured} />;
+            })}
+          </div>
+        ) : (
+          <div className="empty-state">
+            <strong>{t("Рынки не найдены", "No markets found")}</strong>
+            <p>{t("Попробуйте изменить запрос или выбрать другую категорию.", "Try a different search or category.")}</p>
+            <button type="button" onClick={() => { setQuery(""); setCategory("all"); }}>{t("Сбросить фильтры", "Reset filters")}</button>
+          </div>
+        )}
+        {children}
+      </div>
     </section>
   );
 }

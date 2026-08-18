@@ -42,41 +42,41 @@ export default async function HomePage() {
       </section>
 
       <div className="shell home-layout">
-        <HomeDiscovery categories={data.categories} markets={data.markets} events={data.events} />
+        <HomeDiscovery categories={data.categories} markets={data.markets} events={data.events}>
+          <aside className="home-sidebar" aria-label={pick(locale, "Сводка сообщества", "Community summary")}>
+            <section className="sidebar-panel stats-panel">
+              <span className="section-kicker">{pick(locale, "Сегодня в Premarex", "Today on Premarex")}</span>
+              <div className="platform-stat"><span>{pick(locale, "Объём за 24 часа", "24-hour volume")}</span><strong>{data.platformStats.volume24h === null ? pick(locale, "Нет данных", "No data") : formatCompactPoints(data.platformStats.volume24h, locale)}</strong></div>
+              <div className="platform-stat"><span>{pick(locale, "Открытых рынков", "Open markets")}</span><strong><OpenMarketsCount markets={data.markets} /></strong></div>
+              <div className="platform-stat"><span>{pick(locale, "Сейчас онлайн", "Online now")}</span><strong className={data.platformStats.tradersOnline === null ? undefined : "online-stat"}>{data.platformStats.tradersOnline === null ? pick(locale, "Нет данных", "No data") : <><i />{data.platformStats.tradersOnline.toLocaleString(localeTag(locale))}</>}</strong></div>
+            </section>
 
-        <aside className="home-sidebar" aria-label={pick(locale, "Сводка сообщества", "Community summary")}>
-          <section className="sidebar-panel stats-panel">
-            <span className="section-kicker">{pick(locale, "Сегодня в Premarex", "Today on Premarex")}</span>
-            <div className="platform-stat"><span>{pick(locale, "Объём за 24 часа", "24-hour volume")}</span><strong>{data.platformStats.volume24h === null ? pick(locale, "Нет данных", "No data") : formatCompactPoints(data.platformStats.volume24h, locale)}</strong></div>
-            <div className="platform-stat"><span>{pick(locale, "Открытых рынков", "Open markets")}</span><strong><OpenMarketsCount markets={data.markets} /></strong></div>
-            <div className="platform-stat"><span>{pick(locale, "Сейчас онлайн", "Online now")}</span><strong className={data.platformStats.tradersOnline === null ? undefined : "online-stat"}>{data.platformStats.tradersOnline === null ? pick(locale, "Нет данных", "No data") : <><i />{data.platformStats.tradersOnline.toLocaleString(localeTag(locale))}</>}</strong></div>
-          </section>
+            <section className="sidebar-panel compact-leaderboard">
+              <div className="sidebar-panel-heading">
+                <div><span className="section-kicker">{pick(locale, "Демо-сезон", "Demo season")}</span><h2>{data.leaderboard.length ? pick(locale, "Лидеры недели", "Weekly leaders") : pick(locale, "Рейтинг формируется", "Leaderboard forming")}</h2></div>
+                <Link href="/leaderboard">{pick(locale, "Все", "All")}</Link>
+              </div>
+              <ol>
+                {data.leaderboard.map((entry) => (
+                  <li key={entry.handle}>
+                    <span className="rank-number">{entry.rank.toLocaleString(localeTag(locale))}</span>
+                    <UserAvatar initials={entry.initials} imageUrl={entry.avatarUrl} size="sm" accent={entry.rank === 2 ? "blue" : entry.rank === 3 ? "orange" : "lime"} />
+                    <Link href={`/u/${entry.handle}`}><strong>{entry.displayName}</strong><span>@{entry.handle}</span></Link>
+                    <em>{formatSignedPoints(entry.score, locale)}</em>
+                  </li>
+                ))}
+              </ol>
+              {!data.leaderboard.length && <p className="compact-empty-copy">{pick(locale, "Первые участники появятся после расчёта рынков.", "The first participants will appear after markets settle.")}</p>}
+            </section>
 
-          <section className="sidebar-panel compact-leaderboard">
-            <div className="sidebar-panel-heading">
-              <div><span className="section-kicker">{pick(locale, "Демо-сезон", "Demo season")}</span><h2>{data.leaderboard.length ? pick(locale, "Лидеры недели", "Weekly leaders") : pick(locale, "Рейтинг формируется", "Leaderboard forming")}</h2></div>
-              <Link href="/leaderboard">{pick(locale, "Все", "All")}</Link>
-            </div>
-            <ol>
-              {data.leaderboard.map((entry) => (
-                <li key={entry.handle}>
-                  <span className="rank-number">{entry.rank.toLocaleString(localeTag(locale))}</span>
-                  <UserAvatar initials={entry.initials} imageUrl={entry.avatarUrl} size="sm" accent={entry.rank === 2 ? "blue" : entry.rank === 3 ? "orange" : "lime"} />
-                  <Link href={`/u/${entry.handle}`}><strong>{entry.displayName}</strong><span>@{entry.handle}</span></Link>
-                  <em>{formatSignedPoints(entry.score, locale)}</em>
-                </li>
-              ))}
-            </ol>
-            {!data.leaderboard.length && <p className="compact-empty-copy">{pick(locale, "Первые участники появятся после расчёта рынков.", "The first participants will appear after markets settle.")}</p>}
-          </section>
-
-          <section className="sidebar-panel principle-panel">
-            <span className="principle-number">01</span>
-            <h2>{pick(locale, "Цена — это мнение, которое можно проверить.", "A price is an opinion you can test.")}</h2>
-            <p>{pick(locale, "Контракт по 0,64 VUSD означает рыночную оценку около 64%. Это мнение участников, а не гарантия результата.", "A contract at 0.64 VUSD implies a market estimate of about 64%. It is participants’ opinion, not a guaranteed outcome.")}</p>
-            <Link href="/register">{pick(locale, "Как начать", "How to start")} <ArrowRight size={16} /></Link>
-          </section>
-        </aside>
+            <section className="sidebar-panel principle-panel">
+              <span className="principle-number">01</span>
+              <h2>{pick(locale, "Цена — это мнение, которое можно проверить.", "A price is an opinion you can test.")}</h2>
+              <p>{pick(locale, "Контракт по 0,64 VUSD означает рыночную оценку около 64%. Это мнение участников, а не гарантия результата.", "A contract at 0.64 VUSD implies a market estimate of about 64%. It is participants’ opinion, not a guaranteed outcome.")}</p>
+              <Link href="/register">{pick(locale, "Как начать", "How to start")} <ArrowRight size={16} /></Link>
+            </section>
+          </aside>
+        </HomeDiscovery>
       </div>
     </>
   );

@@ -16,8 +16,8 @@ import { LocalDateTime } from "./local-date-time";
 import { useMarketAcceptsOrders } from "./market-trading-status";
 
 /**
- * One card for an event that owns several markets. The heading names the occurrence; each row is a compact
- * Polymarket-style line: short condition, a quiet chance track, and tinted Yes/No chips into that market's ticket.
+ * One full-width card for an event that owns several markets. The heading names the occurrence; each row is a
+ * compact register: short condition, a shared chance track column, the percent, and tinted Yes/No chips.
  */
 export function EventCard({
   event,
@@ -93,8 +93,10 @@ function EventCardMarketRow({ market }: { market: MarketSummary }) {
   return (
     <div className="event-outcome-row" style={{ "--chance": `${chance}%` } as CSSProperties}>
       <Link href={marketHref} className="event-outcome-main" title={market.title}>
-        {conditionMet ? <span className="condition-met-chip">{conditionMet}</span> : null}
-        <span className="event-outcome-label">{rowLabel}</span>
+        <span className="event-outcome-copy">
+          {conditionMet ? <span className="condition-met-chip">{conditionMet}</span> : null}
+          <span className="event-outcome-label">{rowLabel}</span>
+        </span>
         <span className="event-outcome-track" aria-hidden="true"><i /></span>
       </Link>
       <Link
