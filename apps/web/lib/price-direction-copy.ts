@@ -84,6 +84,18 @@ export function sourceQuoteCurrency(sourceSymbol?: string | null): string | null
   return normalizeSourceSymbol(sourceSymbol)?.split("-")[1] ?? null;
 }
 
+/** Short register label on a discovery card: the event title already names the instrument and window. */
+export function priceDirectionRowLabel(
+  market: Pick<PriceDirectionCopySource, "strikePrice">,
+  locale: PriceDirectionLocale,
+): string {
+  if (typeof market.strikePrice === "number" && market.strikePrice > 0) {
+    const price = formatStrikePrice(market.strikePrice, locale);
+    return locale === "en" ? `Above ${price}` : `Выше ${price}`;
+  }
+  return locale === "en" ? "Rise" : "Вырастет";
+}
+
 export function formatStrikePrice(price: number, locale: PriceDirectionLocale): string {
   return new Intl.NumberFormat(locale === "en" ? "en-US" : "ru-RU", {
     maximumFractionDigits: 8,

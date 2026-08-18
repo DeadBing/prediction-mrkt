@@ -92,6 +92,7 @@ const marketSummaries: MarketSummary[] = marketSeed.map((seed, index) => ({
   traders: seed.traders,
   liquidity: index < 2 ? 1_843 : 0,
   sparkline: index < 2 ? [49, 52, 51, 50, 54, 53, 56, seed.probability] : [],
+  strikePrice: seed.strike,
 }));
 
 const historyTimes = [-120, -105, -90, -75, -60, -45, -30, -8]

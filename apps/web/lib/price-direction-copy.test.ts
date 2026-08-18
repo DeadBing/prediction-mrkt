@@ -7,6 +7,7 @@ import {
   localizedInstrumentName,
   localizedPriceDirectionTitle,
   priceDirectionPeriod,
+  priceDirectionRowLabel,
   priceDirectionRules,
   priceDirectionTitle,
   sourceProviderLabel,
@@ -15,6 +16,11 @@ import {
 function compact(value: string): string {
   return value.replaceAll(/\s|\u00a0|\u202f/g, " ").trim();
 }
+
+assert.match(priceDirectionRowLabel({ strikePrice: 118500 }, "ru"), /Выше 118\s500/);
+assert.equal(priceDirectionRowLabel({ strikePrice: 118500 }, "en"), "Above 118,500");
+assert.equal(priceDirectionRowLabel({ strikePrice: null }, "ru"), "Вырастет");
+assert.equal(priceDirectionRowLabel({}, "en"), "Rise");
 
 assert.match(formatStrikePrice(118500, "ru"), /118\s500/);
 assert.equal(formatStrikePrice(118500.12, "en"), "118,500.12");

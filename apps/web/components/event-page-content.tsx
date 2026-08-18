@@ -1,5 +1,6 @@
 "use client";
 
+import type { CSSProperties } from "react";
 import Link from "next/link";
 import { ArrowUpRight, Clock3, Layers, UsersRound } from "lucide-react";
 import { formatCompactPoints } from "@/lib/format";
@@ -87,10 +88,8 @@ function EventMarketRow({ market }: { market: EventDetail["markets"][number] }) 
         ) : null}
       </div>
 
-      <div className="event-market-prices">
-        <span className="probability-track" aria-hidden="true">
-          <i style={{ width: `${yes?.probability ?? 0}%` }} />
-        </span>
+      <div className="event-market-prices" style={{ "--chance": `${yes?.probability ?? 0}%` } as CSSProperties}>
+        <span className="event-outcome-track" aria-hidden="true"><i /></span>
         <strong>{(yes?.probability ?? 0).toLocaleString(localeTag)}%</strong>
       </div>
 
