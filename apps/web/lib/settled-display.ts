@@ -15,6 +15,19 @@ export function isResolvedMarketStatus(status: MarketStatus): boolean {
   return status === "settled" || status === "cancelled";
 }
 
+export function hasConfirmedPayoutVector(resolution: ResolutionDisplaySource): boolean {
+  return Boolean(resolution?.winningOutcomeId || (resolution?.payouts && resolution.payouts.length > 0));
+}
+
+/** Confirmed payouts exist from Resolving through Settled; last-trade odds must not overlay them. */
+export function shouldShowConfirmedOutcomePresentation(
+  status: MarketStatus,
+  resolution: ResolutionDisplaySource,
+): boolean {
+  if (!hasConfirmedPayoutVector(resolution)) return status === "cancelled";
+  return status === "resolving" || status === "settling" || isResolvedMarketStatus(status);
+}
+
 export function isChallengeWindowOpen(
   confirmedAt: string | null | undefined,
   challengeWindowMinutes: number | null,
@@ -43,7 +56,7 @@ export function applyResolvedOutcomePresentation(
   status: MarketStatus,
   resolution: ResolutionDisplaySource,
 ): Outcome[] {
-  const resolved = isResolvedMarketStatus(status);
+  const resolved = shouldShowConfirmedOutcomePresentation(status, resolution);
   const winnerId = resolution?.winningOutcomeId ?? null;
   return outcomes.map((outcome, index) => {
     const settledProbability = resolved ? settledOutcomeProbability(outcome.id, resolution) : null;

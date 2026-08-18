@@ -4,6 +4,7 @@ import Link from "next/link";
 import { formatContractPrice, formatContractPriceNumber } from "@/lib/format";
 import { marketOutcomeHref } from "@/lib/grouped-market-copy";
 import { binaryYesNoOutcomes, displayOutcomeTitle } from "@/lib/outcome-copy";
+import { shouldShowConfirmedOutcomePresentation } from "@/lib/settled-display";
 import type { MarketSummary, Outcome } from "@/lib/types";
 import { useI18n } from "./i18n-provider";
 
@@ -29,7 +30,7 @@ export function EventMarketBets({
   const { yes, no } = binaryYesNoOutcomes(market.outcomes);
   const action = tradeable ? t("Купить", "Buy") : t("Открыть", "Open");
   const winnerId = market.resolution?.winningOutcomeId ?? null;
-  const resolved = (market.status === "settled" || market.status === "cancelled") && winnerId !== null;
+  const resolved = shouldShowConfirmedOutcomePresentation(market.status, market.resolution) && winnerId !== null;
 
   function betClass(outcomeId: string, side: "yes" | "no"): string {
     const closed = tradeable ? "" : " is-closed";

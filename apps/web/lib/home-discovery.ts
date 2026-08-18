@@ -37,15 +37,17 @@ export function isRecentTerminalMarket(market: Pick<MarketSummary, "status" | "c
   return Number.isFinite(closedAt) && nowMs - closedAt <= RECENT_TERMINAL_MS && nowMs >= closedAt;
 }
 
+/**
+ * Public markets only expose lifetime `volume`. Count a row only when it opened in the last 24 hours,
+ * so the total cannot include trades from an older month/year window.
+ */
 export function listedVolumeInLastDay(markets: readonly Pick<MarketSummary, "opensAt" | "closesAt" | "volume">[], nowMs: number): number {
-  return markets.reduce((total, market) => total + (windowTouchesLastDay(market, nowMs) ? market.volume : 0), 0);
+  return markets.reduce((total, market) => total + (openedInLastDay(market, nowMs) ? market.volume : 0), 0);
 }
 
-function windowTouchesLastDay(market: Pick<MarketSummary, "opensAt" | "closesAt">, nowMs: number): boolean {
+function openedInLastDay(market: Pick<MarketSummary, "opensAt">, nowMs: number): boolean {
   const opensAt = Date.parse(market.opensAt);
-  const closesAt = Date.parse(market.closesAt);
-  if (!Number.isFinite(opensAt) || !Number.isFinite(closesAt)) return false;
-  return opensAt < nowMs && closesAt > nowMs - LAST_DAY_MS;
+  return Number.isFinite(opensAt) && opensAt <= nowMs && nowMs - opensAt <= LAST_DAY_MS;
 }
 
 export function isLiveDiscoveryStatus(status: MarketStatus): boolean {

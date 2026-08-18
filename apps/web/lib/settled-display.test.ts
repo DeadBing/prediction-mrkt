@@ -7,6 +7,7 @@ import {
   NO_OUTCOME_COLOR,
   probabilityFromPayout,
   settledOutcomeProbability,
+  shouldShowConfirmedOutcomePresentation,
   WINNER_OUTCOME_COLOR,
   YES_OUTCOME_COLOR,
 } from "./settled-display";
@@ -31,6 +32,9 @@ const no: Outcome = {
 
 assert.equal(isResolvedMarketStatus("settled"), true);
 assert.equal(isResolvedMarketStatus("open"), false);
+assert.equal(shouldShowConfirmedOutcomePresentation("resolving", { winningOutcomeId: "no-1", payouts: [{ outcomeId: "no-1", payout: 1 }] }), true);
+assert.equal(shouldShowConfirmedOutcomePresentation("resolving", null), false);
+assert.equal(shouldShowConfirmedOutcomePresentation("settling", { winningOutcomeId: "no-1" }), true);
 assert.equal(isChallengeWindowOpen("2026-08-18T05:03:00.000Z", 5, Date.parse("2026-08-18T05:06:00.000Z")), true);
 assert.equal(isChallengeWindowOpen("2026-08-18T05:03:00.000Z", 5, Date.parse("2026-08-18T05:08:00.000Z")), false);
 assert.equal(probabilityFromPayout(1), 100);
@@ -39,6 +43,20 @@ assert.equal(settledOutcomeProbability("yes-1", { payouts: [{ outcomeId: "yes-1"
 
 {
   const presented = applyResolvedOutcomePresentation([yes, no], "settled", {
+    winningOutcomeId: "no-1",
+    payouts: [
+      { outcomeId: "yes-1", payout: 0 },
+      { outcomeId: "no-1", payout: 1 },
+    ],
+  });
+  assert.equal(presented[0].probability, 0);
+  assert.equal(presented[1].probability, 100);
+  assert.equal(presented[0].color, LOSER_OUTCOME_COLOR);
+  assert.equal(presented[1].color, WINNER_OUTCOME_COLOR);
+}
+
+{
+  const presented = applyResolvedOutcomePresentation([yes, no], "resolving", {
     winningOutcomeId: "no-1",
     payouts: [
       { outcomeId: "yes-1", payout: 0 },

@@ -8,7 +8,7 @@ import { formatContractPrice, formatPoints, formatProbability } from "@/lib/form
 import { useMarketRealtime, type RealtimeConnectionState } from "@/lib/realtime";
 import type { MarketDetail, MarketStatus, OrderBookLevel, OrderSide, OrderTimeInForce, Outcome } from "@/lib/types";
 import { marketAcceptsOrders, quickOrderHasNoFill, initialOutcomeId as resolveInitialOutcomeId } from "@/lib/market-trading";
-import { isResolvedMarketStatus } from "@/lib/settled-display";
+import { shouldShowConfirmedOutcomePresentation } from "@/lib/settled-display";
 import { LocalDateTime } from "./local-date-time";
 import { useI18n } from "./i18n-provider";
 import { ProbabilityChart } from "./probability-chart";
@@ -485,7 +485,7 @@ export function MarketWorkspace({ market, liveMode = false, initialOutcomeId }: 
   }, []);
 
   const liveOutcomes = useMemo(() => {
-    if (isResolvedMarketStatus(market.status)) return market.outcomes;
+    if (shouldShowConfirmedOutcomePresentation(market.status, market.resolution)) return market.outcomes;
     return market.outcomes.map((item) => {
       const book = realtime.orderBooks[item.id] ?? { bids: [], asks: [] };
       const lastTrade = realtime.recentTrades.find((trade) => !trade.outcomeId || trade.outcomeId === item.id);
@@ -494,7 +494,7 @@ export function MarketWorkspace({ market, liveMode = false, initialOutcomeId }: 
       const quote = lastTrade?.price ?? (bid !== undefined && ask !== undefined ? (bid + ask) / 2 : ask ?? bid);
       return quote === undefined ? item : { ...item, probability: Math.max(1, Math.min(99, Math.round(quote * 100))) };
     });
-  }, [market.outcomes, market.status, realtime.orderBooks, realtime.recentTrades]);
+  }, [market.outcomes, market.resolution, market.status, realtime.orderBooks, realtime.recentTrades]);
   const outcome = liveOutcomes.find((item) => item.id === outcomeId) ?? liveOutcomes[0];
   const tradeable = now === null
     ? market.acceptsOrders
