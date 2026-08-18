@@ -6,6 +6,7 @@ VUSD is a virtual balance with no cash value: it cannot be purchased, withdrawn,
 
 ## Public catalog and market data
 
+- `GET /api` — gateway index JSON; it must not 301 to another host or port
 - `GET /api/home`
 - `GET /api/catalog/categories`
 - `GET /api/catalog/events?categoryId={guid}`
@@ -161,7 +162,7 @@ For binary `ManualBinary`, `PriceDirection`, `EconomicRelease`, `NaturalEarthqua
 
 ## Automation, resolution and settlement
 
-The hourly worker owns the exact BTC/USDT and ETH/USDT UTC-window lifecycle. A market is created during a short grace after the current hour starts. The strike is the opening price of the in-progress one-hour Binance Spot kline, stored as `strikePrice`. `closesAt` is the observation end; `tradingClosesAt` is the 70% betting cutoff. The market remains `Open` (and therefore on home discovery) until observation end. A separate generic lifecycle cycle handles non-hourly scheduled markets: it opens due markets, transitions due markets through closing, expires open order remainders, releases holds, and closes only after no active orders remain. It is bounded and isolates a failed market from the rest of the cycle.
+The hourly worker owns the exact BTC/USDT and ETH/USDT UTC-window lifecycle. A market is created during a short grace after the current hour starts. The strike is the opening price of the in-progress one-hour Binance Spot kline, stored as `strikePrice`. `closesAt` is the observation end; `tradingClosesAt` is the 70% betting cutoff. The market remains `Open` until observation end. The public web catalogue keeps that live window and also the last 36 hours of closed, resolving, settling, and settled automatic windows, assembled from `GET /api/markets` rather than only the 12 open rows of `GET /api/home`. The web 24-hour volume figure is the lifetime volume of markets that opened in the last 24 hours; the public catalog does not expose intra-window fill timestamps. Once a resolution payout vector is confirmed, the web shows 100/0 from that vector through Resolving, Settling, and Settled. A separate generic lifecycle cycle handles non-hourly scheduled markets: it opens due markets, transitions due markets through closing, expires open order remainders, releases holds, and closes only after no active orders remain. It is bounded and isolates a failed market from the rest of the cycle.
 
 The economic-calendar worker owns automated `EconomicRelease` markets. The process default is `EconomicCalendar:Enabled=false`. Compose interpolates `ECONOMIC_CALENDAR_ENABLED` and defaults that variable to `true` when it is unset, then points the Worker at the live ForexFactoryScrapper service. Set `ECONOMIC_CALENDAR_ENABLED=false` in `.env` to pause discovery and resolution. Compose pins `EconomicCalendar:Mode` to `ForexFactory`. It reads that host one calendar day at a time, keeps only high-impact releases whose currency maps to `US`, `EU`, `JP`, `GB`, `CN`, `CA`, `AU` or `CH`, and stores each release with both the raw provider string and the normalised number for forecast, previous and actual. A release without a numeric forecast and previous is stored and never receives markets. For an eligible release it publishes one event with three binary variant markets, assigns the initial probability of each variant once from the classified event type and the sign of `forecast − previous`, and freezes the previous value. `closesAt` is `publishTime − 5 minutes`; `expectedResolutionAt` is `publishTime`. The full behavior contract is `docs/economic-calendar-contract.md`.
 
@@ -281,6 +282,7 @@ The durable outbox retries in sequence. A retryable failure temporarily stops la
 
 ## Health and operational boundary
 
+- `GET /health` — gateway alias of `/health/live`; it must not 301 to another host or port
 - `GET /health/live`
 - `GET /health/ready`
 

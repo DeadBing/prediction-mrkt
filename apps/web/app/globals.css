@@ -1088,6 +1088,10 @@ h1, h2, h3, p { margin-top: 0; }
 .event-bet-no:hover { color: var(--red); background: color-mix(in srgb, var(--red) 18%, transparent); }
 .event-bet.is-closed { color: var(--muted-bright); background: var(--surface-mute); border-color: var(--line-soft); }
 .event-bet.is-closed:hover { color: var(--text); background: var(--surface-mute-hover); }
+.event-bet.is-winner { color: var(--lime-text); background: color-mix(in srgb, var(--lime) 18%, transparent); }
+.event-bet.is-winner:hover { color: var(--lime-text); background: color-mix(in srgb, var(--lime) 24%, transparent); }
+.event-bet.is-loser { color: var(--muted); background: var(--surface-mute); }
+.event-bet.is-loser:hover { color: var(--muted-bright); background: var(--surface-mute-hover); }
 
 .event-page { display: grid; gap: 24px; padding-top: 28px; padding-bottom: 56px; }
 .event-page-header { display: grid; gap: 12px; padding: 25px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }

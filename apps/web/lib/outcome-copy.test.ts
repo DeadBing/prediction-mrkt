@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { binaryYesNoOutcomes, displayOutcomeTitle } from "./outcome-copy";
+import { binaryYesNoOutcomes, displayOutcomeTitle, displayResolutionDecision, outcomePolarity } from "./outcome-copy";
 
 assert.equal(displayOutcomeTitle("UP", "ru"), "Да");
 assert.equal(displayOutcomeTitle("UP", "en"), "Yes");
@@ -28,6 +28,9 @@ assert.equal(displayOutcomeTitle("No", "ru"), "Нет");
 assert.equal(displayOutcomeTitle("Candidate A", "ru"), "Candidate A");
 assert.equal(displayOutcomeTitle("Rain", "en"), "Rain");
 assert.equal(displayOutcomeTitle("GROUP", "en"), "GROUP");
+assert.equal(displayResolutionDecision("Up", "ru"), "Да");
+assert.equal(displayResolutionDecision("Down", "en"), "No");
+assert.equal(outcomePolarity({ id: "m-up", shortLabel: "UP" }), "yes");
 
 {
   const reversed = [

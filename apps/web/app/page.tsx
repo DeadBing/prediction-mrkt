@@ -24,9 +24,7 @@ export default async function HomePage() {
               <Link href={`/markets/id/${item.id}`} key={item.id}>
                 <span>{item.label}</span>
                 <strong>{item.value.toLocaleString(localeTag(locale))}%</strong>
-                {item.change === null
-                  ? <em>{pick(locale, "24ч", "24h")} · —</em>
-                  : <em className={item.change >= 0 ? "positive" : "negative"}>{item.change > 0 ? "+" : ""}{new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(item.change)}</em>}
+                {item.change !== null && <em className={item.change >= 0 ? "positive" : "negative"}>{item.change > 0 ? "+" : ""}{new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(item.change)}</em>}
               </Link>
             ))}
           </div>

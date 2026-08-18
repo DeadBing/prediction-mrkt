@@ -135,9 +135,11 @@ public sealed class AutomatedMarketPeriodTests
                 "Вырастет ли EUR/USD в течение следующего часа?",
                 "Will EUR/USD rise over the next hour?"),
             AutomatedPriceDirectionMarketCopy.Title(" EUR/USD ", AutomatedMarketPeriod.Hour, start));
+        Assert.Equal(new LocalizedMarketText("золото", "Gold"),
+            AutomatedPriceDirectionMarketCopy.InstrumentDisplay("Gold"));
         Assert.Equal(
             new LocalizedMarketText(
-                "Вырастет ли Gold к концу 2026 года?",
+                "Вырастет ли золото к концу 2026 года?",
                 "Will Gold rise by the end of 2026?"),
             AutomatedPriceDirectionMarketCopy.Title("Gold", AutomatedMarketPeriod.Year, start));
         Assert.DoesNotContain("USDT", AutomatedPriceDirectionMarketCopy.Title(

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { formatContractPrice, formatContractPriceNumber } from "@/lib/format";
 import { marketOutcomeHref } from "@/lib/grouped-market-copy";
 import { binaryYesNoOutcomes, displayOutcomeTitle } from "@/lib/outcome-copy";
+import { shouldShowConfirmedOutcomePresentation } from "@/lib/settled-display";
 import type { MarketSummary, Outcome } from "@/lib/types";
 import { useI18n } from "./i18n-provider";
 
@@ -28,13 +29,21 @@ export function EventMarketBets({
   const { locale, t } = useI18n();
   const { yes, no } = binaryYesNoOutcomes(market.outcomes);
   const action = tradeable ? t("Купить", "Buy") : t("Открыть", "Open");
+  const winnerId = market.resolution?.winningOutcomeId ?? null;
+  const resolved = shouldShowConfirmedOutcomePresentation(market.status, market.resolution) && winnerId !== null;
+
+  function betClass(outcomeId: string, side: "yes" | "no"): string {
+    const closed = tradeable ? "" : " is-closed";
+    const result = !resolved ? "" : outcomeId === winnerId ? " is-winner" : " is-loser";
+    return `event-bet event-bet-${side}${closed}${result}`;
+  }
 
   return (
     <div className="event-bets">
       {yes ? (
         <Link
           href={marketOutcomeHref(market.id, yes.id)}
-          className={`event-bet event-bet-yes${tradeable ? "" : " is-closed"}`}
+          className={betClass(yes.id, "yes")}
           aria-label={`${action} «${betLabel(yes, locale)}» · ${rowLabel} · ${formatContractPrice(yes.probability / 100, locale)}`}
         >
           <span>{betLabel(yes, locale)}</span>
@@ -44,7 +53,7 @@ export function EventMarketBets({
       {no ? (
         <Link
           href={marketOutcomeHref(market.id, no.id)}
-          className={`event-bet event-bet-no${tradeable ? "" : " is-closed"}`}
+          className={betClass(no.id, "no")}
           aria-label={`${action} «${betLabel(no, locale)}» · ${rowLabel} · ${formatContractPrice(no.probability / 100, locale)}`}
         >
           <span>{betLabel(no, locale)}</span>
