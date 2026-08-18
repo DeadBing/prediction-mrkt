@@ -62,7 +62,7 @@ export async function MarketPageContent({ market, liveMode, initialOutcomeId }: 
   const challengeEndsAt = resolution?.confirmedAt && market.challengeWindowMinutes !== null
     ? new Date(Date.parse(resolution.confirmedAt) + market.challengeWindowMinutes * 60_000).toISOString()
     : null;
-  const challengeOpen = isChallengeWindowOpen(resolution?.confirmedAt, market.challengeWindowMinutes, Date.now());
+  const challengeOpen = isChallengeWindowOpen(resolution?.confirmedAt, market.challengeWindowMinutes);
   const frozenStrike = typeof market.strikePrice === "number" && market.strikePrice > 0
     ? formatStrikePrice(market.strikePrice, locale)
     : null;

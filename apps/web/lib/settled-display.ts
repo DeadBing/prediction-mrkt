@@ -18,7 +18,7 @@ export function isResolvedMarketStatus(status: MarketStatus): boolean {
 export function isChallengeWindowOpen(
   confirmedAt: string | null | undefined,
   challengeWindowMinutes: number | null,
-  nowMs: number,
+  nowMs = Date.now(),
 ): boolean {
   if (!confirmedAt || challengeWindowMinutes === null || challengeWindowMinutes < 0) return false;
   const endsAt = Date.parse(confirmedAt) + challengeWindowMinutes * 60_000;
