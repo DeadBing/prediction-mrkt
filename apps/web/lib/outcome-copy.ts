@@ -36,11 +36,29 @@ function polarityFromId(id: string): OutcomePolarity | null {
   return null;
 }
 
+export function outcomePolarity(outcome: BinaryOutcomeSource): OutcomePolarity | null {
+  return polarityFromTitle(outcome.shortLabel)
+    ?? (outcome.label ? polarityFromTitle(outcome.label) : null)
+    ?? polarityFromId(outcome.id);
+}
+
 export function displayOutcomeTitle(title: string, locale: Locale): string {
-  const polarity = polarityFromTitle(title);
+  const polarity = polarityFromTitle(title) ?? polarityFromDecision(title);
   if (polarity === "no") return pick(locale, "Нет", "No");
   if (polarity === "yes") return pick(locale, "Да", "Yes");
   return title;
+}
+
+/** Resolution evidence stores HourlyCandleDecision as Up/Down and family titles as UP/YES. */
+export function displayResolutionDecision(value: string, locale: Locale): string {
+  return displayOutcomeTitle(value, locale);
+}
+
+function polarityFromDecision(value: string): OutcomePolarity | null {
+  const normalized = value.trim();
+  if (normalized === "Up" || normalized === "UP" || normalized === "YES") return "yes";
+  if (normalized === "Down" || normalized === "NOT_UP" || normalized === "NO") return "no";
+  return null;
 }
 
 export type BinaryOutcomeSource = {
@@ -57,11 +75,8 @@ export function binaryYesNoOutcomes<T extends BinaryOutcomeSource>(outcomes: rea
   yes: T | undefined;
   no: T | undefined;
 } {
-  const polarityOf = (outcome: T): OutcomePolarity | null =>
-    polarityFromTitle(outcome.shortLabel) ?? (outcome.label ? polarityFromTitle(outcome.label) : null) ?? polarityFromId(outcome.id);
-
   return {
-    yes: outcomes.find((outcome) => polarityOf(outcome) === "yes"),
-    no: outcomes.find((outcome) => polarityOf(outcome) === "no"),
+    yes: outcomes.find((outcome) => outcomePolarity(outcome) === "yes"),
+    no: outcomes.find((outcome) => outcomePolarity(outcome) === "no"),
   };
 }

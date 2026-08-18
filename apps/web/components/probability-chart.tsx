@@ -582,7 +582,7 @@ export function ProbabilityChart({
                 style={{ left: `${(hovered.x / CHART_WIDTH) * 100}%`, top: `${Math.max(8, Math.min(78, (hovered.y / CHART_HEIGHT) * 100))}%` }}
                 role="status"
               >
-                <span>{hovered.datum.isCarry ? t("Последняя известная цена", "Last known price") : hovered.datum.isBaseline ? model.isInitialBaseline ? t("Стартовая оценка", "Starting estimate") : t("Цена на начало периода", "Price at range start") : hovered.datum.isMock ? t("Демо-точка", "Demo point") : t("Закрытие bucket", "Interval close")}</span>
+                <span>{hovered.datum.isCarry ? t("Последняя известная цена", "Last known price") : hovered.datum.isBaseline ? model.isInitialBaseline ? t("Стартовая оценка", "Starting estimate") : t("Цена на начало периода", "Price at range start") : hovered.datum.isMock ? t("Демо-точка", "Demo point") : t("Закрытие интервала", "Interval close")}</span>
                 <strong>{formatProbabilityValue(hovered.datum.close, localeTag)}</strong>
                 <time dateTime={hovered.datum.at}>{timeReady ? formatTooltipTime(hovered.datum.atMs, localeTag) : "—"}</time>
                 <em>{t("Объём", "Volume")} {formatVolume(hovered.datum.volumeAtoms, localeTag)} · {t("сделок", "trades")} {hovered.datum.tradeCount.toLocaleString(localeTag)}</em>

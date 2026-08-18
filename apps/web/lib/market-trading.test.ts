@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { initialOutcomeId, marketAcceptsOrders } from "./market-trading";
+import { initialOutcomeId, marketAcceptsOrders, quickOrderHasNoFill } from "./market-trading";
 
 const opensAt = "2026-08-12T12:00:00.000Z";
 const tradingClosesAt = "2026-08-12T12:42:00.000Z";
@@ -19,5 +19,9 @@ assert.equal(initialOutcomeId(["yes", "no"], "yes"), "yes");
 assert.equal(initialOutcomeId(["yes", "no"], undefined), "yes");
 assert.equal(initialOutcomeId(["yes", "no"], "unknown"), "yes");
 assert.equal(initialOutcomeId([], "no"), undefined);
+
+assert.equal(quickOrderHasNoFill(0, 25), true);
+assert.equal(quickOrderHasNoFill(10, 25), false);
+assert.equal(quickOrderHasNoFill(0, 0), false);
 
 console.log("market-trading tests passed");

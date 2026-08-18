@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import { listedVolumeInLastDay, selectHomeDiscoveryMarkets } from "./home-discovery";
+import type { MarketSummary } from "./types";
+
+function market(
+  id: string,
+  status: MarketSummary["status"],
+  closesAt: string,
+  volume = 10,
+  opensAt = "2026-08-18T04:00:00.000Z",
+): MarketSummary {
+  return {
+    id,
+    slug: id,
+    eventId: `event-${id}`,
+    eyebrow: "Crypto",
+    title: id,
+    category: "crypto",
+    kind: "price_direction",
+    status,
+    opensAt,
+    closesAt,
+    tradingClosesAt: null,
+    acceptsOrders: status === "open",
+    outcomes: [],
+    volume,
+    traders: 1,
+    liquidity: 0,
+    sparkline: [],
+  };
+}
+
+const now = Date.parse("2026-08-18T05:30:00.000Z");
+
+{
+  const open = market("btc-live", "open", "2026-08-18T06:00:00.000Z", 1);
+  const settled = market("btc-prev", "settled", "2026-08-18T05:00:00.000Z", 12);
+  const old = market("btc-old", "settled", "2026-08-16T05:00:00.000Z", 99);
+  const selected = selectHomeDiscoveryMarkets(
+    [old, settled, open],
+    new Map([["btc-live", 0]]),
+    now,
+  );
+  assert.deepEqual(selected.map((item) => item.id), ["btc-live", "btc-prev"]);
+}
+
+assert.equal(
+  listedVolumeInLastDay([
+    market("a", "settled", "2026-08-18T05:00:00.000Z", 8, "2026-08-18T04:00:00.000Z"),
+    market("b", "open", "2026-08-18T06:00:00.000Z", 3, "2026-08-18T05:00:00.000Z"),
+    market("c", "settled", "2026-08-16T05:00:00.000Z", 40, "2026-08-16T04:00:00.000Z"),
+  ], now),
+  11,
+);
+
+console.log("home-discovery tests passed");

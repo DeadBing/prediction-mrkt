@@ -153,6 +153,10 @@ export interface MarketSummary {
   liquidity: number;
   featured?: boolean;
   sparkline: number[];
+  /** Frozen period-start strike for automated price-direction markets. */
+  strikePrice?: number | null;
+  /** Present once a payout vector exists, so cards can show 100/0 instead of the last trade. */
+  resolution?: Pick<MarketResolution, "winningOutcomeId" | "payouts"> | null;
   economicRelease?: EconomicReleaseSummary | null;
   /** Only one natural family is ever present on a market, and only for the two natural templates. */
   naturalEarthquake?: NaturalEarthquakeSummary | null;

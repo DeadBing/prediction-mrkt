@@ -15,7 +15,9 @@ import {
   priceDirectionRules,
   sourceProviderLabel,
 } from "./price-direction-copy";
+import { listedVolumeInLastDay, selectHomeDiscoveryMarkets } from "./home-discovery";
 import { marketAcceptsOrders } from "./market-trading";
+import { applyResolvedOutcomePresentation } from "./settled-display";
 import {
   economicReleaseDescription,
   localizedEconomicReleaseEventDescription,
@@ -488,6 +490,14 @@ function mapOutcome(outcome: BackendOutcome, index: number, locale: Locale, auto
   };
 }
 
+function mapResolutionSummary(resolution: BackendMarket["resolution"]): MarketSummary["resolution"] {
+  if (!resolution) return null;
+  return {
+    winningOutcomeId: resolution.winningOutcomeId,
+    payouts: resolution.payouts.map((payout) => ({ outcomeId: payout.outcomeId, payout: atomsToVusd(payout.payoutAtoms) })),
+  };
+}
+
 function displaySymbol(market: Pick<BackendMarket, "sourceSymbol" | "slug">): string | null {
   return displaySourceSymbol(market.sourceSymbol, market.slug);
 }
@@ -540,7 +550,13 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, 
   const earthquake = naturalEarthquakeFacts(market);
   const weather = naturalWeatherFacts(market);
   const automatic = template === "PriceDirection" || release !== null || earthquake !== null || weather !== null;
-  const outcomes = market.outcomes.map((outcome, index) => mapOutcome(outcome, index, locale, automatic));
+  const status = mapMarketStatus(market.status);
+  const resolution = mapResolutionSummary(market.resolution);
+  const outcomes = applyResolvedOutcomePresentation(
+    market.outcomes.map((outcome, index) => mapOutcome(outcome, index, locale, automatic)),
+    status,
+    resolution,
+  );
   const familyEyebrow = release
     ? economicReleaseEyebrow(release, locale)
     : earthquake
@@ -559,22 +575,19 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, 
     title: localizedAutomaticTitle(market, locale),
     category: category?.slug ?? "other",
     kind: mapMarketKind(template),
-    status: mapMarketStatus(market.status),
+    status,
     opensAt: market.opensAt,
     closesAt: market.closesAt,
     tradingClosesAt: market.tradingClosesAt,
-    acceptsOrders: marketAcceptsOrders(
-      mapMarketStatus(market.status),
-      market.opensAt,
-      market.closesAt,
-      market.tradingClosesAt,
-    ),
+    acceptsOrders: marketAcceptsOrders(status, market.opensAt, market.closesAt, market.tradingClosesAt),
     outcomes,
     volume: atomsToVusd(market.volumeAtoms),
     traders: market.traderCount,
     liquidity: atomsToVusd(market.liquidityAtoms),
     featured: context.featuredIds?.has(market.id) ?? false,
     sparkline: [],
+    strikePrice: market.strikePrice,
+    resolution,
     economicRelease: release,
     naturalEarthquake: earthquake,
     naturalWeather: weather,
@@ -695,21 +708,13 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       this.getLeaderboard("week"),
     ]);
     const featuredOrder = new Map(home.featuredMarkets.map((market, index) => [market.id, index]));
-    const featured = markets
-      .filter((market) => featuredOrder.has(market.id) && mapMarketStatus(market.status) === "open")
-      .sort((left, right) => (featuredOrder.get(left.id) ?? 0) - (featuredOrder.get(right.id) ?? 0));
-    const featuredIds = new Set(featured.map((market) => market.id));
-    const scheduled = markets
-      .filter((market) => mapMarketStatus(market.status) === "scheduled" && !featuredIds.has(market.id))
-      .sort((left, right) => Date.parse(left.opensAt) - Date.parse(right.opensAt));
-    const fallbackOpen = markets
-      .filter((market) => mapMarketStatus(market.status) === "open" && !featuredIds.has(market.id))
-      .sort((left, right) => Date.parse(left.closesAt) - Date.parse(right.closesAt));
-    const visibleMarkets = [...featured, ...fallbackOpen, ...scheduled].slice(0, 100);
-    const mappedMarkets = visibleMarkets.map((market) => mapMarketSummary(market, context, locale));
+    const mappedAll = markets.map((market) => mapMarketSummary(market, context, locale));
+    const mappedMarkets = selectHomeDiscoveryMarkets(mappedAll, featuredOrder, Date.now());
+    const visibleIds = new Set(mappedMarkets.map((market) => market.id));
     const eventById = new Map(events.map((event) => [event.id, event]));
     const countByCategory = new Map<string, number>();
-    for (const market of visibleMarkets) {
+    for (const market of markets) {
+      if (!visibleIds.has(market.id)) continue;
       const categoryId = eventById.get(market.eventId)?.categoryId;
       if (categoryId) countByCategory.set(categoryId, (countByCategory.get(categoryId) ?? 0) + 1);
     }
@@ -724,7 +729,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       markets: mappedMarkets,
       events: events.map(mapDiscoveryEvent),
       platformStats: {
-        volume24h: null,
+        volume24h: listedVolumeInLastDay(mappedAll, Date.now()),
         openMarkets: mappedMarkets.filter((market) => market.acceptsOrders).length,
         tradersOnline: null,
       },
@@ -1062,6 +1067,10 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
   private async locale() { return getServerLocale(); }
 
   private localizeMarket<T extends MarketSummary>(market: T, locale: Locale): T {
+    market = {
+      ...market,
+      outcomes: applyResolvedOutcomePresentation(market.outcomes, market.status, market.resolution ?? null),
+    };
     if (locale === "ru") return market;
     if (market.economicRelease) {
       const facts = market.economicRelease;

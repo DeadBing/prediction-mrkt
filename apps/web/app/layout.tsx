@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import { I18nProvider } from "@/components/i18n-provider";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
@@ -6,11 +7,19 @@ import { brandName } from "@/lib/brand";
 import { pick } from "@/lib/locale";
 import { getServerLocale } from "@/lib/server-locale";
 import { getServerTheme } from "@/lib/server-theme";
+import { resolveSiteUrl } from "@/lib/site-url";
 import { themeInitScript } from "@/lib/theme";
 import "./globals.css";
 
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await getServerLocale();
+  const headerStore = await headers();
+  const siteUrl = resolveSiteUrl({
+    configured: process.env.NEXT_PUBLIC_SITE_URL,
+    forwardedHost: headerStore.get("x-forwarded-host"),
+    forwardedProto: headerStore.get("x-forwarded-proto"),
+    host: headerStore.get("host"),
+  });
   const title = pick(locale, `${brandName} — автоматические рынки прогнозов`, `${brandName} — automatic prediction markets`);
   const description = pick(locale,
     `${brandName} — автоматические рынки криптовалют, Forex, CFD, экономических релизов и природных событий на виртуальный баланс VUSD без денежной стоимости.`,
@@ -19,7 +28,7 @@ export async function generateMetadata(): Promise<Metadata> {
     "Криптовалюты, Forex, CFD, экономические релизы и природные события с открытой книгой заявок и проверяемым источником результата.",
     "Cryptocurrency, Forex, CFD, economic-release, and natural-event markets with an open order book and a verifiable outcome source.");
   return {
-    metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:8080"),
+    metadataBase: siteUrl,
     title: { default: title, template: `%s · ${brandName}` },
     description,
     applicationName: brandName,

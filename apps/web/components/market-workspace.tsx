@@ -7,9 +7,9 @@ import { BrowserApiError, placeOrder } from "@/lib/browser-api";
 import { formatContractPrice, formatPoints, formatProbability } from "@/lib/format";
 import { useMarketRealtime, type RealtimeConnectionState } from "@/lib/realtime";
 import type { MarketDetail, MarketStatus, OrderBookLevel, OrderSide, OrderTimeInForce, Outcome } from "@/lib/types";
-import { marketAcceptsOrders } from "@/lib/market-trading";
+import { marketAcceptsOrders, quickOrderHasNoFill, initialOutcomeId as resolveInitialOutcomeId } from "@/lib/market-trading";
+import { isResolvedMarketStatus } from "@/lib/settled-display";
 import { LocalDateTime } from "./local-date-time";
-import { initialOutcomeId as resolveInitialOutcomeId } from "@/lib/market-trading";
 import { useI18n } from "./i18n-provider";
 import { ProbabilityChart } from "./probability-chart";
 import { ReferencePriceChart } from "./reference-price-chart";
@@ -258,6 +258,11 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced, outcome
       setNotice(t(`Пилотный лимит одной заявки — ${MAX_USER_ORDER_VUSD} VUSD. Уменьшите сумму или количество контрактов.`, `The pilot limit per order is ${MAX_USER_ORDER_VUSD} VUSD. Reduce the amount or contract quantity.`));
       return;
     }
+    if (mode === "quick" && quickOrderHasNoFill(execution.filledQuantity, submitQuantity)) {
+      setNoticeTone("error");
+      setNotice(side === "buy" ? t("Сейчас нет заявок на продажу в выбранном диапазоне цены.", "There are no sell orders in the selected price range.") : t("Сейчас нет заявок на покупку в выбранном диапазоне цены.", "There are no buy orders in the selected price range."));
+      return;
+    }
     if (!liveMode) {
       setNoticeTone("neutral");
       setNotice(t(`Демонстрация: заявка не отправлена. В live-режиме ${mode === "quick" ? "IOC-заявка" : "лимитная заявка"} будет подтверждена сервером.`, `Demo: no order was sent. In live mode, the ${mode === "quick" ? "IOC order" : "limit order"} would be confirmed by the server.`));
@@ -413,7 +418,7 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced, outcome
 
       {exceedsPilotLimit && <p className="ticket-limit-warning" role="alert">{t(`Стоимость заявки выше пилотного лимита ${MAX_USER_ORDER_VUSD} VUSD.`, `Order value exceeds the ${MAX_USER_ORDER_VUSD} VUSD pilot limit.`)}</p>}
 
-      <button type="button" className={`button ticket-submit ${side}`} onClick={() => void submitOrder()} disabled={pending || submitPrice === undefined || submitQuantity <= 0 || exceedsPilotLimit}>
+      <button type="button" className={`button ticket-submit ${side}`} onClick={() => void submitOrder()} disabled={pending || submitPrice === undefined || submitQuantity <= 0 || exceedsPilotLimit || (mode === "quick" && quickOrderHasNoFill(execution.filledQuantity, submitQuantity))}>
         {side === "buy" ? <ArrowUp size={18} /> : <ArrowDown size={18} />}
         {pending ? t("Ждём подтверждение…", "Waiting for confirmation…") : mode === "quick" ? side === "buy" ? t("Купить по доступной цене", "Buy at available price") : t("Продать по доступной цене", "Sell at available price") : side === "buy" ? t("Разместить заявку на покупку", "Place buy order") : t("Разместить заявку на продажу", "Place sell order")}
       </button>
@@ -479,14 +484,17 @@ export function MarketWorkspace({ market, liveMode = false, initialOutcomeId }: 
     return () => window.clearInterval(timer);
   }, []);
 
-  const liveOutcomes = useMemo(() => market.outcomes.map((item) => {
-    const book = realtime.orderBooks[item.id] ?? { bids: [], asks: [] };
-    const lastTrade = realtime.recentTrades.find((trade) => !trade.outcomeId || trade.outcomeId === item.id);
-    const bid = book.bids[0]?.price;
-    const ask = book.asks[0]?.price;
-    const quote = lastTrade?.price ?? (bid !== undefined && ask !== undefined ? (bid + ask) / 2 : ask ?? bid);
-    return quote === undefined ? item : { ...item, probability: Math.max(1, Math.min(99, Math.round(quote * 100))) };
-  }), [market.outcomes, realtime.orderBooks, realtime.recentTrades]);
+  const liveOutcomes = useMemo(() => {
+    if (isResolvedMarketStatus(market.status)) return market.outcomes;
+    return market.outcomes.map((item) => {
+      const book = realtime.orderBooks[item.id] ?? { bids: [], asks: [] };
+      const lastTrade = realtime.recentTrades.find((trade) => !trade.outcomeId || trade.outcomeId === item.id);
+      const bid = book.bids[0]?.price;
+      const ask = book.asks[0]?.price;
+      const quote = lastTrade?.price ?? (bid !== undefined && ask !== undefined ? (bid + ask) / 2 : ask ?? bid);
+      return quote === undefined ? item : { ...item, probability: Math.max(1, Math.min(99, Math.round(quote * 100))) };
+    });
+  }, [market.outcomes, market.status, realtime.orderBooks, realtime.recentTrades]);
   const outcome = liveOutcomes.find((item) => item.id === outcomeId) ?? liveOutcomes[0];
   const tradeable = now === null
     ? market.acceptsOrders

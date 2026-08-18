@@ -32,9 +32,7 @@ export function MarketCard({ market, featured = false }: { market: MarketSummary
       <div className="card-chart-row">
         <div>
           <strong className="hero-probability">{primary.probability.toLocaleString(localeTag)}%</strong>
-          {primary.change24h === null
-            ? <span className="change">{t("24ч · нет данных", "24h · no data")}</span>
-            : <span className={`change ${primary.change24h >= 0 ? "positive" : "negative"}`}>{formatSignedPercent(primary.change24h, locale)}</span>}
+          {primary.change24h !== null && <span className={`change ${primary.change24h >= 0 ? "positive" : "negative"}`}>{formatSignedPercent(primary.change24h, locale)}</span>}
         </div>
         {market.sparkline.length > 1
           ? <MiniLine points={market.sparkline} positive={(primary.change24h ?? 0) >= 0} label={t(`Динамика вероятности исхода ${primary.shortLabel}`, `Probability history for ${primary.shortLabel}`)} />
@@ -61,7 +59,7 @@ export function MarketCard({ market, featured = false }: { market: MarketSummary
       <footer className="market-card-footer">
         <span title={t("Объём торгов", "Trading volume")}>{formatCompactPoints(market.volume, locale)} {t("объём", "volume")}</span>
         <span title={t("Пользователи, подавшие заявку", "Users who submitted an order")}><UsersRound size={14} aria-hidden="true" /> {market.traders.toLocaleString(localeTag)}</span>
-        <span title={market.status === "scheduled" ? t("Время открытия торговли", "Trading opens at") : t("Время закрытия торговли", "Trading closes at")}><Clock3 size={14} aria-hidden="true" /> {market.status === "scheduled" ? t("Откроется ", "Opens ") : t("Торги до ", "Trades until ")}<LocalDateTime value={market.status === "scheduled" ? market.opensAt : (market.tradingClosesAt ?? market.closesAt)} /></span>
+        <span title={market.status === "scheduled" ? t("Время открытия торговли", "Trading opens at") : market.status === "settled" ? t("Рынок рассчитан", "Market settled") : t("Время закрытия торговли", "Trading closes at")}><Clock3 size={14} aria-hidden="true" /> {market.status === "scheduled" ? <>{t("Откроется ", "Opens ")}<LocalDateTime value={market.opensAt} /></> : market.status === "settled" ? t("Рассчитан", "Settled") : <>{t("Торги до ", "Trades until ")}<LocalDateTime value={market.tradingClosesAt ?? market.closesAt} /></>}</span>
         <Link href={`/markets/id/${market.id}`} className="market-arrow" aria-label={t(`Открыть рынок: ${market.title}`, `Open market: ${market.title}`)}>
           <ArrowUpRight size={18} />
         </Link>

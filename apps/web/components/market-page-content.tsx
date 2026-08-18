@@ -2,9 +2,12 @@ import Link from "next/link";
 import { ArrowLeft, CalendarClock, ChevronRight, CircleDollarSign, Clock3, ShieldCheck, UsersRound } from "lucide-react";
 import { formatCompactPoints, formatContractPrice } from "@/lib/format";
 import { localeTag, pick } from "@/lib/locale";
+import { displayResolutionDecision } from "@/lib/outcome-copy";
+import { formatStrikePrice } from "@/lib/price-direction-copy";
 import { getServerLocale } from "@/lib/server-locale";
 import { economicReleaseActualEvidence } from "@/lib/economic-release-copy";
 import { naturalConditionMetBadge, naturalConditionMetNote, naturalEvidence } from "@/lib/natural-copy";
+import { isChallengeWindowOpen } from "@/lib/settled-display";
 import type { MarketDetail, MarketStatus } from "@/lib/types";
 import { LocalDateInterval, LocalDateTime } from "./local-date-time";
 import { MarketWorkspace } from "./market-workspace";
@@ -59,6 +62,13 @@ export async function MarketPageContent({ market, liveMode, initialOutcomeId }: 
   const challengeEndsAt = resolution?.confirmedAt && market.challengeWindowMinutes !== null
     ? new Date(Date.parse(resolution.confirmedAt) + market.challengeWindowMinutes * 60_000).toISOString()
     : null;
+  const challengeOpen = isChallengeWindowOpen(resolution?.confirmedAt, market.challengeWindowMinutes, Date.now());
+  const frozenStrike = typeof market.strikePrice === "number" && market.strikePrice > 0
+    ? formatStrikePrice(market.strikePrice, locale)
+    : null;
+  const statusLabel = market.status === "resolving" && challengeOpen
+    ? pick(locale, "Окно оспаривания", "Challenge window")
+    : marketStatusLabels[market.status];
 
   return (
     <div className="shell market-page">
@@ -73,7 +83,7 @@ export async function MarketPageContent({ market, liveMode, initialOutcomeId }: 
           <div className="market-status-row">
             <span className={`market-status ${market.status}`}><i />{market.status === "open"
               ? <MarketTradingStatus market={market} />
-              : marketStatusLabels[market.status]}</span>
+              : statusLabel}</span>
             {automaticKind && <span className="auto-market-label">{pick(locale, "Автоматическое разрешение", "Automatic resolution")}</span>}
             {conditionMetBadge && <span className="condition-met-chip">{conditionMetBadge}</span>}
           </div>
@@ -92,7 +102,7 @@ export async function MarketPageContent({ market, liveMode, initialOutcomeId }: 
 
       <section className="market-contract-summary" aria-label={pick(locale, "Что именно торгуется", "What is being traded")}>
         <div><Clock3 size={19} /><span>{pick(locale, "Период результата", "Outcome period")}{observationKnown ? <><strong><LocalDateInterval start={market.observationStartsAt!} end={market.observationEndsAt!} /></strong><small>{pick(locale, "Время показано в часовом поясе вашего браузера.", "Times are shown in your browser’s time zone.")}</small></> : <><strong>{pick(locale, "Зафиксирован в правилах рынка", "Fixed in the market rules")}</strong><small>{pick(locale, "API не передал отдельный структурированный интервал; ориентируйтесь на опубликованные условия.", "The API did not provide a structured interval; refer to the published rules.")}</small></>}</span></div>
-        <div><ShieldCheck size={19} /><span>{pick(locale, "Как работает контракт", "How the contract works")}<strong>{pick(locale, "Цена 0,62 VUSD ≈ оценка 62%", "A price of 0.62 VUSD ≈ a 62% estimate")}</strong><small>{pick(locale, "Победивший контракт погашается по 1 VUSD, проигравший — по 0.", "A winning contract pays 1 VUSD; a losing contract pays 0.")}</small></span></div>
+        <div><ShieldCheck size={19} /><span>{pick(locale, "Как работает контракт", "How the contract works")}<strong>{pick(locale, "Победитель = 1 VUSD, проигравший = 0", "Winner = 1 VUSD, loser = 0")}</strong><small>{pick(locale, "Пример, не котировка этого рынка: цена 0,62 VUSD читается как чужая оценка около 62%.", "Example, not this market’s quote: a price of 0.62 VUSD reads as someone else’s estimate of about 62%.")}</small></span></div>
         <div><CircleDollarSign size={19} /><span>{pick(locale, "Что такое VUSD", "What is VUSD?")}<strong>{pick(locale, "Виртуальный баланс · без денежной стоимости", "Virtual balance · No cash value")}</strong><small>{pick(locale, "VUSD нельзя купить, вывести, обменять или конвертировать в деньги.", "VUSD cannot be bought, withdrawn, exchanged, or converted into money.")}</small></span></div>
       </section>
 
@@ -113,12 +123,13 @@ export async function MarketPageContent({ market, liveMode, initialOutcomeId }: 
             {resolution.disputeStatus && <span className="resolution-dispute-badge">{pick(locale, "Спор рассматривается — выплата приостановлена", "Dispute under review — payout paused")}</span>}
             <h2>{winningOutcome ? pick(locale, `Победил исход «${winningOutcome.label}»`, `${winningOutcome.label} won`) : pick(locale, "Нейтральный расчёт рынка", "Neutral market settlement")}</h2>
             <p>{resolution.method === "Void" ? pick(locale, "Результат нельзя было надёжно определить: полный 1 VUSD делится между исходами по опубликованному правилу.", "The outcome could not be determined reliably: the full 1 VUSD is split between outcomes according to the published rule.") : pick(locale, `Решение получено из ${market.sourceLabel} и сохранено вместе с доказательствами.`, `The result was obtained from ${market.sourceLabel} and stored with its evidence.`)}</p>
-            {(economicActualEvidence || naturalActualEvidence || evidenceOpen || evidenceClose || evidenceDecision) && <dl className="resolution-evidence">
+            {(economicActualEvidence || naturalActualEvidence || frozenStrike || evidenceOpen || evidenceClose || evidenceDecision) && <dl className="resolution-evidence">
               {economicActualEvidence && <div><dt>{economicActualEvidence.label}</dt><dd>{economicActualEvidence.value}</dd></div>}
               {naturalActualEvidence && <div><dt>{naturalActualEvidence.label}</dt><dd>{naturalActualEvidence.value}</dd></div>}
-              {evidenceOpen && <div><dt>{pick(locale, "Открытие", "Open")}</dt><dd>{evidenceOpen}</dd></div>}
+              {frozenStrike && <div><dt>{pick(locale, "Зафиксированный страйк", "Frozen strike")}</dt><dd>{frozenStrike}</dd></div>}
+              {evidenceOpen && <div><dt>{pick(locale, "Open свечи источника", "Source candle Open")}</dt><dd>{evidenceOpen}</dd></div>}
               {evidenceClose && <div><dt>{pick(locale, "Закрытие", "Close")}</dt><dd>{evidenceClose}</dd></div>}
-              {evidenceDecision && <div><dt>{pick(locale, "Правило", "Rule")}</dt><dd>{evidenceDecision}</dd></div>}
+              {evidenceDecision && <div><dt>{pick(locale, "Правило", "Rule")}</dt><dd>{displayResolutionDecision(evidenceDecision, locale)}</dd></div>}
             </dl>}
             <div className="resolution-payouts">{resolution.payouts.map((payout) => {
               const outcome = market.outcomes.find((item) => item.id === payout.outcomeId);
@@ -137,6 +148,7 @@ export async function MarketPageContent({ market, liveMode, initialOutcomeId }: 
           </> : <>
             <span className="section-kicker">{pick(locale, "Источник истины", "Source of truth")}</span>
             <h2>{market.sourceLabel}</h2>
+            {frozenStrike && <dl className="resolution-evidence"><div><dt>{pick(locale, "Зафиксированный страйк", "Frozen strike")}</dt><dd>{frozenStrike}</dd></div></dl>}
             <p>{market.resolvedAt
               ? <>{pick(locale, "После", "After")} <LocalDateTime value={market.resolvedAt} /> {pick(locale, "система ждёт окончательные данные, повторно подтверждает их и публикует доказательства.", "the system waits for final data, verifies it again, and publishes evidence.")}</>
               : pick(locale, "Система применит источник и срок, зафиксированные в опубликованных правилах рынка.", "The system will use the source and deadline fixed in the published market rules.")}</p>
