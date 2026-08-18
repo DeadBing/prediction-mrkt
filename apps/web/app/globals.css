@@ -807,14 +807,14 @@ h1, h2, h3, p { margin-top: 0; }
 .market-contract-summary small { display: block; color: var(--muted); font-size: 9px; font-weight: 500; letter-spacing: normal; line-height: 1.45; text-transform: none; }
 .outcome-selector button strong small { display: block; margin-top: 2px; color: var(--muted-bright); font-size: 9px; font-weight: 650; text-align: right; }
 
-.onboarding-strip { display: grid; grid-template-columns: .72fr 2fr auto; align-items: start; gap: clamp(22px, 4vw, 54px); padding-block: 34px; border-bottom: 1px solid var(--line); }
+.onboarding-strip { display: grid; grid-template-columns: minmax(180px, .72fr) minmax(0, 2fr) 318px; align-items: start; gap: 22px 34px; padding-block: 34px; border-bottom: 1px solid var(--line); }
 .onboarding-strip h2 { margin: 6px 0 0; font-size: clamp(22px, 2.4vw, 34px); font-weight: 620; letter-spacing: -.035em; }
-.onboarding-strip ol { display: grid; grid-template-columns: repeat(3, 1fr); gap: 22px; margin: 0; padding: 0; list-style: none; counter-reset: none; }
+.onboarding-strip ol { display: grid; grid-template-columns: repeat(3, 1fr); align-items: stretch; gap: 22px; margin: 0; padding: 0; list-style: none; counter-reset: none; }
 .onboarding-strip li { display: grid; grid-template-columns: auto 1fr; align-items: start; gap: 10px; }
 .onboarding-strip li > span { display: grid; width: 28px; height: 28px; place-items: center; border: 1px solid color-mix(in srgb, var(--lime) 28%, var(--line)); border-radius: 8px; color: var(--lime-text); background: rgb(201 255 101 / 4%); font-size: 8px; font-weight: 800; }
 .onboarding-strip li strong { font-size: 11px; }
 .onboarding-strip li p { margin: 4px 0 0; color: var(--muted); font-size: 9px; line-height: 1.5; }
-.onboarding-payout { display: flex; align-self: center; min-width: 190px; align-items: center; gap: 10px; padding: 13px; border: 1px solid color-mix(in srgb, var(--cyan) 35%, var(--line)); border-radius: 11px; color: var(--cyan); background: rgb(110 231 255 / 4%); }
+.onboarding-payout { display: flex; align-self: stretch; width: 100%; min-width: 0; align-items: center; gap: 10px; padding: 13px; border: 1px solid color-mix(in srgb, var(--cyan) 35%, var(--line)); border-radius: 11px; color: var(--cyan); background: rgb(110 231 255 / 4%); }
 .onboarding-payout span { display: grid; gap: 3px; }
 .onboarding-payout strong { color: var(--text); font-size: 10px; }
 .onboarding-payout small { color: var(--muted); font-size: 8px; }
@@ -1056,9 +1056,9 @@ h1, h2, h3, p { margin-top: 0; }
 .event-outcome-row:hover { background: var(--surface-mute); }
 .event-outcome-main {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(72px, 160px);
+  grid-template-columns: minmax(200px, 0.5fr) minmax(96px, 1fr);
   align-items: center;
-  gap: 12px;
+  gap: 16px;
   min-width: 0;
 }
 .event-outcome-copy { display: flex; min-width: 0; align-items: center; gap: 8px; }
@@ -1105,7 +1105,7 @@ h1, h2, h3, p { margin-top: 0; }
 .event-page-rule { margin: 0; padding-top: 12px; border-top: 1px solid var(--line-soft); color: var(--lime-text); font-size: 11px; line-height: 1.6; }
 
 .event-market-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
-.event-market-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, 220px) 186px; align-items: center; gap: 16px; padding: 18px 25px; border-top: 1px solid var(--line-soft); }
+.event-market-row { display: grid; grid-template-columns: minmax(220px, 0.55fr) minmax(220px, 1.45fr) 186px; align-items: center; gap: 16px; padding: 18px 25px; border-top: 1px solid var(--line-soft); }
 .event-market-row:first-child { border-top: none; }
 .event-market-main { display: grid; gap: 5px; min-width: 0; }
 .event-market-main .market-title-link { margin: 0; min-height: 0; }
@@ -1127,8 +1127,7 @@ h1, h2, h3, p { margin-top: 0; }
 
 @media (max-width: 760px) {
   .event-outcome-row { grid-template-columns: minmax(0, 1fr) 48px; }
-  .event-outcome-main { grid-template-columns: minmax(0, 1fr); }
-  .event-outcome-track { max-width: 140px; }
+  .event-outcome-main { grid-template-columns: minmax(0, 1.1fr) minmax(72px, 1fr); gap: 10px; }
   .event-bets { grid-column: 1 / -1; width: 100%; }
   .event-market-row { grid-template-columns: minmax(0, 1fr); }
   .event-market-prices { grid-template-columns: minmax(0, 140px) 48px; justify-items: start; }
