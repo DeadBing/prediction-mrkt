@@ -1,19 +1,16 @@
 import type { MarketStatus, MarketSummary } from "./types";
 
-const RECENT_TERMINAL_MS = 36 * 60 * 60 * 1_000;
 const LAST_DAY_MS = 24 * 60 * 60 * 1_000;
 
 const LIVE_STATUSES = new Set<MarketStatus>(["scheduled", "open"]);
-const TERMINAL_DISCOVERY_STATUSES = new Set<MarketStatus>(["closed", "resolving", "settling", "settled"]);
 
 /**
- * Home keeps live markets and the last 36 hours of calculated hourly/automatic rows so a just-settled
- * window does not vanish from the catalogue the moment observation ends.
+ * Home lists only live windows. Settled, resolving, and other historical rows stay off the catalogue;
+ * a participant opens them from the profile or portfolio.
  */
 export function selectHomeDiscoveryMarkets(
   markets: readonly MarketSummary[],
   featuredOrder: ReadonlyMap<string, number>,
-  nowMs: number,
 ): MarketSummary[] {
   const featured = markets
     .filter((market) => featuredOrder.has(market.id) && market.status === "open")
@@ -25,16 +22,7 @@ export function selectHomeDiscoveryMarkets(
   const fallbackOpen = markets
     .filter((market) => market.status === "open" && !featuredIds.has(market.id))
     .sort((left, right) => Date.parse(left.closesAt) - Date.parse(right.closesAt));
-  const recentTerminal = markets
-    .filter((market) => isRecentTerminalMarket(market, nowMs) && !featuredIds.has(market.id))
-    .sort((left, right) => Date.parse(right.closesAt) - Date.parse(left.closesAt));
-  return [...featured, ...fallbackOpen, ...scheduled, ...recentTerminal].slice(0, 100);
-}
-
-export function isRecentTerminalMarket(market: Pick<MarketSummary, "status" | "closesAt">, nowMs: number): boolean {
-  if (!TERMINAL_DISCOVERY_STATUSES.has(market.status)) return false;
-  const closedAt = Date.parse(market.closesAt);
-  return Number.isFinite(closedAt) && nowMs - closedAt <= RECENT_TERMINAL_MS && nowMs >= closedAt;
+  return [...featured, ...fallbackOpen, ...scheduled].slice(0, 100);
 }
 
 /**

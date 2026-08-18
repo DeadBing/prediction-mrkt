@@ -709,7 +709,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
     ]);
     const featuredOrder = new Map(home.featuredMarkets.map((market, index) => [market.id, index]));
     const mappedAll = markets.map((market) => mapMarketSummary(market, context, locale));
-    const mappedMarkets = selectHomeDiscoveryMarkets(mappedAll, featuredOrder, Date.now());
+    const mappedMarkets = selectHomeDiscoveryMarkets(mappedAll, featuredOrder);
     const visibleIds = new Set(mappedMarkets.map((market) => market.id));
     const eventById = new Map(events.map((event) => [event.id, event]));
     const countByCategory = new Map<string, number>();
@@ -727,7 +727,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
     return {
       categories: [{ id: "all", slug: "all", label: pick(locale, "Все рынки", "All markets"), count: mappedMarkets.length }, ...mappedCategories],
       markets: mappedMarkets,
-      events: events.map(mapDiscoveryEvent),
+      events: events.filter((event) => mappedMarkets.some((market) => market.eventId === event.id)).map(mapDiscoveryEvent),
       platformStats: {
         volume24h: listedVolumeInLastDay(mappedAll, Date.now()),
         openMarkets: mappedMarkets.filter((market) => market.acceptsOrders).length,
@@ -1050,7 +1050,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         const normalizedResult = market.result?.toLocaleLowerCase("en") ?? "";
         const won = market.won ?? (normalizedResult.includes("won") || normalizedResult.includes("win") || pnlAtoms > 0);
         return {
-          id: market.id ?? market.marketId ?? `${payload.handle}-${index}`,
+          id: market.marketId ?? market.id ?? `${payload.handle}-${index}`,
           title: localizeKnownMarketTitle(market.marketTitle ?? market.title ?? pick(locale, "Завершённый рынок", "Settled market"), locale),
           outcome: localizeKnownOutcomeTitle(market.outcomeTitle ?? market.outcome ?? "—", locale),
           result: won ? "won" as const : "lost" as const,
@@ -1118,24 +1118,33 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
 
   async getHome() {
     const locale = await this.locale();
-    if (locale === "ru") return homeSnapshot;
-    const markets = homeSnapshot.markets.map((market) => this.localizeMarket(market, locale));
+    const featuredOrder = new Map(
+      homeSnapshot.markets.filter((market) => market.featured).map((market, index) => [market.id, index]),
+    );
+    const sourceMarkets = locale === "ru"
+      ? homeSnapshot.markets
+      : homeSnapshot.markets.map((market) => this.localizeMarket(market, locale));
+    const markets = selectHomeDiscoveryMarkets(sourceMarkets, featuredOrder);
+    const events = homeSnapshot.events.filter((event) => markets.some((market) => market.eventId === event.id));
     return {
       ...homeSnapshot,
       categories: homeSnapshot.categories.map((category) => ({
         ...category,
         // Mirrors localizedCategoryTitle so the mock category bar reads the same as the live one.
-        label: category.slug === "all"
-          ? "All markets"
-          : category.slug === "crypto"
-            ? "Crypto · 1 hour"
-            : category.slug === "economy"
-              ? "Economy"
-              : category.slug === "natural"
-                ? "Natural"
-                : category.label,
+        label: locale === "en"
+          ? category.slug === "all"
+            ? "All markets"
+            : category.slug === "crypto"
+              ? "Crypto · 1 hour"
+              : category.slug === "economy"
+                ? "Economy"
+                : category.slug === "natural"
+                  ? "Natural"
+                  : category.label
+          : category.label,
       })),
       markets,
+      events,
       pulse: markets.slice(0, 2).map((market) => ({
         id: market.id,
         label: market.eyebrow.replace(" · Binance Spot", ""),

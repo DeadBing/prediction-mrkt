@@ -63,13 +63,20 @@ export default async function PublicProfilePage({ params }: ProfilePageProps) {
         <section className="recent-calls-panel">
           <div className="profile-panel-heading"><div><span className="section-kicker">{pick(locale, "История", "History")}</span><h2>{pick(locale, "Последние прогнозы", "Recent forecasts")}</h2></div></div>
           <div className="recent-calls">
-            {profile.recentCalls.map((call) => (
-              <article key={call.id}>
-                <span className={`call-result ${call.result}`}>{call.result === "won" ? pick(locale, "Верно", "Correct") : pick(locale, "Мимо", "Missed")}</span>
-                <div><strong>{call.title}</strong><span>{pick(locale, "Исход", "Outcome")}: {call.outcome} · <LocalDateTime value={call.resolvedAt} options={{ day: "numeric", month: "short", year: "numeric" }} /></span></div>
-                <em className={call.pnl >= 0 ? "positive" : "negative"}>{formatSignedPoints(call.pnl, locale)}</em>
-              </article>
-            ))}
+            {profile.recentCalls.map((call) => {
+              const href = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(call.id)
+                ? `/markets/id/${call.id}`
+                : call.marketSlug
+                  ? `/markets/${call.marketSlug}`
+                  : null;
+              return (
+                <article key={call.id}>
+                  <span className={`call-result ${call.result}`}>{call.result === "won" ? pick(locale, "Верно", "Correct") : pick(locale, "Мимо", "Missed")}</span>
+                  <div>{href ? <Link href={href}><strong>{call.title}</strong></Link> : <strong>{call.title}</strong>}<span>{pick(locale, "Исход", "Outcome")}: {call.outcome} · <LocalDateTime value={call.resolvedAt} options={{ day: "numeric", month: "short", year: "numeric" }} /></span></div>
+                  <em className={call.pnl >= 0 ? "positive" : "negative"}>{formatSignedPoints(call.pnl, locale)}</em>
+                </article>
+              );
+            })}
             {!profile.recentCalls.length && <div className="recent-calls-empty">{pick(locale, "Завершённых рынков пока нет.", "No settled markets yet.")}</div>}
           </div>
         </section>

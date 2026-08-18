@@ -36,12 +36,12 @@ const now = Date.parse("2026-08-18T05:30:00.000Z");
   const open = market("btc-live", "open", "2026-08-18T06:00:00.000Z", 1);
   const settled = market("btc-prev", "settled", "2026-08-18T05:00:00.000Z", 12);
   const old = market("btc-old", "settled", "2026-08-16T05:00:00.000Z", 99);
+  const scheduled = market("btc-next", "scheduled", "2026-08-18T07:00:00.000Z", 0, "2026-08-18T06:00:00.000Z");
   const selected = selectHomeDiscoveryMarkets(
-    [old, settled, open],
+    [old, settled, scheduled, open],
     new Map([["btc-live", 0]]),
-    now,
   );
-  assert.deepEqual(selected.map((item) => item.id), ["btc-live", "btc-prev"]);
+  assert.deepEqual(selected.map((item) => item.id), ["btc-live", "btc-next"]);
 }
 
 assert.equal(
