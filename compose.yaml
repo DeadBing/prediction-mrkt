@@ -197,6 +197,7 @@ services:
     environment:
       NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Premarex}
       NEXT_PUBLIC_API_BASE_URL: /api
+      NEXT_PUBLIC_SITE_URL: ${APP_PUBLIC_URL:-}
       INTERNAL_API_BASE_URL: http://api:8080/api
       WEB_MOCK_MODE: "false"
     depends_on:
