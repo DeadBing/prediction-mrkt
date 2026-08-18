@@ -2,6 +2,7 @@ import { localizedCategoryLabel } from "./category-copy";
 import { economicReleaseFamilyEyebrow, economicReleaseRowLabel } from "./economic-release-copy";
 import { localeTag, type Locale } from "./locale";
 import { naturalEarthquakeFamilyEyebrow, naturalEarthquakeRowLabel, naturalWeatherFamilyEyebrow, naturalWeatherRowLabel } from "./natural-copy";
+import { priceDirectionRowLabel } from "./price-direction-copy";
 import type { MarketSummary } from "./types";
 
 export type GroupedMarketLabelSource = Pick<
@@ -14,7 +15,7 @@ export type GroupedEventEyebrowSource = Pick<
   "eyebrow" | "category" | "economicRelease" | "naturalEarthquake" | "naturalWeather"
 >;
 
-export type DiscoverySearchMarket = Pick<MarketSummary, "title" | "eyebrow"> & GroupedMarketLabelSource;
+export type DiscoverySearchMarket = Pick<MarketSummary, "title" | "eyebrow"> & Partial<Pick<MarketSummary, "kind" | "strikePrice">> & GroupedMarketLabelSource;
 
 /**
  * The short name of one market when it sits inside a grouped event. The event heading already carries the shared
@@ -27,6 +28,20 @@ export function groupedMarketRowLabel(market: GroupedMarketLabelSource, locale: 
   if (market.naturalEarthquake) return naturalEarthquakeRowLabel(market.naturalEarthquake, locale);
   if (market.naturalWeather) return naturalWeatherRowLabel(market.naturalWeather, locale);
   return market.title;
+}
+
+export type DiscoveryRowLabelSource = GroupedMarketLabelSource & Partial<Pick<MarketSummary, "kind" | "strikePrice">>;
+
+/**
+ * The short condition on any discovery register row. Grouped families keep their structured labels; hourly
+ * crypto and Forex/CFD use the frozen strike or a rise verb so they share the same line as an economic variant.
+ */
+export function discoveryMarketRowLabel(market: DiscoveryRowLabelSource, locale: Locale): string {
+  if (market.economicRelease || market.naturalEarthquake || market.naturalWeather) {
+    return groupedMarketRowLabel(market, locale);
+  }
+  if (market.kind === "price_direction") return priceDirectionRowLabel(market, locale);
+  return groupedMarketRowLabel(market, locale);
 }
 
 /**
@@ -48,7 +63,7 @@ export function groupedEventEyebrow(market: GroupedEventEyebrowSource, locale: L
 
 /** Title, market eyebrow, and the short row the card actually shows — so a search for the visible label hits. */
 export function discoveryMarketHaystack(market: DiscoverySearchMarket, locale: Locale): string {
-  return `${market.title} ${market.eyebrow} ${groupedMarketRowLabel(market, locale)}`;
+  return `${market.title} ${market.eyebrow} ${discoveryMarketRowLabel(market, locale)}`;
 }
 
 export function discoveryMarketMatchesQuery(

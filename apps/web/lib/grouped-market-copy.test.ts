@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   discoveryMarketMatchesQuery,
+  discoveryMarketRowLabel,
   groupedEventEyebrow,
   groupedMarketRowLabel,
   marketOutcomeHref,
@@ -153,8 +154,14 @@ const earthquakeSearch = {
 assert.equal(discoveryMarketMatchesQuery(earthquakeSearch, "Магнитуда", "ru"), true);
 assert.equal(discoveryMarketMatchesQuery(earthquakeSearch, "Magnitude", "en"), true);
 
+const mockBtc = homeSnapshot.markets.find((market) => market.id === "m-btc-current");
 const mockIncrease = homeSnapshot.markets.find((market) => market.id === "m-econ-increase");
 const mockMagnitude = homeSnapshot.markets.find((market) => market.naturalEarthquake?.kind === "MaximumMagnitude");
+assert.ok(mockBtc, "the mock BTC hourly market exists");
+assert.match(discoveryMarketRowLabel(mockBtc, "ru"), /Выше 118\s500/);
+assert.equal(discoveryMarketRowLabel(mockBtc, "en"), "Above 118,500");
+assert.equal(discoveryMarketMatchesQuery(mockBtc, "Выше", "ru"), true);
+assert.equal(discoveryMarketMatchesQuery(mockBtc, "Above", "en"), true);
 assert.ok(mockIncrease, "the mock CPI increase market exists");
 assert.ok(mockMagnitude, "the mock magnitude market exists");
 assert.equal(discoveryMarketMatchesQuery(mockIncrease, "Вырастет", "ru"), true);
