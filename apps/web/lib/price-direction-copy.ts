@@ -30,6 +30,22 @@ const TWELVE_DATA_INSTRUMENTS: Record<string, string> = {
   "XBR-USD": "Brent Crude Oil",
 };
 
+const INSTRUMENT_LOCALES: Record<string, { ru: string; en: string }> = {
+  Gold: { ru: "золото", en: "Gold" },
+  золото: { ru: "золото", en: "Gold" },
+  Silver: { ru: "серебро", en: "Silver" },
+  серебро: { ru: "серебро", en: "Silver" },
+  "WTI Crude Oil": { ru: "нефть WTI", en: "WTI Crude Oil" },
+  "нефть WTI": { ru: "нефть WTI", en: "WTI Crude Oil" },
+  "Brent Crude Oil": { ru: "нефть Brent", en: "Brent Crude Oil" },
+  "нефть Brent": { ru: "нефть Brent", en: "Brent Crude Oil" },
+};
+
+export function localizedInstrumentName(name: string, locale: PriceDirectionLocale): string {
+  const mapped = INSTRUMENT_LOCALES[name.trim()];
+  return mapped ? mapped[locale] : name;
+}
+
 export function normalizeSourceSymbol(value?: string | null): string | null {
   if (!value) return null;
   const normalized = value.trim().toUpperCase().replace("/", "-");
@@ -45,9 +61,11 @@ export function displaySourceSymbol(sourceSymbol?: string | null, slug?: string 
   return normalized?.replace("-", "/") ?? null;
 }
 
-export function displayInstrumentName(sourceSymbol?: string | null, slug?: string | null): string | null {
+export function displayInstrumentName(sourceSymbol?: string | null, slug?: string | null, locale: PriceDirectionLocale = "en"): string | null {
   const normalized = normalizeSourceSymbol(sourceSymbol) ?? normalizeSourceSymbol(/^[a-z0-9]+-[a-z0-9]+/i.exec(slug ?? "")?.[0]);
-  return normalized ? TWELVE_DATA_INSTRUMENTS[normalized] ?? normalized.replace("-", "/") : null;
+  if (!normalized) return null;
+  const english = TWELVE_DATA_INSTRUMENTS[normalized] ?? normalized.replace("-", "/");
+  return localizedInstrumentName(english, locale);
 }
 
 export function sourceProviderLabel(provider?: string | null): string | null {
@@ -136,7 +154,7 @@ export function localizedPriceDirectionTitle(market: PriceDirectionCopySource, l
   const period = priceDirectionPeriod(market);
 
   if (isTwelveDataProvider(market.sourceProvider) && period) {
-    const instrument = displayInstrumentName(market.sourceSymbol, market.slug);
+    const instrument = displayInstrumentName(market.sourceSymbol, market.slug, locale);
     if (instrument) return twelveDataTitle(instrument, period, observationYear(market), locale) ?? market.title;
   }
 
@@ -197,7 +215,7 @@ export function priceDirectionRules(market: PriceDirectionCopySource, locale: Pr
 }
 
 export function priceDirectionDescription(market: PriceDirectionCopySource, locale: PriceDirectionLocale): string {
-  const instrument = displayInstrumentName(market.sourceSymbol, market.slug)
+  const instrument = displayInstrumentName(market.sourceSymbol, market.slug, locale)
     ?? displaySourceSymbol(market.sourceSymbol, market.slug)
     ?? (locale === "en" ? "the instrument" : "инструмента");
   const provider = sourceProviderLabel(market.sourceProvider)
@@ -229,14 +247,14 @@ function localizeStoredTwelveDataTitle(title: string, locale: PriceDirectionLoca
   const ruPeriod = /^Вырастет ли (.+) в течение следующего (часа|дня|месяца)\?$/i.exec(title);
   if (ruPeriod) {
     const periods: Record<string, PriceDirectionPeriod> = { часа: "hour", дня: "day", месяца: "month" };
-    return twelveDataTitle(ruPeriod[1], periods[ruPeriod[2].toLocaleLowerCase("ru")], null, locale);
+    return twelveDataTitle(localizedInstrumentName(ruPeriod[1], locale), periods[ruPeriod[2].toLocaleLowerCase("ru")], null, locale);
   }
   const ruYear = /^Вырастет ли (.+) к концу (\d{4}) года\?$/i.exec(title);
-  if (ruYear) return twelveDataTitle(ruYear[1], "year", Number(ruYear[2]), locale);
+  if (ruYear) return twelveDataTitle(localizedInstrumentName(ruYear[1], locale), "year", Number(ruYear[2]), locale);
   const enPeriod = /^Will (.+) rise over the next (hour|day|month)\?$/i.exec(title);
-  if (enPeriod) return twelveDataTitle(enPeriod[1], enPeriod[2].toLocaleLowerCase("en") as PriceDirectionPeriod, null, locale);
+  if (enPeriod) return twelveDataTitle(localizedInstrumentName(enPeriod[1], locale), enPeriod[2].toLocaleLowerCase("en") as PriceDirectionPeriod, null, locale);
   const enYear = /^Will (.+) rise by the end of (\d{4})\?$/i.exec(title);
-  return enYear ? twelveDataTitle(enYear[1], "year", Number(enYear[2]), locale) : null;
+  return enYear ? twelveDataTitle(localizedInstrumentName(enYear[1], locale), "year", Number(enYear[2]), locale) : null;
 }
 
 function parseStoredStrikeTitle(title: string): { symbol: string; strikePrice: number; quoteCurrency: string; period: PriceDirectionPeriod } | null {

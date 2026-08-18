@@ -132,13 +132,26 @@ public static class AutomatedMarketWindowPlanner
 
 public static class AutomatedPriceDirectionMarketCopy
 {
+    public static LocalizedMarketText InstrumentDisplay(string instrumentName)
+    {
+        var instrument = instrumentName?.Trim() ?? string.Empty;
+        if (instrument.Length is < 2 or > 100) throw new DomainException("Instrument display name is invalid.");
+        return instrument switch
+        {
+            "Gold" or "золото" or "XAU-USD" or "XAU/USD" => new("золото", "Gold"),
+            "Silver" or "серебро" or "XAG-USD" or "XAG/USD" => new("серебро", "Silver"),
+            "WTI Crude Oil" or "нефть WTI" or "WTI-USD" or "WTI/USD" => new("нефть WTI", "WTI Crude Oil"),
+            "Brent Crude Oil" or "нефть Brent" or "XBR-USD" or "XBR/USD" => new("нефть Brent", "Brent Crude Oil"),
+            _ => new(instrument, instrument)
+        };
+    }
+
     public static LocalizedMarketText Title(
         string instrumentName,
         AutomatedMarketPeriod period,
         DateTimeOffset observationStart)
     {
-        var instrument = instrumentName?.Trim() ?? string.Empty;
-        if (instrument.Length is < 2 or > 100) throw new DomainException("Instrument display name is invalid.");
+        var instrument = InstrumentDisplay(instrumentName);
 
         return period switch
         {
@@ -150,9 +163,9 @@ public static class AutomatedPriceDirectionMarketCopy
         };
     }
 
-    private static LocalizedMarketText NextPeriodTitle(string instrument, string periodRu, string periodEn) =>
-        new($"Вырастет ли {instrument} в течение следующего {periodRu}?", $"Will {instrument} rise over the next {periodEn}?");
+    private static LocalizedMarketText NextPeriodTitle(LocalizedMarketText instrument, string periodRu, string periodEn) =>
+        new($"Вырастет ли {instrument.Ru} в течение следующего {periodRu}?", $"Will {instrument.En} rise over the next {periodEn}?");
 
-    private static LocalizedMarketText YearTitle(string instrument, int year) =>
-        new($"Вырастет ли {instrument} к концу {year} года?", $"Will {instrument} rise by the end of {year}?");
+    private static LocalizedMarketText YearTitle(LocalizedMarketText instrument, int year) =>
+        new($"Вырастет ли {instrument.Ru} к концу {year} года?", $"Will {instrument.En} rise by the end of {year}?");
 }

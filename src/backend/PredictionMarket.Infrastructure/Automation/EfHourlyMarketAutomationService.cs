@@ -388,14 +388,16 @@ internal sealed class EfHourlyMarketAutomationService(
                 if (await db.HourlyMarketJobs.AsNoTracking().AnyAsync(
                         x => x.AutomationKey == target.AutomationKey, cancellationToken)) continue;
                 var instrumentName = ForexAutomationSettings.DisplayName(target.Symbol);
+                var instrument = AutomatedPriceDirectionMarketCopy.InstrumentDisplay(instrumentName);
                 var copy = AutomatedPriceDirectionMarketCopy.Title(instrumentName, target.Window.Period,
                     target.Window.ObservationStart);
-                var rules = ForexRules(instrumentName, target.Period, quote.Open);
+                var rules = ForexRules(instrument.Ru, AutomatedMarketWindowPlanner.PeriodLabel(target.Window.Period).Ru,
+                    quote.Open);
                 var eventSlug = AutomatedMarketWindowPlanner.EventSlug(target.Symbol, target.Window.Period, target.Window.ObservationStart);
                 if (!events.TryGetValue(eventSlug, out var predictionEvent))
                 {
-                    predictionEvent = PredictionEvent.Create(category.Id, eventSlug, copy.En,
-                        $"Автоматический рынок {instrumentName} по котировкам Twelve Data с правилом 70/30.", creationNow);
+                    predictionEvent = PredictionEvent.Create(category.Id, eventSlug, copy.Ru,
+                        $"Автоматический рынок «{instrument.Ru}» по котировкам Twelve Data с правилом 70/30.", creationNow);
                     predictionEvent.Update(predictionEvent.Title, predictionEvent.Description, null,
                         target.Window.ObservationStart, creationNow);
                     predictionEvent.ConfigureGrouping(MarketGrouping.None,
@@ -404,7 +406,7 @@ internal sealed class EfHourlyMarketAutomationService(
                     events.Add(eventSlug, predictionEvent);
                 }
 
-                var market = Market.Create(predictionEvent.Id, target.MarketSlug, copy.En, rules,
+                var market = Market.Create(predictionEvent.Id, target.MarketSlug, copy.Ru, rules,
                     MarketTemplate.PriceDirection, target.Window.MarketOpensAt, target.Window.ObservationEnd, creationNow,
                     target.Window.TradingClosesAt);
                 market.ConfigureTwelveData(target.Symbol, target.Period, target.Window.ObservationEnd, quote.Open);
@@ -508,10 +510,10 @@ internal sealed class EfHourlyMarketAutomationService(
         return await referencePrices.FetchPeriodStartAsync(symbol, period, start, end, cancellationToken);
     }
 
-    private static string ForexRules(string instrumentName, string period, decimal strike) =>
-        $"Twelve Data is the result source for {instrumentName}. The immutable period-start price is {strike.ToString(CultureInfo.InvariantCulture)}. " +
-        $"YES wins only when the final {period} price is strictly higher; an equal or lower final price means NO. " +
-        "Betting closes after exactly 70% of the UTC observation period. Missing, malformed, or conflicting provider data remains pending for retry and never selects a winner automatically.";
+    private static string ForexRules(string instrumentNameRu, string periodLabelRu, decimal strike) =>
+        $"Источник результата — Twelve Data для {instrumentNameRu}. Зафиксированная цена начала периода — {strike.ToString(CultureInfo.InvariantCulture)}. " +
+        $"«Да» выигрывает, только если итоговая цена за период «{periodLabelRu}» строго выше; равенство или более низкая цена означает «Нет». " +
+        "Приём ставок закрывается после ровно 70% UTC-периода наблюдения. Недоступные, повреждённые или расходящиеся данные провайдера остаются на повторной проверке и никогда не выбирают победителя автоматически.";
 
     private sealed record ForexProvisioningTarget(string Symbol, AutomatedMarketWindow Window, string Period,
         string AutomationKey, string MarketSlug);

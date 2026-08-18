@@ -4,6 +4,7 @@ import {
   displaySourceSymbol,
   formatDurationPhrase,
   formatStrikePrice,
+  localizedInstrumentName,
   localizedPriceDirectionTitle,
   priceDirectionPeriod,
   priceDirectionRules,
@@ -63,6 +64,9 @@ for (const [symbol, [displaySymbol, instrument]] of Object.entries(instruments))
   assert.equal(displaySourceSymbol(symbol), displaySymbol);
   assert.equal(displayInstrumentName(symbol), instrument);
 }
+assert.equal(displayInstrumentName("XAU-USD", null, "ru"), "золото");
+assert.equal(localizedInstrumentName("Gold", "ru"), "золото");
+assert.equal(localizedInstrumentName("золото", "en"), "Gold");
 assert.equal(sourceProviderLabel("twelvedata"), "Twelve Data");
 assert.equal(sourceProviderLabel("Twelve_Data"), "Twelve Data");
 assert.equal(sourceProviderLabel("binance"), "Binance Spot");
@@ -81,7 +85,7 @@ const monthMarket = {
 };
 assert.equal(priceDirectionPeriod(monthMarket), "month");
 assert.equal(localizedPriceDirectionTitle(monthMarket, "en"), "Will Gold rise over the next month?");
-assert.equal(localizedPriceDirectionTitle(monthMarket, "ru"), "Вырастет ли Gold в течение следующего месяца?");
+assert.equal(localizedPriceDirectionTitle(monthMarket, "ru"), "Вырастет ли золото в течение следующего месяца?");
 
 const yearMarket = {
   ...monthMarket,
