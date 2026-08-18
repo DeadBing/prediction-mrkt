@@ -1037,7 +1037,7 @@ h1, h2, h3, p { margin-top: 0; }
 /* Grouped events: a full-width register so tracks, percents, and Yes/No chips share one column grid. */
 .event-card { grid-column: 1 / -1; height: auto; min-height: 0; }
 .market-card:not(.event-card) .event-outcome-main {
-  grid-template-columns: minmax(72px, 0.46fr) minmax(48px, 1fr);
+  grid-template-columns: minmax(108px, max-content) minmax(40px, 1fr);
   gap: 10px;
 }
 .event-card-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted-bright); font-size: 10px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
