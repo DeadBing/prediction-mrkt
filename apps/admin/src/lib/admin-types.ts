@@ -659,6 +659,31 @@ export interface NaturalActivationResult {
   isActive: boolean;
 }
 
+export interface NaturalEarthquakeResolutionPreviewInput {
+  magnitudeYes: boolean;
+  countYes: boolean;
+  reason: string;
+  evidenceJson: string;
+  sourceUrl?: string | null;
+  observedMaximumMagnitude?: number | null;
+  observedCount?: number | null;
+}
+
+export interface NaturalWeatherResolutionPreviewInput {
+  maximumYes: boolean;
+  minimumYes: boolean;
+  reason: string;
+  evidenceJson: string;
+  sourceUrl?: string | null;
+  actualMaximumCelsius?: number | null;
+  actualMinimumCelsius?: number | null;
+}
+
+export interface NaturalOccurrenceResolutionResult {
+  occurrenceId: string;
+  status: string;
+}
+
 export interface AuditEntry {
   id: string;
   at: string;

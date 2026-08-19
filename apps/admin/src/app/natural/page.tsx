@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
+import { Fragment } from "react";
 import { Icon } from "@/components/icon";
 import { LocalDateTime } from "@/components/local-date-time";
 import { NaturalActivationTable } from "@/components/natural-activation-table";
+import { NaturalStallIntervention } from "@/components/natural-stall-intervention";
 import { Badge, PageHeader, Stat } from "@/components/ui";
 import { getAdminI18n } from "@/i18n/server";
 import { getAdminApi, isAdminMockMode } from "@/lib/admin-api";
@@ -86,7 +88,8 @@ export default async function NaturalPage() {
   const earthquakeRow = (occurrence: NaturalEarthquakeOccurrence) => {
     const status = translatedNaturalOccurrenceStatus(occurrence.status, t);
     return (
-      <tr key={occurrence.id}>
+      <Fragment key={occurrence.id}>
+      <tr>
         <td>
           <strong>{countryNames.get(occurrence.countryCode) ?? occurrence.countryCode}</strong>
           <small className="muted-value"> {occurrence.countryCode} · {occurrence.provider}</small>
@@ -120,6 +123,14 @@ export default async function NaturalPage() {
         <td>{retries(occurrence)}</td>
         <td>{lastError(occurrence.lastError)}</td>
       </tr>
+      {occurrence.status === "Stalled" ? (
+        <tr>
+          <td colSpan={10}>
+            <NaturalStallIntervention family="earthquake" occurrence={occurrence} mockMode={isAdminMockMode()} />
+          </td>
+        </tr>
+      ) : null}
+      </Fragment>
     );
   };
 
@@ -127,7 +138,8 @@ export default async function NaturalPage() {
     const status = translatedNaturalOccurrenceStatus(occurrence.status, t);
     const names = cityNames.get(occurrence.cityCode);
     return (
-      <tr key={occurrence.id}>
+      <Fragment key={occurrence.id}>
+      <tr>
         <td>
           <strong>{names?.city ?? occurrence.cityCode}</strong>
           <small className="muted-value"> {names?.country ?? occurrence.cityCode} · {occurrence.provider}</small>
@@ -170,6 +182,14 @@ export default async function NaturalPage() {
         <td>{retries(occurrence)}</td>
         <td>{lastError(occurrence.lastError)}</td>
       </tr>
+      {occurrence.status === "Stalled" ? (
+        <tr>
+          <td colSpan={9}>
+            <NaturalStallIntervention family="weather" occurrence={occurrence} mockMode={isAdminMockMode()} />
+          </td>
+        </tr>
+      ) : null}
+      </Fragment>
     );
   };
 

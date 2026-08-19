@@ -10,6 +10,9 @@ import type {
   MarketMakerResponse,
   NaturalActivationInput,
   NaturalActivationResult,
+  NaturalEarthquakeResolutionPreviewInput,
+  NaturalOccurrenceResolutionResult,
+  NaturalWeatherResolutionPreviewInput,
   ResolutionPreviewInput,
   ResolutionPreviewResult,
   ResolutionCorrectionPreviewInput,
@@ -49,6 +52,17 @@ const adminErrorMessages: Record<string, string> = {
   natural_market_automation_only: "Рынки природных событий создаются только автоматикой целой группой",
   natural_market_lifecycle_automation_only: "Жизненным циклом рынков природных событий управляет только автоматика",
   natural_market_resolution_automation_only: "Рынки природных событий рассчитываются только автоматикой по данным источника",
+  price_direction_automation_only: "Ценовые рынки создаются только автоматикой с зафиксированным strike",
+  observation_in_progress: "Наблюдение ещё не закончено, рынок нельзя закрыть",
+  resolution_not_due: "Решение ещё рано: граница наблюдения не наступила",
+  market_not_open: "Приостановить можно только открытый рынок",
+  market_not_suspended: "Возобновить можно только приостановленный рынок",
+  market_already_closed: "Приостановленный рынок нельзя возобновить после закрытия",
+  natural_occurrence_not_stalled: "Вручную разрешить можно только застрявшее природное событие",
+  natural_observation_required: "Укажите подтверждённое наблюдение для застрявшего события",
+  natural_occurrence_resolution_not_proposed: "Сначала другой администратор должен предложить решение",
+  natural_occurrence_resolution_incomplete: "Предложение по обеим сторонам события ещё не готово к подтверждению",
+  natural_occurrence_incomplete: "Природное событие должно владеть ровно двумя рынками",
   natural_city_time_zone_unavailable: "Часовой пояс города недоступен на этом хосте, город нельзя активировать",
   unknown_event_type: "Неизвестный тип события",
   market_maker_runtime_disabled: "System MM отключён конфигурацией запуска",
@@ -235,6 +249,36 @@ export const setNaturalCountryActive = (code: string, input: NaturalActivationIn
     method: "PUT",
     body: JSON.stringify(input),
   });
+
+export const previewNaturalEarthquakeResolution = (
+  occurrenceId: string,
+  input: NaturalEarthquakeResolutionPreviewInput,
+) =>
+  csrfRequest<NaturalOccurrenceResolutionResult>(
+    `/api/admin/natural/earthquakes/${encodeURIComponent(occurrenceId)}/resolution-preview`,
+    { method: "POST", body: JSON.stringify(input) },
+  );
+
+export const confirmNaturalEarthquakeResolution = (occurrenceId: string) =>
+  csrfRequest<NaturalOccurrenceResolutionResult>(
+    `/api/admin/natural/earthquakes/${encodeURIComponent(occurrenceId)}/resolution-confirm`,
+    { method: "POST", body: "{}" },
+  );
+
+export const previewNaturalWeatherResolution = (
+  occurrenceId: string,
+  input: NaturalWeatherResolutionPreviewInput,
+) =>
+  csrfRequest<NaturalOccurrenceResolutionResult>(
+    `/api/admin/natural/weather/${encodeURIComponent(occurrenceId)}/resolution-preview`,
+    { method: "POST", body: JSON.stringify(input) },
+  );
+
+export const confirmNaturalWeatherResolution = (occurrenceId: string) =>
+  csrfRequest<NaturalOccurrenceResolutionResult>(
+    `/api/admin/natural/weather/${encodeURIComponent(occurrenceId)}/resolution-confirm`,
+    { method: "POST", body: "{}" },
+  );
 
 export const setNaturalCityActive = (code: string, input: NaturalActivationInput) =>
   csrfRequest<NaturalActivationResult>(`/api/admin/natural/cities/${encodeURIComponent(code)}`, {

@@ -704,6 +704,12 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8
 .natural-stack > span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .natural-condition-met { display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px; color: var(--amber); background: var(--amber-soft); border-radius: 6px; font-size: 8px; white-space: nowrap; }
 .natural-error { display: block; max-width: 210px; overflow: hidden; color: var(--red); font-size: 8px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.natural-stall { display: flex; flex-direction: column; gap: 8px; padding: 8px 0; }
+.natural-stall strong { font-size: 9px; }
+.natural-stall__choices { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.natural-stall__choices label { display: inline-flex; gap: 6px; align-items: center; font-size: 8px; }
+.natural-stall textarea, .natural-stall input { width: min(420px, 100%); }
+.natural-stall__actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .natural-activation-table { min-width: 860px; }
 .natural-activation-table td > strong { color: var(--ink); font-size: 10px; font-weight: 650; }
 .natural-activation-table td:last-child { width: 244px; }
