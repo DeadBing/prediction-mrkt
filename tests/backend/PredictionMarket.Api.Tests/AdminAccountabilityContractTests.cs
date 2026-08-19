@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
@@ -239,9 +240,82 @@ public sealed class AdminAccountabilityContractTests
         Assert.Equal(MarketStatus.Resolving, (await db.Markets.AsNoTracking().SingleAsync()).Status);
     }
 
+    [Fact]
+    public void Generic_market_creation_cannot_create_a_price_direction_template()
+    {
+        var result = AdminEndpoints.GuardPriceDirectionCreation(MarketTemplate.PriceDirection);
+
+        Assert.NotNull(result);
+        AssertResult(result, StatusCodes.Status409Conflict, "price_direction_automation_only");
+        Assert.Null(AdminEndpoints.GuardPriceDirectionCreation(MarketTemplate.ManualBinary));
+    }
+
+    [Fact]
+    public async Task Suspend_of_a_non_open_market_is_refused_without_mutation()
+    {
+        var now = new DateTimeOffset(2026, 8, 12, 12, 0, 0, TimeSpan.Zero);
+        await using var db = CreateDb("admin-suspend-closed");
+        var market = Market.Create(Guid.NewGuid(), "admin-suspend-closed", "Closed market", "Immutable rules",
+            MarketTemplate.ManualBinary, now.AddHours(-2), now.AddHours(1), now.AddHours(-3));
+        market.AddOutcome("yes", "Yes", 5_000, 0);
+        market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(now.AddHours(-1));
+        market.BeginClosing(now);
+        market.CompleteClosing(now);
+        db.Markets.Add(market);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var result = await AdminEndpoints.ChangeTradeableLifecycleAsync(market.Id, "suspend", Guid.NewGuid(),
+            "Attempted suspend after close", MarketStatus.Closed, db, new FixedTimeProvider(now),
+            CancellationToken.None);
+
+        Assert.False(result.Changed);
+        Assert.Equal("market_not_open", result.Error);
+        Assert.Equal(MarketStatus.Closed, (await db.Markets.AsNoTracking().SingleAsync()).Status);
+        Assert.Empty(await db.OutboxMessages.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task Confirming_an_already_confirmed_settled_market_stays_settled()
+    {
+        var now = new DateTimeOffset(2026, 8, 12, 16, 0, 0, TimeSpan.Zero);
+        await using var db = CreateDb("admin-confirm-settled");
+        var market = Market.Create(Guid.NewGuid(), "admin-confirm-settled", "Settled market", "Immutable rules",
+            MarketTemplate.ManualBinary, now.AddHours(-4), now.AddHours(-2), now.AddHours(-5));
+        var winner = market.AddOutcome("yes", "Yes", 5_000, 0);
+        var loser = market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(now.AddHours(-4));
+        market.BeginClosing(now.AddHours(-2));
+        market.CompleteClosing(now.AddHours(-2));
+        var proposingAdminId = Guid.NewGuid();
+        var resolution = MarketResolution.Propose(market.Id, ResolutionMethod.Manual, winner.Id, proposingAdminId,
+            "{\"source\":\"official\"}", "https://example.test/settled", now.AddMinutes(-20));
+        resolution.AddPayout(winner.Id, MarketConstants.PayoutAtoms);
+        resolution.AddPayout(loser.Id, 0);
+        resolution.Confirm(now.AddMinutes(-15));
+        market.BeginResolving(now.AddMinutes(-15));
+        market.BeginSettlement(now.AddMinutes(-10));
+        market.MarkSettled(now.AddMinutes(-5));
+        db.AddRange(market, resolution);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var result = await AdminEndpoints.ConfirmResolutionAsync(resolution.Id, db, Guid.NewGuid(), now,
+            CancellationToken.None);
+
+        AssertResult(result, StatusCodes.Status200OK);
+        Assert.Equal(ResolutionStatus.Confirmed,
+            (await db.MarketResolutions.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal(MarketStatus.Settled, (await db.Markets.AsNoTracking().SingleAsync()).Status);
+        Assert.Empty(await db.OutboxMessages.AsNoTracking().ToListAsync());
+    }
+
     private static PredictionMarketDbContext CreateDb(string prefix) => new(
         new DbContextOptionsBuilder<PredictionMarketDbContext>()
-            .UseInMemoryDatabase($"{prefix}-{Guid.NewGuid():N}").Options);
+            .UseInMemoryDatabase($"{prefix}-{Guid.NewGuid():N}")
+            .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning))
+            .Options);
 
     private static (Market Market, Outcome Winner) CreateClosedHourlyMarket(DateTimeOffset expectedResolutionAt)
     {

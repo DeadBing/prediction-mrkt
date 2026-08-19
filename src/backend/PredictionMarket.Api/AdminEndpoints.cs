@@ -1,5 +1,6 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
@@ -49,10 +50,11 @@ public static class AdminEndpoints
             if (economicReleaseGuard is not null) return economicReleaseGuard;
             var naturalGuard = GuardNaturalMarketCreation(request.Template);
             if (naturalGuard is not null) return naturalGuard;
+            var priceDirectionGuard = GuardPriceDirectionCreation(request.Template);
+            if (priceDirectionGuard is not null) return priceDirectionGuard;
             var now = clock.GetUtcNow();
             var market = Market.Create(request.EventId, request.Slug, request.Title, request.Rules, request.Template, request.OpensAt, request.ClosesAt, now);
             foreach (var outcome in request.Outcomes.OrderBy(x => x.SortOrder)) market.AddOutcome(outcome.Slug, outcome.Title, outcome.InitialProbabilityBps, outcome.SortOrder);
-            if (request.Template == MarketTemplate.PriceDirection) market.ConfigureBinance(request.SourceSymbol ?? throw new DomainException("Source symbol is required."), request.SourceInterval ?? "1h");
             db.Markets.Add(market); await db.SaveChangesAsync(ct); return Results.Created($"/api/markets/{market.Id}", new { market.Id, market.Status });
         }).RequireAntiforgery();
 
@@ -109,24 +111,16 @@ public static class AdminEndpoints
                 return Results.Ok(new { Id = result.MarketId, result.Status });
             }
 
-            var market = await db.Markets.Include(x => x.Outcomes).SingleAsync(x => x.Id == id, ct);
-            var now = clock.GetUtcNow();
-            var changed = true;
-            switch (actionKey)
+            if (actionKey is "suspend" or "resume")
             {
-                case "suspend":
-                    if (market.Status == MarketStatus.Suspended) changed = false; else market.Suspend(now);
-                    break;
-                case "resume":
-                    if (market.Status == MarketStatus.Open) changed = false; else market.Resume(now);
-                    break;
-                default: return Results.BadRequest(new { error = "unknown_lifecycle_action" });
+                var result = await ChangeTradeableLifecycleAsync(id, actionKey, actorId, reason!, beforeStatus, db, clock, ct);
+                if (result.Error == "market_not_found") return Results.NotFound();
+                if (result.Error is not null)
+                    return Results.Conflict(new { error = result.Error, detail = result.Detail });
+                return Results.Ok(new { Id = result.MarketId, result.Status });
             }
-            if (changed)
-                db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.lifecycle-changed", market.Id,
-                    RealtimePayloadJson.Serialize(new { MarketId = market.Id, Status = market.Status.ToString(), Action = actionKey }), clock.GetUtcNow()));
-            db.OutboxMessages.Add(AdminActionAudit.MarketLifecycle(actorId, market.Id, actionKey, beforeStatus, market.Status, reason, clock.GetUtcNow()));
-            await db.SaveChangesAsync(ct); return Results.Ok(new { market.Id, market.Status });
+
+            return Results.BadRequest(new { error = "unknown_lifecycle_action" });
         }).RequireAntiforgery();
 
         admin.MapPost("/markets/{id:guid}/resolution-preview", async (Guid id, ResolutionPreviewRequest request, PredictionMarketDbContext db,
@@ -231,6 +225,8 @@ public static class AdminEndpoints
             return Results.Ok(new { country.Code, country.IsActive });
         }).RequireAntiforgery();
 
+        NaturalOccurrenceAdminEndpoints.Map(admin);
+
         admin.MapPut("/natural/cities/{code}", async (string code, NaturalActivationRequest request,
             PredictionMarketDbContext db, System.Security.Claims.ClaimsPrincipal principal, TimeProvider clock,
             CancellationToken ct) =>
@@ -288,6 +284,20 @@ public static class AdminEndpoints
             {
                 error = "economic_release_automation_only",
                 detail = "Рынки экономического релиза создаются только автоматикой как целая группа из трёх вариантов."
+            })
+            : null;
+
+    /// <summary>
+    /// Hourly and Forex/CFD <see cref="MarketTemplate.PriceDirection"/> markets own an immutable strike, a 70% cutoff
+    /// and an automation job. Creating one by hand would publish a Binance-looking market that trades to
+    /// <c>ClosesAt</c> and can be resolved before the observation boundary.
+    /// </summary>
+    internal static IResult? GuardPriceDirectionCreation(MarketTemplate template) =>
+        template == MarketTemplate.PriceDirection
+            ? Results.Conflict(new
+            {
+                error = "price_direction_automation_only",
+                detail = "Ценовые рынки создаются только автоматикой с зафиксированным strike и окном наблюдения."
             })
             : null;
 
@@ -375,9 +385,14 @@ public static class AdminEndpoints
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        var market = await db.Markets.Include(x => x.Outcomes)
-            .SingleOrDefaultAsync(x => x.Id == marketId, cancellationToken);
+        db.ChangeTracker.Clear();
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+        var market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken);
         if (market is null) return Results.NotFound();
+        await db.Entry(market).Collection(x => x.Outcomes).LoadAsync(cancellationToken);
         if (market.Status != MarketStatus.Closed)
             return Results.Conflict(new { error = "market_must_be_closed" });
         if (ExpectedResolutionIsPending(market, now, out var expectedResolutionAt))
@@ -415,7 +430,16 @@ public static class AdminEndpoints
         }
 
         db.MarketResolutions.Add(resolution);
-        await db.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException exception) when (IsUniqueViolation(exception, "MarketId"))
+        {
+            return Results.Conflict(new { error = "resolution_already_exists" });
+        }
+
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         return Results.Ok(new { resolution.Id, resolution.Status, resolution.Payouts });
     }
 
@@ -426,13 +450,19 @@ public static class AdminEndpoints
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        var resolution = await db.MarketResolutions.Include(x => x.Payouts)
-            .SingleOrDefaultAsync(x => x.Id == resolutionId, cancellationToken);
+        db.ChangeTracker.Clear();
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        var resolution = await LoadResolutionForUpdateAsync(db, resolutionId, cancellationToken);
         if (resolution is null) return Results.NotFound();
-        if (resolution.ProposedByUserId == confirmingAdminId)
+        await db.Entry(resolution).Collection(x => x.Payouts).LoadAsync(cancellationToken);
+        await MarketTransactionLock.AcquireAsync(db, resolution.MarketId, cancellationToken);
+        var market = await MarketTransactionLock.LoadMarketAsync(db, resolution.MarketId, cancellationToken)
+            ?? throw new DomainException("Market was not found.");
+        if (resolution.ProposedByUserId == confirmingAdminId && resolution.Status == ResolutionStatus.Proposed)
             return Results.Conflict(new { error = "second_admin_required", detail = "Автор предварительного решения не может подтвердить его самостоятельно." });
 
-        var market = await db.Markets.SingleAsync(x => x.Id == resolution.MarketId, cancellationToken);
         if (ExpectedResolutionIsPending(market, now, out var expectedResolutionAt))
             return Results.Conflict(new { error = "resolution_not_due", expectedResolutionAt });
         // Guarded here too: a proposal that predates this rule must not be confirmable into a half-resolved group.
@@ -446,15 +476,104 @@ public static class AdminEndpoints
         var naturalResolutionGuard = await GuardNaturalMarketResolutionAsync(market.Id, db, cancellationToken);
         if (naturalResolutionGuard is not null) return naturalResolutionGuard;
 
-        resolution.Confirm(now);
-        market.BeginResolving(now);
+        if (resolution.Status == ResolutionStatus.Confirmed)
+        {
+            if (market.Status is MarketStatus.Resolving or MarketStatus.Settling or MarketStatus.Settled)
+            {
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return Results.Ok(new { resolution.Id, ResolutionStatus = resolution.Status, MarketStatus = market.Status });
+            }
+
+            if (market.Status != MarketStatus.Closed)
+                return Results.Conflict(new { error = "market_must_be_closed" });
+        }
+        else if (resolution.Status != ResolutionStatus.Proposed)
+        {
+            return Results.Conflict(new { error = "resolution_already_exists" });
+        }
+        else if (market.Status != MarketStatus.Closed)
+        {
+            return Results.Conflict(new { error = "market_must_be_closed" });
+        }
+
+        if (resolution.Status == ResolutionStatus.Proposed)
+            resolution.Confirm(now);
+        if (market.Status == MarketStatus.Closed)
+            market.BeginResolving(now);
         db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.resolution-confirmed", market.Id,
             RealtimePayloadJson.Serialize(new { MarketId = market.Id, ResolutionId = resolution.Id, ConfirmedByUserId = confirmingAdminId }), now));
         db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.resolution-confirmed",
             JsonSerializer.Serialize(new { MarketId = market.Id, ResolutionId = resolution.Id, ActorUserId = confirmingAdminId, ProposedByUserId = resolution.ProposedByUserId }), now));
         await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         return Results.Ok(new { resolution.Id, ResolutionStatus = resolution.Status, MarketStatus = market.Status });
     }
+
+    internal static async Task<AdminTradeableLifecycleResult> ChangeTradeableLifecycleAsync(
+        Guid marketId,
+        string action,
+        Guid actorId,
+        string reason,
+        MarketStatus beforeStatus,
+        PredictionMarketDbContext db,
+        TimeProvider clock,
+        CancellationToken cancellationToken)
+    {
+        db.ChangeTracker.Clear();
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+        var market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken);
+        if (market is null)
+            return new AdminTradeableLifecycleResult(marketId, beforeStatus, false, "market_not_found", null);
+        var now = clock.GetUtcNow();
+        var changed = true;
+        if (action == "suspend")
+        {
+            if (market.Status == MarketStatus.Suspended) changed = false;
+            else if (market.Status != MarketStatus.Open)
+                return new AdminTradeableLifecycleResult(marketId, market.Status, false, "market_not_open",
+                    "Приостановить можно только открытый рынок.");
+            else market.Suspend(now);
+        }
+        else
+        {
+            if (market.Status == MarketStatus.Open) changed = false;
+            else if (market.Status != MarketStatus.Suspended)
+                return new AdminTradeableLifecycleResult(marketId, market.Status, false, "market_not_suspended",
+                    "Возобновить можно только приостановленный рынок.");
+            else if (now >= market.ClosesAt)
+                return new AdminTradeableLifecycleResult(marketId, market.Status, false, "market_already_closed",
+                    "Приостановленный рынок нельзя возобновить после границы закрытия.");
+            else market.Resume(now);
+        }
+
+        if (changed)
+            db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.lifecycle-changed", market.Id,
+                RealtimePayloadJson.Serialize(new { MarketId = market.Id, Status = market.Status.ToString(), Action = action }), now));
+        db.OutboxMessages.Add(AdminActionAudit.MarketLifecycle(actorId, market.Id, action, beforeStatus, market.Status, reason, now));
+        await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        return new AdminTradeableLifecycleResult(market.Id, market.Status, changed, null, null);
+    }
+
+    private static Task<MarketResolution?> LoadResolutionForUpdateAsync(
+        PredictionMarketDbContext db,
+        Guid resolutionId,
+        CancellationToken cancellationToken) =>
+        db.Database.IsNpgsql()
+            ? db.MarketResolutions.FromSqlInterpolated(
+                    $"SELECT * FROM market_resolutions WHERE \"Id\" = {resolutionId} FOR UPDATE")
+                .SingleOrDefaultAsync(cancellationToken)
+            : db.MarketResolutions.SingleOrDefaultAsync(x => x.Id == resolutionId, cancellationToken);
+
+    private static bool IsUniqueViolation(DbUpdateException exception, string constraintFragment) =>
+        exception.InnerException is PostgresException
+        {
+            SqlState: PostgresErrorCodes.UniqueViolation,
+            ConstraintName: { } constraint
+        } && constraint.Contains(constraintFragment, StringComparison.Ordinal);
 
     private static bool ExpectedResolutionIsPending(Market market, DateTimeOffset now, out DateTimeOffset? expectedResolutionAt)
     {
@@ -551,6 +670,13 @@ internal sealed record AdminMarketCloseResult(
     bool Changed,
     int OrdersExpired,
     DateTimeOffset? ExpectedResolutionAt);
+
+internal sealed record AdminTradeableLifecycleResult(
+    Guid MarketId,
+    MarketStatus Status,
+    bool Changed,
+    string? Error,
+    string? Detail);
 
 public sealed record CategoryRequest(string Slug, string Title, int SortOrder = 0, bool IsActive = true);
 public sealed record EventRequest(Guid CategoryId, string Slug, string Title, string? Description, string? ImageUrl, DateTimeOffset? StartsAt);

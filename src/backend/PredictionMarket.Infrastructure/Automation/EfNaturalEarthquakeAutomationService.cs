@@ -1075,6 +1075,8 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                     : null;
             if (contradiction is not null)
             {
+                occurrence.RecordFinalObservation(observedMaximum, observedCount, fetch.SourceUrl,
+                    fetch.VerificationSourceUrl, now);
                 occurrence.MarkAwaitingObservation(now);
                 occurrence.ScheduleRetry($"The catalogue contradicts a published determination: {contradiction}.",
                     now.Add(settings.RetryDelay), now);

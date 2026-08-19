@@ -17,11 +17,17 @@ internal static class PlatformSafetyGate
     internal const string SharedLockSql = "SELECT pg_advisory_xact_lock_shared(hashtextextended(@lock_name, 0))";
     internal const string ExclusiveLockSql = "SELECT pg_advisory_xact_lock(hashtextextended(@lock_name, 0))";
 
-    internal static async Task AcquireSharedAndEnsureOperationalAsync(
+    internal static async Task AcquireSharedAsync(
         PredictionMarketDbContext db,
         CancellationToken cancellationToken)
     {
         if (db.Database.IsNpgsql()) await AcquireAsync(db, SharedLockSql, cancellationToken);
+    }
+
+    internal static async Task EnsureOperationalAsync(
+        PredictionMarketDbContext db,
+        CancellationToken cancellationToken)
+    {
         var state = await db.PlatformSafetyStates.AsNoTracking()
             .SingleOrDefaultAsync(x => x.Id == PlatformSafetyState.SingletonId, cancellationToken);
         if (state is null)
@@ -35,6 +41,14 @@ internal static class PlatformSafetyGate
 
         if (state.IsStopped)
             throw new DomainException($"Platform safe-stop is active: {state.StopReason ?? "reconciliation drift"}");
+    }
+
+    internal static async Task AcquireSharedAndEnsureOperationalAsync(
+        PredictionMarketDbContext db,
+        CancellationToken cancellationToken)
+    {
+        await AcquireSharedAsync(db, cancellationToken);
+        await EnsureOperationalAsync(db, cancellationToken);
     }
 
     internal static Task AcquireExclusiveAsync(

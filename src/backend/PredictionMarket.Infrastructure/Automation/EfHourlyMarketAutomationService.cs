@@ -68,7 +68,9 @@ internal sealed class EfHourlyMarketAutomationService(
     {
         var settings = HourlyAutomationSettings.Read(configuration);
         var forexSettings = ForexAutomationSettings.Read(configuration);
-        if (!settings.Enabled && !forexSettings.Enabled) return new HourlyAutomationCycleResult(false, false, 0, 0, 0, 0, 0, 0, 0);
+        var familiesEnabled = settings.Enabled || forexSettings.Enabled;
+        // Provider-free close must keep running after both families are disabled, otherwise BUY/SELL reservations
+        // stay held on markets the generic lifecycle cycle is forbidden to touch.
         var maintenanceSettings = AutomationMaintenanceSettings.From(settings, forexSettings);
         if (!await TryAcquireCycleLocksAsync(MaintenanceAdvisoryLockName, cancellationToken))
         {
@@ -98,17 +100,20 @@ internal sealed class EfHourlyMarketAutomationService(
                 failed++; db.ChangeTracker.Clear(); logger.LogError(exception, "Hourly automation lifecycle pass failed");
             }
 
-            try
+            if (familiesEnabled)
             {
-                var resolution = await ResolveDueMarketsAsync(maintenanceSettings, cancellationToken);
-                resolutions += resolution.Resolved; retried += resolution.Retried; failed += resolution.Failed;
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                failed++; db.ChangeTracker.Clear(); logger.LogError(exception, "Hourly automation resolution pass failed");
+                try
+                {
+                    var resolution = await ResolveDueMarketsAsync(maintenanceSettings, cancellationToken);
+                    resolutions += resolution.Resolved; retried += resolution.Retried; failed += resolution.Failed;
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    failed++; db.ChangeTracker.Clear(); logger.LogError(exception, "Hourly automation resolution pass failed");
+                }
             }
 
-            return new HourlyAutomationCycleResult(true, true, 0, opened, closed, resolutions, completed, retried, failed);
+            return new HourlyAutomationCycleResult(familiesEnabled, true, 0, opened, closed, resolutions, completed, retried, failed);
         }
         finally { await ReleaseCycleLocksAsync(MaintenanceAdvisoryLockName, CancellationToken.None); }
     }
@@ -974,6 +979,7 @@ internal sealed class EfHourlyMarketAutomationService(
                 job = await db.HourlyMarketJobs.SingleAsync(x => x.Id == jobId, cancellationToken);
                 market = await db.Markets.SingleAsync(x => x.Id == job.MarketId, cancellationToken);
             }
+            now = clock.GetUtcNow().ToUniversalTime();
             if (job.Status is HourlyMarketJobStatus.Resolving or HourlyMarketJobStatus.Completed)
             {
                 if (transaction is not null) await transaction.CommitAsync(cancellationToken); return PersistResolutionOutcome.AlreadyDone;
@@ -1119,6 +1125,7 @@ internal sealed class EfHourlyMarketAutomationService(
 
     private async Task<bool> TryAcquireCycleLocksAsync(string cycleLockName, CancellationToken cancellationToken)
     {
+        if (!db.Database.IsNpgsql()) return true;
         await db.Database.OpenConnectionAsync(cancellationToken);
         if (!await TryAdvisoryLockAsync(cycleLockName, shared: false, cancellationToken))
             return false;
@@ -1131,6 +1138,7 @@ internal sealed class EfHourlyMarketAutomationService(
 
     private async Task ReleaseCycleLocksAsync(string cycleLockName, CancellationToken cancellationToken)
     {
+        if (!db.Database.IsNpgsql()) return;
         try
         {
             await UnlockAdvisoryLockAsync(LegacyCompatibilityLockName, shared: true, cancellationToken);

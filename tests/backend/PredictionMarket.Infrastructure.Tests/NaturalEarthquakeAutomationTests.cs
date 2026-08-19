@@ -377,7 +377,10 @@ public sealed class NaturalEarthquakeAutomationTests
         await SeedPlatformAsync(db);
         var clock = new MutableClock(JustAfterMonthStart);
         var catalogue = new StubCatalogue { WindowError = "catalogue unavailable" };
-        var settings = Settings(("NaturalEarthquake:FallbackMagnitude", "5"), ("NaturalEarthquake:FallbackCount", "5"));
+        var settings = Settings(
+            ("NaturalEarthquake:AllowFallbackThresholds", "true"),
+            ("NaturalEarthquake:FallbackMagnitude", "5"),
+            ("NaturalEarthquake:FallbackCount", "5"));
 
         var result = await CreateService(db, catalogue, clock, settings).RunMarketCycleAsync();
 
@@ -399,7 +402,9 @@ public sealed class NaturalEarthquakeAutomationTests
         await using var db = CreateDb();
         await SeedPlatformAsync(db);
         var healthyCatalogue = new StubCatalogue { Readings = HistoryFor("JP", 6.4m, 8) };
-        var settings = Settings(("NaturalEarthquake:MaxWindowsPerCycle", "40"));
+        var settings = Settings(
+            ("NaturalEarthquake:AllowFallbackThresholds", "true"),
+            ("NaturalEarthquake:MaxWindowsPerCycle", "40"));
         var clock = new MutableClock(JustAfterMonthStart);
         await CreateService(db, healthyCatalogue, clock, settings).RunIngestionCycleAsync();
         await CreateService(db, healthyCatalogue, clock, settings).RunMarketCycleAsync();
@@ -419,6 +424,19 @@ public sealed class NaturalEarthquakeAutomationTests
         // The successful calculation the fallback copied is untouched.
         var reloaded = await db.NaturalEarthquakeOccurrences.AsNoTracking().SingleAsync(x => x.Id == firstMonth.Id);
         Assert.Equal(NaturalThresholdSource.History, reloaded.MagnitudeThresholdSource);
+    }
+
+    [Fact]
+    public async Task Fallback_thresholds_are_off_unless_explicitly_enabled()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+
+        var result = await CreateService(db, new StubCatalogue { WindowError = "down" },
+            new MutableClock(JustAfterMonthStart), Settings()).RunMarketCycleAsync();
+
+        Assert.Equal(0, result.OccurrencesCreated);
+        Assert.Empty(await db.Markets.AsNoTracking().ToListAsync());
     }
 
     [Fact]
@@ -446,7 +464,8 @@ public sealed class NaturalEarthquakeAutomationTests
         db.ChangeTracker.Clear();
 
         var result = await CreateService(db, new StubCatalogue { WindowError = "down" },
-            new MutableClock(JustAfterMonthStart)).RunMarketCycleAsync();
+            new MutableClock(JustAfterMonthStart),
+            Settings(("NaturalEarthquake:AllowFallbackThresholds", "true"))).RunMarketCycleAsync();
 
         Assert.Equal(0, result.OccurrencesCreated);
         Assert.True(result.Failed > 0);
@@ -796,6 +815,8 @@ public sealed class NaturalEarthquakeAutomationTests
         Assert.Equal(NaturalOccurrenceStatus.Stalled, occurrence.Status);
         Assert.Null(occurrence.MagnitudeResult);
         Assert.Contains("contradicts a published determination", occurrence.LastError, StringComparison.Ordinal);
+        Assert.NotNull(occurrence.ObservedMaximumMagnitude);
+        Assert.NotNull(occurrence.ObservedCount);
         Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
     }
 

@@ -33,7 +33,9 @@ internal sealed class EfOrderCommandService(
         await using var tx = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
             : null;
-        await PlatformSafetyGate.AcquireSharedAndEnsureOperationalAsync(db, cancellationToken);
+        // Shared lock first so recover cannot interleave. A semantically identical replay must return the
+        // persisted result even while safe-stop blocks new exposure.
+        await PlatformSafetyGate.AcquireSharedAsync(db, cancellationToken);
         await MarketTransactionLock.AcquireAsync(db, command.MarketId, cancellationToken);
 
         var market = await MarketTransactionLock.LoadMarketAsync(db, command.MarketId, cancellationToken)
@@ -49,6 +51,8 @@ internal sealed class EfOrderCommandService(
             if (tx is not null) await tx.CommitAsync(cancellationToken);
             return ToResult(existing, previousFills, existing.SelfTradePrevented);
         }
+
+        await PlatformSafetyGate.EnsureOperationalAsync(db, cancellationToken);
 
         var marketMakerEnabled = MarketMakerRuntimeOptions.Read(configuration).Enabled;
         if (command.Source == OrderSource.MarketMaker && !marketMakerEnabled)

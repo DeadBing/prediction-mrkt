@@ -260,7 +260,7 @@ internal sealed record NaturalEarthquakeSettings(
             configuration.GetValue("NaturalEarthquake:OpenWindowRefreshSeconds", 3_600), 60, 86_400));
         var maximumWindows = Math.Clamp(configuration.GetValue("NaturalEarthquake:MaxWindowsPerCycle", 6), 1, 60);
         var maximumOccurrences = Math.Clamp(configuration.GetValue("NaturalEarthquake:MaxOccurrencesPerCycle", 100), 1, 500);
-        var allowFallback = configuration.GetValue("NaturalEarthquake:AllowFallbackThresholds", true);
+        var allowFallback = configuration.GetValue("NaturalEarthquake:AllowFallbackThresholds", false);
         var fallbackMagnitude = Math.Clamp(configuration.GetValue("NaturalEarthquake:FallbackMagnitude", 5), 1, 12);
         var fallbackCount = Math.Clamp(configuration.GetValue("NaturalEarthquake:FallbackCount", 5), 1, 100_000);
         return new NaturalEarthquakeSettings(enabled, minimumMagnitude, historyMonths, creationGrace, finalSettlementDelay,

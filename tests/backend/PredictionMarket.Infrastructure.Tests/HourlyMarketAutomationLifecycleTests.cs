@@ -181,6 +181,39 @@ public sealed class HourlyMarketAutomationLifecycleTests
         Assert.Equal(0, releasedWallet.ReservedAtoms);
     }
 
+    [Fact]
+    public async Task Disabled_families_still_close_a_due_open_market()
+    {
+        await using var db = CreateDb();
+        var dueToClose = CreateScheduledMarket("disabled-close", new DateTimeOffset(2026, 8, 11, 11, 0, 0, TimeSpan.Zero));
+        dueToClose.Market.Open(new DateTimeOffset(2026, 8, 11, 11, 0, 0, TimeSpan.Zero));
+        dueToClose.Job.MarkTrading(new DateTimeOffset(2026, 8, 11, 11, 0, 0, TimeSpan.Zero));
+        db.AddRange(dueToClose.Market, dueToClose.Job);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["HourlyAutomation:Enabled"] = "false",
+                ["ForexAutomation:Enabled"] = "false"
+            })
+            .Build();
+        var service = new EfHourlyMarketAutomationService(
+            db, new RejectingOrderCommands(), new RejectingReferencePriceProvider(), configuration,
+            new FixedTimeProvider(Now), NullLogger<EfHourlyMarketAutomationService>.Instance);
+
+        var result = await service.RunMaintenanceCycleAsync();
+
+        Assert.False(result.Enabled);
+        Assert.True(result.LockAcquired);
+        Assert.Equal(1, result.MarketsClosed);
+        Assert.Equal(0, result.ResolutionsCreated);
+        Assert.Equal(MarketStatus.Closed, (await db.Markets.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal(HourlyMarketJobStatus.AwaitingCandle,
+            (await db.HourlyMarketJobs.AsNoTracking().SingleAsync()).Status);
+    }
+
     private static (Market Market, HourlyMarketJob Job) CreateScheduledMarket(string suffix, DateTimeOffset observationStart)
     {
         var eventId = Guid.NewGuid();

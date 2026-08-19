@@ -7,6 +7,7 @@ using PredictionMarket.Application.Trading;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Resolution;
+using PredictionMarket.Domain.Identity;
 using PredictionMarket.Domain.Safety;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
@@ -40,19 +41,63 @@ public sealed class PlatformSafetyGateTests
     public async Task Active_gate_blocks_order_placement_before_reservation_or_order_creation()
     {
         await using var db = CreateDb();
+        var market = Market.Create(Guid.NewGuid(), $"stop-place-{Guid.NewGuid():N}", "Stop place", "Public rules",
+            MarketTemplate.ManualBinary, Now.AddHours(-1), Now.AddHours(1), Now.AddHours(-2));
+        var outcome = market.AddOutcome("yes", "Yes", 5_000, 0);
+        market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(Now);
+        var wallet = WalletAccount.CreateUser(Guid.NewGuid(), Now);
+        wallet.Credit(10_000, Now);
         var state = PlatformSafetyState.CreateOperational(Now);
-        state.StopForReconciliationDrift(Guid.NewGuid(), ["Collateral differs."], Now);
-        db.PlatformSafetyStates.Add(state);
+        state.StopForReconciliationDrift(market.Id, ["Collateral differs."], Now);
+        db.AddRange(market, wallet, state);
         await db.SaveChangesAsync();
         var service = new EfOrderCommandService(db, new OrderMatchingEngine(), new FixedTimeProvider(Now),
             new ConfigurationBuilder().Build());
 
         var exception = await Assert.ThrowsAsync<DomainException>(() => service.PlaceAsync(new PlaceOrderCommand(
-            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), OrderSide.Buy, OrderTimeInForce.GoodTillCancelled,
+            wallet.Id, market.Id, outcome.Id, OrderSide.Buy, OrderTimeInForce.GoodTillCancelled,
             OrderSource.Limit, 5_000, 1, Guid.NewGuid())));
 
         Assert.Contains("safe-stop", exception.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Empty(await db.Orders.ToListAsync());
+        Assert.Equal(10_000, (await db.WalletAccounts.SingleAsync(x => x.Id == wallet.Id)).AvailableAtoms);
+    }
+
+    [Fact]
+    public async Task Active_gate_replays_an_identical_existing_order_without_new_exposure()
+    {
+        await using var db = CreateDb();
+        var market = Market.Create(Guid.NewGuid(), $"stop-replay-{Guid.NewGuid():N}", "Stop replay", "Public rules",
+            MarketTemplate.ManualBinary, Now.AddHours(-1), Now.AddHours(1), Now.AddHours(-2));
+        var outcome = market.AddOutcome("yes", "Yes", 5_000, 0);
+        market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(Now);
+        var user = User.Register("replay@premarex.test", "Replay", Now);
+        var wallet = WalletAccount.CreateUser(user.Id, Now);
+        wallet.Credit(10_000, Now);
+        var collateralWallet = WalletAccount.CreateSystem(WalletAccountKind.MarketCollateral, "Replay collateral", Now);
+        var state = PlatformSafetyState.CreateOperational(Now);
+        db.AddRange(market, user, wallet, collateralWallet, MarketCollateral.Create(market.Id, collateralWallet.Id), state);
+        await db.SaveChangesAsync();
+        var service = new EfOrderCommandService(db, new OrderMatchingEngine(), new FixedTimeProvider(Now),
+            new ConfigurationBuilder().Build());
+        var clientOrderId = Guid.NewGuid();
+        var command = new PlaceOrderCommand(wallet.Id, market.Id, outcome.Id, OrderSide.Buy,
+            OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 5_000, 1, clientOrderId);
+        var first = await service.PlaceAsync(command);
+        db.ChangeTracker.Clear();
+        var stopped = await db.PlatformSafetyStates.SingleAsync();
+        stopped.StopForReconciliationDrift(market.Id, ["Collateral differs."], Now);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var replay = await service.PlaceAsync(command);
+
+        Assert.Equal(first.OrderId, replay.OrderId);
+        Assert.Equal(first.Status, replay.Status);
+        Assert.Equal(1, await db.Orders.CountAsync());
+        Assert.True((await db.PlatformSafetyStates.AsNoTracking().SingleAsync()).IsStopped);
     }
 
     [Fact]

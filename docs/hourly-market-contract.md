@@ -36,6 +36,8 @@ Boundary semantics are half-open:
 - The frozen strike is stored in `Market.StrikePrice`, included in authored title/rules, and never changed after market creation.
 - The title shape is: `Будет ли цена BTC/USDT выше 118 500 USDT через 1 час?`
 - `Mock` data is valid only when the configured provider and the market source are explicitly `mock`.
+- Generic `POST /api/admin/markets` refuses `PriceDirection` with `409 price_direction_automation_only`.
+- Disabling `HourlyAutomation:Enabled` and `ForexAutomation:Enabled` pauses provisioning and provider-facing resolution. The maintenance loop still expires remainders and completes staged close so reservations cannot remain held. Confirmation timestamps are read from the clock after job/market locks, not from the batch-start instant that preceded provider I/O.
 
 The source-of-truth implementation is in:
 

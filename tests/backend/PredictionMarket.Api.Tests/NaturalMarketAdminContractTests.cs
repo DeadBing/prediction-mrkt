@@ -12,6 +12,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Persistence;
@@ -259,6 +260,113 @@ public sealed class NaturalMarketAdminContractTests : IClassFixture<WebApplicati
     }
 
     [Fact]
+    public async Task A_stalled_earthquake_occurrence_is_previewed_and_confirmed_as_one_group()
+    {
+        await using var db = CreateDb();
+        var seeded = await SeedEarthquakeAsync(db);
+        await CloseAsync(db, seeded.MagnitudeMarketId);
+        await CloseAsync(db, seeded.CountMarketId);
+        var occurrence = await db.NaturalEarthquakeOccurrences.SingleAsync();
+        occurrence.MarkStalled(Now);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var proposingAdminId = Guid.NewGuid();
+        var confirmingAdminId = Guid.NewGuid();
+        var due = ExpectedResolution.AddMinutes(1);
+
+        var preview = await NaturalOccurrenceAdminEndpoints.PreviewEarthquakeAsync(occurrence.Id,
+            new NaturalEarthquakeResolutionPreviewRequest(true, false, "Каталог противоречит опубликованному условию",
+                "{\"note\":\"operator\"}", "https://earthquake.usgs.gov/fdsnws", 6.4m, 7),
+            db, proposingAdminId, due, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status200OK, Assert.IsAssignableFrom<IStatusCodeHttpResult>(preview).StatusCode);
+        var resolutions = await db.MarketResolutions.AsNoTracking().OrderBy(x => x.MarketId).ToListAsync();
+        Assert.Equal(2, resolutions.Count);
+        Assert.All(resolutions, resolution => Assert.Equal(ResolutionStatus.Proposed, resolution.Status));
+        Assert.Contains("AdminIntervention", resolutions[0].EvidenceJson, StringComparison.Ordinal);
+        Assert.Equal(NaturalOccurrenceStatus.Stalled,
+            (await db.NaturalEarthquakeOccurrences.AsNoTracking().SingleAsync()).Status);
+
+        var selfConfirm = await NaturalOccurrenceAdminEndpoints.ConfirmEarthquakeAsync(occurrence.Id, db,
+            proposingAdminId, due, CancellationToken.None);
+        using var selfJson = JsonDocument.Parse(JsonSerializer.Serialize(ConflictValue(selfConfirm)));
+        Assert.Equal("second_admin_required", selfJson.RootElement.GetProperty("error").GetString());
+
+        var confirm = await NaturalOccurrenceAdminEndpoints.ConfirmEarthquakeAsync(occurrence.Id, db,
+            confirmingAdminId, due, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status200OK, Assert.IsAssignableFrom<IStatusCodeHttpResult>(confirm).StatusCode);
+        Assert.All(await db.MarketResolutions.AsNoTracking().ToListAsync(),
+            resolution => Assert.Equal(ResolutionStatus.Confirmed, resolution.Status));
+        Assert.All(await db.Markets.AsNoTracking().ToListAsync(),
+            market => Assert.Equal(MarketStatus.Resolving, market.Status));
+        var resolved = await db.NaturalEarthquakeOccurrences.AsNoTracking().SingleAsync();
+        Assert.Equal(NaturalOccurrenceStatus.Resolved, resolved.Status);
+        Assert.True(resolved.MagnitudeResult);
+        Assert.False(resolved.CountResult);
+        Assert.Equal(6.4m, resolved.ObservedMaximumMagnitude);
+        Assert.Equal(7, resolved.ObservedCount);
+
+        var again = await NaturalOccurrenceAdminEndpoints.ConfirmEarthquakeAsync(occurrence.Id, db,
+            confirmingAdminId, due, CancellationToken.None);
+        Assert.Equal(StatusCodes.Status200OK, Assert.IsAssignableFrom<IStatusCodeHttpResult>(again).StatusCode);
+        Assert.Equal(MarketStatus.Resolving, (await db.Markets.AsNoTracking()
+            .SingleAsync(x => x.Id == seeded.MagnitudeMarketId)).Status);
+    }
+
+    [Fact]
+    public async Task A_non_stalled_earthquake_occurrence_cannot_be_resolved_by_hand()
+    {
+        await using var db = CreateDb();
+        var seeded = await SeedEarthquakeAsync(db);
+        await CloseAsync(db, seeded.MagnitudeMarketId);
+        await CloseAsync(db, seeded.CountMarketId);
+        var occurrenceId = await db.NaturalEarthquakeOccurrences.Select(x => x.Id).SingleAsync();
+
+        var result = await NaturalOccurrenceAdminEndpoints.PreviewEarthquakeAsync(occurrenceId,
+            new NaturalEarthquakeResolutionPreviewRequest(true, true, "Попытка обойти автоматику", "{}",
+                "https://earthquake.usgs.gov/fdsnws", 7.1m, 9),
+            db, Guid.NewGuid(), ExpectedResolution.AddMinutes(1), CancellationToken.None);
+
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(ConflictValue(result)));
+        Assert.Equal("natural_occurrence_not_stalled", json.RootElement.GetProperty("error").GetString());
+        Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task A_stalled_weather_occurrence_is_previewed_and_confirmed_as_one_group()
+    {
+        await using var db = CreateDb();
+        var seeded = await SeedWeatherAsync(db);
+        await CloseAsync(db, seeded.MaximumMarketId);
+        await CloseAsync(db, seeded.MinimumMarketId);
+        var occurrence = await db.NaturalWeatherOccurrences.SingleAsync();
+        occurrence.MarkStalled(Now);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var due = LocalDayEnd.AddHours(6);
+
+        var preview = await NaturalOccurrenceAdminEndpoints.PreviewWeatherAsync(occurrence.Id,
+            new NaturalWeatherResolutionPreviewRequest(true, false, "Источник не подтвердил фактические значения",
+                "{}", "https://api.open-meteo.com/v1/forecast", 35.2m, 24.8m),
+            db, Guid.NewGuid(), due, CancellationToken.None);
+        Assert.Equal(StatusCodes.Status200OK, Assert.IsAssignableFrom<IStatusCodeHttpResult>(preview).StatusCode);
+
+        var confirm = await NaturalOccurrenceAdminEndpoints.ConfirmWeatherAsync(occurrence.Id, db, Guid.NewGuid(),
+            due, CancellationToken.None);
+        Assert.Equal(StatusCodes.Status200OK, Assert.IsAssignableFrom<IStatusCodeHttpResult>(confirm).StatusCode);
+
+        var resolved = await db.NaturalWeatherOccurrences.AsNoTracking().SingleAsync();
+        Assert.Equal(NaturalOccurrenceStatus.Resolved, resolved.Status);
+        Assert.True(resolved.MaximumResult);
+        Assert.False(resolved.MinimumResult);
+        Assert.Equal(35.2m, resolved.ActualMaximumCelsius);
+        Assert.Equal(24.8m, resolved.ActualMinimumCelsius);
+        Assert.All(await db.Markets.AsNoTracking().ToListAsync(),
+            market => Assert.Equal(MarketStatus.Resolving, market.Status));
+    }
+
+    [Fact]
     public async Task The_public_market_payload_serialises_the_earthquake_facts_a_client_localises_from()
     {
         var databaseName = $"natural-eq-public-{Guid.NewGuid():N}";
@@ -446,7 +554,9 @@ public sealed class NaturalMarketAdminContractTests : IClassFixture<WebApplicati
 
     private static PredictionMarketDbContext CreateDb() => new(
         new DbContextOptionsBuilder<PredictionMarketDbContext>()
-            .UseInMemoryDatabase($"natural-admin-{Guid.NewGuid():N}").Options);
+            .UseInMemoryDatabase($"natural-admin-{Guid.NewGuid():N}")
+            .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning))
+            .Options);
 
     private WebApplicationFactory<Program> WithDatabase(string databaseName) =>
         _factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>

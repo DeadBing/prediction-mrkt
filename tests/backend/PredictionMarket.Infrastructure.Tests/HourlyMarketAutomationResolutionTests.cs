@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -70,6 +71,37 @@ public sealed class HourlyMarketAutomationResolutionTests
         Assert.Equal(winner.Id, resolution.WinningOutcomeId);
     }
 
+    [Fact]
+    public async Task Confirmation_uses_the_clock_after_locks_not_the_stale_caller_timestamp()
+    {
+        await using var db = CreateDb();
+        var admin = User.Register("admin-stale@premarex.test", "Admin", Start);
+        admin.PromoteToAdmin(Start);
+        var hourly = CreateClosedMarket(118_500m);
+        db.AddRange(admin, hourly.Market, hourly.Job);
+        await db.SaveChangesAsync();
+        var clock = new MutableClock(Now);
+        var service = new EfHourlyMarketAutomationService(
+            db, new RejectingOrderCommands(), new NamedReferencePriceProvider("binance"),
+            new ConfigurationBuilder().Build(), clock,
+            NullLogger<EfHourlyMarketAutomationService>.Instance);
+        var candle = new ReferenceCandleData("binance", "BTC-USDT", Start, Start.AddHours(1),
+            118_000m, 120_000m, Open: 119_200m, Close: 118_600m, 12m,
+            "https://primary.binance.test/kline", "https://verification.binance.test/kline");
+        var staleBatchStart = Now.AddMinutes(-12);
+
+        var outcome = await service.PersistResolutionAsync(hourly.Job.Id, admin.Id, candle,
+            new HourlyAutomationSettings(true, ["BTC-USDT"], 1, 0, TimeSpan.Zero, TimeSpan.FromMinutes(1)),
+            staleBatchStart, CancellationToken.None);
+
+        Assert.Equal(EfHourlyMarketAutomationService.PersistResolutionOutcome.Created, outcome);
+        var resolution = await db.MarketResolutions.AsNoTracking().SingleAsync();
+        Assert.Equal(Now, resolution.ConfirmedAt);
+        Assert.Equal(Now, resolution.ProposedAt);
+        using var evidence = JsonDocument.Parse(resolution.EvidenceJson);
+        Assert.Equal(Now, evidence.RootElement.GetProperty("RetrievedAt").GetDateTimeOffset());
+    }
+
     private static (Market Market, HourlyMarketJob Job) CreateClosedMarket(decimal strike)
     {
         var eventId = Guid.NewGuid();
@@ -100,6 +132,11 @@ public sealed class HourlyMarketAutomationResolutionTests
             .Options);
 
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private sealed class MutableClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
     }
