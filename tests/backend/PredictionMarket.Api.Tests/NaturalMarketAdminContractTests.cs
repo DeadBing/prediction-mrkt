@@ -315,6 +315,32 @@ public sealed class NaturalMarketAdminContractTests : IClassFixture<WebApplicati
     }
 
     [Fact]
+    public async Task A_stalled_earthquake_without_observations_rejects_an_empty_preview()
+    {
+        await using var db = CreateDb();
+        var seeded = await SeedEarthquakeAsync(db);
+        await CloseAsync(db, seeded.MagnitudeMarketId);
+        await CloseAsync(db, seeded.CountMarketId);
+        var occurrence = await db.NaturalEarthquakeOccurrences.SingleAsync();
+        occurrence.MarkStalled(Now);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var result = await NaturalOccurrenceAdminEndpoints.PreviewEarthquakeAsync(occurrence.Id,
+            new NaturalEarthquakeResolutionPreviewRequest(true, true, "Наблюдение ещё не введено", "{}",
+                "https://earthquake.usgs.gov/fdsnws", null, null),
+            db, Guid.NewGuid(), ExpectedResolution.AddMinutes(1), CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status400BadRequest,
+            Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
+        var value = Assert.IsAssignableFrom<IValueHttpResult>(result).Value;
+        Assert.Equal("natural_observation_required",
+            JsonSerializer.SerializeToElement(value).GetProperty("error").GetString());
+        Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
+        Assert.Null((await db.NaturalEarthquakeOccurrences.AsNoTracking().SingleAsync()).ObservedMaximumMagnitude);
+    }
+
+    [Fact]
     public async Task A_non_stalled_earthquake_occurrence_cannot_be_resolved_by_hand()
     {
         await using var db = CreateDb();

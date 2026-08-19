@@ -13,6 +13,18 @@ import type { NaturalEarthquakeOccurrence, NaturalWeatherOccurrence } from "@/li
 
 type Family = "earthquake" | "weather";
 
+const parseDecimal = (value: string): number | null => {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+const parseCount = (value: string): number | null => {
+  const parsed = parseDecimal(value);
+  return parsed === null || !Number.isInteger(parsed) ? null : parsed;
+};
+
 export function NaturalStallIntervention({
   family,
   occurrence,
@@ -47,23 +59,41 @@ export function NaturalStallIntervention({
     setFeedback(null);
     try {
       if (action === "preview" && earthquake) {
+        const observedMaximumMagnitude = needsObservation ? parseDecimal(firstObservation) : null;
+        const observedCount = needsObservation ? parseCount(secondObservation) : null;
+        if (needsObservation && (observedMaximumMagnitude === null || observedCount === null)) {
+          setFeedback({
+            tone: "error",
+            text: t("Укажите оба наблюдаемых значения. Пустое поле не считается нулём."),
+          });
+          return;
+        }
         await previewNaturalEarthquakeResolution(earthquake.id, {
           magnitudeYes: firstYes,
           countYes: secondYes,
           reason,
           evidenceJson: "{}",
-          observedMaximumMagnitude: needsObservation ? Number(firstObservation) : null,
-          observedCount: needsObservation ? Number(secondObservation) : null,
+          observedMaximumMagnitude,
+          observedCount,
         });
         setFeedback({ tone: "success", text: t("Предложение сохранено. Подтвердить должен другой администратор.") });
       } else if (action === "preview" && weather) {
+        const actualMaximumCelsius = needsObservation ? parseDecimal(firstObservation) : null;
+        const actualMinimumCelsius = needsObservation ? parseDecimal(secondObservation) : null;
+        if (needsObservation && (actualMaximumCelsius === null || actualMinimumCelsius === null)) {
+          setFeedback({
+            tone: "error",
+            text: t("Укажите оба наблюдаемых значения. Пустое поле не считается нулём."),
+          });
+          return;
+        }
         await previewNaturalWeatherResolution(weather.id, {
           maximumYes: firstYes,
           minimumYes: secondYes,
           reason,
           evidenceJson: "{}",
-          actualMaximumCelsius: needsObservation ? Number(firstObservation) : null,
-          actualMinimumCelsius: needsObservation ? Number(secondObservation) : null,
+          actualMaximumCelsius,
+          actualMinimumCelsius,
         });
         setFeedback({ tone: "success", text: t("Предложение сохранено. Подтвердить должен другой администратор.") });
       } else if (earthquake) {

@@ -931,6 +931,7 @@ const english: Record<string, string> = {
   "Предложение сохранено. Подтвердить должен другой администратор.": "The proposal is stored. A different administrator must confirm it.",
   "Обе стороны события переведены в Resolving.": "Both questions of the occurrence are now Resolving.",
   "В mock-режиме вмешательство недоступно.": "Intervention is unavailable in mock mode.",
+  "Укажите оба наблюдаемых значения. Пустое поле не считается нулём.": "Enter both observed values. An empty field is not treated as zero.",
   "Разрешена": "Resolved",
   "По истории источника": "From source history",
   "Последний успешный расчёт": "Last successful calculation",
