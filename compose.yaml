@@ -27,11 +27,10 @@ x-dotnet-environment: &dotnet-environment
   PriceProvider__BinanceVerificationBaseUrl: ${BINANCE_VERIFICATION_API_BASE_URL:-https://data-api.binance.vision}
   HourlyAutomation__Enabled: ${HOURLY_AUTOMATION_ENABLED:-true}
   HourlyAutomation__CompleteSets: ${HOURLY_AUTOMATION_COMPLETE_SETS:-0}
-  # Default off until atomic three-market correction and group lifecycle exist.
-  # ECONOMIC_CALENDAR_ENABLED=true turns discovery/resolution on; group close of
-  # existing markets still runs while disabled. Mode is pinned so a stale Mock
-  # .env cannot settle live-looking rows from the in-process mock provider.
-  EconomicCalendar__Enabled: ${ECONOMIC_CALENDAR_ENABLED:-false}
+  # Default on. ECONOMIC_CALENDAR_ENABLED=false pauses discovery/resolution; group
+  # close of existing markets still runs. Mode is pinned so a stale Mock .env cannot
+  # settle live-looking rows from the in-process mock provider.
+  EconomicCalendar__Enabled: ${ECONOMIC_CALENDAR_ENABLED:-true}
   EconomicCalendar__Mode: ForexFactory
   EconomicCalendar__PrimaryBaseUrl: ${ECONOMIC_CALENDAR_PRIMARY_BASE_URL:-http://economic-calendar:5000}
   EconomicCalendar__VerificationBaseUrl: ${ECONOMIC_CALENDAR_VERIFICATION_BASE_URL:-http://economic-calendar:5000}
