@@ -1,0 +1,521 @@
+using System.Text;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using PredictionMarket.Domain.Branding;
+using PredictionMarket.Domain.Common;
+using PredictionMarket.Infrastructure.Persistence;
+
+namespace PredictionMarket.Api;
+
+/// <summary>
+/// White-label tenant surface. Reads are public because the very first server render of a branded page needs them
+/// before any session exists; writes are admin-only, because creating a tenant claims a host and a slug.
+/// <para>
+/// The colour-scheme read deliberately returns <c>text/css</c> rather than JSON: the browser applies it as a
+/// stylesheet, so no client code has to map tokens onto custom properties, and a stale palette cannot leak into a
+/// hydration mismatch. The behaviour contract is <c>docs/white-label-contract.md</c>.
+/// </para>
+/// </summary>
+public static class WhiteLabelEndpoints
+{
+    /// <summary>The tenant catalog is bounded, not paginated. The response reports the true total so a caller can see it was cut.</summary>
+    internal const int MaximumListSize = 200;
+
+    internal const int MaximumExtraTokens = 64;
+
+    /// <summary>Mirrors <c>defaultTheme</c> in <c>apps/web/lib/theme.ts</c>, so an omitted mode matches the site default.</summary>
+    internal const ColorSchemeMode DefaultMode = ColorSchemeMode.Dark;
+
+    public static IEndpointRouteBuilder MapWhiteLabelEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        var tenants = endpoints.MapGroup("/api/whitelabels").WithTags("White label");
+        tenants.MapGet("/{slug}", GetWhiteLabelAsync);
+        tenants.MapGet("/{slug}/theme.css", GetColorSchemeCssAsync);
+
+        var admin = endpoints.MapGroup("/api/admin").WithTags("Admin white label").RequireAuthorization(AuthPolicies.Admin);
+        admin.MapGet("/whitelabels", GetWhiteLabelsAsync);
+        admin.MapPost("/whitelabels", CreateWhiteLabelAsync).RequireAntiforgery();
+        admin.MapPut("/whitelabels/{id:guid}", UpdateWhiteLabelAsync).RequireAntiforgery();
+        admin.MapPost("/whitelabels/{id:guid}/colorschemes", SaveColorSchemeAsync).RequireAntiforgery();
+        return endpoints;
+    }
+
+    // ---------------------------------------------------------------- public reads
+
+    /// <summary>
+    /// One served tenant by slug. Only an <c>Active</c> tenant is public: a draft has no host yet and a suspended
+    /// brand must stop rendering, and neither should be reachable just because its slug was guessed.
+    /// </summary>
+    internal static async Task<IResult> GetWhiteLabelAsync(string slug, PredictionMarketDbContext db, CancellationToken ct)
+    {
+        var normalizedSlug = NormalizeLookupSlug(slug);
+        if (normalizedSlug is null) return Results.NotFound();
+
+        var whiteLabel = await db.WhiteLabels.AsNoTracking()
+            .Where(x => x.Slug == normalizedSlug && x.Status == WhiteLabelStatus.Active)
+            .Select(x => new
+            {
+                x.Id, x.Slug, x.Name, x.Host, x.Status, x.IsDefault, x.DefaultLocale,
+                x.LogoUrl, x.LogoDarkUrl, x.FaviconUrl, x.SupportEmail, x.CreatedAt, x.UpdatedAt,
+                Schemes = x.ColorSchemes.Select(scheme => new { scheme.Mode, scheme.Name, scheme.UpdatedAt }).ToList()
+            })
+            .SingleOrDefaultAsync(ct);
+        if (whiteLabel is null) return Results.NotFound();
+
+        return Results.Ok(new WhiteLabelResponse(
+            whiteLabel.Id, whiteLabel.Slug, whiteLabel.Name, whiteLabel.Host, whiteLabel.Status, whiteLabel.IsDefault,
+            whiteLabel.DefaultLocale, whiteLabel.LogoUrl, whiteLabel.LogoDarkUrl, whiteLabel.FaviconUrl,
+            whiteLabel.SupportEmail,
+            [.. whiteLabel.Schemes.OrderBy(scheme => scheme.Mode)
+                .Select(scheme => new ColorSchemeLink(scheme.Mode, scheme.Name, CssUrl(whiteLabel.Slug, scheme.Mode), scheme.UpdatedAt))],
+            whiteLabel.CreatedAt, whiteLabel.UpdatedAt));
+    }
+
+    /// <summary>
+    /// The palette of one mode as a stylesheet. Served with an <c>ETag</c> derived from the row's own
+    /// <c>UpdatedAt</c>, so a page load after an operator edit refetches and every load before it does not.
+    /// </summary>
+    internal static async Task<IResult> GetColorSchemeCssAsync(string slug, string? mode, HttpContext http,
+        PredictionMarketDbContext db, CancellationToken ct)
+    {
+        var normalizedSlug = NormalizeLookupSlug(slug);
+        if (normalizedSlug is null) return Results.NotFound();
+        if (!TryParseMode(mode, out var parsedMode))
+            return Results.BadRequest(new { error = "unknown_colorscheme_mode" });
+
+        var scheme = await db.ColorSchemes.AsNoTracking()
+            .Where(x => x.Mode == parsedMode && db.WhiteLabels.Any(tenant =>
+                tenant.Id == x.WhiteLabelId && tenant.Slug == normalizedSlug && tenant.Status == WhiteLabelStatus.Active))
+            .SingleOrDefaultAsync(ct);
+        if (scheme is null) return Results.NotFound();
+
+        var etag = $"W/\"{scheme.UpdatedAt.UtcTicks:x}\"";
+        http.Response.Headers.ETag = etag;
+        http.Response.Headers.CacheControl = "public, max-age=60";
+        var conditional = http.Request.Headers.IfNoneMatch;
+        if (conditional.Count > 0 && conditional.Any(value => value == etag || value == "*"))
+            return Results.StatusCode(StatusCodes.Status304NotModified);
+
+        return Results.Text(BuildCss(normalizedSlug, scheme), "text/css; charset=utf-8");
+    }
+
+    // ---------------------------------------------------------------- admin reads
+
+    internal static async Task<IResult> GetWhiteLabelsAsync(PredictionMarketDbContext db, CancellationToken ct) =>
+        Results.Ok(await LoadWhiteLabelsAsync(db, ct));
+
+    internal static async Task<AdminWhiteLabelListResponse> LoadWhiteLabelsAsync(PredictionMarketDbContext db, CancellationToken ct)
+    {
+        var total = await db.WhiteLabels.AsNoTracking().CountAsync(ct);
+        var rows = await db.WhiteLabels.AsNoTracking()
+            .OrderBy(x => x.Slug)
+            .Take(MaximumListSize)
+            .Select(x => new
+            {
+                x.Id, x.Slug, x.Name, x.Host, x.Status, x.IsDefault, x.DefaultLocale,
+                x.LogoUrl, x.LogoDarkUrl, x.FaviconUrl, x.SupportEmail, x.CreatedAt, x.UpdatedAt,
+                Schemes = x.ColorSchemes.ToList()
+            })
+            .ToListAsync(ct);
+
+        return new AdminWhiteLabelListResponse(total, MaximumListSize, [.. rows.Select(row => new AdminWhiteLabelResponse(
+            row.Id, row.Slug, row.Name, row.Host, row.Status, row.IsDefault, row.DefaultLocale,
+            row.LogoUrl, row.LogoDarkUrl, row.FaviconUrl, row.SupportEmail,
+            [.. row.Schemes.OrderBy(scheme => scheme.Mode).Select(scheme => new AdminColorSchemeResponse(
+                scheme.Id, scheme.Mode, scheme.Name, ColorPalettePayload.From(scheme.ToPalette()),
+                ReadExtraTokens(scheme.ExtraTokensJson), CssUrl(row.Slug, scheme.Mode), scheme.CreatedAt, scheme.UpdatedAt))],
+            row.CreatedAt, row.UpdatedAt))]);
+    }
+
+    // ---------------------------------------------------------------- admin writes
+
+    /// <summary>
+    /// Creates a tenant. It always starts <c>Draft</c>: activation is a separate, explicit decision, because an
+    /// active tenant begins serving a host to real visitors.
+    /// </summary>
+    internal static async Task<IResult> CreateWhiteLabelAsync(WhiteLabelRequest request, PredictionMarketDbContext db,
+        TimeProvider clock, CancellationToken ct)
+    {
+        var slug = WhiteLabel.NormalizeSlug(request.Slug);
+        var host = WhiteLabel.NormalizeHost(request.Host);
+        if (await db.WhiteLabels.AnyAsync(x => x.Slug == slug, ct))
+            return Results.Conflict(new { error = "whitelabel_slug_taken" });
+        if (host is not null && await db.WhiteLabels.AnyAsync(x => x.Host == host, ct))
+            return Results.Conflict(new { error = "whitelabel_host_taken" });
+
+        var now = clock.GetUtcNow();
+        var whiteLabel = WhiteLabel.Create(slug, request.Name, host, request.DefaultLocale ?? "ru", now);
+        whiteLabel.SetBranding(request.LogoUrl, request.LogoDarkUrl, request.FaviconUrl, request.SupportEmail, now);
+        db.WhiteLabels.Add(whiteLabel);
+
+        var conflict = await TrySaveAsync(db, ct);
+        return conflict ?? Results.Created($"/api/whitelabels/{whiteLabel.Slug}",
+            new WhiteLabelCreatedResponse(whiteLabel.Id, whiteLabel.Slug, whiteLabel.Status));
+    }
+
+    /// <summary>
+    /// Replaces the mutable representation of one tenant, including its serving status. <c>Draft</c> is a one-way
+    /// starting state: a tenant that has been served cannot be rewound into a state where a host is optional.
+    /// </summary>
+    internal static async Task<IResult> UpdateWhiteLabelAsync(Guid id, WhiteLabelUpdateRequest request,
+        PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
+    {
+        var whiteLabel = await db.WhiteLabels.SingleOrDefaultAsync(x => x.Id == id, ct);
+        if (whiteLabel is null) return Results.NotFound();
+        if (request.Status == WhiteLabelStatus.Draft && whiteLabel.Status != WhiteLabelStatus.Draft)
+            return Results.Conflict(new { error = "whitelabel_cannot_return_to_draft" });
+
+        var host = WhiteLabel.NormalizeHost(request.Host);
+        if (host is not null && await db.WhiteLabels.AnyAsync(x => x.Host == host && x.Id != id, ct))
+            return Results.Conflict(new { error = "whitelabel_host_taken" });
+
+        var now = clock.GetUtcNow();
+        whiteLabel.Rename(request.Name, now);
+        whiteLabel.SetDefaultLocale(request.DefaultLocale ?? whiteLabel.DefaultLocale, now);
+        whiteLabel.SetBranding(request.LogoUrl, request.LogoDarkUrl, request.FaviconUrl, request.SupportEmail, now);
+        // The host is written before the status transition: activation requires one, and dropping it is refused
+        // once the tenant has left Draft.
+        whiteLabel.SetHost(host, now);
+        if (request.Status == WhiteLabelStatus.Active) whiteLabel.Activate(now);
+        else if (request.Status == WhiteLabelStatus.Suspended) whiteLabel.Suspend(now);
+
+        var conflict = await TrySaveAsync(db, ct);
+        return conflict ?? Results.NoContent();
+    }
+
+    /// <summary>
+    /// Saves the palette of one theme mode. This is an upsert by design: a tenant holds exactly one scheme per mode,
+    /// so re-saving <c>Dark</c> replaces the served palette instead of adding a second one.
+    /// </summary>
+    internal static async Task<IResult> SaveColorSchemeAsync(Guid id, ColorSchemeRequest request,
+        PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
+    {
+        var whiteLabel = await db.WhiteLabels.Include(x => x.ColorSchemes).SingleOrDefaultAsync(x => x.Id == id, ct);
+        if (whiteLabel is null) return Results.NotFound();
+        if (request.Palette is null) return Results.BadRequest(new { error = "colorscheme_palette_required" });
+
+        var invalidToken = FirstInvalidExtraToken(request.ExtraTokens);
+        if (invalidToken is not null)
+            return Results.BadRequest(new { error = "colorscheme_token_invalid", token = invalidToken });
+        if (request.ExtraTokens is { Count: > MaximumExtraTokens })
+            return Results.BadRequest(new { error = "colorscheme_too_many_tokens", limit = MaximumExtraTokens });
+
+        var now = clock.GetUtcNow();
+        var (saved, created) = whiteLabel.SetColorScheme(request.Mode, request.Name, request.Palette.ToPalette(),
+            WriteExtraTokens(request.ExtraTokens), now);
+        // The aggregate assigns the identifier, so a scheme reached only through the tenant's navigation is read as
+        // an existing row. Adding it explicitly is what makes the first palette of a saved tenant an insert.
+        if (created) db.ColorSchemes.Add(saved);
+
+        var conflict = await TrySaveAsync(db, ct);
+        return conflict ?? Results.Ok(new ColorSchemeSavedResponse(
+            saved.Id, saved.WhiteLabelId, saved.Mode, saved.Name, created, CssUrl(whiteLabel.Slug, saved.Mode)));
+    }
+
+    // ---------------------------------------------------------------- CSS rendering
+
+    /// <summary>
+    /// The token-to-variable mapping. It is declared once here and documented in <c>docs/white-label-contract.md</c>;
+    /// adding a variable is a schema change, not a rendering detail.
+    /// </summary>
+    internal static IEnumerable<(string Variable, string Value)> CssTokens(ColorPalette palette) =>
+    [
+        ("--bg", palette.Background),
+        ("--bg-soft", palette.BackgroundSoft),
+        ("--panel", palette.Surface),
+        ("--panel-raised", palette.SurfaceRaised),
+        ("--line", palette.Border),
+        ("--text", palette.TextPrimary),
+        ("--muted", palette.TextMuted),
+        ("--lime", palette.Accent),
+        ("--lime-hover", palette.AccentHover),
+        ("--on-accent", palette.AccentContrast),
+        ("--success-copy", palette.Positive),
+        ("--red", palette.Negative),
+        ("--orange", palette.Warning),
+        ("--cyan", palette.Info)
+    ];
+
+    /// <summary>
+    /// Renders one scheme as a stylesheet scoped to its own theme mode, so both modes can be linked at once and the
+    /// active <c>data-theme</c> decides which applies. The selector matches the site's own theme attribute, and the
+    /// document must link this after <c>globals.css</c>: specificity is equal, so order decides.
+    /// </summary>
+    internal static string BuildCss(string slug, ColorScheme scheme)
+    {
+        var mode = scheme.Mode == ColorSchemeMode.Light ? "light" : "dark";
+        var css = new StringBuilder();
+        // The slug is constrained to [a-z0-9-] by the schema, so it cannot close this comment.
+        css.Append("/* premarex white label ").Append(slug).Append(" / ").Append(mode).Append(" */\n");
+        css.Append(":root[data-theme=\"").Append(mode).Append("\"] {\n");
+        foreach (var (variable, value) in CssTokens(scheme.ToPalette()))
+            css.Append("  ").Append(variable).Append(": ").Append(value).Append(";\n");
+        foreach (var (variable, value) in SafeExtraTokens(scheme.ExtraTokensJson))
+            css.Append("  ").Append(variable).Append(": ").Append(value).Append(";\n");
+        css.Append("}\n");
+        return css.ToString();
+    }
+
+    /// <summary>
+    /// Re-validates stored overrides on the way out. The write path already rejects unsafe tokens, but a row can also
+    /// arrive by hand or from an older release, and this response is executed by the browser as a stylesheet: an
+    /// unchecked value could close the rule and inject selectors or a <c>url()</c> callback.
+    /// </summary>
+    internal static IEnumerable<(string Variable, string Value)> SafeExtraTokens(string? extraTokensJson)
+    {
+        if (string.IsNullOrWhiteSpace(extraTokensJson)) yield break;
+        JsonDocument document;
+        try { document = JsonDocument.Parse(extraTokensJson); }
+        catch (JsonException) { yield break; }
+
+        using (document)
+        {
+            if (document.RootElement.ValueKind != JsonValueKind.Object) yield break;
+            var emitted = 0;
+            foreach (var token in document.RootElement.EnumerateObject())
+            {
+                if (emitted == MaximumExtraTokens) yield break;
+                if (token.Value.ValueKind != JsonValueKind.String) continue;
+                var value = token.Value.GetString();
+                if (!IsSafeTokenName(token.Name) || value is null || !IsSafeTokenValue(value)) continue;
+                emitted++;
+                yield return (token.Name.ToLowerInvariant(), value.Trim().ToLowerInvariant());
+            }
+        }
+    }
+
+    internal static bool IsSafeTokenName(string name)
+    {
+        var token = name?.Trim().ToLowerInvariant() ?? string.Empty;
+        if (token.Length is < 3 or > 64 || !token.StartsWith("--", StringComparison.Ordinal)) return false;
+        var body = token[2..];
+        return char.IsAsciiLetterOrDigit(body[0])
+            && body.All(character => char.IsAsciiLetterLower(character) || char.IsAsciiDigit(character) || character == '-');
+    }
+
+    /// <summary>
+    /// Only a colour literal is accepted: a hex value, or <c>rgb()</c>/<c>rgba()</c> over digits and separators.
+    /// This excludes <c>;</c>, <c>}</c>, quotes, comments and <c>url(</c> by construction rather than by blocklist.
+    /// </summary>
+    internal static bool IsSafeTokenValue(string value)
+    {
+        var token = value?.Trim().ToLowerInvariant() ?? string.Empty;
+        if (token.Length is 0 or > 64) return false;
+        if (token[0] == '#')
+            return token.Length is 4 or 5 or 7 or 9 && token[1..].All(IsHexDigit);
+        var opening = token.IndexOf('(');
+        if (opening < 0 || token[^1] != ')') return false;
+        var function = token[..opening];
+        if (function is not ("rgb" or "rgba")) return false;
+        var arguments = token[(opening + 1)..^1];
+        return arguments.Length > 0 && arguments.All(character =>
+            char.IsAsciiDigit(character) || character is ' ' or ',' or '.' or '%' or '/');
+    }
+
+    private static bool IsHexDigit(char character) => character is >= '0' and <= '9' or >= 'a' and <= 'f';
+
+    // ---------------------------------------------------------------- helpers
+
+    internal static string CssUrl(string slug, ColorSchemeMode mode) =>
+        $"/api/whitelabels/{slug}/theme.css?mode={(mode == ColorSchemeMode.Light ? "light" : "dark")}";
+
+    /// <summary>
+    /// A lookup key, not a command argument: an unusable slug is "no such tenant", so it returns null for a 404
+    /// instead of raising a domain rejection.
+    /// </summary>
+    internal static string? NormalizeLookupSlug(string? slug)
+    {
+        var normalized = slug?.Trim().ToLowerInvariant() ?? string.Empty;
+        return normalized.Length is 0 or > WhiteLabel.MaximumSlugLength ? null : normalized;
+    }
+
+    internal static bool TryParseMode(string? mode, out ColorSchemeMode parsed)
+    {
+        if (string.IsNullOrWhiteSpace(mode))
+        {
+            parsed = DefaultMode;
+            return true;
+        }
+
+        return Enum.TryParse(mode.Trim(), ignoreCase: true, out parsed) && Enum.IsDefined(parsed);
+    }
+
+    internal static string? FirstInvalidExtraToken(IReadOnlyDictionary<string, string>? extraTokens)
+    {
+        if (extraTokens is null) return null;
+        foreach (var (name, value) in extraTokens)
+            if (!IsSafeTokenName(name) || !IsSafeTokenValue(value)) return name;
+        return null;
+    }
+
+    internal static string? WriteExtraTokens(IReadOnlyDictionary<string, string>? extraTokens)
+    {
+        if (extraTokens is null || extraTokens.Count == 0) return null;
+        return JsonSerializer.Serialize(extraTokens.ToDictionary(
+            token => token.Key.Trim().ToLowerInvariant(),
+            token => token.Value.Trim().ToLowerInvariant()));
+    }
+
+    internal static IReadOnlyDictionary<string, string>? ReadExtraTokens(string? extraTokensJson)
+    {
+        if (string.IsNullOrWhiteSpace(extraTokensJson)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<Dictionary<string, string>>(extraTokensJson);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Maps a unique-index violation onto the same conflict code the pre-check returns. The pre-check is for a clear
+    /// message; this is the guard that actually holds when two operators save the same slug or host concurrently.
+    /// </summary>
+    private static async Task<IResult?> TrySaveAsync(PredictionMarketDbContext db, CancellationToken ct)
+    {
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            return null;
+        }
+        catch (DbUpdateException error) when (UniqueViolationCode(error) is { } code)
+        {
+            return Results.Conflict(new { error = code });
+        }
+    }
+
+    internal static string? UniqueViolationCode(DbUpdateException error) =>
+        error.InnerException is PostgresException { SqlState: "23505" } violation
+            ? violation.ConstraintName switch
+            {
+                "IX_whitelabels_Slug" => "whitelabel_slug_taken",
+                "IX_whitelabels_Host" => "whitelabel_host_taken",
+                "IX_whitelabels_IsDefault" => "whitelabel_default_taken",
+                "IX_colorschemes_WhiteLabelId_Mode" => "colorscheme_mode_taken",
+                _ => null
+            }
+            : null;
+}
+
+public sealed record WhiteLabelRequest(
+    string Slug,
+    string Name,
+    string? Host,
+    string? DefaultLocale,
+    string? LogoUrl,
+    string? LogoDarkUrl,
+    string? FaviconUrl,
+    string? SupportEmail);
+
+public sealed record WhiteLabelUpdateRequest(
+    string Name,
+    string? Host,
+    WhiteLabelStatus Status,
+    string? DefaultLocale,
+    string? LogoUrl,
+    string? LogoDarkUrl,
+    string? FaviconUrl,
+    string? SupportEmail);
+
+public sealed record ColorSchemeRequest(
+    ColorSchemeMode Mode,
+    string Name,
+    ColorPalettePayload? Palette,
+    IReadOnlyDictionary<string, string>? ExtraTokens);
+
+/// <summary>The wire shape of a palette, used in both directions so the two never drift apart.</summary>
+public sealed record ColorPalettePayload(
+    string Background,
+    string BackgroundSoft,
+    string Surface,
+    string SurfaceRaised,
+    string Border,
+    string TextPrimary,
+    string TextMuted,
+    string Accent,
+    string AccentHover,
+    string AccentContrast,
+    string Positive,
+    string Negative,
+    string Warning,
+    string Info)
+{
+    public static ColorPalettePayload From(ColorPalette palette) => new(
+        palette.Background, palette.BackgroundSoft, palette.Surface, palette.SurfaceRaised, palette.Border,
+        palette.TextPrimary, palette.TextMuted, palette.Accent, palette.AccentHover, palette.AccentContrast,
+        palette.Positive, palette.Negative, palette.Warning, palette.Info);
+
+    public ColorPalette ToPalette() => new(
+        Background, BackgroundSoft, Surface, SurfaceRaised, Border, TextPrimary, TextMuted,
+        Accent, AccentHover, AccentContrast, Positive, Negative, Warning, Info);
+}
+
+internal sealed record WhiteLabelCreatedResponse(Guid Id, string Slug, WhiteLabelStatus Status);
+
+/// <summary>
+/// The result of a palette save. <c>Created</c> distinguishes the first palette of a mode from a replacement, which
+/// is the only observable difference between the two outcomes of an upsert.
+/// </summary>
+internal sealed record ColorSchemeSavedResponse(
+    Guid Id,
+    Guid WhiteLabelId,
+    ColorSchemeMode Mode,
+    string Name,
+    bool Created,
+    string CssUrl);
+
+internal sealed record ColorSchemeLink(ColorSchemeMode Mode, string Name, string CssUrl, DateTimeOffset UpdatedAt);
+
+internal sealed record WhiteLabelResponse(
+    Guid Id,
+    string Slug,
+    string Name,
+    string? Host,
+    WhiteLabelStatus Status,
+    bool IsDefault,
+    string DefaultLocale,
+    string? LogoUrl,
+    string? LogoDarkUrl,
+    string? FaviconUrl,
+    string? SupportEmail,
+    IReadOnlyList<ColorSchemeLink> ColorSchemes,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+internal sealed record AdminColorSchemeResponse(
+    Guid Id,
+    ColorSchemeMode Mode,
+    string Name,
+    ColorPalettePayload Palette,
+    IReadOnlyDictionary<string, string>? ExtraTokens,
+    string CssUrl,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+internal sealed record AdminWhiteLabelResponse(
+    Guid Id,
+    string Slug,
+    string Name,
+    string? Host,
+    WhiteLabelStatus Status,
+    bool IsDefault,
+    string DefaultLocale,
+    string? LogoUrl,
+    string? LogoDarkUrl,
+    string? FaviconUrl,
+    string? SupportEmail,
+    IReadOnlyList<AdminColorSchemeResponse> ColorSchemes,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+/// <summary>
+/// The bounded tenant catalog. <c>Total</c> is the real row count, so a caller can tell that <c>Limit</c> cut the
+/// list rather than seeing a silently short array.
+/// </summary>
+internal sealed record AdminWhiteLabelListResponse(
+    int Total,
+    int Limit,
+    IReadOnlyList<AdminWhiteLabelResponse> Items);

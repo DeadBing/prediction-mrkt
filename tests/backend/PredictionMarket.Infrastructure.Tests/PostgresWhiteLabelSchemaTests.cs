@@ -286,6 +286,99 @@ public sealed class PostgresWhiteLabelSchemaTests
         Assert.Equal("IX_colorschemes_WhiteLabelId_Mode", failure.ConstraintName);
     }
 
+    /// <summary>
+    /// The production path for the first palette of an existing tenant: a separate request loads the tenant and
+    /// writes a scheme. The aggregate assigns the identifier, so the scheme has to be added to the set explicitly.
+    /// </summary>
+    [Fact]
+    public async Task Adding_a_palette_to_an_already_saved_tenant_inserts_it()
+    {
+        await using var database = await BrandingDatabase.TryCreateAsync();
+        if (database is null) return;
+
+        await using (var seedDb = database.CreateDbContext())
+        {
+            seedDb.WhiteLabels.Add(ActiveTenant("partner-one", "brand.example.com"));
+            await seedDb.SaveChangesAsync();
+        }
+
+        await using (var writeDb = database.CreateDbContext())
+        {
+            var tenant = await writeDb.WhiteLabels.Include(x => x.ColorSchemes).SingleAsync();
+            var (scheme, created) = tenant.SetColorScheme(ColorSchemeMode.Dark, "Partner dark", Palette(), null, Now);
+            Assert.True(created);
+            writeDb.ColorSchemes.Add(scheme);
+            await writeDb.SaveChangesAsync();
+        }
+
+        await using var readDb = database.CreateDbContext();
+        var stored = Assert.Single(await readDb.ColorSchemes.AsNoTracking().ToListAsync());
+        Assert.Equal(ColorSchemeMode.Dark, stored.Mode);
+        Assert.Equal("#c9ff65", stored.Accent);
+    }
+
+    /// <summary>
+    /// Why the endpoint must add a created scheme itself: a tracker that meets the child only through the tenant's
+    /// navigation reads its populated key as an existing row and issues an update for a row that was never inserted.
+    /// This test exists so the explicit add is never "simplified" away.
+    /// </summary>
+    [Fact]
+    public async Task A_palette_reached_only_through_the_tenant_navigation_is_never_inserted()
+    {
+        await using var database = await BrandingDatabase.TryCreateAsync();
+        if (database is null) return;
+
+        await using (var seedDb = database.CreateDbContext())
+        {
+            seedDb.WhiteLabels.Add(ActiveTenant("partner-one", "brand.example.com"));
+            await seedDb.SaveChangesAsync();
+        }
+
+        await using var writeDb = database.CreateDbContext();
+        var tenant = await writeDb.WhiteLabels.Include(x => x.ColorSchemes).SingleAsync();
+        tenant.SetColorScheme(ColorSchemeMode.Dark, "Partner dark", Palette(), null, Now);
+
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => writeDb.SaveChangesAsync());
+        await using var readDb = database.CreateDbContext();
+        Assert.Empty(await readDb.ColorSchemes.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task Replacing_a_palette_updates_the_stored_row_instead_of_inserting_a_second()
+    {
+        await using var database = await BrandingDatabase.TryCreateAsync();
+        if (database is null) return;
+
+        Guid schemeId;
+        await using (var seedDb = database.CreateDbContext())
+        {
+            var tenant = ActiveTenant("partner-one", "brand.example.com");
+            var (scheme, _) = tenant.SetColorScheme(ColorSchemeMode.Dark, "Partner dark", Palette(), null, Now);
+            schemeId = scheme.Id;
+            seedDb.WhiteLabels.Add(tenant);
+            await seedDb.SaveChangesAsync();
+        }
+
+        var later = Now.AddHours(1);
+        await using (var writeDb = database.CreateDbContext())
+        {
+            var tenant = await writeDb.WhiteLabels.Include(x => x.ColorSchemes).SingleAsync();
+            var (scheme, created) = tenant.SetColorScheme(
+                ColorSchemeMode.Dark, "Partner dark v2", Palette() with { Accent = "#00ff00" }, null, later);
+            Assert.False(created);
+            Assert.Equal(schemeId, scheme.Id);
+            await writeDb.SaveChangesAsync();
+        }
+
+        await using var readDb = database.CreateDbContext();
+        var stored = Assert.Single(await readDb.ColorSchemes.AsNoTracking().ToListAsync());
+        Assert.Equal(schemeId, stored.Id);
+        Assert.Equal("Partner dark v2", stored.Name);
+        Assert.Equal("#00ff00", stored.Accent);
+        Assert.Equal(Now, stored.CreatedAt);
+        Assert.Equal(later, stored.UpdatedAt);
+    }
+
     [Fact]
     public async Task Deleting_a_tenant_removes_its_palettes()
     {

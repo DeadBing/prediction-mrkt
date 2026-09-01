@@ -110,8 +110,9 @@ public sealed class WhiteLabelBrandingTests
         var palette = Palette() with { Accent = "#ABC", TextPrimary = "#FFFFFF" };
         var whiteLabel = WhiteLabel.Create("partner-one", "Partner One", "brand.example.com", "ru", Now);
 
-        var scheme = whiteLabel.SetColorScheme(ColorSchemeMode.Dark, "Partner dark", palette, null, Now);
+        var (scheme, created) = whiteLabel.SetColorScheme(ColorSchemeMode.Dark, "Partner dark", palette, null, Now);
 
+        Assert.True(created);
         Assert.Equal("#aabbcc", scheme.Accent);
         Assert.Equal("#ffffff", scheme.TextPrimary);
         Assert.Equal("#080b0d", scheme.Background);
@@ -134,13 +135,16 @@ public sealed class WhiteLabelBrandingTests
     public void One_tenant_holds_one_palette_per_mode_and_replaces_it_in_place()
     {
         var whiteLabel = WhiteLabel.Create("partner-one", "Partner One", "brand.example.com", "ru", Now);
-        var created = whiteLabel.SetColorScheme(ColorSchemeMode.Dark, "Partner dark", Palette(), null, Now);
+        var (created, wasCreated) = whiteLabel.SetColorScheme(ColorSchemeMode.Dark, "Partner dark", Palette(), null, Now);
         var later = Now.AddHours(1);
 
-        var replaced = whiteLabel.SetColorScheme(
+        var (replaced, wasReplaced) = whiteLabel.SetColorScheme(
             ColorSchemeMode.Dark, "Partner dark v2", Palette() with { Accent = "#00ff00" }, "{\"--track\":\"#273034\"}", later);
-        whiteLabel.SetColorScheme(ColorSchemeMode.Light, "Partner light", Palette(), null, later);
+        var (_, lightWasCreated) = whiteLabel.SetColorScheme(ColorSchemeMode.Light, "Partner light", Palette(), null, later);
 
+        Assert.True(wasCreated);
+        Assert.False(wasReplaced);
+        Assert.True(lightWasCreated);
         Assert.Same(created, replaced);
         Assert.Equal(2, whiteLabel.ColorSchemes.Count);
         Assert.Single(whiteLabel.ColorSchemes, scheme => scheme.Mode == ColorSchemeMode.Dark);
@@ -167,7 +171,7 @@ public sealed class WhiteLabelBrandingTests
     public void A_palette_round_trips_through_the_stored_columns()
     {
         var whiteLabel = WhiteLabel.Create("partner-one", "Partner One", "brand.example.com", "ru", Now);
-        var scheme = whiteLabel.SetColorScheme(ColorSchemeMode.Light, "Partner light", Palette(), null, Now);
+        var (scheme, _) = whiteLabel.SetColorScheme(ColorSchemeMode.Light, "Partner light", Palette(), null, Now);
 
         Assert.Equal(Palette().Normalize(), scheme.ToPalette());
         Assert.Equal(14, ColorPalette.TokenNames.Length);

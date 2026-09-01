@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace PredictionMarket.Api.Tests;
@@ -39,6 +40,40 @@ public sealed class AuthenticationBoundaryTests : IClassFixture<WebApplicationFa
         Assert.Equal(HttpStatusCode.Unauthorized, (await _client.GetAsync("/api/account/wallet")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await _client.GetAsync("/api/account/portfolio")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await _client.GetAsync("/api/account/fills")).StatusCode);
+    }
+
+    /// <summary>
+    /// Reads of a served brand are public, but every white-label write claims a host or repaints a live site, so all
+    /// of them sit behind the admin role. Authorization runs before antiforgery, so an anonymous caller is refused
+    /// without ever reaching the database.
+    /// </summary>
+    [Fact]
+    public async Task White_label_administration_requires_authentication()
+    {
+        var tenantId = Guid.NewGuid();
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _client.GetAsync("/api/admin/whitelabels")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _client.PostAsJsonAsync("/api/admin/whitelabels",
+            new { slug = "partner-one", name = "Partner one" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _client.PutAsJsonAsync($"/api/admin/whitelabels/{tenantId}",
+            new { name = "Partner one", status = "Active" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _client.PostAsJsonAsync(
+            $"/api/admin/whitelabels/{tenantId}/colorschemes", new { mode = "Dark", name = "Partner dark" })).StatusCode);
+    }
+
+    /// <summary>
+    /// The stylesheet route is reachable without a session, and its literal <c>.css</c> segment routes. An
+    /// unparsable mode is refused before the tenant is looked up, so this asserts routing and public access without
+    /// depending on database state.
+    /// </summary>
+    [Fact]
+    public async Task The_white_label_stylesheet_route_is_public_and_validates_its_mode()
+    {
+        var response = await _client.GetAsync("/api/whitelabels/partner-one/theme.css?mode=sepia");
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("unknown_colorscheme_mode", body.GetProperty("error").GetString());
     }
 
     private sealed record CsrfResponse(string Token, string Header);

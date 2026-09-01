@@ -1,6 +1,6 @@
 # White-label contract
 
-This document is the normative contract for white-label tenants and their colour schemes. It currently covers the persistence layer only: the schema exists, no API endpoint, worker path, resolver middleware or frontend surface reads it yet. Anything added on top of these tables must keep the invariants below and update this document in the same change.
+This document is the normative contract for white-label tenants and their colour schemes. It currently covers persistence and the HTTP surface. There is no host-resolver middleware, worker path or frontend consumer yet: nothing in `apps/web` or `apps/admin` reads these routes, so no TypeScript type, adapter or mock has a white-label shape to keep in sync. The first frontend consumer must add those together with its own tests.
 
 Scope boundary: a white label is **presentation identity**. It does not partition economic state. Markets, events, orders, fills, positions, collateral, wallets, journals, resolutions and settlements stay platform-wide and hold no white-label reference. Introducing one is a separate change that needs its own ADR, migration, backfill and race tests — it must not be smuggled in as a branding follow-up.
 
@@ -86,6 +86,57 @@ The token columns map one to one onto the public site variables in `apps/web/app
 - Colour tokens accept `#rgb` and `#rrggbb` in any case on the way in and are normalised to lowercase `#rrggbb`. Shorthand is expanded on write so one stored row always yields exactly one colour.
 - Validation happens before the first assignment in `SetBranding` and in palette writes: a rejected value must not leave a half-applied brand or a half-replaced scheme.
 
+## HTTP surface
+
+Implemented in `src/backend/PredictionMarket.Api/WhiteLabelEndpoints.cs`. Reads are public because the first server render of a branded page happens before any session exists; every write is admin-only and CSRF-guarded, because it claims a slug and a host or repaints a live site.
+
+| Route | Auth | Behavior |
+| --- | --- | --- |
+| `GET /api/whitelabels/{slug}` | public | One `Active` tenant. Branding plus one `colorSchemes` entry per stored mode, each with its `cssUrl`. |
+| `GET /api/whitelabels/{slug}/theme.css?mode=dark\|light` | public | That mode's palette as `text/css`. |
+| `GET /api/admin/whitelabels` | Admin | Every status with full palettes. Bounded by `limit`, reported next to the true `total`. |
+| `POST /api/admin/whitelabels` | Admin + CSRF | Creates a `Draft` tenant. |
+| `PUT /api/admin/whitelabels/{id}` | Admin + CSRF | Full mutable representation, including the target status. |
+| `POST /api/admin/whitelabels/{id}/colorschemes` | Admin + CSRF | Upsert of one mode's palette. |
+
+Required behavior:
+
+- Only `Active` is public. A draft or suspended tenant is `404` on both public routes, so a guessed slug cannot reveal an unpublished brand or keep a withdrawn one alive.
+- Creation always lands in `Draft`. Activation is a separate, explicit `PUT`, because an active tenant starts serving a host to real visitors.
+- `Draft` is a one-way starting state. A served tenant asking for `Draft` is `409 whitelabel_cannot_return_to_draft`; rewinding it would make its host optional again.
+- A taken slug or host is `409 whitelabel_slug_taken` / `409 whitelabel_host_taken`. The pre-check exists for a clear message; the unique indexes are what hold under two concurrent operators, and a unique violation is mapped to the same code rather than surfacing as a 500.
+- The palette write is an upsert on `mode` and reports `created` so a client can tell a first save from a replacement.
+- `IsDefault` is deliberately **not** writable over HTTP. The filtered unique index is checked per statement, so a handover has to clear the previous default and flush that statement before the new tenant claims the role. Until an admin surface needs it, set it operationally with one statement, which satisfies the index because Postgres checks it after the statement completes:
+
+  ```sql
+  UPDATE whitelabels SET "IsDefault" = ("Id" = :id) WHERE "IsDefault" OR "Id" = :id;
+  ```
+
+## The stylesheet response
+
+`GET /api/whitelabels/{slug}/theme.css` answers `text/css; charset=utf-8` with exactly one rule:
+
+```css
+/* premarex white label partner-one / dark */
+:root[data-theme="dark"] {
+  --bg: #080b0d;
+  /* … the remaining named tokens, then the validated overrides … */
+}
+```
+
+- The selector is scoped to the mode, so both stylesheets can be linked at once and the document's own `data-theme` decides which applies. That attribute is the same one `apps/web/lib/theme.ts` sets.
+- **Link order matters.** `:root[data-theme="dark"]` has the same specificity as the corresponding rule in `apps/web/app/globals.css`, so the tenant stylesheet must come after it or it will lose.
+- `Cache-Control: public, max-age=60` and a weak `ETag` derived from the scheme's `updatedAt`. `If-None-Match` yields `304`, so a page load after an operator edit refetches and every load before it does not.
+- An absent `mode` serves `dark`, matching `defaultTheme` in `apps/web/lib/theme.ts`. An unparsable value is `400 unknown_colorscheme_mode`. A mode the tenant has no palette for is `404`, which is the frontend's signal to keep its built-in palette.
+
+### Overrides are colour literals only
+
+`extraTokens` is validated on write (`400 colorscheme_token_invalid`, naming the offending key) **and** re-validated on render. Both checks are required: this response is executed by the browser as a stylesheet, and a row can also arrive by hand or from an older release. A name must match `--[a-z0-9][a-z0-9-]*`; a value must be a hex literal or `rgb()`/`rgba()` over digits and separators. That excludes `;`, `}`, quotes, comments and `url(` by construction rather than by blocklist — an unchecked value could otherwise close the rule and inject selectors or an outbound `url()` callback. Render-time filtering drops an unsafe token silently instead of failing the page; the write path is what reports it.
+
+## Persisting a palette
+
+`WhiteLabel.SetColorScheme` returns `(Scheme, Created)`, and a persistence caller **must add a created scheme to its own set**. The aggregate assigns the identifier up front, so a change tracker that meets the child only through the tenant's navigation reads the populated key as an existing row and issues an `UPDATE` for a row that was never inserted — a `DbUpdateConcurrencyException` on the first palette of any already-saved tenant. `PostgresWhiteLabelSchemaTests.A_palette_reached_only_through_the_tenant_navigation_is_never_inserted` pins that failure mode so the explicit add is not simplified away.
+
 ## Rollback
 
 `Down` drops both tables. No market, order, fill, journal, resolution or settlement row references a white label, so the rollback loses branding an operator entered and nothing economic or auditable. Once a tenant resolver or a frontend surface depends on these tables, that assessment has to be revisited in this document and in the migration comment together.
@@ -94,4 +145,6 @@ The token columns map one to one onto the public site variables in `apps/web/app
 
 - `tests/backend/PredictionMarket.Domain.Tests/WhiteLabelBrandingTests.cs` — aggregate invariants, slug/host/colour normalisation, per-mode replacement.
 - `tests/backend/PredictionMarket.Infrastructure.Tests/WhiteLabelConfigurationTests.cs` — table names, nullability, filtered unique indexes and check-constraint SQL from the relational model.
-- `tests/backend/PredictionMarket.Infrastructure.Tests/PostgresWhiteLabelSchemaTests.cs` — real PostgreSQL: upgrade from `20260814101051_NaturalMarkets` with existing catalog rows, uniqueness, check constraints, fallback handover and cascade delete. Every test returns without asserting when `ConnectionStrings__Postgres` is absent, so this file is not uniqueness or migration coverage unless a real connection was supplied.
+- `tests/backend/PredictionMarket.Infrastructure.Tests/PostgresWhiteLabelSchemaTests.cs` — real PostgreSQL: upgrade from `20260814101051_NaturalMarkets` with existing catalog rows, uniqueness, check constraints, fallback handover, cascade delete, and the insert/replace behavior of a palette written to an already-saved tenant. Every test returns without asserting when `ConnectionStrings__Postgres` is absent, so this file is not uniqueness or migration coverage unless a real connection was supplied.
+- `tests/backend/PredictionMarket.Api.Tests/WhiteLabelContractTests.cs` — endpoint contract: identity normalisation, conflict codes, status transitions, palette upsert, override rejection at the boundary and at render time, stylesheet content, `ETag`/`304`, and the bounded admin catalog.
+- `tests/backend/PredictionMarket.Api.Tests/AuthenticationBoundaryTests.cs` — every white-label write is refused for an anonymous caller.

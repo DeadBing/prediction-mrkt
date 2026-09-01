@@ -213,6 +213,7 @@ app.MapAccountEndpoints();
 app.MapProfileEndpoints();
 app.MapMediaEndpoints();
 app.MapPublicCatalogEndpoints();
+app.MapWhiteLabelEndpoints();
 app.MapPredictionMarketEndpoints();
 app.MapDisputeEndpoints();
 app.MapAdminEndpoints();

@@ -129,20 +129,27 @@ public sealed class WhiteLabel
     /// Creates or replaces the palette of one theme mode. A tenant holds at most one scheme per mode, so an existing
     /// row is updated in place instead of accumulating history.
     /// </summary>
-    public ColorScheme SetColorScheme(ColorSchemeMode mode, string name, ColorPalette palette, string? extraTokensJson, DateTimeOffset now)
+    /// <returns>
+    /// The stored scheme and whether it was created rather than replaced. A persistence caller must add a created
+    /// scheme to its own set: the aggregate assigns the identifier up front, so a tracker that discovers the child
+    /// only through this navigation reads the populated key as an existing row and would issue an update for a row
+    /// that does not exist yet.
+    /// </returns>
+    public (ColorScheme Scheme, bool Created) SetColorScheme(ColorSchemeMode mode, string name, ColorPalette palette,
+        string? extraTokensJson, DateTimeOffset now)
     {
         var existing = ColorSchemes.SingleOrDefault(scheme => scheme.Mode == mode);
         if (existing is not null)
         {
             existing.Update(name, palette, extraTokensJson, now);
             UpdatedAt = now;
-            return existing;
+            return (existing, false);
         }
 
         var created = ColorScheme.Create(Id, mode, name, palette, extraTokensJson, now);
         ColorSchemes.Add(created);
         UpdatedAt = now;
-        return created;
+        return (created, true);
     }
 
     public static string NormalizeSlug(string value)
