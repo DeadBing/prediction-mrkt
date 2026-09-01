@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using PredictionMarket.Domain.Branding;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Identity;
@@ -15,6 +16,8 @@ public sealed class PredictionMarketDbContext(DbContextOptions<PredictionMarketD
     public DbSet<User> Users => Set<User>();
     public DbSet<UserExternalLogin> UserExternalLogins => Set<UserExternalLogin>();
     public DbSet<UserProfile> UserProfiles => Set<UserProfile>();
+    public DbSet<WhiteLabel> WhiteLabels => Set<WhiteLabel>();
+    public DbSet<ColorScheme> ColorSchemes => Set<ColorScheme>();
     public DbSet<Category> Categories => Set<Category>();
     public DbSet<PredictionEvent> Events => Set<PredictionEvent>();
     public DbSet<Market> Markets => Set<Market>();

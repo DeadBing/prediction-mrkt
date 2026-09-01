@@ -1513,6 +1513,203 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("PredictionMarket.Domain.Branding.ColorScheme", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Accent")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("character varying(7)");
+
+                    b.Property<string>("AccentContrast")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("character varying(7)");
+
+                    b.Property<string>("AccentHover")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("character varying(7)");
+
+                    b.Property<string>("Background")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("character varying(7)");
+
+                    b.Property<string>("BackgroundSoft")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("character varying(7)");
+
+                    b.Property<string>("Border")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("character varying(7)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ExtraTokensJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("Info")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("character varying(7)");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("Negative")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("character varying(7)");
+
+                    b.Property<string>("Positive")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("character varying(7)");
+
+                    b.Property<string>("Surface")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("character varying(7)");
+
+                    b.Property<string>("SurfaceRaised")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("character varying(7)");
+
+                    b.Property<string>("TextMuted")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("character varying(7)");
+
+                    b.Property<string>("TextPrimary")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("character varying(7)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Warning")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("character varying(7)");
+
+                    b.Property<Guid>("WhiteLabelId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("WhiteLabelId", "Mode")
+                        .IsUnique();
+
+                    b.ToTable("colorschemes", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_colorschemes_extra_tokens", "\"ExtraTokensJson\" IS NULL OR jsonb_typeof(\"ExtraTokensJson\") = 'object'");
+
+                            t.HasCheckConstraint("ck_colorschemes_tokens", "\"Background\" ~ '^#[0-9a-f]{6}$' AND \"BackgroundSoft\" ~ '^#[0-9a-f]{6}$' AND \"Surface\" ~ '^#[0-9a-f]{6}$' AND \"SurfaceRaised\" ~ '^#[0-9a-f]{6}$' AND \"Border\" ~ '^#[0-9a-f]{6}$' AND \"TextPrimary\" ~ '^#[0-9a-f]{6}$' AND \"TextMuted\" ~ '^#[0-9a-f]{6}$' AND \"Accent\" ~ '^#[0-9a-f]{6}$' AND \"AccentHover\" ~ '^#[0-9a-f]{6}$' AND \"AccentContrast\" ~ '^#[0-9a-f]{6}$' AND \"Positive\" ~ '^#[0-9a-f]{6}$' AND \"Negative\" ~ '^#[0-9a-f]{6}$' AND \"Warning\" ~ '^#[0-9a-f]{6}$' AND \"Info\" ~ '^#[0-9a-f]{6}$'");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Branding.WhiteLabel", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DefaultLocale")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)")
+                        .HasDefaultValue("ru");
+
+                    b.Property<string>("FaviconUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<string>("Host")
+                        .HasMaxLength(253)
+                        .HasColumnType("character varying(253)");
+
+                    b.Property<bool>("IsDefault")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("LogoDarkUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<string>("LogoUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("Slug")
+                        .IsRequired()
+                        .HasMaxLength(63)
+                        .HasColumnType("character varying(63)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("SupportEmail")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Host")
+                        .IsUnique()
+                        .HasFilter("\"Host\" IS NOT NULL");
+
+                    b.HasIndex("IsDefault")
+                        .IsUnique()
+                        .HasFilter("\"IsDefault\"");
+
+                    b.HasIndex("Slug")
+                        .IsUnique();
+
+                    b.HasIndex("Status", "Slug");
+
+                    b.ToTable("whitelabels", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_whitelabels_default_active", "NOT \"IsDefault\" OR \"Status\" = 'Active'");
+
+                            t.HasCheckConstraint("ck_whitelabels_host", "\"Host\" IS NULL OR \"Host\" ~ '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'");
+
+                            t.HasCheckConstraint("ck_whitelabels_locale", "\"DefaultLocale\" IN ('ru', 'en')");
+
+                            t.HasCheckConstraint("ck_whitelabels_serving_host", "\"Status\" = 'Draft' OR \"Host\" IS NOT NULL");
+
+                            t.HasCheckConstraint("ck_whitelabels_slug", "\"Slug\" ~ '^[a-z0-9][a-z0-9-]*[a-z0-9]$'");
+                        });
+                });
+
             modelBuilder.Entity("PredictionMarket.Domain.Catalog.Category", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3024,6 +3221,15 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("PredictionMarket.Domain.Branding.ColorScheme", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Branding.WhiteLabel", null)
+                        .WithMany("ColorSchemes")
+                        .HasForeignKey("WhiteLabelId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("PredictionMarket.Domain.Catalog.Market", b =>
                 {
                     b.HasOne("PredictionMarket.Domain.Catalog.PredictionEvent", null)
@@ -3367,6 +3573,11 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .WithOne()
                         .HasForeignKey("PredictionMarket.Domain.Wallet.WalletAccount", "OwnerUserId")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Branding.WhiteLabel", b =>
+                {
+                    b.Navigation("ColorSchemes");
                 });
 
             modelBuilder.Entity("PredictionMarket.Domain.Catalog.Market", b =>

@@ -1,6 +1,15 @@
 namespace PredictionMarket.Domain.Common;
 
 public enum UserRole { User, Admin }
+
+/// <summary>
+/// Serving state of one white-label tenant. <c>Draft</c> is the only state that may exist without a host;
+/// <c>Suspended</c> keeps the row and its palettes but stops serving the brand.
+/// </summary>
+public enum WhiteLabelStatus { Draft, Active, Suspended }
+
+/// <summary>The theme modes a white label can be styled for; mirrors the public site theme cookie.</summary>
+public enum ColorSchemeMode { Light, Dark }
 public enum WalletAccountKind { User, SystemMarketMaker, Treasury, MarketCollateral }
 public enum LedgerBucket { Available, Reserved, Collateral }
 public enum LedgerJournalType
