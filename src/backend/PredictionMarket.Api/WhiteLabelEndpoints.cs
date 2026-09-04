@@ -163,6 +163,8 @@ public static class WhiteLabelEndpoints
     {
         var whiteLabel = await db.WhiteLabels.SingleOrDefaultAsync(x => x.Id == id, ct);
         if (whiteLabel is null) return Results.NotFound();
+        if (!Enum.IsDefined(request.Status))
+            return Results.BadRequest(new { error = "unknown_whitelabel_status" });
         if (request.Status == WhiteLabelStatus.Draft && whiteLabel.Status != WhiteLabelStatus.Draft)
             return Results.Conflict(new { error = "whitelabel_cannot_return_to_draft" });
 
@@ -193,6 +195,8 @@ public static class WhiteLabelEndpoints
     {
         var whiteLabel = await db.WhiteLabels.Include(x => x.ColorSchemes).SingleOrDefaultAsync(x => x.Id == id, ct);
         if (whiteLabel is null) return Results.NotFound();
+        if (!Enum.IsDefined(request.Mode))
+            return Results.BadRequest(new { error = "unknown_colorscheme_mode" });
         if (request.Palette is null) return Results.BadRequest(new { error = "colorscheme_palette_required" });
 
         var invalidToken = FirstInvalidExtraToken(request.ExtraTokens);
@@ -344,8 +348,9 @@ public static class WhiteLabelEndpoints
     internal static string? FirstInvalidExtraToken(IReadOnlyDictionary<string, string>? extraTokens)
     {
         if (extraTokens is null) return null;
+        var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (name, value) in extraTokens)
-            if (!IsSafeTokenName(name) || !IsSafeTokenValue(value)) return name;
+            if (!IsSafeTokenName(name) || !IsSafeTokenValue(value) || !names.Add(name.Trim().ToLowerInvariant())) return name;
         return null;
     }
 

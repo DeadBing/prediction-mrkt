@@ -21,6 +21,7 @@ Boundary semantics are half-open:
 
 - creation is allowed at `T0` and forbidden exactly at the creation deadline;
 - order acceptance is allowed before `TradingClosesAt` and forbidden exactly at it;
+- order commands recheck that boundary with a fresh clock reading after all account/position locks, before reservation or matching; a command that waited past the cutoff is rejected without economic or outbox changes;
 - resolution guards allow work at `ExpectedResolutionAt`, never before it;
 - automatic resolution is deliberately later than the general resolution boundary because it waits for the final candle plus `CandleGrace`.
 
@@ -67,6 +68,8 @@ Market:          Open -> Closing -> Closed -> Resolving -> Settling -> Settled
 At the 70% cutoff, only order acceptance ends; neither state line advances to resolution. Admin close, resolution preview/confirmation, automatic resolution, and settlement must respect `ExpectedResolutionAt` independently of lifecycle status.
 
 Manual resolution and corrections require a second administrator. Settlement also requires the active confirmed payout vector, elapsed challenge window, no blocking dispute or incident, and an in-transaction recheck. These rules are detailed in `docs/api-contract.md`.
+
+Automatic confirmation timestamps are captured after provider I/O and database waits, immediately before creating the resolution and its evidence/outbox rows. The start of a maintenance pass is only the due-job selection time: slow I/O or a backlog must not consume the five-minute challenge window. An idempotent retry preserves the original confirmed resolution and its timestamp.
 
 ## Identity, restart, and rolling deploy
 

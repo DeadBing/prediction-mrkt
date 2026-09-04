@@ -89,9 +89,40 @@ public sealed class HourlyMarketAutomationResolutionTests
         return (market, job);
     }
 
-    private static EfHourlyMarketAutomationService CreateService(PredictionMarketDbContext db) =>
+    [Fact]
+    public async Task A_slow_resolution_keeps_the_full_challenge_window_and_replay_keeps_its_confirmation()
+    {
+        await using var db = CreateDb();
+        var admin = User.Register("admin@premarex.test", "Admin", Start);
+        admin.PromoteToAdmin(Start);
+        var hourly = CreateClosedMarket(118_500m);
+        db.AddRange(admin, hourly.Market, hourly.Job);
+        await db.SaveChangesAsync();
+        var confirmedAt = Now.AddMinutes(6);
+        var service = CreateService(db, new FixedTimeProvider(confirmedAt));
+        var settings = new HourlyAutomationSettings(true, ["BTC-USDT"], 1, 0, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+        var candle = new ReferenceCandleData("binance", "BTC-USDT", Start, Start.AddHours(1),
+            118_000m, 120_000m, 119_200m, 118_600m, 12m,
+            "https://primary.binance.test/kline", "https://verification.binance.test/kline");
+
+        await service.PersistResolutionAsync(hourly.Job.Id, admin.Id, candle, settings, Now, CancellationToken.None);
+
+        var resolution = await db.MarketResolutions.SingleAsync();
+        Assert.Equal(confirmedAt, resolution.ConfirmedAt);
+        Assert.False(resolution.IsSettlementEligibleAt(confirmedAt));
+        Assert.False(resolution.IsSettlementEligibleAt(confirmedAt.AddMinutes(5).AddTicks(-1)));
+        Assert.True(resolution.IsSettlementEligibleAt(confirmedAt.AddMinutes(5)));
+        Assert.True(resolution.IsSettlementEligibleAt(confirmedAt.AddMinutes(5).AddTicks(1)));
+
+        var replay = await CreateService(db, new FixedTimeProvider(confirmedAt.AddHours(1)))
+            .PersistResolutionAsync(hourly.Job.Id, admin.Id, candle, settings, Now, CancellationToken.None);
+        Assert.Equal(EfHourlyMarketAutomationService.PersistResolutionOutcome.AlreadyDone, replay);
+        Assert.Equal(confirmedAt, (await db.MarketResolutions.SingleAsync()).ConfirmedAt);
+    }
+
+    private static EfHourlyMarketAutomationService CreateService(PredictionMarketDbContext db, TimeProvider? clock = null) =>
         new(db, new RejectingOrderCommands(), new NamedReferencePriceProvider("binance"),
-            new ConfigurationBuilder().Build(), new FixedTimeProvider(Now),
+            new ConfigurationBuilder().Build(), clock ?? new FixedTimeProvider(Now),
             NullLogger<EfHourlyMarketAutomationService>.Instance);
 
     private static PredictionMarketDbContext CreateDb() => new(

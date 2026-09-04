@@ -1018,6 +1018,9 @@ internal sealed class EfHourlyMarketAutomationService(
             var method = ValidateResolutionProviderIdentity(market.SourceProvider, configuredProvider, candle.Provider);
             if (string.IsNullOrWhiteSpace(candle.SourceUrl) || string.IsNullOrWhiteSpace(candle.VerificationSourceUrl))
                 throw new DomainException("Automated resolution requires two matching reference-price confirmations or stability observations.");
+            var hasReferenceCandle = await db.ReferenceCandles.AnyAsync(x => x.JobId == job.Id, cancellationToken);
+            // Start the challenge window after provider I/O and database waits, not at the beginning of the batch.
+            now = clock.GetUtcNow().ToUniversalTime();
             var strikePrice = market.StrikePrice ?? candle.Open;
             var decision = HourlyCandleResolver.Decide(strikePrice, candle.Close);
             var evidenceJson = JsonSerializer.Serialize(new
@@ -1031,7 +1034,7 @@ internal sealed class EfHourlyMarketAutomationService(
                 RetrievedAt = now, AutomationKey = job.AutomationKey
             });
             var sourceUrl = candle.SourceUrl;
-            if (!await db.ReferenceCandles.AnyAsync(x => x.JobId == job.Id, cancellationToken))
+            if (!hasReferenceCandle)
                 db.ReferenceCandles.Add(ReferenceCandle.Create(job.Id, market.Id, candle.Provider, candle.Symbol, job.Period, candle.WindowStart,
                     candle.WindowEnd, candle.Low, candle.High, candle.Open, candle.Close, candle.Volume, evidenceJson, sourceUrl, now));
 

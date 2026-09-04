@@ -41,6 +41,8 @@ There is no Binance-equivalent free public WebSocket for real `EUR-USD` or `XAU-
 
 Trading closes after exactly 70% of the actual window duration. Month and year cutoffs therefore use their real calendar lengths, including leap years. The market remains `Open` but read-only until observation ends; status alone never determines order acceptance.
 
+Order acceptance rechecks the current time after wallet/user/position locks and before any reservation or match. Automatic resolution starts its five-minute challenge window from a fresh confirmation timestamp after provider and database waits, never from the maintenance-pass start. Replaying an already confirmed resolution preserves that timestamp.
+
 At observation end the existing safe lifecycle applies:
 
 ```text

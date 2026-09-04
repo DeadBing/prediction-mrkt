@@ -47,6 +47,30 @@ public sealed class WhiteLabelBrandingTests
     }
 
     [Fact]
+    public void A_draft_without_a_host_cannot_be_suspended_or_partially_changed()
+    {
+        var tenant = WhiteLabel.Create("partner-one", "Partner One", null, "ru", Now);
+
+        Assert.Throws<DomainException>(() => tenant.Suspend(Now.AddMinutes(1)));
+
+        Assert.Equal(WhiteLabelStatus.Draft, tenant.Status);
+        Assert.Null(tenant.Host);
+        Assert.Equal(Now, tenant.UpdatedAt);
+    }
+
+    [Fact]
+    public void An_unknown_mode_cannot_add_a_palette_or_change_the_tenant()
+    {
+        var tenant = WhiteLabel.Create("partner-one", "Partner One", null, "ru", Now);
+
+        Assert.Throws<DomainException>(() => tenant.SetColorScheme(
+            (ColorSchemeMode)123, "Unknown", Palette(), null, Now.AddMinutes(1)));
+
+        Assert.Empty(tenant.ColorSchemes);
+        Assert.Equal(Now, tenant.UpdatedAt);
+    }
+
+    [Fact]
     public void A_published_tenant_cannot_drop_its_host()
     {
         var whiteLabel = WhiteLabel.Create("partner-one", "Partner One", "brand.example.com", "ru", Now);

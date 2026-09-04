@@ -79,9 +79,9 @@ The token columns map one to one onto the public site variables in `apps/web/app
 ## Required behavior
 
 - `Slug` is the identity every other layer should reference. `Host` is the mutable public binding and must not be used as a key.
-- A tenant is created `Draft`. `Activate` requires a host. `SetHost(null)` is rejected once the tenant has left `Draft`.
+- A tenant is created `Draft`. `Activate` and `Suspend` require a host. `SetHost(null)` is rejected once the tenant has left `Draft`.
 - Only an `Active` tenant can become the fallback. The fallback cannot be suspended while it still holds the role.
-- The fallback unique index is filtered and non-deferrable, so it is checked per statement. A handover must clear the previous default **and flush that statement** before the new tenant claims the role, inside one transaction. Setting both in a single flush is a defect: statement order is not guaranteed and the intermediate state violates the index.
+- The fallback unique index is filtered and non-deferrable, so it is checked as each row changes. A handover must clear the previous default **and flush that statement** before the new tenant claims the role, inside one transaction. Setting both in a single flush or multi-row `UPDATE` is a defect: row/statement order is not guaranteed and the intermediate state can violate the index.
 - A tenant holds at most one palette per mode. Writing a palette for a mode that already exists replaces it in place; it does not accumulate history. If versioned palettes are ever needed, that is a new table, not a relaxed unique index.
 - Colour tokens accept `#rgb` and `#rrggbb` in any case on the way in and are normalised to lowercase `#rrggbb`. Shorthand is expanded on write so one stored row always yields exactly one colour.
 - Validation happens before the first assignment in `SetBranding` and in palette writes: a rejected value must not leave a half-applied brand or a half-replaced scheme.
@@ -106,10 +106,18 @@ Required behavior:
 - `Draft` is a one-way starting state. A served tenant asking for `Draft` is `409 whitelabel_cannot_return_to_draft`; rewinding it would make its host optional again.
 - A taken slug or host is `409 whitelabel_slug_taken` / `409 whitelabel_host_taken`. The pre-check exists for a clear message; the unique indexes are what hold under two concurrent operators, and a unique violation is mapped to the same code rather than surfacing as a 500.
 - The palette write is an upsert on `mode` and reports `created` so a client can tell a first save from a replacement.
-- `IsDefault` is deliberately **not** writable over HTTP. The filtered unique index is checked per statement, so a handover has to clear the previous default and flush that statement before the new tenant claims the role. Until an admin surface needs it, set it operationally with one statement, which satisfies the index because Postgres checks it after the statement completes:
+- An unknown numeric `mode` is `400 unknown_colorscheme_mode`; an unknown numeric `status` is `400 unknown_whitelabel_status`. The aggregate also rejects undefined palette modes. Suspending a hostless draft is a domain rejection (`400`), before persistence.
+- Override names must be unique after trimming and case folding. A collision returns `400 colorscheme_token_invalid` with the second offending key, leaving the stored palette unchanged.
+- `IsDefault` is deliberately **not** writable over HTTP. For an operational handover, release and claim with separate statements in one transaction. The table lock serializes these rare handovers with other tenant writes; a missing/inactive target changes nothing. The final `UPDATE` must report one affected row for a successful handover:
 
   ```sql
-  UPDATE whitelabels SET "IsDefault" = ("Id" = :id) WHERE "IsDefault" OR "Id" = :id;
+  BEGIN;
+  LOCK TABLE whitelabels IN SHARE ROW EXCLUSIVE MODE;
+  UPDATE whitelabels SET "IsDefault" = FALSE
+  WHERE "IsDefault" AND EXISTS (
+    SELECT 1 FROM whitelabels WHERE "Id" = :id AND "Status" = 'Active');
+  UPDATE whitelabels SET "IsDefault" = TRUE WHERE "Id" = :id AND "Status" = 'Active';
+  COMMIT;
   ```
 
 ## The stylesheet response

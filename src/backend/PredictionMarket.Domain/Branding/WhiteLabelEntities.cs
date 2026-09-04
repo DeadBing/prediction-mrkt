@@ -102,6 +102,7 @@ public sealed class WhiteLabel
     public void Suspend(DateTimeOffset now)
     {
         if (IsDefault) throw new DomainException("The default white label cannot be suspended while it is the fallback tenant.");
+        if (Host is null) throw new DomainException("A white label cannot be suspended without a host.");
         Status = WhiteLabelStatus.Suspended;
         UpdatedAt = now;
     }
@@ -109,7 +110,7 @@ public sealed class WhiteLabel
     /// <summary>
     /// Marks this tenant as the fallback for unmatched hosts. Only an active tenant can serve that role, and
     /// uniqueness is enforced by a filtered unique index rather than by a read-then-write. Because that index is
-    /// checked per statement, a handover must clear the previous default and flush it before claiming the role here,
+    /// checked per row, a handover must clear the previous default and flush it before claiming the role here,
     /// inside the same transaction.
     /// </summary>
     public void MarkDefault(DateTimeOffset now)
@@ -138,6 +139,7 @@ public sealed class WhiteLabel
     public (ColorScheme Scheme, bool Created) SetColorScheme(ColorSchemeMode mode, string name, ColorPalette palette,
         string? extraTokensJson, DateTimeOffset now)
     {
+        if (!Enum.IsDefined(mode)) throw new DomainException("Colour scheme mode must be Light or Dark.");
         var existing = ColorSchemes.SingleOrDefault(scheme => scheme.Mode == mode);
         if (existing is not null)
         {

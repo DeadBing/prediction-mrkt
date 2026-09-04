@@ -359,6 +359,80 @@ public sealed class WhiteLabelContractTests
         Assert.Equal("/api/whitelabels/partner-one/theme.css?mode=dark", scheme.CssUrl);
     }
 
+    [Fact]
+    public async Task An_unknown_numeric_mode_is_rejected_without_saving_a_palette()
+    {
+        await using var db = CreateDb();
+        var tenant = AddTenant(db, "partner-one", null, WhiteLabelStatus.Draft);
+        await db.SaveChangesAsync();
+        var request = JsonSerializer.Deserialize<ColorSchemeRequest>(
+            """{"Mode":123,"Name":"Invalid mode"}""", WireOptions)! with { Palette = Payload() };
+
+        var result = await WhiteLabelEndpoints.SaveColorSchemeAsync(tenant.Id, request, db, Clock, CancellationToken.None);
+
+        Assert.Equal(400, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
+        Assert.Equal("unknown_colorscheme_mode", ErrorCode(result));
+        Assert.Empty(await db.ColorSchemes.ToListAsync());
+    }
+
+    [Fact]
+    public async Task An_unknown_numeric_status_cannot_silently_update_a_tenant()
+    {
+        await using var db = CreateDb();
+        var tenant = AddTenant(db, "partner-one", null, WhiteLabelStatus.Draft);
+        await db.SaveChangesAsync();
+
+        var result = await WhiteLabelEndpoints.UpdateWhiteLabelAsync(tenant.Id,
+            new WhiteLabelUpdateRequest("Changed", null, (WhiteLabelStatus)123, null, null, null, null, null),
+            db, Clock, CancellationToken.None);
+
+        Assert.Equal(400, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
+        Assert.Equal("unknown_whitelabel_status", ErrorCode(result));
+        db.ChangeTracker.Clear();
+        Assert.Equal("partner-one", (await db.WhiteLabels.SingleAsync()).Name);
+    }
+
+    [Theory]
+    [InlineData("--ACCENT", "--accent")]
+    [InlineData(" --accent ", "--accent")]
+    [InlineData("--K", "--k")]
+    public async Task Colliding_normalized_overrides_are_rejected_without_replacing_the_palette(string first, string second)
+    {
+        await using var db = CreateDb();
+        var tenant = AddTenant(db, "partner-one", null, WhiteLabelStatus.Draft);
+        var (palette, _) = tenant.SetColorScheme(ColorSchemeMode.Dark, "Original", Palette(), null, Now);
+        db.ColorSchemes.Add(palette);
+        await db.SaveChangesAsync();
+
+        var result = await WhiteLabelEndpoints.SaveColorSchemeAsync(tenant.Id,
+            new ColorSchemeRequest(ColorSchemeMode.Dark, "Changed", Payload(),
+                new Dictionary<string, string> { [first] = "#fff", [second] = "#000" }),
+            db, Clock, CancellationToken.None);
+
+        Assert.Equal(400, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
+        Assert.Equal("colorscheme_token_invalid", ErrorCode(result));
+        Assert.Equal(second, Body(result).GetProperty("token").GetString());
+        db.ChangeTracker.Clear();
+        var stored = await db.ColorSchemes.SingleAsync();
+        Assert.Equal("Original", stored.Name);
+        Assert.Null(stored.ExtraTokensJson);
+    }
+
+    [Fact]
+    public async Task Suspending_a_hostless_draft_is_a_domain_rejection_before_persistence()
+    {
+        await using var db = CreateDb();
+        var tenant = AddTenant(db, "partner-one", null, WhiteLabelStatus.Draft);
+        await db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<DomainException>(() => WhiteLabelEndpoints.UpdateWhiteLabelAsync(tenant.Id,
+            new WhiteLabelUpdateRequest("Partner", null, WhiteLabelStatus.Suspended, null, null, null, null, null),
+            db, Clock, CancellationToken.None));
+
+        db.ChangeTracker.Clear();
+        Assert.Equal(WhiteLabelStatus.Draft, (await db.WhiteLabels.SingleAsync()).Status);
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private static PredictionMarketDbContext CreateDb() => new(

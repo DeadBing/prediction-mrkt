@@ -3,6 +3,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Application.Automation;
 using PredictionMarket.Application.Trading;
 using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Catalog;
@@ -13,6 +14,7 @@ using PredictionMarket.Domain.Safety;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Resolution;
 using PredictionMarket.Infrastructure.Settlement;
 using PredictionMarket.Infrastructure.Trading;
@@ -313,6 +315,156 @@ public sealed class PostgresTradingRaceTests
         await AssertBalancedJournalsAsync(verify);
     }
 
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task A_place_waiting_for_a_wallet_rechecks_the_betting_cutoff(long ticksFromCutoff)
+    {
+        await using var database = await RaceDatabase.TryCreateAsync();
+        if (database is null) return;
+        var cutoff = Now.AddMinutes(42);
+        var seeded = await database.SeedMarketAsync(cutoff);
+        await using (var makerDb = database.CreateDbContext())
+            await Service(makerDb).PlaceAsync(new PlaceOrderCommand(
+                seeded.SecondWalletId, seeded.MarketId, seeded.NoOutcomeId, OrderSide.Buy,
+                OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 5_000, 1, Guid.NewGuid()));
+
+        await using var blocker = new NpgsqlConnection(database.ConnectionString);
+        await blocker.OpenAsync();
+        await using var heldTransaction = await blocker.BeginTransactionAsync();
+        await using (var hold = new NpgsqlCommand(
+            """SELECT "Id" FROM wallet_accounts WHERE "Id" = @id FOR UPDATE""", blocker, heldTransaction))
+        {
+            hold.Parameters.AddWithValue("id", seeded.FirstWalletId);
+            await hold.ExecuteScalarAsync();
+        }
+
+        var clock = new MutableTimeProvider(cutoff.AddSeconds(-1));
+        await using var placingDb = database.CreateDbContext("cutoff-wallet-place");
+        var beforeOutbox = await placingDb.OutboxMessages.CountAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var place = new EfOrderCommandService(placingDb, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build())
+            .PlaceAsync(new PlaceOrderCommand(
+                seeded.FirstWalletId, seeded.MarketId, seeded.YesOutcomeId, OrderSide.Buy,
+                OrderTimeInForce.ImmediateOrCancel, OrderSource.Quick, 5_000, 1, Guid.NewGuid()), timeout.Token);
+        try
+        {
+            Assert.True(await WaitForDatabaseWaitAsync(database.ConnectionString, "cutoff-wallet-place", "Lock", null));
+            clock.SetUtcNow(cutoff.AddTicks(ticksFromCutoff));
+        }
+        finally
+        {
+            await heldTransaction.CommitAsync();
+        }
+
+        if (ticksFromCutoff < 0)
+        {
+            Assert.Equal(OrderStatus.Filled, (await place).Status);
+            return;
+        }
+
+        var error = await Assert.ThrowsAsync<DomainException>(() => place);
+        Assert.Equal("Market is not open for trading.", error.Message);
+        await using var verify = database.CreateDbContext();
+        Assert.Single(await verify.Orders.ToListAsync());
+        Assert.Empty(await verify.Fills.ToListAsync());
+        Assert.Equal(beforeOutbox, await verify.OutboxMessages.CountAsync());
+        var wallet = await verify.WalletAccounts.SingleAsync(x => x.Id == seeded.FirstWalletId);
+        Assert.Equal(100_000, wallet.AvailableAtoms);
+        Assert.Equal(0, wallet.ReservedAtoms);
+        var collateral = await verify.MarketCollaterals.SingleAsync(x => x.MarketId == seeded.MarketId);
+        Assert.Equal(0, collateral.OutstandingSets);
+        Assert.Equal(0, collateral.LockedAtoms);
+        await AssertBalancedJournalsAsync(verify);
+    }
+
+    [Fact]
+    public async Task Resolution_confirmation_starts_after_provider_delay_and_a_market_row_lock()
+    {
+        await using var database = await RaceDatabase.TryCreateAsync();
+        if (database is null) return;
+        var start = Now.AddHours(-1);
+        var cycleStartedAt = Now.AddMinutes(3);
+        var providerReturnedAt = cycleStartedAt.AddMinutes(6);
+        var confirmedAt = providerReturnedAt.AddMinutes(2);
+        var category = Category.Create("hourly-race", "Hourly race");
+        var predictionEvent = PredictionEvent.Create(category.Id, "hourly-race", "Hourly race", null, start);
+        var market = Market.Create(predictionEvent.Id, "hourly-race", "Hourly race", "Frozen rules",
+            MarketTemplate.PriceDirection, start, Now, start, HourlyWindowPlanner.TradingClosesAt(start, Now));
+        market.ConfigureBinance("BTC-USDT", "1h", Now, 100m);
+        market.AddOutcome("up", "UP", 5_000, 0);
+        market.AddOutcome("down", "NOT_UP", 5_000, 1);
+        market.Open(start);
+        market.BeginClosing(Now);
+        market.CompleteClosing(Now);
+        var job = HourlyMarketJob.Create(HourlyWindowPlanner.AutomationKey("BTC-USDT", start),
+            predictionEvent.Id, market.Id, "BTC-USDT", start, Now, start);
+        job.MarkTrading(start);
+        job.MarkAwaitingCandle(Now);
+        var admin = User.RegisterExternal("hourly-admin@example.test", "Hourly admin", start);
+        admin.PromoteToAdmin(start);
+        await using (var seedDb = database.CreateDbContext())
+        {
+            seedDb.AddRange(category, predictionEvent, market, job, admin);
+            await seedDb.SaveChangesAsync();
+        }
+
+        await using var blocker = new NpgsqlConnection(database.ConnectionString);
+        await blocker.OpenAsync();
+        await using var heldTransaction = await blocker.BeginTransactionAsync();
+        await using (var hold = new NpgsqlCommand(
+            """SELECT "Id" FROM markets WHERE "Id" = @id FOR UPDATE""", blocker, heldTransaction))
+        {
+            hold.Parameters.AddWithValue("id", market.Id);
+            await hold.ExecuteScalarAsync();
+        }
+
+        var clock = new MutableTimeProvider(cycleStartedAt);
+        var candle = new ReferenceCandleData("binance", "BTC-USDT", start, Now, 99m, 102m, 100m, 101m, 12m,
+            "https://primary.binance.test/kline", "https://verification.binance.test/kline");
+        await using var resolvingDb = database.CreateDbContext("resolution-after-io");
+        var service = new EfHourlyMarketAutomationService(resolvingDb, new EmptyOrderCommandService(),
+            new AdvancingReferencePriceProvider(candle, clock, providerReturnedAt),
+            new ConfigurationBuilder().Build(), clock, NullLogger<EfHourlyMarketAutomationService>.Instance);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var resolve = service.ResolveDueMarketsAsync(AutomationMaintenanceSettings.Uniform(
+            new HourlyAutomationSettings(true, ["BTC-USDT"], 1, 0, TimeSpan.Zero, TimeSpan.FromMinutes(1))), timeout.Token);
+        try
+        {
+            Assert.True(await WaitForDatabaseWaitAsync(database.ConnectionString, "resolution-after-io", "Lock", null));
+            Assert.Equal(providerReturnedAt, clock.GetUtcNow());
+            clock.SetUtcNow(confirmedAt);
+        }
+        finally
+        {
+            await heldTransaction.CommitAsync();
+        }
+        await resolve;
+
+        await using var verify = database.CreateDbContext();
+        var resolution = await verify.MarketResolutions.SingleAsync();
+        Assert.Equal(confirmedAt, resolution.ConfirmedAt);
+        Assert.False(resolution.IsSettlementEligibleAt(confirmedAt.AddMinutes(5).AddTicks(-1)));
+        Assert.True(resolution.IsSettlementEligibleAt(confirmedAt.AddMinutes(5)));
+        Assert.Equal(confirmedAt, (await verify.OutboxMessages.SingleAsync(
+            x => x.Type == "market.resolution-confirmed")).OccurredAt);
+    }
+
+    private sealed class AdvancingReferencePriceProvider(
+        ReferenceCandleData candle, MutableTimeProvider clock, DateTimeOffset returnedAt) : IReferencePriceProvider
+    {
+        public string Name => "binance";
+        public Task<ReferencePriceFetchResult> FetchHourlyAsync(string productId, DateTimeOffset windowStart,
+            DateTimeOffset windowEnd, CancellationToken cancellationToken = default)
+        {
+            clock.SetUtcNow(returnedAt);
+            return Task.FromResult(ReferencePriceFetchResult.Available(candle));
+        }
+        public Task<ReferencePriceFetchResult> FetchPeriodStartAsync(string productId, DateTimeOffset windowStart,
+            DateTimeOffset windowEnd, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
     private static TaskCompletionSource NewStartSignal() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -454,14 +606,14 @@ public sealed class PostgresTradingRaceTests
                 new DbContextOptionsBuilder<PredictionMarketDbContext>().UseNpgsql(connectionString).Options);
         }
 
-        public async Task<SeededMarket> SeedMarketAsync()
+        public async Task<SeededMarket> SeedMarketAsync(DateTimeOffset? tradingClosesAt = null)
         {
             await using var db = CreateDbContext();
             var category = Category.Create($"race-{Guid.NewGuid():N}", "Race tests");
             var predictionEvent = PredictionEvent.Create(category.Id, $"race-{Guid.NewGuid():N}", "Race event", null, Now);
             var market = Market.Create(predictionEvent.Id, $"race-{Guid.NewGuid():N}", "Concurrent market",
                 "Two-outcome market for real PostgreSQL concurrency verification.", MarketTemplate.ManualBinary,
-                Now.AddHours(-1), Now.AddHours(1), Now.AddHours(-2));
+                Now.AddHours(-1), Now.AddHours(1), Now.AddHours(-2), tradingClosesAt);
             var yes = market.AddOutcome("yes", "Yes", 5_000, 0);
             var no = market.AddOutcome("no", "No", 5_000, 1);
             market.Open(Now);
@@ -625,5 +777,12 @@ public sealed class PostgresTradingRaceTests
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        private long _utcTicks = now.UtcTicks;
+        public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref _utcTicks), TimeSpan.Zero);
+        public void SetUtcNow(DateTimeOffset value) => Interlocked.Exchange(ref _utcTicks, value.UtcTicks);
     }
 }

@@ -144,7 +144,7 @@ public sealed class PostgresWhiteLabelSchemaTests
 
     /// <summary>
     /// Handing the fallback over is clear-then-set inside one transaction, flushed in that order: the filtered unique
-    /// index is checked per statement, so the release must be visible before the claim is written.
+    /// index is checked per row, so the release must be visible before the claim is written.
     /// </summary>
     [Fact]
     public async Task The_fallback_can_be_handed_over_inside_one_transaction()
@@ -169,6 +169,40 @@ public sealed class PostgresWhiteLabelSchemaTests
         db.ChangeTracker.Clear();
         var fallback = await db.WhiteLabels.AsNoTracking().SingleAsync(x => x.IsDefault);
         Assert.Equal("partner-two", fallback.Slug);
+    }
+
+    [Fact]
+    public async Task The_documented_sql_handover_works_in_both_directions_and_preserves_the_fallback_for_invalid_targets()
+    {
+        await using var database = await BrandingDatabase.TryCreateAsync();
+        if (database is null) return;
+        await using var db = database.CreateDbContext();
+        var first = ActiveTenant("partner-one", "one.example.com");
+        first.MarkDefault(Now);
+        var second = ActiveTenant("partner-two", "two.example.com");
+        var draft = WhiteLabel.Create("partner-draft", "Draft", null, "ru", Now);
+        db.WhiteLabels.AddRange(first, second, draft);
+        await db.SaveChangesAsync();
+
+        foreach (var targetId in new[] { second.Id, first.Id, draft.Id, Guid.NewGuid() })
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlRawAsync("LOCK TABLE whitelabels IN SHARE ROW EXCLUSIVE MODE");
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE whitelabels SET "IsDefault" = FALSE
+                WHERE "IsDefault" AND EXISTS (
+                    SELECT 1 FROM whitelabels WHERE "Id" = {targetId} AND "Status" = 'Active')
+                """);
+            var claimed = await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE whitelabels SET "IsDefault" = TRUE WHERE "Id" = {targetId} AND "Status" = 'Active'
+                """);
+            await transaction.CommitAsync();
+
+            var valid = targetId == first.Id || targetId == second.Id;
+            Assert.Equal(valid ? 1 : 0, claimed);
+            Assert.Equal(valid ? targetId : first.Id,
+                (await db.WhiteLabels.AsNoTracking().SingleAsync(x => x.IsDefault)).Id);
+        }
     }
 
     // ---------------------------------------------------------------- database-side invariants

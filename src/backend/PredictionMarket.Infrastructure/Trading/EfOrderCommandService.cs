@@ -125,6 +125,9 @@ internal sealed class EfOrderCommandService(
             : [];
 
         var positions = await LockPositionsAsync(outcomeIds, accountIds, cancellationToken);
+        // A wallet shared with another market can keep this command waiting beyond the betting cutoff.
+        now = clock.GetUtcNow();
+        if (!market.AcceptsOrdersAt(now)) throw new DomainException("Market is not open for trading.");
         var order = Order.Create(command.AccountId, command.MarketId, command.OutcomeId, command.Side, command.TimeInForce,
             command.Source, command.LimitPriceAtoms, command.Quantity, command.ClientOrderId, checked(market.BookVersion + 1), now);
 
