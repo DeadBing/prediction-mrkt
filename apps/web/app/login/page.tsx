@@ -6,7 +6,7 @@ import { getServerLocale } from "@/lib/server-locale";
 
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await getServerLocale();
-  return { title: pick(locale, "Вход", "Sign in") };
+  return { title: pick(locale, "Вход", "Sign in"), robots: { index: false, follow: true } };
 }
 
 interface LoginPageProps {

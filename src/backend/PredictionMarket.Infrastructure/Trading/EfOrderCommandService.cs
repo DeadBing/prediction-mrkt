@@ -61,7 +61,9 @@ internal sealed class EfOrderCommandService(
         _ = MarketConstants.ValidateOrderNotional(command.LimitPriceAtoms, command.Quantity, command.Source);
         var now = clock.GetUtcNow();
         if (market.Status != MarketStatus.Open || !market.AcceptsOrdersAt(now)) throw new DomainException("Market is not open for trading.");
-        if (!marketMakerEnabled)
+        if (!marketMakerEnabled || await db.Orders.AnyAsync(x => x.MarketId == command.MarketId &&
+            x.Source == OrderSource.MarketMaker && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled) &&
+            !db.MarketMakerCapitals.Any(capital => capital.MarketId == x.MarketId && capital.AccountId == x.AccountId && capital.ReturnedAt == null), cancellationToken))
         {
             var staleMarketMakerOrders = await db.Orders.CountAsync(x => x.MarketId == command.MarketId &&
                 x.Source == OrderSource.MarketMaker &&
@@ -73,7 +75,7 @@ internal sealed class EfOrderCommandService(
                 {
                     marketId = market.Id,
                     status = market.Status.ToString(),
-                    incident = "stale-market-maker-order-detected-on-command",
+                    incident = marketMakerEnabled ? "unapproved-market-maker-order-detected-on-command" : "stale-market-maker-order-detected-on-command",
                     marketMakerOrders = staleMarketMakerOrders,
                     detectedAt = now
                 }, PublicEventJsonOptions);
@@ -81,7 +83,8 @@ internal sealed class EfOrderCommandService(
                 db.OutboxMessages.Add(OutboxMessage.CreateSystem("system.critical-incident", incidentPayload, now));
                 await db.SaveChangesAsync(cancellationToken);
                 if (tx is not null) await tx.CommitAsync(cancellationToken);
-                throw new DomainException("Trading was suspended because an active system market-maker order was detected while the runtime is disabled.");
+                throw new DomainException(marketMakerEnabled ? "mm_capital_approval_required" :
+                    "Trading was suspended because an active system market-maker order was detected while the runtime is disabled.");
             }
         }
         var outcomeIds = await db.Outcomes.AsNoTracking().Where(x => x.MarketId == command.MarketId)
@@ -127,6 +130,22 @@ internal sealed class EfOrderCommandService(
             : [];
 
         var positions = await LockPositionsAsync(outcomeIds, accountIds, cancellationToken);
+        if (takerWallet.Kind == WalletAccountKind.MarketMakerRisk && command.Source != OrderSource.MarketMaker)
+            throw new DomainException("mm_capital_account_mismatch");
+        if (command.Source == OrderSource.MarketMaker)
+        {
+            var capital = await db.MarketMakerCapitals.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == command.MarketId &&
+                x.AccountId == command.AccountId && x.ReturnedAt == null, cancellationToken);
+            if (capital is null || takerWallet.Kind != WalletAccountKind.MarketMakerRisk)
+                throw new DomainException("mm_capital_approval_required");
+            var pilotLimit = MarketMakerRuntimeOptions.Read(configuration).MaxPilotLossAtoms;
+            var used = await db.MarketMakerCapitals.SumAsync(x => (long?)(x.ReservedRiskAtoms + x.FinalLossAtoms), cancellationToken) ?? 0;
+            if (pilotLimit <= 0 || used > pilotLimit) throw new DomainException("mm_capital_pilot_limit_exceeded");
+            var risk = await EfMarketMakerRisk.ReadAsync(db, capital, checked(takerWallet.AvailableAtoms + takerWallet.ReservedAtoms), cancellationToken);
+            var requestedRisk = new MarketMakerRiskOrder(command.OutcomeId, command.Side, command.LimitPriceAtoms, command.Quantity);
+            if (MarketMakerRiskCalculator.AllowedQuantity(risk, capital.MaxLossAtoms, requestedRisk) < command.Quantity)
+                throw new DomainException("mm_capital_risk_limit");
+        }
         // A wallet shared with another market can keep this command waiting beyond the betting cutoff.
         now = clock.GetUtcNow();
         if (!market.AcceptsOrdersAt(now)) throw new DomainException("Market is not open for trading.");

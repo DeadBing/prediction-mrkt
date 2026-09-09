@@ -38,6 +38,12 @@ public sealed class MarketMakerConfig
     }
 
     public void SetKillSwitch(bool active, DateTimeOffset now) { KillSwitch = active; UpdatedAt = now; }
+
+    public void BindRiskAccount(Guid accountId, DateTimeOffset now)
+    {
+        if (Enabled) throw new DomainException("Stop MM before binding its risk account.");
+        SystemAccountId = accountId; UpdatedAt = now;
+    }
 }
 
 public sealed class MarketMakerState

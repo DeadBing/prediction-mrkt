@@ -6,6 +6,7 @@ import { economicReleaseEventTitle } from "@/lib/economic-release-copy";
 import { pick } from "@/lib/locale";
 import { localizedNaturalEventTitle } from "@/lib/natural-copy";
 import { getServerLocale } from "@/lib/server-locale";
+import { pageMetadata } from "@/lib/seo";
 
 export const dynamic = "force-dynamic";
 
@@ -23,10 +24,11 @@ export async function generateMetadata({ params }: EventByIdPageProps): Promise<
     : predictionEvent
       ? localizedNaturalEventTitle(first?.naturalEarthquake, first?.naturalWeather, predictionEvent.title, locale)
       : undefined;
-  return {
-    title: localizedTitle ?? pick(locale, "Событие не найдено", "Event not found"),
-    alternates: predictionEvent ? { canonical: `/events/id/${predictionEvent.id}` } : undefined,
-  };
+  if (!predictionEvent || !first) return { title: pick(locale, "Событие не найдено", "Event not found"), robots: { index: false } };
+  const path = predictionEvent.grouping === "none" || predictionEvent.markets.length < 2
+    ? `/markets/id/${first.id}` : `/events/id/${predictionEvent.id}`;
+  return pageMetadata(path, localizedTitle ?? predictionEvent.title,
+    predictionEvent.description ?? pick(locale, "Прогнозы, правила и результаты события на Premarex.", "Event predictions, rules and results on Premarex."), locale);
 }
 
 export default async function EventByIdPage({ params }: EventByIdPageProps) {

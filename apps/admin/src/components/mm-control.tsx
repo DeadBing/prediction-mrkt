@@ -1,168 +1,220 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AdminClientApiError, getMarketMaker, setMarketMakerKillSwitch, updateMarketMaker } from "@/lib/admin-client-api";
-import type { MarketMakerConfigInput, MarketMakerResponse, MarketMonitor } from "@/lib/admin-types";
+import { AdminClientApiError, confirmMarketMakerCapital, getMarketMaker, getMarketMakerCapital, marketMakerErrorMessage,
+  proposeMarketMakerCapital, setMarketMakerKillSwitch, updateMarketMaker } from "@/lib/admin-client-api";
+import { getCurrentAdmin } from "@/lib/auth-api";
+import type { MarketMakerCapitalRequest, MarketMakerCapitalSnapshot, MarketMakerConfigInput, MarketMakerResponse, MarketMonitor } from "@/lib/admin-types";
 import { marketMakerStatus, savedMarketMakerConfig } from "@/lib/mm-state";
-import { formatContractPrice, formatNumber, formatVusdFromAtoms } from "@/lib/format";
+import { formatNumber, formatVusdFromAtoms } from "@/lib/format";
 import { useAdminI18n } from "@/i18n/provider";
 import { Badge } from "./ui";
 import { Icon } from "./icon";
 
-type MmState = MarketMonitor["mm"];
-type EligibleSystemAccount = NonNullable<MarketMonitor["eligibleSystemAccounts"]>[number];
-type RequestState = "idle" | "loading" | "saving" | "kill";
+const quoteFields = [
+  ["spreadAtoms", "Спред, атомы"], ["levels", "Уровни котирования"], ["levelSpacingAtoms", "Шаг уровней"],
+  ["quoteSize", "Размер котировки"], ["maxCashBudgetAtoms", "Бюджет заявок BUY, атомы"], ["maxInventoryPerOutcome", "Максимальный инвентарь"],
+] as const;
 
-const configFromInitial = (initial: MmState): MarketMakerConfigInput => ({
-  systemAccountId: initial.systemAccountId ?? "",
-  enabled: initial.enabled,
-  spreadAtoms: initial.spreadAtoms ?? Math.max(2, Math.round(initial.targetSpread * 100)),
-  levels: initial.levels ?? 3,
-  levelSpacingAtoms: initial.levelSpacingAtoms ?? 100,
-  quoteSize: initial.quoteSize ?? initial.orderSize,
+const configFromInitial = (initial: MarketMonitor["mm"]): MarketMakerConfigInput => ({
+  systemAccountId: initial.systemAccountId ?? "", enabled: initial.enabled,
+  spreadAtoms: initial.spreadAtoms ?? Math.max(2, Math.round(initial.targetSpread * 100)), levels: initial.levels ?? 3,
+  levelSpacingAtoms: initial.levelSpacingAtoms ?? 100, quoteSize: initial.quoteSize ?? initial.orderSize,
   maxCashBudgetAtoms: initial.maxCashBudgetAtoms ?? initial.treasuryLimitAtoms,
   maxInventoryPerOutcome: initial.maxInventoryPerOutcome ?? initial.maxInventory,
 });
 
-export function MmControl({ marketId, initial, eligibleSystemAccounts, mockMode }: { marketId: string; initial: MmState; eligibleSystemAccounts: EligibleSystemAccount[]; mockMode: boolean }) {
+type Action = "start" | "stop" | "kill" | "propose" | "confirm";
+export function MmControl({ marketId, initial, mockMode }: {
+  marketId: string; initial: MarketMonitor["mm"]; mockMode: boolean;
+}) {
   const { locale, t } = useAdminI18n();
-  const [config, setConfig] = useState(() => ({
-    ...configFromInitial(initial),
-    systemAccountId: initial.systemAccountId ?? eligibleSystemAccounts[0]?.id ?? (mockMode ? "mock-system-mm" : ""),
-  }));
+  const [config, setConfig] = useState(() => configFromInitial(initial));
   const [snapshot, setSnapshot] = useState<MarketMakerResponse | null>(() => mockMode ? {
     config: { ...configFromInitial(initial), killSwitch: initial.killSwitch ?? false },
     state: { lastRefreshAt: initial.lastHeartbeat, lastError: null, consecutiveErrors: 0 },
-    runtimeEnabled: initial.runtimeEnabled, refreshSeconds: 5, activeQuotes: 0, reservedQuoteAtoms: 0,
+    runtimeEnabled: false, refreshSeconds: 5, activeQuotes: 0, reservedQuoteAtoms: 0,
     inventories: initial.inventories ?? [], acceptsOrders: false, observedAt: initial.lastHeartbeat,
   } : null);
-  const [nowMilliseconds, setNowMilliseconds] = useState(0);
+  const [budget, setBudget] = useState<MarketMakerCapitalSnapshot | null>(() => mockMode ? {
+    runtimeEnabled: false, pilotMaxLossAtoms: 0, pilotUsedRiskAtoms: 0, capital: null, pendingProposal: null,
+  } : null);
+  const [draft, setDraft] = useState({ capitalAtoms: 0, maxLossAtoms: 0, completeSets: 0, reason: "" });
+  const [adminId, setAdminId] = useState(mockMode ? "mock-admin" : "");
   const [expanded, setExpanded] = useState(false);
-  const [requestState, setRequestState] = useState<RequestState>(mockMode ? "idle" : "loading");
-  const [feedback, setFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
-  const requestVersion = useRef(0);
+  const [now, setNow] = useState(0);
+  const [loading, setLoading] = useState(!mockMode);
+  const [fresh, setFresh] = useState(mockMode);
+  const [action, setAction] = useState<Action | null>(null);
+  const [feedback, setFeedback] = useState<{ error: boolean; text: string } | null>(null);
   const busy = useRef(false);
-  const runtimeLocked = !(snapshot?.runtimeEnabled ?? initial.runtimeEnabled);
+  const version = useRef(0);
+  const proposalRetry = useRef<{ body: string; id: string } | null>(null);
+  const capital = budget?.capital;
+  const pending = budget?.pendingProposal;
+  const runtime = snapshot?.runtimeEnabled && budget?.runtimeEnabled;
   const killSwitch = snapshot?.config.killSwitch ?? initial.killSwitch ?? false;
-  const hasRemoteConfig = snapshot !== null;
   const saved = snapshot ? savedMarketMakerConfig(snapshot.config) : configFromInitial(initial);
-  const dirty = JSON.stringify(config) !== JSON.stringify(saved);
-  const reservedQuoteAtoms = snapshot?.reservedQuoteAtoms ?? 0;
-  const usage = saved.maxCashBudgetAtoms > 0 ? Math.round(reservedQuoteAtoms / saved.maxCashBudgetAtoms * 100) : 0;
-  const inventories = snapshot?.inventories.length ? snapshot.inventories : initial.inventories ?? [];
-  const inventoryTotal = inventories.reduce((total, inventory) => total + inventory.quantity, 0);
+  const amount = (atoms: number) => formatVusdFromAtoms(atoms, false, locale);
 
   useEffect(() => {
     if (mockMode) return;
     let cancelled = false;
     const read = async (first: boolean) => {
-      const version = ++requestVersion.current;
+      const current = ++version.current;
       try {
-        const remote = await getMarketMaker(marketId);
-        if (cancelled || version !== requestVersion.current) return;
-        setSnapshot(remote);
-        setNowMilliseconds(Date.now());
-        if (first) setConfig(savedMarketMakerConfig(remote.config));
-      } catch (error) {
-        if (cancelled || version !== requestVersion.current) return;
-        if (error instanceof AdminClientApiError && error.status === 404) setSnapshot(null);
-        else setFeedback({ tone: "error", text: t("Не удалось подтвердить состояние MM") });
+        const [remote, remoteBudget, admin] = await Promise.all([
+          getMarketMaker(marketId).catch((error: unknown) => {
+            if (error instanceof AdminClientApiError && error.status === 404) return null;
+            throw error;
+          }), getMarketMakerCapital(marketId), first ? getCurrentAdmin() : Promise.resolve(null),
+        ]);
+        if (cancelled || current !== version.current) return;
+        setSnapshot(remote); setBudget(remoteBudget); setFresh(true); setNow(Date.now());
+        if (admin) setAdminId(admin.id);
+        if (first) {
+          if (remote) setConfig(savedMarketMakerConfig(remote.config));
+          if (remoteBudget.capital) setDraft((previous) => ({ ...previous,
+            capitalAtoms: remoteBudget.capital!.fundedAtoms, maxLossAtoms: remoteBudget.capital!.maxLossAtoms }));
+        }
+      } catch {
+        if (!cancelled && current === version.current) setFresh(false);
       } finally {
-        if (first && !cancelled && version === requestVersion.current) setRequestState("idle");
+        if (!cancelled && current === version.current) setLoading(false);
       }
     };
     void read(true);
-    const timer = window.setInterval(() => {
-      setNowMilliseconds(Date.now());
-      if (!busy.current) void read(false);
-    }, 5_000);
-    return () => { cancelled = true; requestVersion.current++; window.clearInterval(timer); };
-  }, [marketId, mockMode, t]);
+    const timer = window.setInterval(() => { setNow(Date.now()); if (!busy.current) void read(false); }, 5_000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [marketId, mockMode]);
 
-  const setNumber = (key: keyof MarketMakerConfigInput, value: string) => {
-    setConfig((current) => ({ ...current, [key]: Number(value) }));
-  };
-
-  const mutate = async (action: "save" | "kill") => {
-    const activeKillSwitch = action === "kill" ? !killSwitch : killSwitch;
-    if (action === "kill" && activeKillSwitch && !window.confirm(t("Активировать kill switch и снять котировки System MM?"))) return;
-    if (action === "save") {
-      const numeric = [config.spreadAtoms, config.levels, config.levelSpacingAtoms, config.quoteSize, config.maxCashBudgetAtoms, config.maxInventoryPerOutcome];
-      if (!config.systemAccountId || numeric.some((value) => !Number.isSafeInteger(value) || value <= 0) ||
-          config.spreadAtoms < 2 || config.spreadAtoms >= 10_000 || config.levels > 10 || config.levelSpacingAtoms >= 10_000) {
-        setFeedback({ tone: "error", text: t("Проверьте лимиты: spread 2–9999 atoms, levels 1–10, остальные значения должны быть положительными.") });
-        return;
+  const mutate = async (requested: Action) => {
+    if (busy.current) return;
+    let proposal: MarketMakerCapitalRequest | null = null;
+    if (requested === "propose") {
+      const values = [...quoteFields.map(([key]) => config[key]), draft.capitalAtoms, draft.maxLossAtoms, draft.completeSets];
+      if (values.some((value) => !Number.isSafeInteger(value) || value < 0) || draft.capitalAtoms <= 0 ||
+          draft.capitalAtoms < (capital?.fundedAtoms ?? 0) || draft.maxLossAtoms > draft.capitalAtoms || draft.completeSets > 10_000 ||
+          draft.reason.trim().length < 5 || draft.reason.trim().length > 1000 || config.spreadAtoms < 2 || config.spreadAtoms >= 10_000 ||
+          config.levels < 1 || config.levels > 10 || config.levelSpacingAtoms < 1 || config.levelSpacingAtoms >= 10_000 ||
+          config.quoteSize <= 0 || config.maxCashBudgetAtoms <= 0 || config.maxInventoryPerOutcome <= 0) {
+        setFeedback({ error: true, text: "Проверьте капитал, лимит потерь, полные наборы и причину" }); return;
       }
+      const fields = { ...draft, reason: draft.reason.trim(), spreadAtoms: config.spreadAtoms, levels: config.levels,
+        levelSpacingAtoms: config.levelSpacingAtoms, quoteSize: config.quoteSize,
+        maxCashBudgetAtoms: config.maxCashBudgetAtoms, maxInventoryPerOutcome: config.maxInventoryPerOutcome };
+      const body = JSON.stringify(fields);
+      if (proposalRetry.current?.body !== body) proposalRetry.current = { body, id: crypto.randomUUID() };
+      proposal = { ...fields, id: proposalRetry.current.id };
     }
-    busy.current = true;
-    const version = ++requestVersion.current;
-    setRequestState(action === "save" ? "saving" : "kill");
-    setFeedback(null);
+    busy.current = true; const current = ++version.current; setAction(requested); setFeedback(null);
     try {
       let error: string | null = null;
-      let remote: MarketMakerResponse;
-      if (mockMode && snapshot) {
-        remote = { ...snapshot, config: { ...(action === "save" ? config : snapshot.config), killSwitch: activeKillSwitch } };
+      if (mockMode) {
+        if (requested !== "propose" || !proposal) throw new Error();
+        setBudget((previous) => previous && ({ ...previous, pendingProposal: {
+          id: proposal.id, proposedBy: adminId, confirmedBy: null, expectedRevision: capital?.revision ?? 0,
+          createdAt: new Date().toISOString(), confirmedAt: null, cancelledAt: null, request: proposal,
+        } }));
       } else {
-        const result = action === "save"
-          ? await updateMarketMaker(marketId, config)
-          : await setMarketMakerKillSwitch(marketId, activeKillSwitch);
-        error = result.error;
-        remote = await getMarketMaker(marketId);
+        if (requested === "propose" && proposal) await proposeMarketMakerCapital(marketId, proposal);
+        else if (requested === "confirm" && pending) await confirmMarketMakerCapital(marketId, pending.id);
+        else if (requested === "kill") error = (await setMarketMakerKillSwitch(marketId, !killSwitch)).error;
+        else error = (await updateMarketMaker(marketId, { ...saved, enabled: requested === "start" })).error;
+        const [remote, remoteBudget] = await Promise.all([getMarketMaker(marketId), getMarketMakerCapital(marketId)]);
+        if (current !== version.current) return;
+        setSnapshot(remote); setBudget(remoteBudget); setFresh(true); setNow(Date.now());
+        if (requested === "confirm") {
+          setConfig(savedMarketMakerConfig(remote.config));
+          setDraft((previous) => ({ ...previous, completeSets: 0,
+            capitalAtoms: remoteBudget.capital!.fundedAtoms, maxLossAtoms: remoteBudget.capital!.maxLossAtoms }));
+        }
       }
-      if (version !== requestVersion.current) return;
-      setSnapshot(remote);
-      setNowMilliseconds(Date.now());
-      if (action === "save") { setConfig(savedMarketMakerConfig(remote.config)); setExpanded(false); }
-      setFeedback(error
-        ? { tone: "error", text: t("Настройки сохранены, но котирование остановлено с ошибкой.") }
-        : { tone: "success", text: t(action === "save" ? "Конфигурация MM сохранена" : activeKillSwitch ? "Kill switch активирован" : "Kill switch снят") });
-    } catch {
-      if (version === requestVersion.current) setFeedback({ tone: "error", text: t("Не удалось подтвердить состояние MM") });
-    } finally {
-      if (version === requestVersion.current) setRequestState("idle");
-      busy.current = false;
-    }
+      if (requested === "propose") proposalRetry.current = null;
+      setFeedback({ error: !!error, text: error ? marketMakerErrorMessage(error) : requested === "propose"
+        ? "Предложение сохранено. Требуется другой администратор." : requested === "confirm"
+          ? "Капитал согласован. Можно запустить утверждённые котировки." : "Состояние MM обновлено" });
+    } catch (error) {
+      if (current === version.current) setFeedback({ error: true,
+        text: error instanceof AdminClientApiError ? error.message : "Не удалось подтвердить состояние MM" });
+    } finally { if (current === version.current) setAction(null); busy.current = false; }
   };
 
-  const status = requestState === "loading" ? "загрузка конфигурации…" : runtimeLocked ? "Отключён на запуске" : marketMakerStatus(snapshot, nowMilliseconds);
-  const active = status === "Котирование активно";
+  const status = loading ? "загрузка конфигурации…" : marketMakerStatus(snapshot, now);
+  const canStart = fresh && runtime && capital && !capital.returnedAt && !killSwitch && snapshot?.acceptsOrders &&
+    capital.risk.worstLossAtoms <= capital.maxLossAtoms && budget.pilotMaxLossAtoms > 0 && budget.pilotUsedRiskAtoms <= budget.pilotMaxLossAtoms;
+  const stopped = !snapshot?.config.enabled;
+  const terminal = !!capital?.returnedAt;
+  const inventories = snapshot?.inventories ?? initial.inventories ?? [];
   const heartbeat = snapshot?.state?.lastRefreshAt;
-  const heartbeatText = heartbeat && Number.isFinite(Date.parse(heartbeat))
-    ? new Intl.DateTimeFormat(locale === "ru" ? "ru-RU" : "en-US", { dateStyle: "short", timeStyle: "medium" }).format(new Date(heartbeat))
-    : t("Обновлений ещё не было");
+  const heartbeatText = heartbeat ? new Intl.DateTimeFormat(locale === "ru" ? "ru-RU" : "en-US",
+    { dateStyle: "short", timeStyle: "medium" }).format(new Date(heartbeat)) : t("Обновлений ещё не было");
 
-  return (
-    <section className="panel mm-panel">
-      <div className="mm-panel__top">
-        <div><span className="section-icon"><Icon name="zap" width={19} height={19} /></span><div><h2>{t("System MM · будущий этап")}</h2><p>{runtimeLocked ? t("На запуске Premarex не выставляет собственные заявки") : initial.strategy}</p></div></div>
-        <label className="switch" title={runtimeLocked ? t("Функция физически отключена конфигурацией запуска") : undefined}><input type="checkbox" checked={config.enabled} onChange={(event) => { setConfig((current) => ({ ...current, enabled: event.target.checked })); setExpanded(true); }} disabled={runtimeLocked || requestState !== "idle"} aria-label={t("Включить System MM")} /><span /></label>
-      </div>
-      <div className={`mm-state mm-state--${active ? "on" : "off"}`}><span /><strong>{t(status)}</strong><small>{t("Последнее обновление: {value}", { value: heartbeatText })}</small></div>
-      <div className="mm-quote-grid"><div><span>{t("Справедливая цена")}</span><strong>{formatContractPrice(initial.fairValue, locale)}</strong></div><div><span>{t("Целевой спред")}</span><strong>{formatVusdFromAtoms(config.spreadAtoms, false, locale)}</strong></div><div><span>{t("Размер ордера")}</span><strong>{formatNumber(config.quoteSize, locale)}</strong></div></div>
-      <div className="inventory-block">
-        <div className="inventory-head"><span>{t("Инвентарь")}</span><b>{formatNumber(inventoryTotal, locale)} / {formatNumber(config.maxInventoryPerOutcome, locale)}</b></div>
-        <div className="inventory-outcomes">{inventories.map((inventory) => <span key={inventory.outcomeId}><strong>{t(inventory.title)}</strong><b>{formatNumber(inventory.quantity, locale)}</b><small>{formatNumber(inventory.reservedQuantity, locale)} {t("в резерве")}</small></span>)}</div>
-      </div>
-      <div className="treasury-block"><div><span>{t("Резерв BUY этого рынка")}</span><strong>{formatVusdFromAtoms(reservedQuoteAtoms, true, locale)} <small>{t("из {value}", { value: formatVusdFromAtoms(config.maxCashBudgetAtoms, true, locale) })}</small></strong></div><div className="progress-bar"><span style={{ width: `${Math.min(100, usage)}%` }} /></div></div>
-      {!runtimeLocked && expanded ? <div className="mm-settings mm-settings--api">
-        <label>{t("Системный аккаунт")} <div><select value={config.systemAccountId} onChange={(event) => setConfig((current) => ({ ...current, systemAccountId: event.target.value }))} disabled={hasRemoteConfig}>{eligibleSystemAccounts.length ? eligibleSystemAccounts.map((account) => <option value={account.id} key={account.id}>{account.name}</option>) : <option value={config.systemAccountId}>{config.systemAccountId || t("Нет доступного аккаунта")}</option>}</select></div></label>
-        <label>{t("Спред, атомы")} <div><input type="number" min="2" max="9999" value={config.spreadAtoms} onChange={(event) => setNumber("spreadAtoms", event.target.value)} /></div></label>
-        <label>{t("Уровни котирования")} <div><input type="number" min="1" max="10" value={config.levels} onChange={(event) => setNumber("levels", event.target.value)} /></div></label>
-        <label>{t("Шаг уровней")} <div><input type="number" min="1" value={config.levelSpacingAtoms} onChange={(event) => setNumber("levelSpacingAtoms", event.target.value)} /></div></label>
-        <label>{t("Размер котировки")} <div><input type="number" min="1" value={config.quoteSize} onChange={(event) => setNumber("quoteSize", event.target.value)} /></div></label>
-        <label>{t("Бюджет заявок BUY, атомы")} <div><input type="number" min="1" value={config.maxCashBudgetAtoms} onChange={(event) => setNumber("maxCashBudgetAtoms", event.target.value)} /></div></label>
-        <label>{t("Максимальный инвентарь")} <div><input type="number" min="1" value={config.maxInventoryPerOutcome} onChange={(event) => setNumber("maxInventoryPerOutcome", event.target.value)} /></div></label>
-      </div> : null}
-      {dirty && !runtimeLocked ? <p className="inline-feedback">{t("Есть несохранённые изменения")}</p> : null}
-      {feedback ? <div className={`inline-feedback inline-feedback--${feedback.tone}`}>{feedback.text}</div> : null}
-      <div className="mm-actions">
-        {runtimeLocked ? <Badge tone="neutral">{t("Функция отключена · MarketMaker:Enabled=false")}</Badge> : <>
-          {expanded ? <button className="button button--primary" type="button" onClick={() => void mutate("save")} disabled={requestState !== "idle"}>{requestState === "saving" ? <span className="button-spinner" /> : <Icon name="check" width={15} height={15} />} {t(requestState === "saving" ? "Сохраняем…" : "Сохранить")}</button> : <button className="button button--secondary" type="button" onClick={() => setExpanded(true)} disabled={requestState === "loading"}><Icon name="sliders" width={15} height={15} /> {t("Параметры")}</button>}
-          <button className={`button ${killSwitch ? "button--secondary" : "button--danger"}`} type="button" onClick={() => void mutate("kill")} disabled={requestState !== "idle" || !hasRemoteConfig}>{requestState === "kill" ? <span className={killSwitch ? "button-spinner button-spinner--dark" : "button-spinner"} /> : <Icon name={killSwitch ? "play" : "pause"} width={15} height={15} />} {t(killSwitch ? "Снять kill switch" : "Kill switch")}</button>
-        </>}
-      </div>
-      <div className="mm-guard"><Icon name="shield" width={15} height={15} /><span>{t(runtimeLocked ? "Включение потребует отдельного пилота, риск-капитала и двух подтверждений" : "Бюджет BUY ограничивает заявки; он не является лимитом общего убытка.")}</span><Badge tone={active ? "positive" : "warning"}>{t(active ? "Котирование активно" : "Остановлено")}</Badge></div>
-    </section>
-  );
+  return <section className="panel mm-panel">
+    <div className="mm-panel__top"><div><span className="section-icon"><Icon name="zap" width={19} height={19} /></span>
+      <div><h2>{t("System MM · риск-капитал")}</h2><p>{t("Отдельный бюджет рынка · согласование двумя администраторами")}</p></div></div>
+      <Badge tone={status === "Котирование активно" ? "positive" : "neutral"}>{t(status)}</Badge></div>
+    <p className="inline-feedback">{t("Последнее обновление: {value}", { value: heartbeatText })}</p>
+    {!fresh && !loading ? <p className="inline-feedback inline-feedback--error">{t("Не удалось подтвердить состояние MM")}</p> : null}
+    {snapshot?.state?.lastError ? <p className="inline-feedback inline-feedback--error">{t(marketMakerErrorMessage(snapshot.state.lastError))}</p> : null}
+    <div className="mm-quote-grid">
+      <div><span>{t("Выделенный капитал")}</span><strong>{amount(capital?.fundedAtoms ?? 0)}</strong></div>
+      <div><span>{t("Доступные средства")}</span><strong>{amount(capital?.availableAtoms ?? 0)}</strong></div>
+      <div><span>{t("Резерв BUY этого рынка")}</span><strong>{amount(capital?.reservedAtoms ?? 0)}</strong></div>
+    </div>
+    <div className="mm-quote-grid">
+      <div><span>{t("Риск по худшему исходу")}</span><strong>{amount(capital?.risk.worstLossAtoms ?? 0)}</strong></div>
+      <div><span>{t("Лимит потерь")}</span><strong>{amount(capital?.maxLossAtoms ?? 0)}</strong></div>
+      <div><span>{t("Остаток лимита")}</span><strong>{amount(Math.max(0, (capital?.maxLossAtoms ?? 0) - (capital?.risk.worstLossAtoms ?? 0)))}</strong></div>
+    </div>
+    <p className="inline-feedback">{t("Общий риск пилота: {used} из {limit}", { used: amount(budget?.pilotUsedRiskAtoms ?? 0), limit: amount(budget?.pilotMaxLossAtoms ?? 0) })}</p>
+    {capital && capital.reservedRiskAtoms > capital.maxLossAtoms ? <p className="inline-feedback inline-feedback--error">{t("Новый лимит ниже накопленного риска. Котирование остановлено, прежний риск остаётся в бюджете пилота.")}</p> : null}
+    {terminal ? <p className="inline-feedback">{t("Возвращено Treasury: {value}. Итог: {result}.", {
+      value: amount(capital.returnedAtoms), result: amount(capital.returnedAtoms - capital.fundedAtoms),
+    })}</p> : <div className="inventory-outcomes">{inventories.map((inventory) => {
+      const risk = capital?.risk.outcomes.find((outcome) => outcome.outcomeId === inventory.outcomeId);
+      return <span key={inventory.outcomeId}><strong>{t(inventory.title)}</strong><b>{formatNumber(inventory.quantity, locale)} {t("токенов")}</b>
+        <small>{formatNumber(inventory.reservedQuantity, locale)} {t("в резерве")}</small>
+        {risk ? <><small>{t("Остаток при победе: {value}", { value: amount(risk.terminalAtoms) })}</small><small>{t("Результат: {value}", { value: amount(risk.profitLossAtoms) })}</small></> : null}</span>;
+    })}</div>}
+    <div className="mm-actions">
+      <button className="button button--primary" type="button" disabled={!!action || !snapshot || (stopped && !canStart)}
+        onClick={() => void mutate(stopped ? "start" : "stop")}>{t(stopped ? "Запустить утверждённые котировки" : "Остановить котирование")}</button>
+      <button className={`button ${killSwitch ? "button--secondary" : "button--danger"}`} type="button"
+        disabled={!!action || !snapshot || (killSwitch && (!fresh || !runtime || !capital || terminal))}
+        onClick={() => void mutate("kill")}>{t(killSwitch ? "Снять kill switch" : "Kill switch")}</button>
+    </div>
+    {!capital ? <p className="inline-feedback">{t("Сначала согласуйте риск-капитал с другим администратором")}</p> : null}
+    {!runtime ? <p className="inline-feedback">{t("Для финансирования включите пилот и задайте общий лимит риска")}</p> : null}
+    {pending ? <div className="mm-capital-proposal">
+      <h3>{t("Ожидает второго администратора")}</h3>
+      <p>{t("Автор: {id}. Версия бюджета: {revision}.", { id: pending.proposedBy, revision: pending.expectedRevision })}</p>
+      <dl><dt>{t("Выделенный капитал")}</dt><dd>{amount(pending.request.capitalAtoms)}</dd>
+        <dt>{t("Лимит потерь")}</dt><dd>{amount(pending.request.maxLossAtoms)}</dd>
+        <dt>{t("Добавить полных наборов")}</dt><dd>{formatNumber(pending.request.completeSets, locale)}</dd>
+        {quoteFields.map(([key, label]) => <div key={key}><dt>{t(label)}</dt><dd>{formatNumber(pending.request[key], locale)}</dd></div>)}</dl>
+      <p>{pending.request.reason}</p>
+      <button className="button button--primary" type="button" onClick={() => void mutate("confirm")}
+        disabled={!!action || !fresh || !runtime || !adminId || pending.proposedBy === adminId || !snapshot?.acceptsOrders || terminal || pending.expectedRevision !== (capital?.revision ?? 0)}>
+        {t("Подтвердить параметры и выделить средства")}</button>
+      {pending.proposedBy === adminId ? <p>{t("Предложение должен подтвердить другой администратор")}</p> : null}
+    </div> : null}
+    {!terminal ? <>
+      <button className="button button--secondary" type="button" onClick={() => setExpanded(!expanded)}>{t(expanded ? "Скрыть параметры" : "Предложить капитал и параметры")}</button>
+      {expanded ? <fieldset className="mm-capital-form" disabled={!!action}>
+        <p>{t("Суммы в атомах: 10 000 атомов = 1 VUSD. Капитал — итоговая сумма выделения; наборы добавляются один раз при подтверждении.")}</p>
+        <div className="mm-settings">
+          {([["capitalAtoms", "Капитал, атомы"], ["maxLossAtoms", "Лимит потерь, атомы"], ["completeSets", "Добавить полных наборов"]] as const).map(([key, label]) =>
+            <label key={key}>{t(label)}<div><input type="number" min="0" step="1" value={draft[key]} onChange={(event) => setDraft((previous) => ({ ...previous, [key]: Number(event.target.value) }))} /></div></label>)}
+          {quoteFields.map(([key, label]) => <label key={key}>{t(label)}<div><input type="number" min="1" step="1" value={config[key]}
+            onChange={(event) => setConfig((previous) => ({ ...previous, [key]: Number(event.target.value) }))} /></div></label>)}
+        </div>
+        <label className="mm-capital-reason">{t("Причина")}<textarea maxLength={1000} value={draft.reason} onChange={(event) => setDraft((previous) => ({ ...previous, reason: event.target.value }))} /></label>
+        <p>{t("Новое предложение заменяет прежнее согласование. Финансирование само по себе не запускает котировки.")}</p>
+        <button className="button button--primary" type="button" disabled={!fresh} onClick={() => void mutate("propose")}>{t("Отправить на согласование")}</button>
+      </fieldset> : null}
+    </> : null}
+    {feedback ? <p role="status" className={`inline-feedback inline-feedback--${feedback.error ? "error" : "success"}`}>{t(feedback.text)}</p> : null}
+    <div className="mm-guard"><Icon name="shield" width={15} height={15} /><span>{t("Автопополнения нет. После остановки позиции остаются до расчёта рынка.")}</span></div>
+  </section>;
 }

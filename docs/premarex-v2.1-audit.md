@@ -8,7 +8,7 @@
 
 Основной launch-path приведён близко к ТЗ v2.1: часовые рынки BTC/USDT и ETH/USDT, виртуальный VUSD, полностью обеспеченная торговля между участниками, создание полного набора из двух встречных BUY-заявок, fail-closed результат по двум подтверждениям Binance Spot, пятиминутная задержка выплаты и выключенный System MM. Собственные immutable fills уже дают настоящую историю цены контракта и live-стакан без ClickHouse.
 
-Это ещё не production sign-off. Контур споров, persisted global safe-stop, correction/compensation, симметричный close-lock, `Expired` и реальный PostgreSQL race harness теперь реализованы. Главные оставшиеся блокеры относятся к административной неизменяемости/WORM-аудиту и maker/checker для будущего включения System MM и увеличения риска.
+Это ещё не production sign-off. Контур споров, persisted global safe-stop, correction/compensation, симметричный close-lock, `Expired`, отдельный риск-капитал MM и maker/checker реализованы. Остаются административная неизменяемость/WORM-аудит, разделение ролей и отдельное эксплуатационное решение о production-пилоте.
 
 Обозначения:
 
@@ -47,8 +47,8 @@
 | Идемпотентные order/grant/settlement операции | **Выполнено в коде и PostgreSQL** | Order replay проверяет fingerprint до lifecycle guard; journals имеют idempotency keys; terminal settlement повторно не платит. Реальный Npgsql harness подтверждает concurrent complementary place и cancel-vs-fill через независимые connections. |
 | System MM выключен на запуске | **Выполнено** | `MarketMaker:Enabled=false` по умолчанию, seeder не создаёт MM quotes/config, API не позволяет public source `MarketMaker`, admin не может включить per-market MM при выключенном runtime. |
 | Защита от stale System MM order | **Выполнено** | Order path сразу suspend-ит затронутый рынок при stale MM order. Worker с первого цикла и далее сканирует такие orders, suspend-ит рынок, отменяет открытые orders, включает kill switch/state error и пишет lifecycle + critical incident. |
-| Maker/checker для System MM и повышения риска | **Не реализовано** | Dormant MM-код остаётся будущим этапом, но при будущем включении нет двух независимых approvals и утверждённого risk-capital gate. Resolution second-admin уже есть. |
-| Технический пилот System MM на выбранных рынках | **Реализовано для тестового контура** | Атомарная замена котировок, сериализованная остановка, корректная implied liquidity, мониторинг persisted state и PostgreSQL-сценарии находятся в [описании пилота](market-maker-pilot.md). Это не допуск к production: отдельный капитал и maker/checker остаются следующим этапом. |
+| Maker/checker для System MM и повышения риска | **Реализовано для выбранных рынков** | Отдельный Treasury-funded кошелёк, точное предложение и подтверждение другим администратором, контроль версий, идемпотентность, лимит худшего исхода и общий бюджет пилота. Автопополнений нет. |
+| Технический пилот System MM на выбранных рынках | **Реализовано для тестового контура** | Атомарная замена котировок, остановка, implied liquidity, риск-капитал и PostgreSQL-сценарии описаны в [пилоте](market-maker-pilot.md). Runtime остаётся выключенным, общий лимит по умолчанию нулевой; production-активация отдельно не проводилась. |
 | История рыночной цены | **Выполнено без ClickHouse** | `/history` строит bounded OHLC из собственных immutable fills в PostgreSQL: до 50 000 исходных fills и 500 точек на outcome, диапазоны `1h/1d/1w/1mo/all`, `no-store`. |
 | Live стакан и сделки | **Выполнено** | `/book` возвращает `bookVersion`, агрегированные native levels и 50 последних fill legs в строгом порядке `createdAt/matchSequence/executionIndex`; SignalR обновляет public/private состояние, reconnect делает REST resync. |
 | Realtime event contract | **Выполнено** | Неприказные public/private payloads сериализуются единообразно в camelCase; trade payload сохраняет execution grouping/order. Клиент дедуплицирует sequence и coalesced-refetch-ит snapshots. |
@@ -103,7 +103,7 @@ ClickHouse на текущем масштабе не нужен: bounded Postgre
 
 ### P0 — обязательны до публичного production-пилота
 
-1. **Maker/checker для будущего System MM и повышения риска:** отдельный risk capital, два разных approver, запрет обхода superadmin и immutable approval trail. Текущий second-admin для resolution сохраняется как уже реализованная защита.
+1. **Эксплуатационное согласование System MM:** механизм отдельного капитала, двух администраторов и лимитов реализован; до production-активации нужны утверждённые суммы пилота и обновлённые совместимые API/Worker. Проверки нового механизма и порядок миграции — в [описании пилота](market-maker-pilot.md).
 2. **Административная неизменяемость:** покрыть reason/audit всеми критическими командами, сделать их атомарными с действием и выгружать в WORM/append-only хранилище; ввести раздельные observer/support/operator/risk/finance права.
 
 ### P1 — до расширения пилота

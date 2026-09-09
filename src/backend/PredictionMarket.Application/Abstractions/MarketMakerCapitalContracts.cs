@@ -1,0 +1,21 @@
+using PredictionMarket.Application.Trading;
+
+namespace PredictionMarket.Application.Abstractions;
+
+public sealed record MarketMakerCapitalRequest(Guid Id, long CapitalAtoms, long MaxLossAtoms, long CompleteSets,
+    int SpreadAtoms, int Levels, int LevelSpacingAtoms, long QuoteSize, long MaxCashBudgetAtoms,
+    long MaxInventoryPerOutcome, string Reason);
+public sealed record MarketMakerCapitalProposalView(Guid Id, Guid ProposedBy, Guid? ConfirmedBy, long ExpectedRevision,
+    DateTimeOffset CreatedAt, DateTimeOffset? ConfirmedAt, DateTimeOffset? CancelledAt, MarketMakerCapitalRequest Request);
+public sealed record MarketMakerCapitalView(Guid AccountId, long FundedAtoms, long MaxLossAtoms, long ReservedRiskAtoms,
+    long Revision, Guid ApprovedProposalId, long AvailableAtoms, long ReservedAtoms, long ReturnedAtoms,
+    long FinalLossAtoms, DateTimeOffset? ReturnedAt, MarketMakerRisk Risk);
+public sealed record MarketMakerCapitalSnapshot(MarketMakerCapitalView? Capital, MarketMakerCapitalProposalView? PendingProposal,
+    long PilotMaxLossAtoms, long PilotUsedRiskAtoms, bool RuntimeEnabled);
+public interface IMarketMakerCapitalService
+{
+    Task<MarketMakerCapitalSnapshot> GetAsync(Guid marketId, CancellationToken cancellationToken = default);
+    Task<MarketMakerCapitalProposalView> ProposeAsync(Guid marketId, Guid adminId, MarketMakerCapitalRequest request, CancellationToken cancellationToken = default);
+    Task<MarketMakerCapitalProposalView> ConfirmAsync(Guid marketId, Guid proposalId, Guid adminId, CancellationToken cancellationToken = default);
+    Task ReturnSettledAsync(int maxMarkets, CancellationToken cancellationToken = default);
+}

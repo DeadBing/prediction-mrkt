@@ -10,7 +10,7 @@ public enum WhiteLabelStatus { Draft, Active, Suspended }
 
 /// <summary>The theme modes a white label can be styled for; mirrors the public site theme cookie.</summary>
 public enum ColorSchemeMode { Light, Dark }
-public enum WalletAccountKind { User, SystemMarketMaker, Treasury, MarketCollateral }
+public enum WalletAccountKind { User, SystemMarketMaker, Treasury, MarketCollateral, MarketMakerRisk }
 public enum LedgerBucket { Available, Reserved, Collateral }
 public enum LedgerJournalType
 {

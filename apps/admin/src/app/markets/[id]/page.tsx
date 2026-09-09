@@ -171,7 +171,7 @@ export default async function MarketMonitorPage({ params, searchParams }: { para
         </div>
 
         <aside className="monitor-side">
-          <MmControl marketId={market.id} initial={data.mm} eligibleSystemAccounts={data.eligibleSystemAccounts ?? []} mockMode={mockMode} />
+          <MmControl marketId={market.id} initial={data.mm} mockMode={mockMode} />
           <section className="panel invariant-panel">
             <SectionHeading title={t("Снимок контура")} description={t("Не заменяет транзакционный reconciliation")} />
             <div className="invariant-list">
@@ -226,7 +226,7 @@ function timeInForceLabel(value: string) {
 }
 
 function accountKindLabel(value: string | undefined, t: (message: string) => string) {
-  if (value === "SystemMarketMaker") return t("Системный маркет-мейкер");
+  if (value === "SystemMarketMaker" || value === "MarketMakerRisk") return t("Системный маркет-мейкер");
   if (value === "User") return t("Пользовательский кошелёк");
   return value ?? "—";
 }

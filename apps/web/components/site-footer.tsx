@@ -21,6 +21,10 @@ export async function SiteFooter({ brand = null }: { brand?: BrandChrome | null 
         <nav aria-label={pick(locale, "Ссылки в подвале", "Footer links")}>
           <Link href="/">{pick(locale, "Рынки", "Markets")}</Link>
           <Link href="/leaderboard">{pick(locale, "Рейтинг", "Leaderboard")}</Link>
+          {!brand && <>
+            <Link href="/about">{pick(locale, "О Premarex", "About Premarex")}</Link>
+            <Link href="/how-it-works">{pick(locale, "Как это работает", "How it works")}</Link>
+          </>}
           <Link href="/portfolio">{pick(locale, "Портфель", "Portfolio")}</Link>
           <Link href="/register">{pick(locale, "Создать аккаунт", "Create account")}</Link>
         </nav>

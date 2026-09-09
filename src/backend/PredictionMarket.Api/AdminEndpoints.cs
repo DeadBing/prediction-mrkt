@@ -198,6 +198,18 @@ public static class AdminEndpoints
                     ConfiguredMarkets = db.MarketMakerConfigs.Count(config => config.SystemAccountId == x.Id)
                 }).ToListAsync(ct)));
         admin.MapGet("/markets/{id:guid}/market-maker", GetMarketMakerAsync);
+        admin.MapGet("/markets/{id:guid}/market-maker/capital", async (Guid id, HttpContext context,
+            PredictionMarketDbContext db, IMarketMakerCapitalService service, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return await db.Markets.AnyAsync(x => x.Id == id, ct) ? Results.Ok(await service.GetAsync(id, ct)) : Results.NotFound();
+        });
+        admin.MapPost("/markets/{id:guid}/market-maker/capital/proposals", async (Guid id, MarketMakerCapitalRequest request,
+            System.Security.Claims.ClaimsPrincipal principal, IMarketMakerCapitalService service, CancellationToken ct) =>
+            Results.Ok(await service.ProposeAsync(id, principal.GetUserId(), request, ct))).RequireAntiforgery();
+        admin.MapPost("/markets/{id:guid}/market-maker/capital/proposals/{proposalId:guid}/confirm", async (Guid id, Guid proposalId,
+            System.Security.Claims.ClaimsPrincipal principal, IMarketMakerCapitalService service, CancellationToken ct) =>
+            Results.Ok(await service.ConfirmAsync(id, proposalId, principal.GetUserId(), ct))).RequireAntiforgery();
         admin.MapPut("/markets/{id:guid}/market-maker", async (Guid id, MarketMakerConfiguration request, PredictionMarketDbContext db,
             IMarketMakerService service, IConfiguration configuration, CancellationToken ct) =>
         {
@@ -205,7 +217,7 @@ public static class AdminEndpoints
                 return Results.Conflict(new { error = "market_maker_runtime_disabled" });
             if (!await db.Markets.AnyAsync(x => x.Id == id, ct)) return Results.NotFound();
             var account = await db.WalletAccounts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.SystemAccountId, ct);
-            if (account?.Kind != WalletAccountKind.SystemMarketMaker) return Results.BadRequest(new { error = "system_market_maker_account_required" });
+            if (account?.Kind is not (WalletAccountKind.SystemMarketMaker or WalletAccountKind.MarketMakerRisk)) return Results.BadRequest(new { error = "system_market_maker_account_required" });
             var existingAccountId = await db.MarketMakerConfigs.Where(x => x.MarketId == id)
                 .Select(x => (Guid?)x.SystemAccountId).SingleOrDefaultAsync(ct);
             if (existingAccountId.HasValue && existingAccountId != request.SystemAccountId)

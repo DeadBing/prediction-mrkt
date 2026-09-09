@@ -20,7 +20,7 @@ namespace PredictionMarket.Infrastructure.Tests;
 public sealed partial class PostgresTradingRaceTests
 {
     private static readonly IConfiguration MakerRuntime = new ConfigurationBuilder()
-        .AddInMemoryCollection(new Dictionary<string, string?> { ["MarketMaker:Enabled"] = "true" }).Build();
+        .AddInMemoryCollection(new Dictionary<string, string?> { ["MarketMaker:Enabled"] = "true", ["MarketMaker:MaxPilotLossAtoms"] = "10000000" }).Build();
 
     [Fact]
     public async Task Enabled_mm_provisions_trades_refreshes_and_settles_without_losing_collateral()
@@ -94,6 +94,26 @@ public sealed partial class PostgresTradingRaceTests
         });
         Assert.Equal(2_100_000, await db.WalletAccounts.SumAsync(x => x.AvailableAtoms + x.ReservedAtoms));
         Assert.Equal(0, await db.WalletAccounts.SumAsync(x => x.ReservedAtoms));
+        var capitalService = CapitalService(db, clock);
+        var beforeReturn = (await capitalService.GetAsync(seed.MarketId)).Capital!;
+        var safetyState = await db.PlatformSafetyStates.SingleAsync();
+        safetyState.StopForReconciliationDrift(seed.MarketId, ["return guard fixture"], clock.GetUtcNow());
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<DomainException>(() => capitalService.ReturnSettledAsync(10));
+        Assert.Null((await capitalService.GetAsync(seed.MarketId)).Capital!.ReturnedAt);
+        db.ChangeTracker.Clear();
+        safetyState = await db.PlatformSafetyStates.SingleAsync();
+        safetyState.Recover(seed.AdminId, "Reconciliation fixture recovered", clock.GetUtcNow());
+        await db.SaveChangesAsync();
+        await capitalService.ReturnSettledAsync(10);
+        await capitalService.ReturnSettledAsync(10);
+        var returned = (await capitalService.GetAsync(seed.MarketId)).Capital!;
+        Assert.Equal(beforeReturn.AvailableAtoms, returned.ReturnedAtoms);
+        Assert.Equal(0, returned.AvailableAtoms);
+        Assert.NotNull(returned.ReturnedAt);
+        Assert.Equal(Math.Max(0, returned.FundedAtoms - returned.ReturnedAtoms), returned.FinalLossAtoms);
+        Assert.Equal(returned.FinalLossAtoms, (await capitalService.GetAsync(seed.MarketId)).PilotUsedRiskAtoms);
+        Assert.Equal(1, await db.LedgerJournals.CountAsync(x => x.IdempotencyKey.StartsWith($"mm-capital:return:{seed.MarketId}:")));
         await AssertBalancedJournalsAsync(db);
     }
 
@@ -180,7 +200,7 @@ public sealed partial class PostgresTradingRaceTests
         Assert.False(await db.Orders.AnyAsync(x => x.Id == rolledBackOrder));
         Assert.All(await db.Orders.ToListAsync(), order => Assert.Equal(OrderStatus.Cancelled, order.Status));
         Assert.Equal(0, await db.WalletAccounts.SumAsync(x => x.ReservedAtoms));
-        Assert.Equal(1_500_000, (await db.WalletAccounts.AsNoTracking().SingleAsync(x => x.Id == seed.AccountId)).AvailableAtoms);
+        Assert.Equal(1_000_000, (await db.WalletAccounts.AsNoTracking().SingleAsync(x => x.Id == seed.AccountId)).AvailableAtoms);
         Assert.True((await Maker(db, clock).RefreshMarketAsync(seed.MarketId)).Halted);
         var state = await db.MarketMakerStates.AsNoTracking().SingleAsync();
         Assert.Contains("Injected failure", state.LastError);
@@ -259,9 +279,10 @@ public sealed partial class PostgresTradingRaceTests
 
     private static EfMarketMakerService Maker(PredictionMarketDbContext db, TimeProvider clock, IOrderCommandService? commands = null) =>
         new(db, commands ?? new EfOrderCommandService(db, new OrderMatchingEngine(), clock, MakerRuntime),
-            MakerRuntime, clock, NullLogger<EfMarketMakerService>.Instance);
+            MakerRuntime, clock, NullLogger<EfMarketMakerService>.Instance,
+            new EfMarketMakerCapitalService(db, new EfOrderCommandService(db, new OrderMatchingEngine(), clock, MakerRuntime), MakerRuntime, clock));
 
-    private static async Task<MakerMarket> SeedMakerAsync(RaceDatabase database, MutableTimeProvider clock)
+    private static async Task<MakerMarket> SeedMakerAsync(RaceDatabase database, MutableTimeProvider clock, bool approveCapital = true)
     {
         await using var db = database.CreateDbContext();
         var category = Category.Create($"mm-{Guid.NewGuid():N}", "MM test");
@@ -271,22 +292,35 @@ public sealed partial class PostgresTradingRaceTests
         var yes = market.AddOutcome("yes", "Yes", 5_000, 0);
         var no = market.AddOutcome("no", "No", 5_000, 1);
         var mm = WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "MM risk fixture", Now);
-        mm.Credit(2_000_000, Now);
+        mm.Credit(500_000, Now);
+        var treasury = await db.WalletAccounts.SingleOrDefaultAsync(x => x.Kind == WalletAccountKind.Treasury)
+            ?? WalletAccount.CreateSystem(WalletAccountKind.Treasury, "Treasury", Now);
+        if (db.Entry(treasury).State == EntityState.Detached) db.WalletAccounts.Add(treasury);
+        treasury.Credit(1_500_000, Now);
         var user = User.RegisterExternal($"mm-user-{Guid.NewGuid():N}@example.test", "Participant", Now);
         var participant = WalletAccount.CreateUser(user.Id, Now);
         participant.Credit(100_000, Now);
         var admin = User.RegisterExternal($"mm-admin-{Guid.NewGuid():N}@example.test", "Admin", Now);
         admin.PromoteToAdmin(Now);
+        var approver = User.RegisterExternal($"mm-approver-{Guid.NewGuid():N}@example.test", "Approver", Now);
+        approver.PromoteToAdmin(Now);
         db.AddRange(category, predictionEvent, market, mm, user, participant, admin,
-            MarketMakerConfig.Create(market.Id, mm.Id, Now));
+            approver, MarketMakerConfig.Create(market.Id, mm.Id, Now));
         await db.SaveChangesAsync();
         var provisioning = new EfMarketProvisioningService(db, MakerRuntime, clock);
         Assert.Equal(50, (await provisioning.OpenAsync(market.Id)).CompleteSets);
         Assert.True((await provisioning.OpenAsync(market.Id)).AlreadyApplied);
-        return new MakerMarket(market.Id, yes.Id, no.Id, mm.Id, participant.Id, admin.Id);
+        if (!approveCapital) return new MakerMarket(market.Id, yes.Id, no.Id, mm.Id, participant.Id, admin.Id, approver.Id);
+        var capitalService = new EfMarketMakerCapitalService(db,
+            new EfOrderCommandService(db, new OrderMatchingEngine(), clock, MakerRuntime), MakerRuntime, clock);
+        var proposal = await capitalService.ProposeAsync(market.Id, admin.Id,
+            new MarketMakerCapitalRequest(Guid.NewGuid(), 1_500_000, 600_000, 50, 200, 3, 100, 10, 400_000, 100, "Fund isolated MM fixture"));
+        await capitalService.ConfirmAsync(market.Id, proposal.Id, approver.Id);
+        var accountId = (await capitalService.GetAsync(market.Id)).Capital!.AccountId;
+        return new MakerMarket(market.Id, yes.Id, no.Id, accountId, participant.Id, admin.Id, approver.Id);
     }
 
-    private sealed record MakerMarket(Guid MarketId, Guid YesId, Guid NoId, Guid AccountId, Guid ParticipantAccountId, Guid AdminId);
+    private sealed record MakerMarket(Guid MarketId, Guid YesId, Guid NoId, Guid AccountId, Guid ParticipantAccountId, Guid AdminId, Guid ApproverId);
 
     private sealed class InterceptingMakerCommands(IOrderCommandService inner, Func<PlaceOrderResult, Task> afterPlace) : IOrderCommandService
     {

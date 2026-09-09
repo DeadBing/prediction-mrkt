@@ -22,6 +22,7 @@ public sealed class MarketMakerRuntimeOptionsTests
         Assert.False(options.Enabled);
         Assert.Equal(5, options.RefreshSeconds);
         Assert.Equal(100, options.MaxMarketsPerCycle);
+        Assert.Equal(0, options.MaxPilotLossAtoms);
     }
 
     [Fact]
@@ -52,7 +53,8 @@ public sealed class MarketMakerRuntimeOptionsTests
             new RejectingOrderCommands(),
             new ConfigurationBuilder().Build(),
             TimeProvider.System,
-            NullLogger<EfMarketMakerService>.Instance);
+            NullLogger<EfMarketMakerService>.Instance,
+            new EfMarketMakerCapitalService(db, new RejectingOrderCommands(), new ConfigurationBuilder().Build(), TimeProvider.System));
 
         var direct = await service.RefreshMarketAsync(Guid.NewGuid());
         var batch = await service.RefreshConfiguredMarketsAsync(100);
@@ -89,7 +91,8 @@ public sealed class MarketMakerRuntimeOptionsTests
             new CancellingOrderCommands(db, now),
             new ConfigurationBuilder().Build(),
             new FixedTimeProvider(now),
-            NullLogger<EfMarketMakerService>.Instance);
+            NullLogger<EfMarketMakerService>.Instance,
+            new EfMarketMakerCapitalService(db, new CancellingOrderCommands(db, now), new ConfigurationBuilder().Build(), new FixedTimeProvider(now)));
 
         var result = await service.RefreshConfiguredMarketsAsync(100);
 

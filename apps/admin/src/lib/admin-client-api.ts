@@ -9,6 +9,9 @@ import type {
   MarketMakerConfigInput,
   MarketMakerResponse,
   MarketMakerRefreshResult,
+  MarketMakerCapitalSnapshot,
+  MarketMakerCapitalRequest,
+  MarketMakerCapitalProposal,
   NaturalActivationInput,
   NaturalActivationResult,
   ResolutionPreviewInput,
@@ -57,6 +60,23 @@ const adminErrorMessages: Record<string, string> = {
   natural_city_time_zone_unavailable: "Часовой пояс города недоступен на этом хосте, город нельзя активировать",
   unknown_event_type: "Неизвестный тип события",
   market_maker_runtime_disabled: "System MM отключён конфигурацией запуска",
+  mm_capital_approval_required: "Сначала согласуйте риск-капитал с другим администратором",
+  mm_capital_settings_require_approval: "Изменение параметров требует нового согласования капитала",
+  mm_capital_second_admin_required: "Предложение должен подтвердить другой администратор",
+  mm_capital_proposal_stale: "Предложение заменено или бюджет уже изменился. Обновите данные.",
+  mm_capital_proposal_conflict: "Идентификатор предложения уже использован с другими параметрами",
+  mm_capital_proposal_not_found: "Предложение капитала не найдено",
+  mm_capital_invalid_proposal: "Проверьте капитал, лимит потерь, полные наборы и причину",
+  mm_capital_pilot_disabled: "Для финансирования включите пилот и задайте общий лимит риска",
+  mm_capital_pilot_limit_exceeded: "Превышен общий лимит риска пилота",
+  mm_capital_risk_limit: "Достигнут лимит потерь по худшему исходу",
+  mm_capital_market_closed: "Финансирование доступно только в торговом окне рынка",
+  mm_capital_cannot_withdraw: "Досрочное изъятие капитала и повторное финансирование рассчитанного рынка недоступны",
+  mm_capital_insufficient_funds: "Недостаточно средств Treasury или свободного капитала для полных наборов",
+  mm_capital_account_mismatch: "Кошелёк MM не соответствует согласованному бюджету",
+  mm_capital_provisioning_required: "Перед финансированием опубликуйте рынок с обеспечением",
+  mm_capital_reservations_remain: "В кошельке MM остались позиции или резервы, требующие сверки",
+  mm_capital_admin_required: "Для согласования нужны действующие аккаунты администраторов",
   system_market_maker_account_required: "Требуется системный аккаунт маркет-мейкера",
   system_account_is_immutable: "Системный аккаунт этой конфигурации изменить нельзя",
   empty_file: "Файл пуст",
@@ -108,6 +128,7 @@ const readError = async (response: Response, fallback: string) => {
   try {
     const body = (await response.json()) as { title?: string; detail?: string; error?: string };
     if (body.error && adminErrorMessages[body.error]) return adminErrorMessages[body.error];
+    if (body.detail && adminErrorMessages[body.detail]) return adminErrorMessages[body.detail];
     if (body.detail && adminDetailMessages[body.detail]) return adminDetailMessages[body.detail];
     if (body.title && adminDetailMessages[body.title]) return adminDetailMessages[body.title];
     return fallback;
@@ -255,6 +276,18 @@ export const setNaturalCityActive = (code: string, input: NaturalActivationInput
 
 export const getMarketMaker = (marketId: string) =>
   request<MarketMakerResponse>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker`);
+
+export const marketMakerErrorMessage = (code: string) => adminErrorMessages[code] ?? "Настройки сохранены, но котирование остановлено с ошибкой.";
+export const getMarketMakerCapital = (marketId: string) =>
+  request<MarketMakerCapitalSnapshot>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker/capital`);
+export const proposeMarketMakerCapital = (marketId: string, input: MarketMakerCapitalRequest) =>
+  csrfRequest<MarketMakerCapitalProposal>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker/capital/proposals`, {
+    method: "POST", body: JSON.stringify(input),
+  });
+export const confirmMarketMakerCapital = (marketId: string, proposalId: string) =>
+  csrfRequest<MarketMakerCapitalProposal>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker/capital/proposals/${encodeURIComponent(proposalId)}/confirm`, {
+    method: "POST", body: "{}",
+  });
 
 export const updateMarketMaker = (marketId: string, input: MarketMakerConfigInput) =>
   csrfRequest<MarketMakerRefreshResult>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker`, {

@@ -52,6 +52,8 @@ public sealed class PredictionMarketDbContext(DbContextOptions<PredictionMarketD
     public DbSet<MarketCollateral> MarketCollaterals => Set<MarketCollateral>();
     public DbSet<MarketMakerConfig> MarketMakerConfigs => Set<MarketMakerConfig>();
     public DbSet<MarketMakerState> MarketMakerStates => Set<MarketMakerState>();
+    public DbSet<MarketMakerCapital> MarketMakerCapitals => Set<MarketMakerCapital>();
+    public DbSet<MarketMakerCapitalProposal> MarketMakerCapitalProposals => Set<MarketMakerCapitalProposal>();
     public DbSet<MarketResolution> MarketResolutions => Set<MarketResolution>();
     public DbSet<ResolutionPayout> ResolutionPayouts => Set<ResolutionPayout>();
     public DbSet<PlatformSafetyState> PlatformSafetyStates => Set<PlatformSafetyState>();

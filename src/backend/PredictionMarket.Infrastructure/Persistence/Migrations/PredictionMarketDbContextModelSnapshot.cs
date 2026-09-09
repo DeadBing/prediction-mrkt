@@ -2735,6 +2735,100 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("PredictionMarket.Domain.Trading.MarketMakerCapital", b =>
+                {
+                    b.Property<Guid>("MarketId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ApprovedProposalId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("FinalLossAtoms")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("FundedAtoms")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("MaxLossAtoms")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("ReservedRiskAtoms")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset?>("ReturnedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("ReturnedAtoms")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("MarketId");
+
+                    b.HasIndex("AccountId")
+                        .IsUnique();
+
+                    b.HasIndex("ApprovedProposalId");
+
+                    b.ToTable("market_maker_capital", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_mm_capital_amounts", "\"FundedAtoms\" > 0 AND \"MaxLossAtoms\" BETWEEN 0 AND \"FundedAtoms\" AND \"ReservedRiskAtoms\" >= 0 AND \"ReturnedAtoms\" >= 0 AND \"FinalLossAtoms\" >= 0 AND \"Revision\" > 0");
+
+                            t.HasCheckConstraint("ck_mm_capital_reservation", "(\"ReturnedAt\" IS NULL AND \"ReservedRiskAtoms\" >= \"MaxLossAtoms\") OR (\"ReturnedAt\" IS NOT NULL AND \"ReservedRiskAtoms\" = 0)");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Trading.MarketMakerCapitalProposal", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("CancelledAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ConfirmedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("ExpectedRevision")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("MarketId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ProposedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("RequestJson")
+                        .IsRequired()
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConfirmedBy");
+
+                    b.HasIndex("MarketId")
+                        .IsUnique()
+                        .HasFilter("\"ConfirmedAt\" IS NULL AND \"CancelledAt\" IS NULL");
+
+                    b.HasIndex("ProposedBy");
+
+                    b.ToTable("market_maker_capital_proposals", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_mm_capital_approval", "\"ExpectedRevision\" >= 0 AND ((\"ConfirmedAt\" IS NULL AND \"ConfirmedBy\" IS NULL) OR (\"ConfirmedAt\" IS NOT NULL AND \"ConfirmedBy\" IS NOT NULL AND \"ConfirmedBy\" <> \"ProposedBy\" AND \"CancelledAt\" IS NULL))");
+                        });
+                });
+
             modelBuilder.Entity("PredictionMarket.Domain.Trading.MarketMakerConfig", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3502,6 +3596,47 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.HasOne("PredictionMarket.Domain.Catalog.Market", null)
                         .WithOne()
                         .HasForeignKey("PredictionMarket.Domain.Trading.MarketCollateral", "MarketId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Trading.MarketMakerCapital", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Wallet.WalletAccount", null)
+                        .WithOne()
+                        .HasForeignKey("PredictionMarket.Domain.Trading.MarketMakerCapital", "AccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Trading.MarketMakerCapitalProposal", null)
+                        .WithMany()
+                        .HasForeignKey("ApprovedProposalId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Catalog.Market", null)
+                        .WithOne()
+                        .HasForeignKey("PredictionMarket.Domain.Trading.MarketMakerCapital", "MarketId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Trading.MarketMakerCapitalProposal", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("ConfirmedBy")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PredictionMarket.Domain.Catalog.Market", null)
+                        .WithMany()
+                        .HasForeignKey("MarketId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("ProposedBy")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

@@ -8,10 +8,13 @@ import { predictionMarketApi } from "@/lib/api";
 import { localeTag, pick } from "@/lib/locale";
 import { getServerLocale } from "@/lib/server-locale";
 import type { LeaderboardPeriod } from "@/lib/types";
+import { pageMetadata } from "@/lib/seo";
 
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await getServerLocale();
-  return { title: pick(locale, "Рейтинг трейдеров", "Trader leaderboard") };
+  return pageMetadata("/leaderboard", pick(locale, "Рейтинг трейдеров", "Trader leaderboard"),
+    pick(locale, "Рейтинг участников Premarex по результатам завершённых рынков прогнозов на виртуальный VUSD.",
+      "Premarex participant rankings based on settled prediction markets using virtual VUSD."), locale);
 }
 export const dynamic = "force-dynamic";
 

@@ -628,6 +628,21 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8
 .fills-panel code { color: var(--muted); }
 .mm-panel__top, .mm-panel__top > div { display: flex; align-items: center; gap: 10px; }
 .mm-panel__top { justify-content: space-between; }
+.mm-capital-form { margin: 12px 0; padding: 0; border: 0; min-width: 0; }
+.mm-capital-form p, .mm-capital-proposal p { font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.mm-capital-proposal { margin: 14px 0; padding: 12px; background: var(--surface-soft, #f7f8fa); border: 1px solid var(--line); border-radius: 8px; }
+.mm-capital-proposal h3 { margin-top: 0; font-size: 13px; }
+.mm-capital-proposal dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 12px; font-size: 11px; }
+.mm-capital-proposal dl > div { display: contents; }
+.mm-capital-proposal dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.mm-capital-reason { display: grid; gap: 6px; margin-top: 12px; font-size: 11px; }
+.mm-capital-reason textarea { width: 100%; min-height: 70px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; resize: vertical; font: inherit; }
+.mm-panel .button { max-width: 100%; min-height: 36px; height: auto; white-space: normal; line-height: 1.4; text-align: center; }
+.mm-panel .inline-feedback, .mm-panel .mm-quote-grid span, .mm-panel .mm-settings label { font-size: 10px; line-height: 1.5; }
+.mm-panel .mm-quote-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.mm-panel .mm-quote-grid strong { overflow-wrap: anywhere; }
+.mm-capital-form .mm-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.mm-capital-form .mm-settings input { height: 34px; font-size: 12px; }
 .mm-panel__top h2 { margin: 0; font-size: 13px; }.mm-panel__top p { margin: 3px 0 0; color: var(--muted); font-size: 8px; }
 .switch { position: relative; display: inline-flex; cursor: pointer; }.switch input { position: absolute; opacity: 0; pointer-events: none; }.switch > span { position: relative; width: 35px; height: 20px; background: #ccd1db; border-radius: 12px; transition: background .15s; }.switch > span::after { position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; background: #fff; border-radius: 50%; content: ""; box-shadow: 0 1px 3px rgba(0,0,0,.18); transition: transform .15s; }.switch input:checked + span { background: var(--green); }.switch input:checked + span::after { transform: translateX(15px); }
 .mm-state { display: grid; margin: 14px 0; padding: 9px 10px; grid-template-columns: auto 1fr auto; align-items: center; gap: 7px; background: var(--green-soft); border-radius: 8px; }.mm-state > span { width: 7px; height: 7px; background: var(--green); border-radius: 50%; box-shadow: 0 0 0 3px rgba(26,156,114,.1); }.mm-state strong { color: #21775d; font-size: 8px; }.mm-state small { color: #6b9b89; font-size: 7px; }.mm-state--off { background: var(--red-soft); }.mm-state--off > span { background: var(--red); }.mm-state--off strong { color: var(--red); }

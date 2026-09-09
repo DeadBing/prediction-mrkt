@@ -1,0 +1,51 @@
+using PredictionMarket.Application.Trading;
+using PredictionMarket.Domain.Common;
+
+namespace PredictionMarket.Application.Tests;
+
+public sealed class MarketMakerRiskCalculatorTests
+{
+    private static readonly Guid Yes = Guid.NewGuid();
+    private static readonly Guid No = Guid.NewGuid();
+
+    [Fact]
+    public void Complete_sets_are_neutral_and_directional_inventory_has_the_documented_loss()
+    {
+        var initial = MarketMakerRiskCalculator.Calculate(10_000_000, 8_000_000, new Dictionary<Guid, long> { [Yes] = 200, [No] = 200 }, []);
+        Assert.Equal(0, initial.WorstLossAtoms);
+        var afterSale = MarketMakerRiskCalculator.Calculate(10_000_000, 8_900_000, new Dictionary<Guid, long> { [Yes] = 50, [No] = 200 }, []);
+        Assert.Equal(600_000, afterSale.WorstLossAtoms);
+        Assert.Equal(-600_000, afterSale.Outcomes.Single(x => x.OutcomeId == Yes).ProfitLossAtoms);
+        Assert.Equal(900_000, afterSale.Outcomes.Single(x => x.OutcomeId == No).ProfitLossAtoms);
+    }
+
+    [Fact]
+    public void Resting_orders_count_adverse_subsets_without_deducting_reservations_twice()
+    {
+        var positions = new Dictionary<Guid, long> { [Yes] = 10, [No] = 10 };
+        MarketMakerRiskOrder[] orders = [new(Yes, OrderSide.Buy, 4_000, 3), new(Yes, OrderSide.Sell, 6_000, 4), new(No, OrderSide.Buy, 4_000, 2)];
+        var risk = MarketMakerRiskCalculator.Calculate(1_000_000, 900_000, positions, orders);
+        Assert.Equal(24_000, risk.WorstLossAtoms);
+        // Independently enumerate every possible partial fill and winner, using the resulting economic state.
+        for (var yesBuy = 0; yesBuy <= 3; yesBuy++)
+        for (var yesSell = 0; yesSell <= 4; yesSell++)
+        for (var noBuy = 0; noBuy <= 2; noBuy++)
+        {
+            var cash = 900_000 - yesBuy * 4_000 + yesSell * 6_000 - noBuy * 4_000;
+            Assert.True(cash + (10 + yesBuy - yesSell) * 10_000 >= 1_000_000 - risk.WorstLossAtoms);
+            Assert.True(cash + (10 + noBuy) * 10_000 >= 1_000_000 - risk.WorstLossAtoms);
+        }
+        Assert.Equal(1, MarketMakerRiskCalculator.AllowedQuantity(risk, 30_000, new(Yes, OrderSide.Sell, 6_000, 100)));
+        Assert.Equal(0, MarketMakerRiskCalculator.AllowedQuantity(risk, 23_999, new(No, OrderSide.Sell, 6_000, 100)));
+    }
+
+    [Fact]
+    public void Every_outcome_is_checked_in_a_multi_outcome_market()
+    {
+        var third = Guid.NewGuid();
+        var risk = MarketMakerRiskCalculator.Calculate(1_000_000, 1_000_000,
+            new Dictionary<Guid, long> { [Yes] = 0, [No] = 0, [third] = 0 }, [new(Yes, OrderSide.Buy, 3_000, 10), new(No, OrderSide.Buy, 3_000, 10)]);
+        Assert.Equal(60_000, risk.WorstLossAtoms);
+        Assert.Equal(-60_000, risk.Outcomes.Single(x => x.OutcomeId == third).ProfitLossAtoms);
+    }
+}

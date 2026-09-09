@@ -8,7 +8,7 @@ import type { PortfolioSnapshot } from "@/lib/types";
 
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await getServerLocale();
-  return { title: pick(locale, "Портфель", "Portfolio") };
+  return { title: pick(locale, "Портфель", "Portfolio"), robots: { index: false, follow: true } };
 }
 export const dynamic = "force-dynamic";
 

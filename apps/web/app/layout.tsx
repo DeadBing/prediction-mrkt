@@ -8,6 +8,7 @@ import { pick } from "@/lib/locale";
 import { getServerLocale } from "@/lib/server-locale";
 import { getServerTheme } from "@/lib/server-theme";
 import { resolveSiteUrl } from "@/lib/site-url";
+import { publicOrigin } from "@/lib/seo";
 import { themeInitScript } from "@/lib/theme";
 import { paletteStyle } from "@/lib/white-label";
 import { brandChromeOf, resolveRequestBrand, selectBrandScheme } from "@/lib/white-label-request";
@@ -50,7 +51,7 @@ export async function generateMetadata(): Promise<Metadata> {
     "Криптовалюты, Forex, CFD, экономические релизы и природные события с открытой книгой заявок и проверяемым источником результата.",
     "Cryptocurrency, Forex, CFD, economic-release, and natural-event markets with an open order book and a verifiable outcome source.");
   return {
-    metadataBase: siteUrl,
+    metadataBase: new URL(publicOrigin),
     title: { default: title, template: `%s · ${brandName}` },
     description,
     applicationName: brandName,

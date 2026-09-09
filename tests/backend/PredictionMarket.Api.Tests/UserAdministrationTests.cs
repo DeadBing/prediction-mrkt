@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
@@ -18,7 +19,7 @@ using PredictionMarket.Infrastructure.Persistence;
 
 namespace PredictionMarket.Api.Tests;
 
-public sealed class UserAdministrationTests
+public sealed partial class UserAdministrationTests
 {
     private const string Password = "Test-only-password-943!";
     private const string Reason = "Назначение второго оператора";
@@ -182,7 +183,7 @@ public sealed class UserAdministrationTests
         public WebApplicationFactory<Program> Factory { get; } = factory;
         public HttpClient Client() => Factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
 
-        public static async Task<Host?> CreateAsync(bool postgres = false)
+        public static async Task<Host?> CreateAsync(bool postgres = false, bool mmPilot = false)
         {
             var configured = Environment.GetEnvironmentVariable("ConnectionStrings__Postgres");
             if (postgres && string.IsNullOrWhiteSpace(configured)) return null;
@@ -196,7 +197,10 @@ public sealed class UserAdministrationTests
                 await using var command = new NpgsqlCommand($"CREATE DATABASE \"{name}\"", admin);
                 await command.ExecuteNonQueryAsync();
             }
-            var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder => builder
+                .UseSetting("MarketMaker:Enabled", mmPilot ? "true" : "false")
+                .UseSetting("MarketMaker:MaxPilotLossAtoms", mmPilot ? "10000000" : "0")
+                .ConfigureTestServices(services =>
             {
                 services.RemoveAll<PredictionMarketDbContext>();
                 services.RemoveAll<DbContextOptions<PredictionMarketDbContext>>();

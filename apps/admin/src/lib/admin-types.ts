@@ -475,6 +475,46 @@ export interface MarketMakerRefreshResult {
   error: string | null;
 }
 
+export interface MarketMakerCapitalRequest extends Omit<MarketMakerConfigInput, "systemAccountId" | "enabled"> {
+  id: string;
+  capitalAtoms: number;
+  maxLossAtoms: number;
+  completeSets: number;
+  reason: string;
+}
+
+export interface MarketMakerCapitalProposal {
+  id: string;
+  proposedBy: string;
+  confirmedBy: string | null;
+  expectedRevision: number;
+  createdAt: string;
+  confirmedAt: string | null;
+  cancelledAt: string | null;
+  request: MarketMakerCapitalRequest;
+}
+
+export interface MarketMakerCapitalSnapshot {
+  runtimeEnabled: boolean;
+  pilotMaxLossAtoms: number;
+  pilotUsedRiskAtoms: number;
+  pendingProposal: MarketMakerCapitalProposal | null;
+  capital: {
+    accountId: string;
+    fundedAtoms: number;
+    maxLossAtoms: number;
+    reservedRiskAtoms: number;
+    revision: number;
+    approvedProposalId: string;
+    availableAtoms: number;
+    reservedAtoms: number;
+    returnedAtoms: number;
+    finalLossAtoms: number;
+    returnedAt: string | null;
+    risk: { worstLossAtoms: number; outcomes: Array<{ outcomeId: string; terminalAtoms: number; profitLossAtoms: number }> };
+  } | null;
+}
+
 export interface UserSummary {
   id: string;
   role: "User" | "Admin";

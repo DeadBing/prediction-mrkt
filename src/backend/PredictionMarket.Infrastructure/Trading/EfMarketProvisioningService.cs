@@ -86,7 +86,7 @@ internal sealed class EfMarketProvisioningService(
             if (config is null) throw new DomainException("Provisioned market is missing its system market-maker configuration.");
             var marketMaker = await LockWalletAsync(config.SystemAccountId, cancellationToken)
                 ?? throw new DomainException("Configured system market-maker account was not found.");
-            if (marketMaker.Kind != WalletAccountKind.SystemMarketMaker)
+            if (marketMaker.Kind is not (WalletAccountKind.SystemMarketMaker or WalletAccountKind.MarketMakerRisk))
                 throw new DomainException("Configured liquidity account is not a system market maker.");
             var existingCollateralWallet = await LockWalletAsync(collateral.AccountId, cancellationToken)
                 ?? throw new DomainException("Market collateral wallet was not found.");

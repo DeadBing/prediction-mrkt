@@ -4,6 +4,7 @@ import { MarketPageContent } from "@/components/market-page-content";
 import { isLiveApiConfigured, predictionMarketApi } from "@/lib/api";
 import { pick } from "@/lib/locale";
 import { getServerLocale } from "@/lib/server-locale";
+import { pageMetadata } from "@/lib/seo";
 
 export const dynamic = "force-dynamic";
 
@@ -16,10 +17,8 @@ export async function generateMetadata({ params }: Pick<MarketByIdPageProps, "pa
   const locale = await getServerLocale();
   const { id } = await params;
   const market = await predictionMarketApi.getMarketById(id);
-  return {
-    title: market?.title ?? pick(locale, "Рынок не найден", "Market not found"),
-    alternates: market ? { canonical: `/markets/id/${market.id}` } : undefined,
-  };
+  if (!market) return { title: pick(locale, "Рынок не найден", "Market not found"), robots: { index: false } };
+  return pageMetadata(`/markets/id/${market.id}`, market.title, market.description, locale);
 }
 
 export default async function MarketByIdPage({ params, searchParams }: MarketByIdPageProps) {
