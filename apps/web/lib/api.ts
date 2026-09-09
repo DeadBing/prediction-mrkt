@@ -1,8 +1,9 @@
 import "server-only";
 
 import { cookies } from "next/headers";
-import { activeSeason, homeSnapshot, leaderboardEntries, marketDetails, portfolio, profiles } from "./mock-data";
-import { localeTag, pick, type Locale } from "./locale";
+import { activeSeason, homeSnapshot, leaderboardEntries, marketDetails, portfolio, profiles, whiteLabelPreviews } from "./mock-data";
+import { localeTag, parseLocale, pick, type Locale } from "./locale";
+import type { WhiteLabelPalette } from "./white-label";
 import { getServerLocale } from "./server-locale";
 import { localizedCategoryLabel } from "./category-copy";
 import { displayOutcomeTitle } from "./outcome-copy";
@@ -63,6 +64,7 @@ import type {
   PortfolioSnapshot,
   PredictionMarketApi,
   Season,
+  WhiteLabelPreview,
 } from "./types";
 
 const ATOMS_PER_VUSD = 10_000;
@@ -72,6 +74,44 @@ interface BackendCategory {
   id: string;
   slug: string;
   title: string;
+}
+
+interface BackendWhiteLabelPreview {
+  id: string;
+  slug: string;
+  name: string;
+  status: string;
+  defaultLocale: string;
+  logoUrl: string | null;
+  logoDarkUrl: string | null;
+  faviconUrl: string | null;
+  supportEmail: string | null;
+  colorSchemes: Array<{
+    mode: string;
+    name: string;
+    palette: WhiteLabelPalette;
+    extraTokens: Record<string, string> | null;
+  }>;
+}
+
+function mapWhiteLabelPreview(raw: BackendWhiteLabelPreview): WhiteLabelPreview {
+  return {
+    id: raw.id,
+    slug: raw.slug,
+    name: raw.name,
+    status: raw.status === "Active" || raw.status === "Suspended" ? raw.status : "Draft",
+    defaultLocale: parseLocale(raw.defaultLocale),
+    logoUrl: raw.logoUrl,
+    logoDarkUrl: raw.logoDarkUrl,
+    faviconUrl: raw.faviconUrl,
+    supportEmail: raw.supportEmail,
+    colorSchemes: raw.colorSchemes.map((scheme) => ({
+      mode: scheme.mode === "Light" ? "Light" : "Dark",
+      name: scheme.name,
+      palette: scheme.palette,
+      extraTokens: scheme.extraTokens,
+    })),
+  };
 }
 
 interface BackendEvent {
@@ -781,6 +821,16 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
     };
   }
 
+  async getWhiteLabelPreview(id: string): Promise<WhiteLabelPreview | null> {
+    try {
+      const raw = await this.request<BackendWhiteLabelPreview>(`/whitelabels/preview/${encodeURIComponent(id)}`);
+      return mapWhiteLabelPreview(raw);
+    } catch (error) {
+      if (error instanceof BackendApiError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
   async getMarketById(id: string): Promise<MarketDetail | null> {
     let rawMarket: BackendMarket;
     try {
@@ -1065,6 +1115,10 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
 
 class LocalPredictionMarketAdapter implements PredictionMarketApi {
   private async locale() { return getServerLocale(); }
+
+  async getWhiteLabelPreview(id: string): Promise<WhiteLabelPreview | null> {
+    return whiteLabelPreviews.find((brand) => brand.id === id) ?? null;
+  }
 
   private localizeMarket<T extends MarketSummary>(market: T, locale: Locale): T {
     market = {

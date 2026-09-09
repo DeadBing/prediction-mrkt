@@ -1021,3 +1021,14 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8
   .correction-proposal-fields__reason, .correction-proposal-fields__evidence { grid-column: 1; }
   .correction-proposal-editor__actions { flex-direction: column; }
 }
+
+/* White label catalog rows. Swatches are the fastest way to recognise a brand in a list. */
+.wl-row__brand { display: grid; gap: 3px; }
+.wl-row__brand code { color: var(--muted); font-size: 11px; }
+.wl-row__muted { color: var(--muted); }
+.wl-row__owner { display: grid; gap: 2px; }
+.wl-row__owner small { color: var(--muted); font-size: 11px; }
+.wl-row__schemes { display: inline-flex; flex-wrap: wrap; gap: 8px; }
+.wl-row__scheme { display: inline-flex; align-items: center; gap: 3px; padding: 3px 6px; border: 1px solid var(--line-strong, #e6e8f0); border-radius: 999px; }
+.wl-row__scheme em { margin-right: 2px; color: var(--muted); font-size: 10px; font-style: normal; font-weight: 700; }
+.wl-row__scheme i { display: block; width: 13px; height: 13px; border: 1px solid rgb(0 0 0 / 12%); border-radius: 4px; }

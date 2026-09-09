@@ -1,3 +1,5 @@
+import { brandInitials } from "@/lib/white-label-chrome";
+
 type BrandMarkProps = {
   size?: number;
   className?: string;
@@ -36,4 +38,31 @@ export function BrandMark({ size = 28, className }: BrandMarkProps) {
 
 export function BrandWord({ className }: { className?: string }) {
   return <span className={className ? `brand-word ${className}` : "brand-word"}>Premarex</span>;
+}
+
+/**
+ * The mark shown in the header and footer: the platform glyph, a white-label logo image, or that brand's initials
+ * when it gave no image. The glyph and the initials tile both paint from the palette custom properties, so a brand
+ * mark takes the brand's accent without any per-brand styling.
+ */
+export function BrandLogo({
+  brand,
+  size = 28,
+}: {
+  brand?: { name: string; logoUrl: string | null } | null;
+  size?: number;
+}) {
+  if (!brand) return <BrandMark size={size} />;
+  if (brand.logoUrl) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element -- an arbitrary brand URL cannot be pre-declared for next/image
+      <img className="brand-mark brand-mark-image" src={brand.logoUrl} alt="" width={size} height={size} />
+    );
+  }
+
+  return (
+    <span className="brand-mark brand-mark-initials" style={{ width: size, height: size }} aria-hidden="true">
+      {brandInitials(brand.name)}
+    </span>
+  );
 }

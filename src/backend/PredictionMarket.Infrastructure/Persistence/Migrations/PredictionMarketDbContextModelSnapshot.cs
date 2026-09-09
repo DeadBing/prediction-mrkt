@@ -1664,6 +1664,9 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .HasMaxLength(120)
                         .HasColumnType("character varying(120)");
 
+                    b.Property<Guid?>("OwnerUserId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Slug")
                         .IsRequired()
                         .HasMaxLength(63)
@@ -1690,6 +1693,9 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.HasIndex("IsDefault")
                         .IsUnique()
                         .HasFilter("\"IsDefault\"");
+
+                    b.HasIndex("OwnerUserId")
+                        .HasFilter("\"OwnerUserId\" IS NOT NULL");
 
                     b.HasIndex("Slug")
                         .IsUnique();
@@ -3228,6 +3234,14 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .HasForeignKey("WhiteLabelId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Branding.WhiteLabel", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("PredictionMarket.Domain.Catalog.Market", b =>

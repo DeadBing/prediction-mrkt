@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -24,14 +25,29 @@ public static class WhiteLabelEndpoints
 
     internal const int MaximumExtraTokens = 64;
 
+    /// <summary>
+    /// How many unpublished brands one participant may keep. A bound, not a business rule: the constructor writes
+    /// rows from a public-facing page, so it must not be an unbounded growth path.
+    /// </summary>
+    internal const int MaximumDraftsPerUser = 20;
+
     /// <summary>Mirrors <c>defaultTheme</c> in <c>apps/web/lib/theme.ts</c>, so an omitted mode matches the site default.</summary>
     internal const ColorSchemeMode DefaultMode = ColorSchemeMode.Dark;
 
     public static IEndpointRouteBuilder MapWhiteLabelEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var tenants = endpoints.MapGroup("/api/whitelabels").WithTags("White label");
+        // The literal segment wins over {slug} by routing precedence, so the preview route cannot be shadowed.
+        tenants.MapGet("/preview/{id:guid}", GetWhiteLabelPreviewAsync);
         tenants.MapGet("/{slug}", GetWhiteLabelAsync);
         tenants.MapGet("/{slug}/theme.css", GetColorSchemeCssAsync);
+
+        // A participant may build and preview a brand, never publish one: these create and edit a Draft with no host.
+        var constructor = endpoints.MapGroup("/api/whitelabels").WithTags("White label")
+            .RequireAuthorization(AuthPolicies.User)
+            .RequireRateLimiting(AuthPolicies.WhiteLabelRateLimit);
+        constructor.MapPost("/drafts", CreateDraftAsync).RequireAntiforgery();
+        constructor.MapPut("/drafts/{id:guid}", UpdateDraftAsync).RequireAntiforgery();
 
         var admin = endpoints.MapGroup("/api/admin").WithTags("Admin white label").RequireAuthorization(AuthPolicies.Admin);
         admin.MapGet("/whitelabels", GetWhiteLabelsAsync);
@@ -100,6 +116,181 @@ public static class WhiteLabelEndpoints
         return Results.Text(BuildCss(normalizedSlug, scheme), "text/css; charset=utf-8");
     }
 
+    /// <summary>
+    /// One brand by identifier, in any status, with its full palettes. This is the preview link the constructor
+    /// hands back, so it must serve a <c>Draft</c> too: the unguessable identifier is the capability, which is why
+    /// the response carries no owner, host or fallback flag.
+    /// </summary>
+    internal static async Task<IResult> GetWhiteLabelPreviewAsync(Guid id, PredictionMarketDbContext db, CancellationToken ct)
+    {
+        var whiteLabel = await db.WhiteLabels.AsNoTracking()
+            .Include(x => x.ColorSchemes)
+            .SingleOrDefaultAsync(x => x.Id == id, ct);
+        if (whiteLabel is null) return Results.NotFound();
+
+        return Results.Ok(new WhiteLabelPreviewResponse(
+            whiteLabel.Id, whiteLabel.Slug, whiteLabel.Name, whiteLabel.Status, whiteLabel.DefaultLocale,
+            whiteLabel.LogoUrl, whiteLabel.LogoDarkUrl, whiteLabel.FaviconUrl, whiteLabel.SupportEmail,
+            [.. whiteLabel.ColorSchemes.OrderBy(scheme => scheme.Mode).Select(ToPreviewScheme)],
+            whiteLabel.CreatedAt, whiteLabel.UpdatedAt));
+    }
+
+    // ---------------------------------------------------------------- self-service constructor
+
+    internal static async Task<IResult> CreateDraftAsync(WhiteLabelDraftRequest request, ClaimsPrincipal principal,
+        PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
+    {
+        var ownerUserId = principal.GetUserId();
+        var rejection = ValidateSchemes(request.ColorSchemes);
+        if (rejection is not null) return rejection;
+
+        var kept = await db.WhiteLabels
+            .CountAsync(x => x.OwnerUserId == ownerUserId && x.Status == WhiteLabelStatus.Draft, ct);
+        if (kept >= MaximumDraftsPerUser)
+            return Results.Conflict(new { error = "whitelabel_draft_limit_reached", limit = MaximumDraftsPerUser });
+
+        var slug = await ResolveDraftSlugAsync(request.Slug, request.Name, db, ct);
+        if (slug is null) return Results.Conflict(new { error = "whitelabel_slug_taken" });
+
+        var now = clock.GetUtcNow();
+        var whiteLabel = WhiteLabel.CreateDraft(slug, request.Name, request.DefaultLocale ?? "ru", ownerUserId, now);
+        whiteLabel.SetBranding(request.LogoUrl, request.LogoDarkUrl, request.FaviconUrl, request.SupportEmail, now);
+        db.WhiteLabels.Add(whiteLabel);
+        ApplySchemes(db, whiteLabel, request.ColorSchemes, now);
+
+        var conflict = await TrySaveAsync(db, ct);
+        return conflict ?? Results.Created($"/api/whitelabels/preview/{whiteLabel.Id}", DraftResponse(whiteLabel));
+    }
+
+    /// <summary>
+    /// Replaces an own draft. A draft the caller does not own, or one an operator has already published, is reported
+    /// as absent rather than forbidden: the identifier is the only capability, and a distinct answer would confirm
+    /// that somebody else's brand lives at this address.
+    /// </summary>
+    internal static async Task<IResult> UpdateDraftAsync(Guid id, WhiteLabelDraftRequest request, ClaimsPrincipal principal,
+        PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
+    {
+        var ownerUserId = principal.GetUserId();
+        var rejection = ValidateSchemes(request.ColorSchemes);
+        if (rejection is not null) return rejection;
+
+        var whiteLabel = await db.WhiteLabels.Include(x => x.ColorSchemes).SingleOrDefaultAsync(x => x.Id == id, ct);
+        if (whiteLabel is null || !whiteLabel.IsEditableBy(ownerUserId)) return Results.NotFound();
+
+        var now = clock.GetUtcNow();
+        whiteLabel.Rename(request.Name, now);
+        whiteLabel.SetDefaultLocale(request.DefaultLocale ?? whiteLabel.DefaultLocale, now);
+        whiteLabel.SetBranding(request.LogoUrl, request.LogoDarkUrl, request.FaviconUrl, request.SupportEmail, now);
+        ApplySchemes(db, whiteLabel, request.ColorSchemes, now);
+
+        var conflict = await TrySaveAsync(db, ct);
+        return conflict ?? Results.Ok(DraftResponse(whiteLabel));
+    }
+
+    private static void ApplySchemes(PredictionMarketDbContext db, WhiteLabel whiteLabel,
+        IReadOnlyList<ColorSchemeRequest> schemes, DateTimeOffset now)
+    {
+        foreach (var scheme in schemes)
+        {
+            var (saved, created) = whiteLabel.SetColorScheme(scheme.Mode, scheme.Name, scheme.Palette!.ToPalette(),
+                WriteExtraTokens(scheme.ExtraTokens), now);
+            // The aggregate assigns the identifier, so a scheme reached only through the tenant's navigation is read
+            // as an existing row. Adding it explicitly is what makes a new palette an insert.
+            if (created) db.ColorSchemes.Add(saved);
+        }
+    }
+
+    /// <summary>
+    /// Validates every requested palette before the first one is applied, so a rejected second mode cannot leave the
+    /// first one written. It repeats the guards <c>SaveColorSchemeAsync</c> applies to a single palette.
+    /// </summary>
+    internal static IResult? ValidateSchemes(IReadOnlyList<ColorSchemeRequest>? schemes)
+    {
+        if (schemes is null || schemes.Count == 0)
+            return Results.BadRequest(new { error = "colorscheme_palette_required" });
+        if (schemes.Any(scheme => !Enum.IsDefined(scheme.Mode)))
+            return Results.BadRequest(new { error = "unknown_colorscheme_mode" });
+        if (schemes.Select(scheme => scheme.Mode).Distinct().Count() != schemes.Count)
+            return Results.BadRequest(new { error = "colorscheme_duplicate_mode" });
+
+        foreach (var scheme in schemes)
+        {
+            if (scheme.Palette is null) return Results.BadRequest(new { error = "colorscheme_palette_required" });
+            if (scheme.ExtraTokens is { Count: > MaximumExtraTokens })
+                return Results.BadRequest(new { error = "colorscheme_too_many_tokens", limit = MaximumExtraTokens });
+            var invalidToken = FirstInvalidExtraToken(scheme.ExtraTokens);
+            if (invalidToken is not null)
+                return Results.BadRequest(new { error = "colorscheme_token_invalid", token = invalidToken });
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// An explicit slug is taken at face value and conflicts if it is in use; a derived one is disambiguated with a
+    /// short suffix, because a brand name the participant did not choose as a key should not block the save.
+    /// </summary>
+    internal static async Task<string?> ResolveDraftSlugAsync(string? requestedSlug, string name,
+        PredictionMarketDbContext db, CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(requestedSlug))
+        {
+            var explicitSlug = WhiteLabel.NormalizeSlug(requestedSlug);
+            return await db.WhiteLabels.AnyAsync(x => x.Slug == explicitSlug, ct) ? null : explicitSlug;
+        }
+
+        var seed = SlugFromName(name);
+        if (!await db.WhiteLabels.AnyAsync(x => x.Slug == seed, ct)) return seed;
+
+        var stem = (seed.Length > WhiteLabel.MaximumSlugLength - 5 ? seed[..(WhiteLabel.MaximumSlugLength - 5)] : seed)
+            .TrimEnd('-');
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            var candidate = $"{stem}-{Guid.NewGuid():N}"[..(stem.Length + 5)];
+            if (!await db.WhiteLabels.AnyAsync(x => x.Slug == candidate, ct)) return candidate;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Derives a slug from a brand name. Cyrillic is transliterated rather than stripped: the platform's own copy is
+    /// Russian, so a Russian brand name must not collapse to an empty key.
+    /// </summary>
+    internal static string SlugFromName(string name)
+    {
+        var slug = new StringBuilder();
+        foreach (var character in (name ?? string.Empty).Trim().ToLowerInvariant())
+        {
+            if (char.IsAsciiLetterLower(character) || char.IsAsciiDigit(character)) slug.Append(character);
+            else if (Transliteration.TryGetValue(character, out var latin)) slug.Append(latin);
+            else if (slug.Length > 0 && slug[^1] != '-') slug.Append('-');
+        }
+
+        var trimmed = slug.ToString().Trim('-');
+        if (trimmed.Length > WhiteLabel.MaximumSlugLength) trimmed = trimmed[..WhiteLabel.MaximumSlugLength].Trim('-');
+        return trimmed.Length >= 2 ? trimmed : "brand";
+    }
+
+    private static readonly Dictionary<char, string> Transliteration = new()
+    {
+        ['а'] = "a", ['б'] = "b", ['в'] = "v", ['г'] = "g", ['д'] = "d", ['е'] = "e", ['ё'] = "e", ['ж'] = "zh",
+        ['з'] = "z", ['и'] = "i", ['й'] = "i", ['к'] = "k", ['л'] = "l", ['м'] = "m", ['н'] = "n", ['о'] = "o",
+        ['п'] = "p", ['р'] = "r", ['с'] = "s", ['т'] = "t", ['у'] = "u", ['ф'] = "f", ['х'] = "h", ['ц'] = "ts",
+        ['ч'] = "ch", ['ш'] = "sh", ['щ'] = "sch", ['ъ'] = "", ['ы'] = "y", ['ь'] = "", ['э'] = "e", ['ю'] = "yu",
+        ['я'] = "ya"
+    };
+
+    private static WhiteLabelDraftResponse DraftResponse(WhiteLabel whiteLabel) => new(
+        whiteLabel.Id, whiteLabel.Slug, whiteLabel.Name, whiteLabel.Status,
+        $"/white-labels/{whiteLabel.Id}",
+        [.. whiteLabel.ColorSchemes.OrderBy(scheme => scheme.Mode).Select(ToPreviewScheme)],
+        whiteLabel.UpdatedAt);
+
+    private static WhiteLabelPreviewSchemeResponse ToPreviewScheme(ColorScheme scheme) => new(
+        scheme.Mode, scheme.Name, ColorPalettePayload.From(scheme.ToPalette()),
+        ReadExtraTokens(scheme.ExtraTokensJson), scheme.UpdatedAt);
+
     // ---------------------------------------------------------------- admin reads
 
     internal static async Task<IResult> GetWhiteLabelsAsync(PredictionMarketDbContext db, CancellationToken ct) =>
@@ -114,7 +305,12 @@ public static class WhiteLabelEndpoints
             .Select(x => new
             {
                 x.Id, x.Slug, x.Name, x.Host, x.Status, x.IsDefault, x.DefaultLocale,
-                x.LogoUrl, x.LogoDarkUrl, x.FaviconUrl, x.SupportEmail, x.CreatedAt, x.UpdatedAt,
+                x.LogoUrl, x.LogoDarkUrl, x.FaviconUrl, x.SupportEmail, x.CreatedAt, x.UpdatedAt, x.OwnerUserId,
+                // Null for an operator-created tenant, and also for a self-service draft whose profile is missing.
+                OwnerHandle = db.UserProfiles.Where(profile => profile.UserId == x.OwnerUserId)
+                    .Select(profile => profile.Handle).FirstOrDefault(),
+                OwnerDisplayName = db.UserProfiles.Where(profile => profile.UserId == x.OwnerUserId)
+                    .Select(profile => profile.DisplayName).FirstOrDefault(),
                 Schemes = x.ColorSchemes.ToList()
             })
             .ToListAsync(ct);
@@ -122,6 +318,7 @@ public static class WhiteLabelEndpoints
         return new AdminWhiteLabelListResponse(total, MaximumListSize, [.. rows.Select(row => new AdminWhiteLabelResponse(
             row.Id, row.Slug, row.Name, row.Host, row.Status, row.IsDefault, row.DefaultLocale,
             row.LogoUrl, row.LogoDarkUrl, row.FaviconUrl, row.SupportEmail,
+            row.OwnerUserId, row.OwnerHandle, row.OwnerDisplayName, $"/white-labels/{row.Id}",
             [.. row.Schemes.OrderBy(scheme => scheme.Mode).Select(scheme => new AdminColorSchemeResponse(
                 scheme.Id, scheme.Mode, scheme.Name, ColorPalettePayload.From(scheme.ToPalette()),
                 ReadExtraTokens(scheme.ExtraTokensJson), CssUrl(row.Slug, scheme.Mode), scheme.CreatedAt, scheme.UpdatedAt))],
@@ -431,6 +628,21 @@ public sealed record ColorSchemeRequest(
     ColorPalettePayload? Palette,
     IReadOnlyDictionary<string, string>? ExtraTokens);
 
+/// <summary>
+/// One save from the self-service constructor: the brand and every palette it designed, in a single request, so a
+/// participant's click either stores the whole brand or none of it. There is no host and no status: a draft never
+/// serves a domain.
+/// </summary>
+public sealed record WhiteLabelDraftRequest(
+    string Name,
+    string? Slug,
+    string? DefaultLocale,
+    string? LogoUrl,
+    string? LogoDarkUrl,
+    string? FaviconUrl,
+    string? SupportEmail,
+    IReadOnlyList<ColorSchemeRequest> ColorSchemes);
+
 /// <summary>The wire shape of a palette, used in both directions so the two never drift apart.</summary>
 public sealed record ColorPalettePayload(
     string Background,
@@ -474,6 +686,40 @@ internal sealed record ColorSchemeSavedResponse(
 
 internal sealed record ColorSchemeLink(ColorSchemeMode Mode, string Name, string CssUrl, DateTimeOffset UpdatedAt);
 
+internal sealed record WhiteLabelPreviewSchemeResponse(
+    ColorSchemeMode Mode,
+    string Name,
+    ColorPalettePayload Palette,
+    IReadOnlyDictionary<string, string>? ExtraTokens,
+    DateTimeOffset UpdatedAt);
+
+/// <summary>
+/// A brand addressed by its identifier, in any status. It carries no owner, host or fallback flag: the identifier is
+/// a preview capability handed to whoever built the brand, not proof of operator access.
+/// </summary>
+internal sealed record WhiteLabelPreviewResponse(
+    Guid Id,
+    string Slug,
+    string Name,
+    WhiteLabelStatus Status,
+    string DefaultLocale,
+    string? LogoUrl,
+    string? LogoDarkUrl,
+    string? FaviconUrl,
+    string? SupportEmail,
+    IReadOnlyList<WhiteLabelPreviewSchemeResponse> ColorSchemes,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+internal sealed record WhiteLabelDraftResponse(
+    Guid Id,
+    string Slug,
+    string Name,
+    WhiteLabelStatus Status,
+    string PreviewPath,
+    IReadOnlyList<WhiteLabelPreviewSchemeResponse> ColorSchemes,
+    DateTimeOffset UpdatedAt);
+
 internal sealed record WhiteLabelResponse(
     Guid Id,
     string Slug,
@@ -512,6 +758,10 @@ internal sealed record AdminWhiteLabelResponse(
     string? LogoDarkUrl,
     string? FaviconUrl,
     string? SupportEmail,
+    Guid? OwnerUserId,
+    string? OwnerHandle,
+    string? OwnerDisplayName,
+    string PreviewPath,
     IReadOnlyList<AdminColorSchemeResponse> ColorSchemes,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt);

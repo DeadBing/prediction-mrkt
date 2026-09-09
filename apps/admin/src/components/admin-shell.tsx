@@ -20,6 +20,7 @@ const navigation: Array<{ label?: string; items: Array<{ href: string; label: st
       { href: "/resolution", label: "Решения", icon: "flag" },
       { href: "/disputes", label: "Споры", icon: "shield" },
       { href: "/users", label: "Пользователи", icon: "users" },
+      { href: "/white-labels", label: "White label", icon: "layers" },
     ],
   },
   {
@@ -38,6 +39,7 @@ const titles: Record<string, string> = {
   resolution: "Центр решений",
   disputes: "Споры по решениям",
   users: "Пользователи",
+  "white-labels": "White label",
   natural: "Природа",
   jobs: "Фоновые задачи",
   audit: "Системный журнал",

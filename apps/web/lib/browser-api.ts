@@ -1,5 +1,6 @@
 import type { OrderSide, OrderTimeInForce } from "./types";
 import { pick, readPrefixedCookie, readStoredLocale, type Locale } from "./locale";
+import type { WhiteLabelMode, WhiteLabelPalette } from "./white-label";
 
 const browserApiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL?.trim() || "/api").replace(/\/+$/, "");
 
@@ -125,6 +126,13 @@ function localizedServerCode(code: string | undefined, locale: Locale): string |
     user_blocked: ["Заблокированная учётная запись не может подать спор.", "A blocked account cannot submit a dispute."],
     market_not_resolving: ["Сейчас результат этого рынка нельзя оспорить.", "This market result cannot be disputed now."],
     invalid_dispute_reason: ["Укажите содержательное основание спора.", "Provide a meaningful basis for the dispute."],
+    whitelabel_slug_taken: ["Такой адрес бренда уже занят. Выберите другой.", "That brand address is already taken. Choose another."],
+    whitelabel_draft_limit_reached: ["Вы сохранили максимум черновиков бренда. Удалите или опубликуйте существующие.", "You have saved the maximum number of brand drafts. Remove or publish an existing one."],
+    colorscheme_palette_required: ["Не выбрана палитра бренда.", "No brand palette was chosen."],
+    colorscheme_duplicate_mode: ["Для одной темы можно сохранить только одну палитру.", "Only one palette can be saved per theme."],
+    colorscheme_token_invalid: ["Один из цветов задан неверно. Используйте значение вида #1a2b3c.", "One of the colours is invalid. Use a value such as #1a2b3c."],
+    colorscheme_too_many_tokens: ["Слишком много дополнительных цветов.", "Too many additional colours."],
+    unknown_colorscheme_mode: ["Неизвестная тема оформления.", "Unknown colour theme."],
   };
   const translation = code ? translations[code] : undefined;
   return translation ? pick(locale, translation[0], translation[1]) : undefined;
@@ -237,6 +245,40 @@ export async function uploadAccountAvatar(file: File): Promise<UploadAvatarRespo
   const payload = await response.json() as UploadAvatarResponse;
   if (!payload.avatarUrl) throw new BrowserApiError(pick(browserLocale(), "Сервер не вернул адрес загруженного аватара.", "The server did not return the uploaded avatar URL."), 502);
   return payload;
+}
+
+export interface WhiteLabelDraftPayload {
+  name: string;
+  defaultLocale: Locale;
+  logoUrl?: string | null;
+  faviconUrl?: string | null;
+  supportEmail?: string | null;
+  colorSchemes: Array<{
+    mode: WhiteLabelMode;
+    name: string;
+    palette: WhiteLabelPalette;
+  }>;
+}
+
+export interface WhiteLabelDraftResponse {
+  id: string;
+  slug: string;
+  name: string;
+  status: "Draft" | "Active" | "Suspended";
+  previewPath: string;
+}
+
+/**
+ * Stores a brand built in the constructor. The whole brand travels in one request, so a save either stores the
+ * name and every palette or none of it; the server creates it as a draft with no host.
+ */
+export function saveWhiteLabelDraft(input: WhiteLabelDraftPayload): Promise<WhiteLabelDraftResponse> {
+  return postWithCsrf<WhiteLabelDraftResponse>("/whitelabels/drafts", input);
+}
+
+/** Replaces an own draft, so re-saving in the constructor does not leave a trail of near-identical brands. */
+export function updateWhiteLabelDraft(id: string, input: WhiteLabelDraftPayload): Promise<WhiteLabelDraftResponse> {
+  return requestWithCsrf<WhiteLabelDraftResponse>("PUT", `/whitelabels/drafts/${encodeURIComponent(id)}`, input);
 }
 
 export function cancelAccountOrder(orderId: string): Promise<{ orderId: string; status: string }> {

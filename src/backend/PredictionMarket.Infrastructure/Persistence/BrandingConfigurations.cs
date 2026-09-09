@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using PredictionMarket.Domain.Branding;
+using PredictionMarket.Domain.Identity;
 
 namespace PredictionMarket.Infrastructure.Persistence;
 
@@ -36,11 +37,15 @@ internal sealed class WhiteLabelConfiguration : IEntityTypeConfiguration<WhiteLa
         b.Property(x => x.SupportEmail).HasMaxLength(WhiteLabel.MaximumEmailLength);
 
         b.HasIndex(x => x.Slug).IsUnique();
+        b.HasIndex(x => x.OwnerUserId).HasFilter("\"OwnerUserId\" IS NOT NULL");
         b.HasIndex(x => x.Host).IsUnique().HasFilter("\"Host\" IS NOT NULL");
         // At most one fallback tenant exists at any time, enforced by the database rather than by a read-then-write.
         b.HasIndex(x => x.IsDefault).IsUnique().HasFilter("\"IsDefault\"");
         b.HasIndex(x => new { x.Status, x.Slug });
 
+        // Restrict rather than cascade or set-null: a participant account is blocked, never deleted, and a brand an
+        // operator may already have reviewed must not disappear or silently become ownerless.
+        b.HasOne<User>().WithMany().HasForeignKey(x => x.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
         b.HasMany(x => x.ColorSchemes).WithOne().HasForeignKey(x => x.WhiteLabelId).OnDelete(DeleteBehavior.Cascade);
     }
 }

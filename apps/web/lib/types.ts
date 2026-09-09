@@ -1,5 +1,7 @@
 import type { EconomicReleaseFacts } from "./economic-release-copy";
+import type { Locale } from "./locale";
 import type { NaturalEarthquakeFacts, NaturalWeatherFacts } from "./natural-copy";
+import type { WhiteLabelMode, WhiteLabelPalette } from "./white-label";
 
 export type MarketStatus =
   | "draft"
@@ -342,8 +344,35 @@ export interface HomeSnapshot {
   leaderboard: LeaderboardEntry[];
 }
 
+export type WhiteLabelStatus = "Draft" | "Active" | "Suspended";
+
+export interface WhiteLabelColorScheme {
+  mode: WhiteLabelMode;
+  name: string;
+  palette: WhiteLabelPalette;
+  extraTokens: Record<string, string> | null;
+}
+
+/**
+ * A brand addressed by its identifier. It exists for the preview page, so it deliberately carries no owner, host or
+ * fallback flag — see `docs/white-label-contract.md`.
+ */
+export interface WhiteLabelPreview {
+  id: string;
+  slug: string;
+  name: string;
+  status: WhiteLabelStatus;
+  defaultLocale: Locale;
+  logoUrl: string | null;
+  logoDarkUrl: string | null;
+  faviconUrl: string | null;
+  supportEmail: string | null;
+  colorSchemes: WhiteLabelColorScheme[];
+}
+
 export interface PredictionMarketApi {
   getHome(): Promise<HomeSnapshot>;
+  getWhiteLabelPreview(id: string): Promise<WhiteLabelPreview | null>;
   getEvent(eventId: string): Promise<EventDetail | null>;
   getMarket(slug: string): Promise<MarketDetail | null>;
   getMarketById(id: string): Promise<MarketDetail | null>;

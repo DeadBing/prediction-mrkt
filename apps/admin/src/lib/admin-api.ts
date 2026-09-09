@@ -17,6 +17,7 @@ import type {
   ResolutionCorrectionSummary,
   ResolutionIncidentSummary,
   UserSummary,
+  WhiteLabelCatalog,
 } from "./admin-types";
 import {
   auditRows,
@@ -30,12 +31,17 @@ import {
   naturalWeatherDashboard,
   resolutionRows,
   userRows,
+  whiteLabelCatalog,
 } from "./mock-data";
 import { eventTypeOf } from "./catalog-localization";
 
 class MockAdminApi implements AdminApi {
   async getDashboard(): Promise<DashboardData> {
     return dashboardData;
+  }
+
+  async getWhiteLabels(): Promise<WhiteLabelCatalog> {
+    return whiteLabelCatalog;
   }
 
   async getEvents(options?: { type?: string }): Promise<EventSummary[]> {
@@ -216,6 +222,10 @@ class HttpAdminApi implements AdminApi {
 
   getDashboard() {
     return this.request<DashboardData>("/admin/dashboard");
+  }
+
+  getWhiteLabels() {
+    return this.request<WhiteLabelCatalog>("/admin/whitelabels");
   }
 
   getEvents(options?: { type?: string }) {

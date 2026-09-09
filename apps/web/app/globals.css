@@ -45,6 +45,10 @@
   --toast-bg: #131a11;
   --success-copy: #bbd78e;
   --danger-copy: #ffc1c1;
+  --pulse-accent: #ffb86b;
+  --avatar-from: #dfff99;
+  --avatar-to: #8cb64a;
+  --avatar-ink: #0c1206;
 }
 
 html[data-theme="light"] {
@@ -85,6 +89,7 @@ html[data-theme="light"] {
   --toast-bg: #f4f8ec;
   --success-copy: #4a6b1c;
   --danger-copy: #b42323;
+  --pulse-accent: #9a4f00;
 }
 
 * { box-sizing: border-box; }
@@ -231,7 +236,7 @@ h1, h2, h3, p { margin-top: 0; }
 .mobile-menu-button { display: none; }
 .mobile-nav { display: none; padding-block: 8px 18px; }
 
-.avatar { display: inline-grid; flex: none; place-items: center; overflow: hidden; border: 1px solid rgb(255 255 255 / 14%); border-radius: 50%; color: #0c1206; background: linear-gradient(145deg, #dfff99, #8cb64a); font-weight: 850; box-shadow: inset 0 1px rgb(255 255 255 / 30%); }
+.avatar { display: inline-grid; flex: none; place-items: center; overflow: hidden; border: 1px solid rgb(255 255 255 / 14%); border-radius: 50%; color: var(--avatar-ink); background: linear-gradient(145deg, var(--avatar-from), var(--avatar-to)); font-weight: 850; box-shadow: inset 0 1px rgb(255 255 255 / 30%); }
 .avatar img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
 .avatar-sm { width: 34px; height: 34px; font-size: 11px; }
 .avatar-md { width: 44px; height: 44px; font-size: 13px; }
@@ -247,7 +252,7 @@ h1, h2, h3, p { margin-top: 0; }
 /* Pulse and discovery */
 .market-pulse { border-block: 1px solid var(--line); background: var(--pulse-bg); }
 .pulse-inner { display: flex; min-height: 54px; align-items: stretch; }
-.pulse-title { display: inline-flex; flex: none; align-items: center; gap: 8px; padding-right: 24px; color: var(--orange); font-size: 11px; font-weight: 850; letter-spacing: .1em; text-transform: uppercase; }
+.pulse-title { display: inline-flex; flex: none; align-items: center; gap: 8px; padding-right: 24px; color: var(--pulse-accent); font-size: 11px; font-weight: 850; letter-spacing: .1em; text-transform: uppercase; }
 .pulse-items { display: flex; flex: 1; overflow-x: auto; scrollbar-width: none; }
 .pulse-items::-webkit-scrollbar { display: none; }
 .pulse-items a { display: inline-flex; min-width: max-content; align-items: center; gap: 9px; padding: 0 20px; border-left: 1px solid var(--line-soft); font-size: 12px; }
@@ -1138,3 +1143,109 @@ h1, h2, h3, p { margin-top: 0; }
   .event-market-actions { width: 100%; grid-template-columns: minmax(0, 1fr) 30px; }
   .event-market-actions .event-bets { width: 100%; }
 }
+
+/* ---------------------------------------------------------------------------
+   White label constructor and brand landing.
+
+   Both surfaces paint from the same custom properties the rest of the site
+   reads, so a wrapper carrying a brand palette recolours everything inside it
+   without a single hardcoded colour here. See docs/white-label-contract.md.
+   --------------------------------------------------------------------------- */
+
+.wl-constructor { display: grid; gap: 26px; padding: 34px 0 60px; }
+.wl-constructor__intro { display: grid; gap: 10px; max-width: 720px; }
+.wl-constructor__intro h1 { margin: 0; font-size: 30px; font-weight: 680; line-height: 1.2; }
+.wl-constructor__intro p { margin: 0; color: var(--muted-bright); font-size: 13px; line-height: 1.65; }
+.wl-constructor__intro .section-kicker { display: inline-flex; align-items: center; gap: 7px; }
+
+.wl-constructor__layout { display: grid; grid-template-columns: minmax(320px, 420px) minmax(0, 1fr); gap: 24px; align-items: start; }
+.wl-constructor__form { display: grid; gap: 16px; }
+
+.wl-panel { display: grid; gap: 14px; padding: 22px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.wl-panel h2 { margin: 0; font-size: 15px; font-weight: 650; }
+.wl-panel__heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+
+.wl-field { display: grid; gap: 6px; }
+.wl-field > span { color: var(--muted-bright); font-size: 11px; font-weight: 640; letter-spacing: .03em; text-transform: uppercase; }
+.wl-field input { min-height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--inset); color: var(--text); font-size: 13px; }
+.wl-field input:focus-visible { outline: 2px solid var(--lime); outline-offset: 1px; }
+.wl-field input::placeholder { color: var(--placeholder); }
+.wl-field__error { color: var(--danger-copy); font-size: 11px; font-style: normal; }
+
+.wl-preset-row { display: inline-flex; gap: 6px; }
+.wl-preset-row button { min-height: 30px; padding: 0 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-mute); color: var(--muted-bright); font-size: 11px; font-weight: 640; cursor: pointer; }
+.wl-preset-row button:hover { border-color: var(--line-hover); color: var(--text); }
+
+.wl-color { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; }
+.wl-color > label { color: var(--text); font-size: 13px; }
+.wl-color__inputs { display: inline-flex; align-items: center; gap: 8px; }
+/* The native control paints a light chrome around a small chip, which reads as a broken white box on a dark
+   surface. These make the chosen colour fill the whole swatch. */
+.wl-color__inputs input[type="color"] { width: 40px; height: 32px; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-sm); background: none; cursor: pointer; -webkit-appearance: none; appearance: none; }
+.wl-color__inputs input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+.wl-color__inputs input[type="color"]::-webkit-color-swatch { border: none; border-radius: calc(var(--radius-sm) - 2px); }
+.wl-color__inputs input[type="color"]::-moz-color-swatch { border: none; border-radius: calc(var(--radius-sm) - 2px); }
+.wl-color__hex { width: 92px; min-height: 32px; padding: 0 9px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--inset); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; text-transform: lowercase; }
+.wl-color__hint { display: grid; gap: 8px; padding-top: 6px; border-top: 1px solid var(--line-soft); }
+.wl-color__hint small { color: var(--muted); font-size: 11px; line-height: 1.55; }
+.wl-link-button { display: inline-flex; align-items: center; gap: 6px; justify-self: start; padding: 0; border: none; background: none; color: var(--lime-text); font-size: 12px; font-weight: 620; cursor: pointer; }
+.wl-link-button:hover { text-decoration: underline; }
+
+.wl-actions { display: grid; gap: 10px; }
+.wl-save { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 20px; border: none; border-radius: var(--radius-sm); background: var(--lime); color: var(--on-accent); font-size: 14px; font-weight: 700; cursor: pointer; }
+.wl-save:hover:not(:disabled) { background: var(--lime-hover); }
+.wl-save:disabled { opacity: .62; cursor: progress; }
+.wl-actions__note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; color: var(--muted-bright); font-size: 12px; }
+.wl-actions__note code { padding: 1px 6px; border-radius: 5px; background: var(--surface-mute); font-size: 11px; }
+.wl-actions__note--error { color: var(--danger-copy); }
+.wl-actions__note--ok { color: var(--success-copy); }
+.wl-preview-link { display: inline-flex; align-items: center; gap: 5px; color: var(--lime-text); font-weight: 640; }
+.wl-spin { animation: wl-spin 900ms linear infinite; }
+@keyframes wl-spin { to { transform: rotate(360deg); } }
+
+.wl-constructor__preview { display: grid; gap: 8px; position: sticky; top: 88px; }
+.wl-preview-caption { color: var(--muted); font-size: 11px; }
+
+/* The frame owns the brand palette: everything below reads var(--bg), var(--lime) and friends. */
+.wl-preview-frame { display: grid; gap: 16px; overflow: hidden; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--text); }
+.wl-preview-header { display: flex; align-items: center; gap: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.wl-preview-logo { display: inline-flex; align-items: center; gap: 9px; min-width: 0; }
+.wl-preview-logo img { width: 28px; height: 28px; border-radius: 8px; object-fit: cover; }
+.wl-preview-logo i { display: grid; width: 28px; height: 28px; place-items: center; border-radius: 8px; background: var(--lime); color: var(--on-accent); font-size: 11px; font-style: normal; font-weight: 750; }
+.wl-preview-logo strong { overflow: hidden; font-size: 14px; font-weight: 680; text-overflow: ellipsis; white-space: nowrap; }
+.wl-preview-header nav { display: inline-flex; gap: 14px; margin-left: auto; color: var(--muted); font-size: 12px; }
+.wl-preview-cta { min-height: 32px; padding: 0 14px; border: none; border-radius: var(--radius-sm); background: var(--lime); color: var(--on-accent); font-size: 12px; font-weight: 700; cursor: default; }
+.wl-preview-ghost { min-height: 32px; padding: 0 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: transparent; color: var(--text); font-size: 12px; font-weight: 640; cursor: default; }
+.wl-preview-hero { display: grid; gap: 9px; }
+.wl-preview-hero h3 { margin: 0; font-size: 21px; font-weight: 680; line-height: 1.25; }
+.wl-preview-hero p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.wl-preview-buttons { display: inline-flex; flex-wrap: wrap; gap: 8px; margin-top: 3px; }
+.wl-preview-buttons--compact { margin-top: 2px; }
+.wl-preview-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+.wl-preview-card { display: grid; gap: 8px; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel); }
+.wl-preview-card__eyebrow { color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; }
+.wl-preview-card h4 { margin: 0; font-size: 13px; font-weight: 620; line-height: 1.45; }
+.wl-preview-chance { display: grid; grid-template-columns: minmax(0, 1fr) 38px; align-items: center; gap: 10px; }
+.wl-preview-track { height: 6px; overflow: hidden; border-radius: 999px; background: var(--line); }
+.wl-preview-track i { display: block; height: 100%; border-radius: 999px; background: var(--lime); }
+.wl-preview-chance strong { font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
+.wl-preview-footer { display: flex; flex-wrap: wrap; gap: 14px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+
+
+@media (max-width: 980px) {
+  .wl-constructor__layout { grid-template-columns: minmax(0, 1fr); }
+  .wl-constructor__preview { position: static; top: auto; }
+}
+
+@media (max-width: 620px) {
+  .wl-color { grid-template-columns: minmax(0, 1fr); }
+  .wl-color__inputs { justify-self: start; }
+}
+
+/* A white-label brand mark in the shared header and footer: an operator logo, or the brand's initials on the
+   accent tile. Both sit where the platform glyph does, so the chrome keeps its exact geometry. */
+.brand-mark-image { border-radius: 8px; object-fit: cover; }
+.brand-mark-initials { display: grid; place-items: center; border-radius: 8px; background: var(--lime); color: var(--on-accent); font-size: 11px; font-weight: 750; letter-spacing: .02em; }
+
+/* Shown above the duplicated home page while a brand is still unpublished. */
+.wl-preview-notice { display: flex; align-items: center; gap: 9px; margin-top: 18px; padding: 11px 16px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel); color: var(--muted-bright); font-size: 12px; }

@@ -24,13 +24,14 @@ public sealed class WhiteLabel
 
     private WhiteLabel() { }
 
-    private WhiteLabel(string slug, string name, string? host, string defaultLocale, DateTimeOffset now)
+    private WhiteLabel(string slug, string name, string? host, string defaultLocale, Guid? ownerUserId, DateTimeOffset now)
     {
         Id = Guid.NewGuid();
         Slug = NormalizeSlug(slug);
         Name = RequireText(name, "White label name", MaximumNameLength);
         Host = NormalizeHost(host);
         DefaultLocale = NormalizeLocale(defaultLocale);
+        OwnerUserId = ownerUserId;
         Status = WhiteLabelStatus.Draft;
         CreatedAt = now;
         UpdatedAt = now;
@@ -45,6 +46,13 @@ public sealed class WhiteLabel
     /// <summary>The tenant serving hosts no other tenant claims. At most one row may hold it.</summary>
     public bool IsDefault { get; private set; }
 
+    /// <summary>
+    /// The participant who built this brand in the self-service constructor, or <c>null</c> for a tenant an operator
+    /// created directly. It authorises editing an own draft and nothing else: it grants no rights over a served
+    /// tenant, and it is not an economic relationship.
+    /// </summary>
+    public Guid? OwnerUserId { get; private set; }
+
     public string DefaultLocale { get; private set; } = "ru";
     public string? LogoUrl { get; private set; }
     public string? LogoDarkUrl { get; private set; }
@@ -55,7 +63,20 @@ public sealed class WhiteLabel
     public List<ColorScheme> ColorSchemes { get; private set; } = [];
 
     public static WhiteLabel Create(string slug, string name, string? host, string defaultLocale, DateTimeOffset now) =>
-        new(slug, name, host, defaultLocale, now);
+        new(slug, name, host, defaultLocale, null, now);
+
+    /// <summary>
+    /// A brand built by a participant in the constructor. It has no host and stays <c>Draft</c>: a self-service
+    /// creation must never be able to start serving a domain, only to be previewed and reviewed.
+    /// </summary>
+    public static WhiteLabel CreateDraft(string slug, string name, string defaultLocale, Guid ownerUserId, DateTimeOffset now) =>
+        new(slug, name, null, defaultLocale, ownerUserId, now);
+
+    /// <summary>
+    /// Whether a participant may still change this brand from the constructor. Publication ends that right: an
+    /// operator owns a served tenant, and a hostless draft is the only thing self-service may rewrite.
+    /// </summary>
+    public bool IsEditableBy(Guid userId) => Status == WhiteLabelStatus.Draft && OwnerUserId == userId;
 
     public void Rename(string name, DateTimeOffset now)
     {

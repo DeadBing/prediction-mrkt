@@ -990,6 +990,29 @@ const english: Record<string, string> = {
   "В казначействе недостаточно средств для компенсации": "Treasury has insufficient funds for compensation",
   "Изображение превышает лимит 5 МиБ": "The image exceeds the 5 MiB limit",
   "Не указан символ источника": "Source symbol is required",
+
+  // White label catalog
+  "Бренды": "Brands",
+  "Бренды, собранные в конструкторе и созданные операторами. Публикация привязывает бренд к домену, поэтому она остаётся ручным шагом.": "Brands built in the constructor and created by operators. Publishing binds a brand to a domain, so it stays a manual step.",
+  "Опубликован": "Published",
+  "Опубликованы": "Published",
+  "отдаются на своём домене": "served on their own domain",
+  "домен ещё не привязан": "no domain bound yet",
+  "Из конструктора": "From the constructor",
+  "создано участниками": "created by participants",
+  "Всего брендов": "Brands in total",
+  "показаны первые {count}": "showing the first {count}",
+  "показаны все": "showing all",
+  "Пока нет ни одного бренда. Первый появится после сохранения в конструкторе.": "There are no brands yet. The first one appears after a save in the constructor.",
+  "Бренд": "Brand",
+  "Домен": "Domain",
+  "Палитра": "Palette",
+  "Страница": "Page",
+  "Обновлён": "Updated",
+  "По умолчанию": "Default",
+  "не привязан": "not bound",
+  "оператор": "operator",
+  "нет палитры": "no palette",
 };
 
 function interpolate(template: string, values?: TranslationValues): string {

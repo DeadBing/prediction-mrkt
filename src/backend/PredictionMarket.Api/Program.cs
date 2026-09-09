@@ -175,6 +175,17 @@ builder.Services.AddRateLimiter(options =>
             QueueLimit = 0,
             AutoReplenishment = true
         }));
+    // The brand constructor writes rows from a public-facing page. Generous enough for a participant who saves after
+    // every colour change, tight enough that the page is not a row-growth path.
+    options.AddPolicy(AuthPolicies.WhiteLabelRateLimit, context => RateLimitPartition.GetFixedWindowLimiter(
+        context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? context.Connection.RemoteIpAddress?.ToString() ?? "anonymous",
+        _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 30,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+            AutoReplenishment = true
+        }));
 });
 builder.Services.AddScoped<DemoDataSeeder>();
 builder.Services.AddHostedService<RealtimeOutboxPublisher>();

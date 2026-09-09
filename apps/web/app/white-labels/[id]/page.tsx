@@ -1,0 +1,47 @@
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import { HomeContent } from "@/components/home-content";
+import { predictionMarketApi } from "@/lib/api";
+import { pick } from "@/lib/locale";
+import { getServerLocale } from "@/lib/server-locale";
+
+export const dynamic = "force-dynamic";
+
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
+  const { id } = await params;
+  const locale = await getServerLocale();
+  const brand = await predictionMarketApi.getWhiteLabelPreview(id);
+  if (!brand) {
+    return { title: pick(locale, "Бренд не найден", "Brand not found"), robots: { index: false, follow: false } };
+  }
+
+  return {
+    title: { absolute: brand.name },
+    description: pick(locale,
+      `Главная страница бренда ${brand.name}: те же рынки и функции, свои цвета и логотип.`,
+      `The ${brand.name} home page: the same markets and features, its own colours and logo.`),
+    // The identifier is a preview capability, and a draft is not published copy. Neither belongs in a search index.
+    robots: { index: false, follow: false },
+    ...(brand.faviconUrl ? { icons: { icon: brand.faviconUrl } } : {}),
+  };
+}
+
+/**
+ * The brand's home page. It renders the platform's own home content, so every block, filter, search field and
+ * trading button is the real thing rather than a lookalike; the palette, the logo and the site name are swapped by
+ * the root layout for this route. Anything added to the home page appears here without a second edit.
+ *
+ * A missing brand is 404: the address promised a brand, and an unknown identifier has none to repaint. There is no
+ * preview banner: a brand page is the product as its visitors will see it, and an unpublished draft is told apart
+ * by its status in the operator catalog, not by a notice on the brand's own home page.
+ */
+export default async function WhiteLabelHomePage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const locale = await getServerLocale();
+  const brand = await predictionMarketApi.getWhiteLabelPreview(id);
+  if (!brand) notFound();
+
+  const data = await predictionMarketApi.getHome();
+
+  return <HomeContent data={data} locale={locale} brandName={brand.name} />;
+}

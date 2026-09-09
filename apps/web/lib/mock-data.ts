@@ -8,7 +8,13 @@ import type {
   PortfolioSnapshot,
   PublicProfile,
   Season,
+  WhiteLabelPreview,
 } from "./types";
+import {
+  defaultConstructorColors,
+  lightConstructorColors,
+  paletteFromConstructor,
+} from "./white-label";
 import {
   economicReleaseDescription,
   economicReleaseEventTitle,
@@ -600,5 +606,61 @@ export const homeSnapshot: HomeSnapshot = {
   })),
   leaderboard: leaderboardEntries,
 };
+
+/**
+ * Two brands so a mock run exercises both a served tenant and an unpublished draft, and both theme modes. The
+ * palettes come from the same derivation the constructor uses, so the mock brand page cannot drift from the live one.
+ */
+export const whiteLabelPreviews: WhiteLabelPreview[] = [
+  {
+    id: "8f14e45f-ceea-467a-9b3e-1f6e4c2a0001",
+    slug: "solaris",
+    name: "Solaris Markets",
+    status: "Active",
+    defaultLocale: "ru",
+    logoUrl: null,
+    logoDarkUrl: null,
+    faviconUrl: null,
+    supportEmail: "support@solaris.example",
+    colorSchemes: [
+      {
+        mode: "Dark",
+        name: "Solaris dark",
+        palette: paletteFromConstructor({
+          ...defaultConstructorColors,
+          background: "#0a0d14",
+          surface: "#121826",
+          accent: "#7cc4ff",
+          accentContrast: "#04121f",
+          border: "#26314a",
+        }),
+        extraTokens: null,
+      },
+    ],
+  },
+  {
+    id: "8f14e45f-ceea-467a-9b3e-1f6e4c2a0002",
+    slug: "verdant",
+    name: "Verdant",
+    status: "Draft",
+    defaultLocale: "en",
+    logoUrl: null,
+    logoDarkUrl: null,
+    faviconUrl: null,
+    supportEmail: null,
+    colorSchemes: [
+      {
+        mode: "Light",
+        name: "Verdant light",
+        palette: paletteFromConstructor({
+          ...lightConstructorColors,
+          accent: "#1f7a3d",
+          accentContrast: "#ffffff",
+        }),
+        extraTokens: null,
+      },
+    ],
+  },
+];
 
 export { marketDetails, portfolio, profiles };

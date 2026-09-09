@@ -22,6 +22,7 @@ public static class AuthPolicies
     public const string OrderRateLimit = "orders";
     public const string MediaRateLimit = "media";
     public const string HistoryRateLimit = "history";
+    public const string WhiteLabelRateLimit = "whitelabel";
 }
 
 public static class AuthEndpoints

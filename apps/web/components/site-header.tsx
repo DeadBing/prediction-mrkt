@@ -8,7 +8,8 @@ import { getCurrentUser, logout, type AuthenticatedUser } from "@/lib/browser-ap
 import { formatPoints } from "@/lib/format";
 import type { Theme } from "@/lib/theme";
 import { brandName, sessionChangedEvent } from "@/lib/brand";
-import { BrandMark, BrandWord } from "./brand-logo";
+import type { BrandChrome } from "@/lib/white-label-chrome";
+import { BrandLogo, BrandWord } from "./brand-logo";
 import { LanguageSwitch } from "./language-switch";
 import { ThemeSwitch } from "./theme-switch";
 import { useI18n } from "./i18n-provider";
@@ -23,8 +24,14 @@ function initialsFor(displayName: string, localeTag: string): string {
   return displayName.trim().split(/\s+/).slice(0, 2).map((part) => part[0] ?? "").join("").toLocaleUpperCase(localeTag) || "?";
 }
 
-export function SiteHeader({ theme }: { theme: Theme }) {
+/**
+ * The platform header, and the same header a white-label brand page shows. Passing a brand swaps the mark, the name
+ * and the home link; every control below — navigation, language, theme, wallet, session — stays identical, because a
+ * brand page is the platform with different paint, not a reduced copy of it.
+ */
+export function SiteHeader({ theme, brand = null }: { theme: Theme; brand?: BrandChrome | null }) {
   const { locale, localeTag, t } = useI18n();
+  const siteName = brand?.name ?? brandName;
   const pathname = usePathname();
   const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -80,10 +87,10 @@ export function SiteHeader({ theme }: { theme: Theme }) {
   return (
     <header className="site-header">
       <div className="shell header-inner">
-        <Link href="/" className="brand" aria-label={t(`${brandName} — на главную`, `${brandName} — home`)}>
-          <BrandMark size={28} />
-          <BrandWord />
-          <span className="beta-tag">{t("пилот", "pilot")}</span>
+        <Link href={brand?.homeHref ?? "/"} className="brand" aria-label={t(`${siteName} — на главную`, `${siteName} — home`)}>
+          <BrandLogo brand={brand} size={28} />
+          {brand ? <span className="brand-word">{brand.name}</span> : <BrandWord />}
+          {brand ? null : <span className="beta-tag">{t("пилот", "pilot")}</span>}
         </Link>
 
         <nav className="desktop-nav" aria-label={t("Основная навигация", "Main navigation")}>
@@ -95,7 +102,8 @@ export function SiteHeader({ theme }: { theme: Theme }) {
 
         <div className="header-actions">
           <LanguageSwitch />
-          <ThemeSwitch theme={theme} />
+          {/* A brand ships the palette it designed, so there is nothing for a visitor to switch between. */}
+          {brand ? null : <ThemeSwitch theme={theme} />}
           {session.status === "loading" ? <span className="header-session-loading" aria-label={t("Проверяем сессию", "Checking session")} /> : null}
           {user ? (
             <>
@@ -135,7 +143,7 @@ export function SiteHeader({ theme }: { theme: Theme }) {
         <nav className="mobile-nav shell" aria-label={t("Мобильная навигация", "Mobile navigation")}>
           <div className="mobile-nav-tools">
             <LanguageSwitch mobile />
-            <ThemeSwitch theme={theme} mobile />
+            {brand ? null : <ThemeSwitch theme={theme} mobile />}
           </div>
           {navigation.map((item) => <Link key={item.href} href={item.href} onClick={() => setMenuOpen(false)}>{item.label}</Link>)}
           {user ? (

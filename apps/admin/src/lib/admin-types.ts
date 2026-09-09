@@ -690,8 +690,70 @@ export interface DashboardData {
   };
 }
 
+export type WhiteLabelStatus = "Draft" | "Active" | "Suspended";
+export type WhiteLabelMode = "Dark" | "Light";
+
+/** The stored palette, in the same order as `ColorPalette.TokenNames` on the backend. */
+export interface WhiteLabelPalette {
+  background: string;
+  backgroundSoft: string;
+  surface: string;
+  surfaceRaised: string;
+  border: string;
+  textPrimary: string;
+  textMuted: string;
+  accent: string;
+  accentHover: string;
+  accentContrast: string;
+  positive: string;
+  negative: string;
+  warning: string;
+  info: string;
+}
+
+export interface WhiteLabelColorSchemeSummary {
+  id: string;
+  mode: WhiteLabelMode;
+  name: string;
+  palette: WhiteLabelPalette;
+  extraTokens: Record<string, string> | null;
+  cssUrl: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WhiteLabelSummary {
+  id: string;
+  slug: string;
+  name: string;
+  host: string | null;
+  status: WhiteLabelStatus;
+  isDefault: boolean;
+  defaultLocale: string;
+  logoUrl: string | null;
+  logoDarkUrl: string | null;
+  faviconUrl: string | null;
+  supportEmail: string | null;
+  /** Null for a tenant an operator created; set for a brand built in the public constructor. */
+  ownerUserId: string | null;
+  ownerHandle: string | null;
+  ownerDisplayName: string | null;
+  previewPath: string;
+  colorSchemes: WhiteLabelColorSchemeSummary[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Bounded, not paginated: `total` is the real row count so a cut list is visible as one. */
+export interface WhiteLabelCatalog {
+  total: number;
+  limit: number;
+  items: WhiteLabelSummary[];
+}
+
 export interface AdminApi {
   getDashboard(): Promise<DashboardData>;
+  getWhiteLabels(): Promise<WhiteLabelCatalog>;
   getEvents(options?: { type?: string }): Promise<EventSummary[]>;
   getEvent(id: string): Promise<EventSummary | null>;
   getMarket(id: string, options?: { openOrdersPage?: number; openOrdersPageSize?: number }): Promise<MarketMonitor>;

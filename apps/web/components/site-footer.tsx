@@ -1,18 +1,20 @@
 import Link from "next/link";
-import { BrandMark, BrandWord } from "@/components/brand-logo";
+import { BrandLogo, BrandWord } from "@/components/brand-logo";
+import type { BrandChrome } from "@/lib/white-label-chrome";
 import { brandName } from "@/lib/brand";
 import { pick } from "@/lib/locale";
 import { getServerLocale } from "@/lib/server-locale";
 
-export async function SiteFooter() {
+export async function SiteFooter({ brand = null }: { brand?: BrandChrome | null } = {}) {
   const locale = await getServerLocale();
+  const siteName = brand?.name ?? brandName;
   return (
     <footer className="site-footer">
       <div className="shell footer-grid">
         <div>
-          <Link href="/" className="brand footer-brand" aria-label={pick(locale, `${brandName} — на главную`, `${brandName} — home`)}>
-            <BrandMark size={28} />
-            <BrandWord />
+          <Link href={brand?.homeHref ?? "/"} className="brand footer-brand" aria-label={pick(locale, `${siteName} — на главную`, `${siteName} — home`)}>
+            <BrandLogo brand={brand} size={28} />
+            {brand ? <span className="brand-word">{brand.name}</span> : <BrandWord />}
           </Link>
           <p>{pick(locale, "Автоматические рынки криптовалют, Forex, CFD, экономических релизов и природных событий на виртуальный баланс VUSD.", "Automatic cryptocurrency, Forex, CFD, economic-release, and natural-event markets using a virtual VUSD balance.")}</p>
         </div>
@@ -31,7 +33,7 @@ export async function SiteFooter() {
         </div>
       </div>
       <div className="shell footer-bottom">
-        <span>© 2026 {brandName}</span>
+        <span>© 2026 {siteName}</span>
         <span>{pick(locale, "Закрытый пилот · криптовалюты · Forex · CFD · экономика · природа", "Closed pilot · cryptocurrency · Forex · CFDs · economic releases · natural events")}</span>
       </div>
     </footer>
