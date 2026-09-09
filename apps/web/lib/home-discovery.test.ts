@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { listedVolumeInLastDay, selectHomeDiscoveryMarkets } from "./home-discovery";
+import { discoveryLocation, listedVolumeInLastDay, selectFilteredDiscoveryCards, selectHomeDiscoveryMarkets, type DiscoveryFilters } from "./home-discovery";
+import { homeSnapshot } from "./mock-data";
 import type { MarketSummary } from "./types";
 
 function market(
@@ -53,5 +54,43 @@ assert.equal(
   ], now),
   11,
 );
+
+const filters: DiscoveryFilters = { category: "all", family: "all", location: "all", query: "", sort: "recommended" };
+const catalog = (overrides: Partial<DiscoveryFilters>, locale: "ru" | "en" = "ru") =>
+  selectFilteredDiscoveryCards(homeSnapshot.markets, homeSnapshot.events, { ...filters, ...overrides }, locale);
+
+// Families and locations come from the same structured facts in live and mock models, never from title parsing.
+for (const locale of ["ru", "en"] as const) {
+  const weather = catalog({ category: "natural", family: "natural_weather", location: "tokyo" }, locale);
+  assert.equal(weather.length, 1);
+  assert.equal(weather[0].kind, "event");
+  assert.ok(weather[0].kind === "event" && weather[0].markets.every((item) => item.kind === "natural_weather"));
+  assert.equal(catalog({ category: "natural", family: "natural_weather", location: "JP" }, locale).length, 0);
+  assert.equal(catalog({ category: "natural", family: "natural_earthquake", location: "JP" }, locale).length, 1);
+  assert.equal(catalog({ category: "economy", location: "US" }, locale).length, 1);
+  assert.equal(catalog({ category: "crypto", family: "natural_weather" }, locale).length, 0);
+}
+const weatherMarket = homeSnapshot.markets.find((item) => item.naturalWeather)!;
+assert.equal(discoveryLocation(weatherMarket, "ru")?.label, "Токио");
+assert.equal(discoveryLocation(weatherMarket, "en")?.label, "Tokyo");
+assert.equal(catalog({ query: "no-such-market-12345" }).length, 0);
+
+// Sort by the whole event's volume, retaining its questions and the source order.
+{
+  const a = { ...market("one", "open", "2026-08-18T08:00:00Z", 6), eventId: "group" };
+  const b = { ...market("two", "open", "2026-08-18T08:00:00Z", 6), eventId: "group" };
+  const single = { ...market("single", "open", "2026-08-18T09:00:00Z", 10), tradingClosesAt: "2026-08-18T05:42:00Z" };
+  const input = [single, a, b];
+  const events = [{ id: "group", title: "Group", grouping: "independent" as const, marketCount: 2, seriesKey: null }];
+  const sorted = selectFilteredDiscoveryCards(input, events, { ...filters, sort: "volume" }, "ru");
+  assert.deepEqual(sorted.map((item) => item.key), ["group", "single"]);
+  assert.deepEqual(selectFilteredDiscoveryCards(input, events, { ...filters, sort: "closing" }, "ru").map((item) => item.key), ["single", "group"]);
+  assert.deepEqual(input.map((item) => item.id), ["single", "one", "two"]);
+  assert.equal(sorted[0].kind === "event" && sorted[0].markets.length, 2);
+  const searched = selectFilteredDiscoveryCards(input, events, { ...filters, query: "one" }, "en");
+  assert.equal(searched.length, 1);
+  assert.equal(searched[0].kind, "market");
+  assert.equal(searched[0].key, "one");
+}
 
 console.log("home-discovery tests passed");

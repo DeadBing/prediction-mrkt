@@ -13,7 +13,7 @@ import { LocalDateTime } from "./local-date-time";
 import { MarketChanceRow } from "./market-chance-row";
 
 /**
- * One full-width card for an event that owns several markets. The heading names the occurrence; each row is a
+ * One grid card for an event that owns several markets. The heading names the occurrence; each row is a
  * compact register: short condition, a shared chance track column, the percent, and tinted Yes/No chips.
  */
 export function EventCard({
