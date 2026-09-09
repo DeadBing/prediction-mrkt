@@ -36,6 +36,7 @@ export class AuthRequestError extends Error {
 }
 
 const authErrorMessages: Record<string, string> = {
+  csrf_validation_failed: "Сессия формы устарела. Обновите страницу и повторите действие.",
   email_already_registered: "Email уже зарегистрирован",
   handle_already_registered: "Имя пользователя уже занято",
 };

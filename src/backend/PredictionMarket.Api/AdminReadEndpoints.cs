@@ -35,6 +35,7 @@ public static class AdminReadEndpoints
         admin.MapGet("/natural/weather", GetNaturalWeatherAsync);
         admin.MapGet("/natural/config", GetNaturalConfigAsync);
         admin.MapGet("/audit", GetAuditAsync);
+        admin.MapPost("/users/{id:guid}/promote-admin", PromoteUserAsync).RequireAntiforgery();
 
         admin.MapPost("/users/{id:guid}/block", async (Guid id, AdminActionRequest request, PredictionMarketDbContext db,
             IOrderCommandService orders, System.Security.Claims.ClaimsPrincipal principal, TimeProvider clock, CancellationToken ct) =>
@@ -414,12 +415,41 @@ public static class AdminReadEndpoints
         CancellationToken ct) =>
         Results.Ok(await LoadResolutionCandidatesAsync(db, clock.GetUtcNow(), 100, ct));
 
+    private static async Task<IResult> PromoteUserAsync(Guid id, AdminActionRequest request, PredictionMarketDbContext db,
+        System.Security.Claims.ClaimsPrincipal principal, TimeProvider clock, CancellationToken ct)
+    {
+        if (!AdminActionAudit.TryNormalizeReason(request.Reason, out var reason))
+            return Results.BadRequest(new { error = "admin_reason_required" });
+
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct) : null;
+        var actorId = principal.GetUserId();
+        if (!await db.Users.AsNoTracking().AnyAsync(x => x.Id == actorId && x.Role == UserRole.Admin && !x.IsBlocked, ct))
+            return Results.Forbid();
+        // Share the existing block/order user-row lock; concurrent block and promotion cannot both succeed.
+        var user = db.Database.IsNpgsql()
+            ? await db.Users.FromSqlRaw(BlockUserLockSql, id).SingleOrDefaultAsync(ct)
+            : await db.Users.SingleOrDefaultAsync(x => x.Id == id, ct);
+        if (user is null) return Results.NotFound(new { error = "user_not_found" });
+        if (user.IsBlocked) return Results.Conflict(new { error = "user_blocked" });
+        if (user.Role == UserRole.Admin) return Results.Ok(new { user.Id, user.Role, Changed = false });
+        // Google sign-in is forbidden for admins. Never grant a role the target cannot sign in with.
+        if (!user.PasswordLoginEnabled || string.IsNullOrWhiteSpace(user.PasswordHash))
+            return Results.Conflict(new { error = "admin_password_login_required" });
+
+        var now = clock.GetUtcNow();
+        user.PromoteToAdmin(now);
+        db.OutboxMessages.Add(AdminActionAudit.UserPromotion(actorId, id, reason, now));
+        await db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
+        return Results.Ok(new { user.Id, user.Role, Changed = true });
+    }
+
     private static async Task<IResult> GetUsersAsync(string? q, PredictionMarketDbContext db, CancellationToken ct)
     {
         var usersQuery = from user in db.Users.AsNoTracking()
                          join profile in db.UserProfiles.AsNoTracking() on user.Id equals profile.UserId
                          join wallet in db.WalletAccounts.AsNoTracking() on user.Id equals wallet.OwnerUserId
-                         where user.Role == UserRole.User
                          select new { user, profile, wallet };
         if (!string.IsNullOrWhiteSpace(q))
         {
@@ -444,6 +474,8 @@ public static class AdminReadEndpoints
             row.user.Id,
             row.profile.DisplayName,
             row.user.Email,
+            row.user.Role,
+            row.user.PasswordLoginEnabled,
             Initials = Initials(row.profile.DisplayName),
             Status = row.user.IsBlocked ? "blocked" : "active",
             BalanceAtoms = row.wallet.AvailableAtoms,

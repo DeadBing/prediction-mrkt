@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start -p 3001",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test": "node --experimental-strip-types src/lib/mm-state.test.mjs"
   },
   "dependencies": {
     "next": ">=15.0.0 <17.0.0",

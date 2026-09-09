@@ -19,7 +19,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
 
   return (
     <div className="page-stack">
-      <PageHeader eyebrow={t("Участники")} title={t("Пользователи")} description={t("Баланс, активность и блокировка доступа без прямого вмешательства в ledger.")} />
+      <PageHeader eyebrow={t("Участники")} title={t("Пользователи")} description={t("Баланс, доступ и назначение администраторов. Для назначения нужен аккаунт с email и паролем.")} />
       <div className="summary-row">
         <Stat label={t("Активные пользователи")} value={formatNumber(users.filter((user) => user.status === "active").length, locale)} hint={t("В текущей выборке · {count}", { count: formatNumber(users.length, locale) })} tone="positive" />
         <Stat label={t("Требуют проверки")} value={formatNumber(users.filter((user) => user.status === "review").length, locale)} hint={t("по серверным сигналам")} tone="warning" />

@@ -282,6 +282,7 @@ interface BackendHome {
 interface BackendBookLevel {
   priceAtoms: number;
   quantity: number;
+  participantQuantity?: number;
 }
 
 interface BackendBook {
@@ -656,6 +657,7 @@ function mapBookLevels(levels: BackendBookLevel[]): OrderBookLevel[] {
     return {
       price: atomsToVusd(level.priceAtoms),
       quantity: level.quantity,
+      participantQuantity: level.participantQuantity ?? 0,
       total: cumulative,
     };
   });

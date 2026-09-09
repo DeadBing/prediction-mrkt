@@ -1004,6 +1004,8 @@ export const naturalConfig: NaturalConfig = {
 export const userRows: UserSummary[] = [
   {
     id: "usr_01J5A7",
+    role: "User",
+    passwordLoginEnabled: true,
     displayName: "Алексей Воронцов",
     email: "alexey.v@example.test",
     initials: "АВ",
@@ -1018,6 +1020,8 @@ export const userRows: UserSummary[] = [
   },
   {
     id: "usr_01J4NR",
+    role: "User",
+    passwordLoginEnabled: true,
     displayName: "Софья Павлова",
     email: "sofia.p@example.test",
     initials: "СП",
@@ -1033,6 +1037,8 @@ export const userRows: UserSummary[] = [
   },
   {
     id: "usr_01J5F2",
+    role: "User",
+    passwordLoginEnabled: false,
     displayName: "Дмитрий Орлов",
     email: "d.orlov@example.test",
     initials: "ДО",
@@ -1047,6 +1053,8 @@ export const userRows: UserSummary[] = [
   },
   {
     id: "usr_01J3QP",
+    role: "User",
+    passwordLoginEnabled: true,
     displayName: "Елена Власова",
     email: "elena.v@example.test",
     initials: "ЕВ",
@@ -1062,6 +1070,8 @@ export const userRows: UserSummary[] = [
   },
   {
     id: "usr_01J5X8",
+    role: "User",
+    passwordLoginEnabled: true,
     displayName: "Роман Беляев",
     email: "roman.b@example.test",
     initials: "РБ",
@@ -1077,6 +1087,8 @@ export const userRows: UserSummary[] = [
   },
   {
     id: "usr_01J61B",
+    role: "Admin",
+    passwordLoginEnabled: true,
     displayName: "Нина Рожкова",
     email: "nina.r@example.test",
     initials: "НР",

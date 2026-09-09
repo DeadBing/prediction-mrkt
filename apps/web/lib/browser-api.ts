@@ -133,6 +133,7 @@ function localizedServerCode(code: string | undefined, locale: Locale): string |
     colorscheme_token_invalid: ["Один из цветов задан неверно. Используйте значение вида #1a2b3c.", "One of the colours is invalid. Use a value such as #1a2b3c."],
     colorscheme_too_many_tokens: ["Слишком много дополнительных цветов.", "Too many additional colours."],
     unknown_colorscheme_mode: ["Неизвестная тема оформления.", "Unknown colour theme."],
+    csrf_validation_failed: ["Сессия формы устарела. Обновите страницу и повторите действие.", "The form session has expired. Reload the page and try again."],
   };
   const translation = code ? translations[code] : undefined;
   return translation ? pick(locale, translation[0], translation[1]) : undefined;

@@ -7,6 +7,10 @@ public static class AntiforgeryEndpointExtensions
     public static RouteHandlerBuilder RequireAntiforgery(this RouteHandlerBuilder builder)
     {
         builder.WithMetadata(new RequireAntiforgeryTokenAttribute(true));
-        return builder;
+        // Middleware records the verdict but does not stop JSON handlers. Enforce it before any mutation.
+        return builder.AddEndpointFilter((context, next) =>
+            context.HttpContext.Features.Get<IAntiforgeryValidationFeature>()?.IsValid == true
+                ? next(context)
+                : ValueTask.FromResult<object?>(Results.BadRequest(new { error = "csrf_validation_failed" })));
     }
 }

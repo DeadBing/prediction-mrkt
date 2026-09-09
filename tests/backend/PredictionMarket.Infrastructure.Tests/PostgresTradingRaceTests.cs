@@ -21,7 +21,7 @@ using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Infrastructure.Tests;
 
-public sealed class PostgresTradingRaceTests
+public sealed partial class PostgresTradingRaceTests
 {
     private static readonly DateTimeOffset Now = new(2026, 8, 12, 12, 0, 0, TimeSpan.Zero);
 

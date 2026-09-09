@@ -66,11 +66,13 @@ function createBook(center: number) {
     bids: [1, 2, 3, 4, 5].map((delta, index) => ({
       price: Number((probability - delta / 100).toFixed(2)),
       quantity: [68, 112, 84, 195, 73][index],
+      participantQuantity: [68, 112, 84, 195, 73][index],
       total: [68, 180, 264, 459, 532][index],
     })),
     asks: [1, 2, 3, 4, 5].map((delta, index) => ({
       price: Number((probability + delta / 100).toFixed(2)),
       quantity: [74, 98, 136, 61, 184][index],
+      participantQuantity: 0,
       total: [74, 172, 308, 369, 553][index],
     })),
   };

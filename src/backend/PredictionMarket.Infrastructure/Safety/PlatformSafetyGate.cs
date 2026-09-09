@@ -17,11 +17,14 @@ internal static class PlatformSafetyGate
     internal const string SharedLockSql = "SELECT pg_advisory_xact_lock_shared(hashtextextended(@lock_name, 0))";
     internal const string ExclusiveLockSql = "SELECT pg_advisory_xact_lock(hashtextextended(@lock_name, 0))";
 
-    internal static async Task AcquireSharedAndEnsureOperationalAsync(
+    public static Task AcquireSharedAsync(PredictionMarketDbContext db, CancellationToken cancellationToken) =>
+        db.Database.IsNpgsql() ? AcquireAsync(db, SharedLockSql, cancellationToken) : Task.CompletedTask;
+
+    public static async Task AcquireSharedAndEnsureOperationalAsync(
         PredictionMarketDbContext db,
         CancellationToken cancellationToken)
     {
-        if (db.Database.IsNpgsql()) await AcquireAsync(db, SharedLockSql, cancellationToken);
+        await AcquireSharedAsync(db, cancellationToken);
         var state = await db.PlatformSafetyStates.AsNoTracking()
             .SingleOrDefaultAsync(x => x.Id == PlatformSafetyState.SingletonId, cancellationToken);
         if (state is null)

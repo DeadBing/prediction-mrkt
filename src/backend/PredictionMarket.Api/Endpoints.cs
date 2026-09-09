@@ -81,9 +81,11 @@ public static class Endpoints
         // The response is the reconnect/event recovery snapshot. A cached pre-trade book would leave the browser
         // permanently stale when the triggering event has already been delivered.
         context.Response.Headers.CacheControl = "no-store";
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct) : null;
         var market = await db.Markets.AsNoTracking()
             .Where(x => x.Id == marketId && x.Status != MarketStatus.Draft)
-            .Select(x => new { x.BookVersion })
+            .Select(x => new { x.BookVersion, x.Template })
             .SingleOrDefaultAsync(ct);
         if (market is null) return Results.NotFound();
 
@@ -91,9 +93,16 @@ public static class Endpoints
             .Where(x => x.MarketId == marketId)
             .OrderBy(x => x.SortOrder)
             .ToListAsync(ct);
+        var supportsParticipantMint = MarketConstants.SupportsParticipantMint(market.Template, outcomes.Count);
         var orders = await db.Orders.AsNoTracking()
             .Where(x => x.MarketId == marketId && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
-            .Select(x => new { x.OutcomeId, x.Side, x.LimitPriceAtoms, Remaining = x.Quantity - x.FilledQuantity })
+            .Select(x => new
+            {
+                x.OutcomeId, x.Side, x.LimitPriceAtoms, Remaining = x.Quantity - x.FilledQuantity,
+                Participant = supportsParticipantMint && x.Source != OrderSource.MarketMaker &&
+                    db.WalletAccounts.Any(account => account.Id == x.AccountId && account.Kind == WalletAccountKind.User &&
+                        db.Users.Any(user => user.Id == account.OwnerUserId && !user.IsBlocked))
+            })
             .ToListAsync(ct);
         var recentTrades = await db.Fills.AsNoTracking()
             .Where(x => x.MarketId == marketId)
@@ -112,7 +121,8 @@ public static class Endpoints
                 .GroupBy(x => x.LimitPriceAtoms)
                 .OrderByDescending(x => x.Key)
                 .Take(20)
-                .Select(x => new MarketBookLevelResponse(x.Key, x.Sum(y => y.Remaining)))
+                .Select(x => new MarketBookLevelResponse(x.Key, x.Sum(y => y.Remaining),
+                    x.Where(y => y.Participant).Sum(y => y.Remaining)))
                 .ToArray(),
             orders.Where(x => x.OutcomeId == outcome.Id && x.Side == OrderSide.Sell)
                 .GroupBy(x => x.LimitPriceAtoms)
@@ -122,11 +132,12 @@ public static class Endpoints
                 .ToArray()))
             .ToArray();
 
+        if (transaction is not null) await transaction.CommitAsync(ct);
         return Results.Ok(new MarketBookResponse(marketId, market.BookVersion, book, recentTrades));
     }
 }
 
-internal sealed record MarketBookLevelResponse(int PriceAtoms, long Quantity);
+internal sealed record MarketBookLevelResponse(int PriceAtoms, long Quantity, long ParticipantQuantity = 0);
 internal sealed record MarketBookOutcomeResponse(
     Guid Id,
     string Title,

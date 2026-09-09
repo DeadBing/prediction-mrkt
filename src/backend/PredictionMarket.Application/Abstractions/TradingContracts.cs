@@ -195,8 +195,12 @@ public interface IMarketSettlementService
 
 public sealed record MarketMakerRefreshResult(Guid MarketId, bool Refreshed, bool Halted, int QuotesPlaced, int QuotesCancelled, string? Error);
 public sealed record MarketMakerBatchResult(int Refreshed, int Halted, int Skipped, int Failed);
+public sealed record MarketMakerConfiguration(Guid SystemAccountId, bool Enabled, int SpreadAtoms = 200, int Levels = 3,
+    int LevelSpacingAtoms = 100, long QuoteSize = 10, long MaxCashBudgetAtoms = 10_000_000, long MaxInventoryPerOutcome = 1_000);
 public interface IMarketMakerService
 {
+    Task<MarketMakerRefreshResult> ConfigureMarketAsync(Guid marketId, MarketMakerConfiguration request, CancellationToken cancellationToken = default);
+    Task<MarketMakerRefreshResult?> SetKillSwitchAsync(Guid marketId, bool active, CancellationToken cancellationToken = default);
     Task<MarketMakerRefreshResult> RefreshMarketAsync(Guid marketId, CancellationToken cancellationToken = default);
     Task<MarketMakerBatchResult> RefreshConfiguredMarketsAsync(int maxMarkets, CancellationToken cancellationToken = default);
 }

@@ -1,0 +1,304 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Application.Trading;
+using PredictionMarket.Domain.Catalog;
+using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Identity;
+using PredictionMarket.Domain.Resolution;
+using PredictionMarket.Domain.Trading;
+using PredictionMarket.Domain.Wallet;
+using PredictionMarket.Infrastructure.Automation;
+using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Safety;
+using PredictionMarket.Infrastructure.Settlement;
+using PredictionMarket.Infrastructure.Trading;
+
+namespace PredictionMarket.Infrastructure.Tests;
+
+public sealed partial class PostgresTradingRaceTests
+{
+    private static readonly IConfiguration MakerRuntime = new ConfigurationBuilder()
+        .AddInMemoryCollection(new Dictionary<string, string?> { ["MarketMaker:Enabled"] = "true" }).Build();
+
+    [Fact]
+    public async Task Enabled_mm_provisions_trades_refreshes_and_settles_without_losing_collateral()
+    {
+        await using var database = await RaceDatabase.TryCreateAsync();
+        if (database is null) return;
+        var clock = new MutableTimeProvider(Now);
+        var seed = await SeedMakerAsync(database, clock);
+        await using var db = database.CreateDbContext();
+        var maker = Maker(db, clock);
+        var configured = await maker.ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId));
+        Assert.True(configured.Refreshed, configured.Error);
+        Assert.Equal(12, configured.QuotesPlaced);
+        var originalQuotes = await db.Orders.AsNoTracking().Select(x => x.Id).ToArrayAsync();
+
+        var commands = new EfOrderCommandService(db, new OrderMatchingEngine(), clock, MakerRuntime);
+        var buy = new PlaceOrderCommand(seed.ParticipantAccountId, seed.MarketId, seed.YesId, OrderSide.Buy,
+            OrderTimeInForce.ImmediateOrCancel, OrderSource.Quick, 5_100, 7, Guid.NewGuid());
+        var purchase = await commands.PlaceAsync(buy);
+        Assert.Equal(7, purchase.FilledQuantity);
+        Assert.Equal(purchase.OrderId, (await commands.PlaceAsync(buy)).OrderId);
+        var resale = await commands.PlaceAsync(new PlaceOrderCommand(seed.ParticipantAccountId, seed.MarketId, seed.YesId,
+            OrderSide.Sell, OrderTimeInForce.ImmediateOrCancel, OrderSource.Quick, 4_900, 2, Guid.NewGuid()));
+        Assert.Equal(2, resale.FilledQuantity);
+        Assert.Equal(5, (await db.Positions.AsNoTracking().SingleAsync(x =>
+            x.AccountId == seed.ParticipantAccountId && x.OutcomeId == seed.YesId)).Quantity);
+        Assert.All(await db.Fills.AsNoTracking().ToListAsync(), fill => Assert.Equal(FillKind.Trade, fill.Kind));
+
+        clock.SetUtcNow(Now.AddSeconds(5));
+        await using (var restarted = database.CreateDbContext())
+        {
+            var refresh = await Maker(restarted, clock).RefreshMarketAsync(seed.MarketId);
+            Assert.True(refresh.Refreshed, refresh.Error);
+            Assert.Equal(12, refresh.QuotesPlaced);
+            Assert.False(await restarted.Orders.AnyAsync(x => originalQuotes.Contains(x.Id) &&
+                (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled)));
+        }
+
+        clock.SetUtcNow(Now.AddHours(1));
+        var cutoffError = await Assert.ThrowsAsync<DomainException>(() => commands.PlaceAsync(buy with { ClientOrderId = Guid.NewGuid() }));
+        Assert.Contains("not open", cutoffError.Message);
+        var lifecycle = new EfMarketLifecycleAutomationService(db, commands, clock, NullLogger<EfMarketLifecycleAutomationService>.Instance);
+        var closed = await lifecycle.RunCycleAsync(10);
+        Assert.Equal(0, closed.Failed);
+        Assert.Equal(1, closed.MarketsClosed);
+        Assert.Equal(12, await db.Orders.CountAsync(x => x.Source == OrderSource.MarketMaker && x.Status == OrderStatus.Expired));
+        db.ChangeTracker.Clear();
+        var market = await db.Markets.SingleAsync(x => x.Id == seed.MarketId);
+        Assert.Equal(MarketStatus.Closed, market.Status);
+        // Resolution authorization has its own regression suite; this supplies the confirmed payout fixture
+        // and exercises the real challenge-window and settlement services with both user and MM holdings.
+        var resolution = MarketResolution.Propose(market.Id, ResolutionMethod.Manual, seed.YesId, seed.AdminId,
+            "{\"source\":\"mm-lifecycle-test\"}", null, clock.GetUtcNow());
+        resolution.AddPayout(seed.YesId, MarketConstants.PayoutAtoms);
+        resolution.AddPayout(seed.NoId, 0);
+        resolution.Confirm(clock.GetUtcNow());
+        market.BeginResolving(clock.GetUtcNow());
+        db.MarketResolutions.Add(resolution);
+        await db.SaveChangesAsync();
+        var settlements = new EfMarketSettlementService(db, commands, clock, NullLogger<EfMarketSettlementService>.Instance);
+        await Assert.ThrowsAsync<DomainException>(() => settlements.SettleAsync(market.Id));
+        clock.SetUtcNow(clock.GetUtcNow().Add(MarketResolution.SettlementChallengeWindow));
+        var settled = await settlements.SettleAsync(market.Id);
+        Assert.Equal(MarketStatus.Settled, settled.Status);
+        Assert.True((await settlements.SettleAsync(market.Id)).AlreadyTerminal);
+        Assert.True((await settlements.ReconcileAsync(market.Id)).IsValid);
+        Assert.All(await db.Positions.AsNoTracking().ToListAsync(), position =>
+        {
+            Assert.Equal(0, position.Quantity);
+            Assert.Equal(0, position.ReservedQuantity);
+        });
+        Assert.Equal(2_100_000, await db.WalletAccounts.SumAsync(x => x.AvailableAtoms + x.ReservedAtoms));
+        Assert.Equal(0, await db.WalletAccounts.SumAsync(x => x.ReservedAtoms));
+        await AssertBalancedJournalsAsync(db);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Mm_stop_waits_for_atomic_refresh_and_preserves_participant_orders(bool killSwitch)
+    {
+        await using var database = await RaceDatabase.TryCreateAsync();
+        if (database is null) return;
+        var clock = new MutableTimeProvider(Now);
+        var seed = await SeedMakerAsync(database, clock);
+        await using var setup = database.CreateDbContext();
+        Assert.True((await Maker(setup, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId))).Refreshed);
+        var participant = await new EfOrderCommandService(setup, new OrderMatchingEngine(), clock, MakerRuntime).PlaceAsync(
+            new PlaceOrderCommand(seed.ParticipantAccountId, seed.MarketId, seed.YesId, OrderSide.Buy,
+                OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 100, 1, Guid.NewGuid()));
+        var originalQuotes = await setup.Orders.AsNoTracking().Where(x => x.Source == OrderSource.MarketMaker).Select(x => x.Id).ToArrayAsync();
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var refreshDb = database.CreateDbContext("mm-refresh");
+        await using var stopDb = database.CreateDbContext("mm-stop");
+        var first = true;
+        var intercepted = new InterceptingMakerCommands(new EfOrderCommandService(refreshDb, new OrderMatchingEngine(), clock, MakerRuntime), async _ =>
+        {
+            if (!first) return;
+            first = false;
+            reached.TrySetResult();
+            await resume.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        });
+        var refreshTask = Maker(refreshDb, clock, intercepted).RefreshMarketAsync(seed.MarketId);
+        Task<MarketMakerRefreshResult?>? stopTask = null;
+        try
+        {
+            await reached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            // Uncommitted cancellations and replacement orders are invisible to public snapshots.
+            Assert.Equal(12, await setup.Orders.AsNoTracking().CountAsync(x => originalQuotes.Contains(x.Id) &&
+                (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled)));
+            async Task<MarketMakerRefreshResult?> StopAsync() => killSwitch
+                ? await Maker(stopDb, clock).SetKillSwitchAsync(seed.MarketId, true)
+                : await Maker(stopDb, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId) with { Enabled = false });
+            stopTask = StopAsync();
+            Assert.True(await WaitForDatabaseWaitAsync(database.ConnectionString, "mm-stop", "Lock", null));
+            Assert.False(stopTask.IsCompleted);
+        }
+        finally { resume.TrySetResult(); }
+        Assert.True((await refreshTask.WaitAsync(TimeSpan.FromSeconds(20))).Refreshed);
+        var stop = await stopTask!.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(killSwitch, stop!.Halted);
+        await using var verify = database.CreateDbContext();
+        Assert.False(await verify.Orders.AnyAsync(x => x.Source == OrderSource.MarketMaker &&
+            (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled)));
+        Assert.Equal(OrderStatus.Open, (await verify.Orders.SingleAsync(x => x.Id == participant.OrderId)).Status);
+        Assert.All(await verify.Positions.ToListAsync(), position => Assert.Equal(0, position.ReservedQuantity));
+        Assert.Equal(100, await verify.WalletAccounts.SumAsync(x => x.ReservedAtoms));
+        var rejected = await Assert.ThrowsAsync<DomainException>(() =>
+            new EfOrderCommandService(verify, new OrderMatchingEngine(), clock, MakerRuntime).PlaceAsync(
+                new PlaceOrderCommand(seed.AccountId, seed.MarketId, seed.YesId, OrderSide.Buy,
+                    OrderTimeInForce.GoodTillCancelled, OrderSource.MarketMaker, 4_900, 1, Guid.NewGuid())));
+        Assert.Contains("disabled or stopped", rejected.Message);
+        await AssertBalancedJournalsAsync(verify);
+    }
+
+    [Fact]
+    public async Task Failed_mm_replacement_rolls_back_new_orders_before_atomic_cleanup_and_keeps_error_visible()
+    {
+        await using var database = await RaceDatabase.TryCreateAsync();
+        if (database is null) return;
+        var clock = new MutableTimeProvider(Now);
+        var seed = await SeedMakerAsync(database, clock);
+        await using var db = database.CreateDbContext();
+        Assert.True((await Maker(db, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId))).Refreshed);
+        var oldCount = await db.Orders.CountAsync();
+        Guid? rolledBackOrder = null;
+        var failing = new InterceptingMakerCommands(new EfOrderCommandService(db, new OrderMatchingEngine(), clock, MakerRuntime), result =>
+        {
+            rolledBackOrder = result.OrderId;
+            throw new DomainException("Injected failure after placing a quote.");
+        });
+        var result = await Maker(db, clock, failing).RefreshMarketAsync(seed.MarketId);
+        Assert.True(result.Halted);
+        Assert.NotNull(result.Error);
+        Assert.Equal(oldCount, await db.Orders.CountAsync());
+        Assert.False(await db.Orders.AnyAsync(x => x.Id == rolledBackOrder));
+        Assert.All(await db.Orders.ToListAsync(), order => Assert.Equal(OrderStatus.Cancelled, order.Status));
+        Assert.Equal(0, await db.WalletAccounts.SumAsync(x => x.ReservedAtoms));
+        Assert.Equal(1_500_000, (await db.WalletAccounts.AsNoTracking().SingleAsync(x => x.Id == seed.AccountId)).AvailableAtoms);
+        Assert.True((await Maker(db, clock).RefreshMarketAsync(seed.MarketId)).Halted);
+        var state = await db.MarketMakerStates.AsNoTracking().SingleAsync();
+        Assert.Contains("Injected failure", state.LastError);
+        Assert.Equal(1, state.ConsecutiveErrors);
+        await AssertBalancedJournalsAsync(db);
+    }
+
+    [Fact]
+    public async Task Mm_cycle_rotates_across_more_markets_than_the_batch_limit()
+    {
+        await using var database = await RaceDatabase.TryCreateAsync();
+        if (database is null) return;
+        var clock = new MutableTimeProvider(Now);
+        var first = await SeedMakerAsync(database, clock);
+        var second = await SeedMakerAsync(database, clock);
+        await using var db = database.CreateDbContext();
+        var maker = Maker(db, clock);
+        Assert.True((await maker.ConfigureMarketAsync(first.MarketId, MakerSettings(first.AccountId))).Refreshed);
+        Assert.True((await maker.ConfigureMarketAsync(second.MarketId, MakerSettings(second.AccountId))).Refreshed);
+        db.MarketMakerStates.Remove(await db.MarketMakerStates.SingleAsync(x => x.MarketId == first.MarketId));
+        await db.SaveChangesAsync();
+        clock.SetUtcNow(Now.AddSeconds(10));
+        Assert.Equal(1, (await maker.RefreshConfiguredMarketsAsync(1)).Refreshed);
+        Assert.Equal(2, await db.MarketMakerStates.CountAsync());
+        clock.SetUtcNow(Now.AddSeconds(20));
+        Assert.Equal(1, (await maker.RefreshConfiguredMarketsAsync(1)).Refreshed);
+        Assert.All(await db.MarketMakerStates.AsNoTracking().ToListAsync(), state => Assert.True(state.LastRefreshAt >= Now.AddSeconds(10)));
+    }
+
+    [Fact]
+    public async Task Mm_refresh_participant_place_and_safety_reconciliation_share_one_lock_order()
+    {
+        await using var database = await RaceDatabase.TryCreateAsync();
+        if (database is null) return;
+        var clock = new MutableTimeProvider(Now);
+        var seed = await SeedMakerAsync(database, clock);
+        await using var setup = database.CreateDbContext();
+        Assert.True((await Maker(setup, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId))).Refreshed);
+        await using var refreshDb = database.CreateDbContext("mm-safety-refresh");
+        await using var participantDb = database.CreateDbContext("mm-safety-participant");
+        await using var safetyDb = database.CreateDbContext("mm-safety-reconcile");
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = true;
+        var wrapper = new InterceptingMakerCommands(new EfOrderCommandService(refreshDb, new OrderMatchingEngine(), clock, MakerRuntime), async _ =>
+        {
+            if (!first) return;
+            first = false; reached.TrySetResult();
+            await resume.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        });
+        var refresh = Maker(refreshDb, clock, wrapper).RefreshMarketAsync(seed.MarketId);
+        Task<PlaceOrderResult>? participant = null;
+        Task<PlatformSafetyReconciliationResult>? reconcile = null;
+        var safetyOrders = new EfOrderCommandService(safetyDb, new OrderMatchingEngine(), clock, MakerRuntime);
+        var safety = new EfPlatformSafetyService(safetyDb,
+            new EfMarketSettlementService(safetyDb, safetyOrders, clock, NullLogger<EfMarketSettlementService>.Instance), clock);
+        try
+        {
+            await reached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            participant = new EfOrderCommandService(participantDb, new OrderMatchingEngine(), clock, MakerRuntime).PlaceAsync(
+                new PlaceOrderCommand(seed.ParticipantAccountId, seed.MarketId, seed.YesId, OrderSide.Buy,
+                    OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 100, 1, Guid.NewGuid()));
+            Assert.True(await WaitForDatabaseWaitAsync(database.ConnectionString, "mm-safety-participant", "Lock", null));
+            reconcile = safety.ReconcileAndStopAsync();
+            Assert.True(await WaitForDatabaseWaitAsync(database.ConnectionString, "mm-safety-reconcile", "Lock", null));
+        }
+        finally { resume.TrySetResult(); }
+        await Task.WhenAll(refresh, participant!, reconcile!).WaitAsync(TimeSpan.FromSeconds(20));
+        var refreshed = await refresh;
+        Assert.True(refreshed.Refreshed, refreshed.Error);
+        Assert.False((await safety.GetAsync()).IsStopped);
+    }
+
+    private static MarketMakerConfiguration MakerSettings(Guid accountId) =>
+        new(accountId, true, MaxCashBudgetAtoms: 400_000, MaxInventoryPerOutcome: 100);
+
+    private static EfMarketMakerService Maker(PredictionMarketDbContext db, TimeProvider clock, IOrderCommandService? commands = null) =>
+        new(db, commands ?? new EfOrderCommandService(db, new OrderMatchingEngine(), clock, MakerRuntime),
+            MakerRuntime, clock, NullLogger<EfMarketMakerService>.Instance);
+
+    private static async Task<MakerMarket> SeedMakerAsync(RaceDatabase database, MutableTimeProvider clock)
+    {
+        await using var db = database.CreateDbContext();
+        var category = Category.Create($"mm-{Guid.NewGuid():N}", "MM test");
+        var predictionEvent = PredictionEvent.Create(category.Id, $"mm-{Guid.NewGuid():N}", "MM event", null, Now);
+        var market = Market.Create(predictionEvent.Id, $"mm-{Guid.NewGuid():N}", "MM test market", "Immutable MM test rules",
+            MarketTemplate.ManualBinary, Now.AddHours(-1), Now.AddHours(1), Now.AddHours(-2));
+        var yes = market.AddOutcome("yes", "Yes", 5_000, 0);
+        var no = market.AddOutcome("no", "No", 5_000, 1);
+        var mm = WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "MM risk fixture", Now);
+        mm.Credit(2_000_000, Now);
+        var user = User.RegisterExternal($"mm-user-{Guid.NewGuid():N}@example.test", "Participant", Now);
+        var participant = WalletAccount.CreateUser(user.Id, Now);
+        participant.Credit(100_000, Now);
+        var admin = User.RegisterExternal($"mm-admin-{Guid.NewGuid():N}@example.test", "Admin", Now);
+        admin.PromoteToAdmin(Now);
+        db.AddRange(category, predictionEvent, market, mm, user, participant, admin,
+            MarketMakerConfig.Create(market.Id, mm.Id, Now));
+        await db.SaveChangesAsync();
+        var provisioning = new EfMarketProvisioningService(db, MakerRuntime, clock);
+        Assert.Equal(50, (await provisioning.OpenAsync(market.Id)).CompleteSets);
+        Assert.True((await provisioning.OpenAsync(market.Id)).AlreadyApplied);
+        return new MakerMarket(market.Id, yes.Id, no.Id, mm.Id, participant.Id, admin.Id);
+    }
+
+    private sealed record MakerMarket(Guid MarketId, Guid YesId, Guid NoId, Guid AccountId, Guid ParticipantAccountId, Guid AdminId);
+
+    private sealed class InterceptingMakerCommands(IOrderCommandService inner, Func<PlaceOrderResult, Task> afterPlace) : IOrderCommandService
+    {
+        public async Task<PlaceOrderResult> PlaceAsync(PlaceOrderCommand command, CancellationToken cancellationToken = default)
+        {
+            var result = await inner.PlaceAsync(command, cancellationToken);
+            await afterPlace(result);
+            return result;
+        }
+        public Task<CancelOrderResult?> CancelAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default) =>
+            inner.CancelAsync(accountId, orderId, cancellationToken);
+        public Task<CancelOrderResult?> ExpireAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default) =>
+            inner.ExpireAsync(accountId, orderId, cancellationToken);
+    }
+}

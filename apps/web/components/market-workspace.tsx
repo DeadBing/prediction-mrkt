@@ -7,56 +7,13 @@ import { BrowserApiError, placeOrder } from "@/lib/browser-api";
 import { formatContractPrice, formatPoints, formatProbability } from "@/lib/format";
 import { useMarketRealtime, type RealtimeConnectionState } from "@/lib/realtime";
 import type { MarketDetail, MarketStatus, OrderBookLevel, OrderSide, OrderTimeInForce, Outcome } from "@/lib/types";
-import { marketAcceptsOrders, quickOrderHasNoFill, initialOutcomeId as resolveInitialOutcomeId } from "@/lib/market-trading";
+import { executableBookForOutcome, type ExecutableBook, marketAcceptsOrders, quickOrderHasNoFill, initialOutcomeId as resolveInitialOutcomeId } from "@/lib/market-trading";
 import { shouldShowConfirmedOutcomePresentation } from "@/lib/settled-display";
 import { LocalDateTime } from "./local-date-time";
 import { useI18n } from "./i18n-provider";
 import { ProbabilityChart } from "./probability-chart";
 import { ReferencePriceChart } from "./reference-price-chart";
 
-type ExecutableBookLevel = OrderBookLevel & { includesImpliedLiquidity?: boolean };
-type ExecutableBook = { bids: ExecutableBookLevel[]; asks: ExecutableBookLevel[] };
-
-function executableBookForOutcome(market: MarketDetail, outcomeId: string): ExecutableBook {
-  const direct = market.orderBooks[outcomeId] ?? { bids: [], asks: [] };
-  if (market.outcomes.length !== 2) return direct;
-
-  const opposite = market.outcomes.find((item) => item.id !== outcomeId);
-  const oppositeBook = opposite ? market.orderBooks[opposite.id] : undefined;
-  if (!oppositeBook?.bids.length) return direct;
-
-  // A resting BUY on the opposite binary outcome is executable liquidity for this BUY:
-  // both participants fund one complete set, and the late taker pays the remainder to 1 VUSD.
-  const levels = new Map<number, { quantity: number; includesImpliedLiquidity: boolean }>();
-  for (const ask of direct.asks) {
-    const atoms = Math.round(ask.price * 10_000);
-    const current = levels.get(atoms) ?? { quantity: 0, includesImpliedLiquidity: false };
-    current.quantity += ask.quantity;
-    levels.set(atoms, current);
-  }
-  for (const bid of oppositeBook.bids) {
-    const atoms = 10_000 - Math.round(bid.price * 10_000);
-    if (atoms < 100 || atoms > 9_900) continue;
-    const current = levels.get(atoms) ?? { quantity: 0, includesImpliedLiquidity: false };
-    current.quantity += bid.quantity;
-    current.includesImpliedLiquidity = true;
-    levels.set(atoms, current);
-  }
-
-  let total = 0;
-  const asks = [...levels.entries()]
-    .sort(([left], [right]) => left - right)
-    .map(([atoms, level]) => {
-      total += level.quantity;
-      return {
-        price: atoms / 10_000,
-        quantity: level.quantity,
-        total,
-        includesImpliedLiquidity: level.includesImpliedLiquidity,
-      };
-    });
-  return { bids: direct.bids, asks };
-}
 
 function OrderBook({ market, outcomeId, connectionState, lastSequence }: {
   market: MarketDetail;

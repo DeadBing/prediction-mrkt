@@ -4,6 +4,8 @@ The running API is rooted at `/api`. JSON uses camelCase, timestamps are ISO-860
 
 VUSD is a virtual balance with no cash value: it cannot be purchased, withdrawn, exchanged, or automatically converted to money or cryptocurrency. Cookie-authenticated mutations require the antiforgery token returned by `GET /api/auth/csrf` in the `X-CSRF-TOKEN` header.
 
+For endpoints marked `RequireAntiforgery()`, an endpoint filter rejects missing, invalid or wrong-identity token validation before invoking JSON command handlers (`400 csrf_validation_failed`). A new token is needed after signing in or changing identity. Metadata alone is insufficient: ASP.NET's middleware records its verdict but does not itself stop request execution, as described in [Microsoft's antiforgery documentation](https://learn.microsoft.com/en-us/aspnet/core/security/anti-request-forgery?view=aspnetcore-10.0). Web and admin localize this error. Authentication/authorization still run first (`401`/`403`).
+
 ## Public catalog and market data
 
 - `GET /api` — gateway index JSON; it must not 301 to another host or port
@@ -92,7 +94,7 @@ For a binary `ManualBinary`, `PriceDirection`, `EconomicRelease`, `NaturalEarthq
 - up to 20 aggregated native bid and ask levels per outcome;
 - the latest 50 immutable fill legs ordered by `createdAt`, `matchSequence`, `executionIndex`, then ID.
 
-Each recent fill leg includes `kind` (`Trade` or `CompleteSetMint`) and `executionGroupId`. A binary complete-set execution has two `CompleteSetMint` legs with the same group ID. The raw book keeps opposite bids on their authored outcome; clients may derive the same implied ask used by the matcher.
+Each recent fill leg includes `kind` (`Trade` or `CompleteSetMint`) and `executionGroupId`. A binary complete-set execution has two `CompleteSetMint` legs with the same group ID. The raw book keeps opposite bids on their authored outcome. Every level includes `participantQuantity`: the subset of `quantity` eligible for participant complete-set matching (non-MM BUY orders owned by an unblocked user on a supported binary template; zero for other levels). Clients derive opposite implied asks from this quantity only. MM orders remain in native bid/ask quantity and can execute through direct matching, but cannot fund a participant complementary BUY. A missing `participantQuantity` is treated as zero during rolling deployment, never as the whole level.
 
 Price history is derived only from this exchange's immutable fills, never generated or imported from another prediction market. The server chooses a bounded bucket size and returns per-outcome OHLC, traded notional, trade count, a baseline, `asOf`, and a truncation flag. Queries read at most 50,000 source fills and return at most 500 points per outcome. Empty buckets carry the last known price with zero volume/trades so low-liquidity markets remain readable without fabricating executions. This bounded PostgreSQL contract does not require ClickHouse for the current MVP.
 
@@ -236,6 +238,7 @@ All routes below require the `Admin` role. Mutations also require CSRF.
 - Admin event read models additionally report `grouping` and `seriesKey` per event
 - `GET /api/admin/events?type={hourly|forex|economic|natural|manual}` returns the 200 newest events of one automation family. The catalog is intentionally bounded, not paginated; without `type`, finished hourly windows crowd out every other family. `hourly` is every `PriceDirection` market whose `sourceInterval` is `1h` (crypto and Forex/CFD hour windows). `forex` is the remaining `PriceDirection` periods (`1d`, `1mo`, `1y`). `economic` is `EconomicRelease`. `natural` is `NaturalEarthquake` and `NaturalWeather`. `manual` is `ManualBinary` and `MutuallyExclusive`. An omitted, empty or `all` `type` returns every family. An unknown value is `400 unknown_event_type`.
 - User access: `POST /api/admin/users/{userId}/block|unblock`
+- Administrator appointment: `POST /api/admin/users/{userId}/promote-admin`
 - White label: `GET /api/admin/whitelabels`, `POST /api/admin/whitelabels`, `PUT /api/admin/whitelabels/{whiteLabelId}`, `POST /api/admin/whitelabels/{whiteLabelId}/colorschemes`
 
 White-label validation rejects unknown numeric modes/statuses with `400 unknown_colorscheme_mode` / `400 unknown_whitelabel_status`. Override keys that collide after trimming and case folding return `400 colorscheme_token_invalid`, naming the second key. A draft without a host cannot be suspended (`400` domain rejection). Rejected commands leave persisted tenant/palette state unchanged.
@@ -270,7 +273,7 @@ The admin jobs snapshot also carries a `natural-earthquake` and a `natural-weath
 
 The admin `economic-calendar` job is `paused` while `EconomicCalendar:Enabled` is false. Compose defaults the flag to true against the live scraper unless `.env` sets `ECONOMIC_CALENDAR_ENABLED=false`, so the job is `warning` until the configured provider has completed the current weekly sync epoch, and remains `warning` for sync errors, retry attempts or stalled releases. The Worker does not wait for the scraper to become healthy; a down feed retries on the next tick. It is `healthy` only after a current successful sync with no such issues; its last-run timestamp comes from the provider sync state.
 
-Manual lifecycle and user block/unblock mutations require a JSON body such as:
+Manual lifecycle, user block/unblock and administrator appointment mutations require a JSON body such as:
 
 ```json
 { "reason": "Источник проверен оператором" }
@@ -280,9 +283,23 @@ Manual lifecycle and user block/unblock mutations require a JSON body such as:
 
 The reason must be meaningful and 5–500 characters. Their audit records contain authenticated actor, entity, action, reason, before/after and timestamp. Audit/jobs/dashboard distinguish `pending`, `retrying`, `success` and `dead_letter` delivery states. This is not yet a complete WORM audit contract for every admin command.
 
+`GET /api/admin/users?q=...` includes both users and administrators (up to 200 newest matching accounts), with string `role` (`User` or `Admin`) and boolean `passwordLoginEnabled` alongside the existing balance/activity fields. It never returns password hashes. The admin UI displays the role and offers appointment only for an unblocked password account.
+
+`POST /api/admin/users/{userId}/promote-admin` allows an existing active administrator to promote an existing account, including when there is only one administrator. It requires CSRF and a meaningful reason; it does not require a second admin for this bootstrap operation. It returns `{ id, role: "Admin", changed: true }`; retrying an already completed appointment returns `changed: false` without another audit record. Missing users return `404 user_not_found`, blocked users `409 user_blocked`, and accounts without password login `409 admin_password_login_required`. Promotion and its `admin.user-role-action` audit (`action: "promote-admin"`, `User -> Admin`) commit together while holding the same user-row lock used by blocking and order placement. A concurrent block and promotion cannot both succeed.
+
+The target's previous cookie has the old role and is rejected on its next request. The new administrator must sign in again with their own email/password and then has the same admin privileges, including appointing additional administrators. Google-only accounts cannot be promoted because admin Google sign-in is forbidden; account linking and password setup for those identities are separate flows. No wallet/grant is created and no password is selected by the appointing admin. Demotion and finer-grained admin roles remain outside this endpoint. The two-person rule for resolution/confirmation is unchanged.
+
 Admin-created markets are provisioned before schedule/open: initial complete-set inventory is fully backed by market collateral. The System MM implementation is retained for a separately approved future phase, but `MarketMaker:Enabled` defaults to `false`. Enabling a per-market config while the runtime is off returns `409 market_maker_runtime_disabled`.
 
 While the runtime is off, the worker still scans for stale active MarketMaker orders. Detection suspends the affected market, cancels active orders, activates the MM kill switch/error state, and writes lifecycle plus critical-incident events. The order command path also suspends and rejects immediately if such stale liquidity is present, so it cannot cross a participant order.
+
+The technical MM pilot selects individual markets through their existing per-market configuration; no event/type rule or inheritance enables future markets. It does not approve production launch or implement separate risk capital and two-admin activation. See [the pilot scope and verification](market-maker-pilot.md).
+
+`GET /api/admin/markets/{marketId}/market-maker` is a `no-store`, transactionally consistent monitor snapshot. Alongside `config`, nullable persisted `state` and `runtimeEnabled`, it returns `refreshSeconds`, `activeQuotes`, `reservedQuoteAtoms` (remaining MM BUY holds for this market), `inventories` (`outcomeId`, `title`, `sortOrder`, `quantity`, `reservedQuantity`), the domain `acceptsOrders` predicate, and UTC `observedAt`. The heartbeat is `state.lastRefreshAt`, not the time of the HTTP request. `state.lastError` and `consecutiveErrors` remain visible until a successful refresh. No configuration returns `404`.
+
+`PUT /api/admin/markets/{marketId}/market-maker` and `POST /api/admin/markets/{marketId}/market-maker/kill-switch` return `{ marketId, refreshed, halted, quotesPlaced, quotesCancelled, error }`. HTTP 200 alone does not confirm active quoting: clients inspect `error`/`halted` and reload the persisted monitor. `enabled: false` and `{ active: true }` serialize with refresh and cancel only that account's MM orders; they remain available during platform safe-stop. Resuming requires an enabled runtime and an operational safety gate. The configured system account is immutable.
+
+Quote replacement commits cancellations, reservations, fills, refresh state and outbox atomically under the existing safety/market lock order. Each placement rechecks enabled config, kill switch, account ownership and trading time. A failed replacement rolls back, then a separate locked cleanup cancels old MM quotes, activates the kill switch and persists the error. Quotes use the common `100..9900` price bounds. Worker batching prioritizes missing/oldest persisted refresh state, so a configured market is not permanently skipped when the batch limit is smaller than the catalog.
 
 ## Realtime
 

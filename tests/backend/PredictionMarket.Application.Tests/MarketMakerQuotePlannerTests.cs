@@ -56,7 +56,10 @@ public sealed class MarketMakerQuotePlannerTests
             spreadAtoms: 200, levels: 3, levelSpacingAtoms: 100, quoteSize: 10,
             maxCashBudgetAtoms: 10_000_000, availableCashAtoms: 10_000_000, maxInventoryPerOutcome: 1_000);
 
-        Assert.All(plan.Quotes, quote => Assert.InRange(quote.PriceAtoms, 1, 9_999));
+        Assert.NotEmpty(plan.Quotes);
+        Assert.All(plan.Quotes, quote =>
+            Assert.Equal((long)quote.PriceAtoms * quote.Quantity,
+                MarketConstants.ValidateOrderNotional(quote.PriceAtoms, quote.Quantity, OrderSource.MarketMaker)));
         Assert.All(plan.Quotes.GroupBy(x => x.OutcomeId), quotes =>
             Assert.True(quotes.Where(x => x.Side == OrderSide.Buy).Max(x => x.PriceAtoms) <
                         quotes.Where(x => x.Side == OrderSide.Sell).Min(x => x.PriceAtoms)));

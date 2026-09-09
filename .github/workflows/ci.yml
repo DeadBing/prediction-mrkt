@@ -169,6 +169,7 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test --workspace @prediction-market/web
+      - run: npm test --workspace @prediction-market/admin
       - run: npm run build:frontends
 
   compose-contract:

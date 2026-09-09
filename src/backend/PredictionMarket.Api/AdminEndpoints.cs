@@ -14,6 +14,41 @@ namespace PredictionMarket.Api;
 
 public static class AdminEndpoints
 {
+    internal static async Task<IResult> GetMarketMakerAsync(Guid id, HttpContext context,
+        PredictionMarketDbContext db, IConfiguration configuration, TimeProvider clock, CancellationToken ct)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct) : null;
+        var config = await db.MarketMakerConfigs.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == id, ct);
+        if (config is null) return Results.NotFound();
+        var state = await db.MarketMakerStates.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == id, ct);
+        var market = await db.Markets.AsNoTracking().SingleAsync(x => x.Id == id, ct);
+        var activeQuotes = await db.Orders.CountAsync(x => x.MarketId == id && x.Source == OrderSource.MarketMaker &&
+            (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled), ct);
+        var reservedQuoteAtoms = await db.Orders.Where(x => x.MarketId == id && x.Source == OrderSource.MarketMaker &&
+            x.Side == OrderSide.Buy && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
+            .SumAsync(x => (long?)x.LimitPriceAtoms * (x.Quantity - x.FilledQuantity), ct) ?? 0;
+        var inventories = await db.Outcomes.AsNoTracking().Where(x => x.MarketId == id).OrderBy(x => x.SortOrder)
+            .Select(outcome => new
+            {
+                OutcomeId = outcome.Id, outcome.Title, outcome.SortOrder,
+                Quantity = db.Positions.Where(position => position.OutcomeId == outcome.Id && position.AccountId == config.SystemAccountId)
+                    .Select(position => (long?)position.Quantity).FirstOrDefault() ?? 0,
+                ReservedQuantity = db.Positions.Where(position => position.OutcomeId == outcome.Id && position.AccountId == config.SystemAccountId)
+                    .Select(position => (long?)position.ReservedQuantity).FirstOrDefault() ?? 0
+            }).ToArrayAsync(ct);
+        var runtime = MarketMakerRuntimeOptions.Read(configuration);
+        var now = clock.GetUtcNow();
+        if (transaction is not null) await transaction.CommitAsync(ct);
+        return Results.Ok(new
+        {
+            Config = config, State = state, RuntimeEnabled = runtime.Enabled, runtime.RefreshSeconds,
+            ActiveQuotes = activeQuotes, ReservedQuoteAtoms = reservedQuoteAtoms, Inventories = inventories,
+            AcceptsOrders = market.AcceptsOrdersAt(now), ObservedAt = now
+        });
+    }
+
     public static IEndpointRouteBuilder MapAdminEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var admin = endpoints.MapGroup("/api/admin").WithTags("Admin").RequireAuthorization(AuthPolicies.Admin);
@@ -162,40 +197,28 @@ public static class AdminEndpoints
                     x.Id, x.Name, x.AvailableAtoms, x.ReservedAtoms,
                     ConfiguredMarkets = db.MarketMakerConfigs.Count(config => config.SystemAccountId == x.Id)
                 }).ToListAsync(ct)));
-        admin.MapGet("/markets/{id:guid}/market-maker", async (Guid id, PredictionMarketDbContext db, CancellationToken ct) =>
-        {
-            var config = await db.MarketMakerConfigs.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == id, ct);
-            if (config is null) return Results.NotFound();
-            var state = await db.MarketMakerStates.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == id, ct);
-            return Results.Ok(new { Config = config, State = state });
-        });
-        admin.MapPut("/markets/{id:guid}/market-maker", async (Guid id, MarketMakerConfigRequest request, PredictionMarketDbContext db,
-            IMarketMakerService service, IConfiguration configuration, TimeProvider clock, CancellationToken ct) =>
+        admin.MapGet("/markets/{id:guid}/market-maker", GetMarketMakerAsync);
+        admin.MapPut("/markets/{id:guid}/market-maker", async (Guid id, MarketMakerConfiguration request, PredictionMarketDbContext db,
+            IMarketMakerService service, IConfiguration configuration, CancellationToken ct) =>
         {
             if (request.Enabled && !MarketMakerRuntimeOptions.Read(configuration).Enabled)
-                return Results.Conflict(new
-                {
-                    error = "market_maker_runtime_disabled",
-                    detail = "System MM относится к будущему этапу и физически отключён конфигурацией запуска."
-                });
+                return Results.Conflict(new { error = "market_maker_runtime_disabled" });
             if (!await db.Markets.AnyAsync(x => x.Id == id, ct)) return Results.NotFound();
-            var account = await db.WalletAccounts.SingleOrDefaultAsync(x => x.Id == request.SystemAccountId, ct);
+            var account = await db.WalletAccounts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.SystemAccountId, ct);
             if (account?.Kind != WalletAccountKind.SystemMarketMaker) return Results.BadRequest(new { error = "system_market_maker_account_required" });
-            var config = await db.MarketMakerConfigs.SingleOrDefaultAsync(x => x.MarketId == id, ct);
-            if (config is null) { config = MarketMakerConfig.Create(id, request.SystemAccountId, clock.GetUtcNow()); db.MarketMakerConfigs.Add(config); }
-            else if (config.SystemAccountId != request.SystemAccountId) return Results.Conflict(new { error = "system_account_is_immutable" });
-            config.Update(request.Enabled, request.SpreadAtoms, request.Levels, request.LevelSpacingAtoms, request.QuoteSize,
-                request.MaxCashBudgetAtoms, request.MaxInventoryPerOutcome, clock.GetUtcNow());
-            if (!await db.MarketMakerStates.AnyAsync(x => x.MarketId == id, ct)) db.MarketMakerStates.Add(MarketMakerState.Create(id, clock.GetUtcNow()));
-            await db.SaveChangesAsync(ct); db.ChangeTracker.Clear();
-            return Results.Ok(await service.RefreshMarketAsync(id, ct));
+            var existingAccountId = await db.MarketMakerConfigs.Where(x => x.MarketId == id)
+                .Select(x => (Guid?)x.SystemAccountId).SingleOrDefaultAsync(ct);
+            if (existingAccountId.HasValue && existingAccountId != request.SystemAccountId)
+                return Results.Conflict(new { error = "system_account_is_immutable" });
+            return Results.Ok(await service.ConfigureMarketAsync(id, request, ct));
         }).RequireAntiforgery();
-        admin.MapPost("/markets/{id:guid}/market-maker/kill-switch", async (Guid id, KillSwitchRequest request, PredictionMarketDbContext db,
-            IMarketMakerService service, TimeProvider clock, CancellationToken ct) =>
+        admin.MapPost("/markets/{id:guid}/market-maker/kill-switch", async (Guid id, KillSwitchRequest request,
+            IMarketMakerService service, IConfiguration configuration, CancellationToken ct) =>
         {
-            var config = await db.MarketMakerConfigs.SingleOrDefaultAsync(x => x.MarketId == id, ct); if (config is null) return Results.NotFound();
-            config.SetKillSwitch(request.Active, clock.GetUtcNow()); await db.SaveChangesAsync(ct); db.ChangeTracker.Clear();
-            return Results.Ok(await service.RefreshMarketAsync(id, ct));
+            if (!request.Active && !MarketMakerRuntimeOptions.Read(configuration).Enabled)
+                return Results.Conflict(new { error = "market_maker_runtime_disabled" });
+            return await service.SetKillSwitchAsync(id, request.Active, ct) is { } result
+                ? Results.Ok(result) : Results.NotFound();
         }).RequireAntiforgery();
 
         // Activation only decides whether the next occurrence opens. Occurrences that already exist keep running to
@@ -559,7 +582,5 @@ public sealed record MarketRequest(Guid EventId, string Slug, string Title, stri
     DateTimeOffset ClosesAt, IReadOnlyList<OutcomeRequest> Outcomes, string? SourceSymbol, string? SourceInterval);
 public sealed record ResolutionPreviewRequest(Guid? WinningOutcomeId, bool Void, string EvidenceJson, string? SourceUrl);
 public sealed record AdminActionRequest(string Reason);
-public sealed record MarketMakerConfigRequest(Guid SystemAccountId, bool Enabled, int SpreadAtoms = 200, int Levels = 3,
-    int LevelSpacingAtoms = 100, long QuoteSize = 10, long MaxCashBudgetAtoms = 10_000_000, long MaxInventoryPerOutcome = 1_000);
 public sealed record KillSwitchRequest(bool Active);
 public sealed record NaturalActivationRequest(bool IsActive, string Reason);

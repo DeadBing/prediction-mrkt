@@ -56,8 +56,12 @@ public sealed class MarketMakerState
     public long BeginRefresh(DateTimeOffset now) { LastRefreshVersion = checked(LastRefreshVersion + 1); UpdatedAt = now; return LastRefreshVersion; }
     public void RecordSuccess(long bookVersion, DateTimeOffset now)
     {
-        LastRefreshAt = now; LastBookVersion = bookVersion;
+        RecordHeartbeat(bookVersion, now);
         LastError = null; ConsecutiveErrors = 0; UpdatedAt = now;
+    }
+    public void RecordHeartbeat(long bookVersion, DateTimeOffset now)
+    {
+        LastRefreshAt = now; LastBookVersion = bookVersion; UpdatedAt = now;
     }
     public void RecordError(string error, DateTimeOffset now)
     {

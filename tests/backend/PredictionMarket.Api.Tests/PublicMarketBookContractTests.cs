@@ -4,6 +4,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Identity;
+using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Infrastructure.Persistence;
 
@@ -11,6 +13,40 @@ namespace PredictionMarket.Api.Tests;
 
 public sealed class PublicMarketBookContractTests
 {
+    [Theory]
+    [InlineData(MarketTemplate.ManualBinary, 3)]
+    [InlineData(MarketTemplate.MutuallyExclusive, 0)]
+    public async Task Book_preserves_direct_mm_bids_but_only_exposes_eligible_participants_for_complete_sets(MarketTemplate template, long expectedParticipantQuantity)
+    {
+        await using var db = new PredictionMarketDbContext(new DbContextOptionsBuilder<PredictionMarketDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var now = DateTimeOffset.UtcNow;
+        var market = Market.Create(Guid.NewGuid(), "mixed-book", "Mixed book", "Immutable rules", template,
+            now.AddHours(-1), now.AddHours(1), now.AddHours(-2));
+        var yes = market.AddOutcome("yes", "Yes", 5_000, 0);
+        market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(now);
+        var user = User.RegisterExternal("participant@example.test", "Participant", now);
+        var blocked = User.RegisterExternal("blocked@example.test", "Blocked", now);
+        blocked.Block(now);
+        var participantWallet = WalletAccount.CreateUser(user.Id, now);
+        var blockedWallet = WalletAccount.CreateUser(blocked.Id, now);
+        var mm = WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "MM", now);
+        db.AddRange(market, user, blocked, participantWallet, blockedWallet, mm);
+        db.Orders.AddRange(
+            Order.Create(participantWallet.Id, market.Id, yes.Id, OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_900, 3, Guid.NewGuid(), 1, now),
+            Order.Create(mm.Id, market.Id, yes.Id, OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.MarketMaker, 4_900, 10, Guid.NewGuid(), 2, now),
+            Order.Create(blockedWallet.Id, market.Id, yes.Id, OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_900, 4, Guid.NewGuid(), 3, now));
+        await db.SaveChangesAsync();
+        var response = await Endpoints.GetMarketBookAsync(market.Id, new DefaultHttpContext(), db, CancellationToken.None);
+        var book = Assert.IsType<MarketBookResponse>(Assert.IsAssignableFrom<IValueHttpResult>(response).Value);
+        var bid = Assert.Single(book.Outcomes[0].Bids);
+        Assert.Equal(17, bid.Quantity);
+        Assert.Equal(expectedParticipantQuantity, bid.ParticipantQuantity);
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(bid, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        Assert.Equal(expectedParticipantQuantity, json.RootElement.GetProperty("participantQuantity").GetInt64());
+    }
+
     [Fact]
     public async Task Recovery_snapshot_is_no_store_versioned_and_contains_only_the_latest_fifty_trades()
     {

@@ -36,8 +36,10 @@ public static class MarketMakerQuotePlanner
             foreach (var outcome in outcomes.OrderBy(x => x.SortOrder))
             {
                 var center = fairByOutcome[outcome.OutcomeId];
-                var bidPrice = Math.Clamp(center - spreadAtoms / 2 - level * levelSpacingAtoms, 1, MarketConstants.PayoutAtoms - 1);
-                var askPrice = Math.Clamp(center + (spreadAtoms + 1) / 2 + level * levelSpacingAtoms, 1, MarketConstants.PayoutAtoms - 1);
+                var bidPrice = Math.Clamp(center - spreadAtoms / 2 - level * levelSpacingAtoms,
+                    MarketConstants.MinContractPriceAtoms, MarketConstants.MaxContractPriceAtoms);
+                var askPrice = Math.Clamp(center + (spreadAtoms + 1) / 2 + level * levelSpacingAtoms,
+                    MarketConstants.MinContractPriceAtoms, MarketConstants.MaxContractPriceAtoms);
                 if (bidPrice >= askPrice) continue;
 
                 if (bidCapacity[outcome.OutcomeId] > 0 && cashRemaining >= bidPrice && usedPrices.Add((outcome.OutcomeId, OrderSide.Buy, bidPrice)))

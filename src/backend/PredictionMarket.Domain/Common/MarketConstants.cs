@@ -12,6 +12,10 @@ public static class MarketConstants
     public const int MinOutcomes = 2;
     public const int MaxOutcomes = 10;
 
+    public static bool SupportsParticipantMint(MarketTemplate template, int outcomeCount) =>
+        outcomeCount == 2 && template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection
+            or MarketTemplate.EconomicRelease or MarketTemplate.NaturalEarthquake or MarketTemplate.NaturalWeather;
+
     public static long Notional(int priceAtoms, long quantity)
     {
         if (priceAtoms is < MinContractPriceAtoms or > MaxContractPriceAtoms)

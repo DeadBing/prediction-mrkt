@@ -36,6 +36,10 @@ internal static class AdminActionAudit
         Create("admin.user-access-action", actorId, "user", userId, action,
             beforeBlocked ? "blocked" : "active", afterBlocked ? "blocked" : "active", reason, timestamp);
 
+    internal static OutboxMessage UserPromotion(Guid actorId, Guid userId, string reason, DateTimeOffset timestamp) =>
+        Create("admin.user-role-action", actorId, "user", userId, "promote-admin",
+            nameof(UserRole.User), nameof(UserRole.Admin), reason, timestamp);
+
     internal static AdminAuditMetadata? ReadMetadata(string payloadJson)
     {
         try

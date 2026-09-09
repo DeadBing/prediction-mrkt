@@ -30,7 +30,7 @@ internal sealed class EfOrderCommandService(
 
     public async Task<PlaceOrderResult> PlaceAsync(PlaceOrderCommand command, CancellationToken cancellationToken = default)
     {
-        await using var tx = db.Database.IsRelational()
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
             : null;
         await PlatformSafetyGate.AcquireSharedAndEnsureOperationalAsync(db, cancellationToken);
@@ -53,6 +53,10 @@ internal sealed class EfOrderCommandService(
         var marketMakerEnabled = MarketMakerRuntimeOptions.Read(configuration).Enabled;
         if (command.Source == OrderSource.MarketMaker && !marketMakerEnabled)
             throw new DomainException("System market-maker orders are disabled for the launch runtime.");
+        if (command.Source == OrderSource.MarketMaker && !await db.MarketMakerConfigs.AsNoTracking().AnyAsync(
+                config => config.MarketId == command.MarketId && config.SystemAccountId == command.AccountId &&
+                    config.Enabled && !config.KillSwitch, cancellationToken))
+            throw new DomainException("System market-maker configuration is disabled or stopped for this market.");
 
         _ = MarketConstants.ValidateOrderNotional(command.LimitPriceAtoms, command.Quantity, command.Source);
         var now = clock.GetUtcNow();
@@ -91,9 +95,7 @@ internal sealed class EfOrderCommandService(
             : crossing.Where(x => x.LimitPriceAtoms >= command.LimitPriceAtoms).OrderByDescending(x => x.LimitPriceAtoms).ThenBy(x => x.BookSequence);
         var directMakers = await crossing.ToListAsync(cancellationToken);
         var supportsParticipantMint = command.Side == OrderSide.Buy && command.Source != OrderSource.MarketMaker &&
-            (market.Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection or MarketTemplate.EconomicRelease
-                or MarketTemplate.NaturalEarthquake or MarketTemplate.NaturalWeather) &&
-            outcomeIds.Length == 2;
+            MarketConstants.SupportsParticipantMint(market.Template, outcomeIds.Length);
         var complementaryMakers = supportsParticipantMint
             ? await db.Orders.Where(x => x.MarketId == command.MarketId && x.OutcomeId != command.OutcomeId &&
                     x.Side == OrderSide.Buy && x.Source != OrderSource.MarketMaker &&
@@ -273,7 +275,7 @@ internal sealed class EfOrderCommandService(
             .Select(x => (Guid?)x.MarketId).SingleOrDefaultAsync(cancellationToken);
         if (!marketId.HasValue) return null;
 
-        await using var tx = db.Database.IsRelational()
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
             : null;
         await MarketTransactionLock.AcquireAsync(db, marketId.Value, cancellationToken);

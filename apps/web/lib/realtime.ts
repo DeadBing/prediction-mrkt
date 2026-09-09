@@ -28,6 +28,7 @@ interface RealtimeEventEnvelope {
 interface BackendBookLevel {
   priceAtoms: number;
   quantity: number;
+  participantQuantity?: number;
 }
 
 interface BackendBookResponse {
@@ -78,6 +79,7 @@ function mapLevels(levels: BackendBookLevel[]): OrderBookLevel[] {
     return {
       price: level.priceAtoms / 10_000,
       quantity: level.quantity,
+      participantQuantity: level.participantQuantity ?? 0,
       total,
     };
   });

@@ -8,6 +8,7 @@ import type {
   MarketLifecycleAction,
   MarketMakerConfigInput,
   MarketMakerResponse,
+  MarketMakerRefreshResult,
   NaturalActivationInput,
   NaturalActivationResult,
   ResolutionPreviewInput,
@@ -35,7 +36,11 @@ export class AdminClientApiError extends Error {
 
 const adminErrorMessages: Record<string, string> = {
   admin_reason_required: "Укажите содержательную причину",
+  csrf_validation_failed: "Сессия формы устарела. Обновите страницу и повторите действие.",
   admin_cannot_be_blocked: "Учётную запись администратора нельзя заблокировать",
+  user_not_found: "Пользователь не найден",
+  user_blocked: "Перед назначением администратора разблокируйте пользователя",
+  admin_password_login_required: "Для назначения нужен аккаунт с email и паролем. Вход администраторов через Google недоступен.",
   category_not_found: "Категория не найдена",
   event_not_found: "Событие не найдено",
   unknown_lifecycle_action: "Неизвестное lifecycle-действие",
@@ -226,6 +231,12 @@ export const changeUserBlock = (userId: string, action: "block" | "unblock", inp
     body: JSON.stringify(input),
   });
 
+export const promoteUserToAdmin = (userId: string, input: AdminActionInput) =>
+  csrfRequest<{ id: string; role: "Admin"; changed: boolean }>(`/api/admin/users/${encodeURIComponent(userId)}/promote-admin`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+
 /**
  * Activation only decides whether the next occurrence opens markets: occurrences that already exist keep running to
  * settlement, so a deactivation never strands participant exposure.
@@ -246,13 +257,13 @@ export const getMarketMaker = (marketId: string) =>
   request<MarketMakerResponse>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker`);
 
 export const updateMarketMaker = (marketId: string, input: MarketMakerConfigInput) =>
-  csrfRequest<unknown>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker`, {
+  csrfRequest<MarketMakerRefreshResult>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker`, {
     method: "PUT",
     body: JSON.stringify(input),
   });
 
 export const setMarketMakerKillSwitch = (marketId: string, active: boolean) =>
-  csrfRequest<unknown>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker/kill-switch`, {
+  csrfRequest<MarketMakerRefreshResult>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker/kill-switch`, {
     method: "POST",
     body: JSON.stringify({ active }),
   });

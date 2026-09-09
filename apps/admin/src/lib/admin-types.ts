@@ -441,6 +441,13 @@ export interface MarketMakerConfigInput {
 }
 
 export interface MarketMakerResponse {
+  runtimeEnabled: boolean;
+  refreshSeconds: number;
+  activeQuotes: number;
+  reservedQuoteAtoms: number;
+  inventories: NonNullable<MarketMonitor["mm"]["inventories"]>;
+  acceptsOrders: boolean;
+  observedAt: string;
   config: {
     systemAccountId: string;
     enabled: boolean;
@@ -459,8 +466,19 @@ export interface MarketMakerResponse {
   } | null;
 }
 
+export interface MarketMakerRefreshResult {
+  marketId: string;
+  refreshed: boolean;
+  halted: boolean;
+  quotesPlaced: number;
+  quotesCancelled: number;
+  error: string | null;
+}
+
 export interface UserSummary {
   id: string;
+  role: "User" | "Admin";
+  passwordLoginEnabled: boolean;
   displayName: string;
   email: string;
   initials: string;

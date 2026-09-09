@@ -77,6 +77,8 @@ export interface MarketHistorySnapshot {
 }
 
 export interface OrderBookLevel {
+  /** BID quantity eligible for participant complete-set matching; missing means unavailable. */
+  participantQuantity?: number;
   price: number;
   quantity: number;
   total: number;
