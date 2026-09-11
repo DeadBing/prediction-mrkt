@@ -404,24 +404,24 @@ internal sealed class MockFootballOddsProvider(TimeProvider clock) : IFootballOd
 
     internal static IReadOnlyList<FootballFixtureEntry> Catalog(DateTimeOffset now)
     {
-        var origin = AlignHour(now.ToUniversalTime());
+        // Kickoffs are anchored to the UTC calendar day so a later score read still observes the same
+        // fixture times. A sliding hourly catalog would keep every id three hours in the future and
+        // would never become eligible to resolve.
+        var day = new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, TimeSpan.Zero);
         return
         [
             new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01", "soccer_germany_bundesliga", "Bundesliga",
-                "Bayern Munich", "Borussia Dortmund", origin.AddHours(3)),
+                "Bayern Munich", "Borussia Dortmund", day.AddHours(15)),
             new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa02", "soccer_germany_bundesliga", "Bundesliga",
-                "RB Leipzig", "Bayer Leverkusen", origin.AddHours(6)),
+                "RB Leipzig", "Bayer Leverkusen", day.AddHours(18)),
             new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa03", "soccer_germany_bundesliga", "Bundesliga",
-                "Eintracht Frankfurt", "VfB Stuttgart", origin.AddHours(26)),
+                "Eintracht Frankfurt", "VfB Stuttgart", day.AddHours(26)),
             new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa04", "soccer_uefa_champs_league", "UEFA Champions League",
-                "Real Madrid", "Manchester City", origin.AddHours(8)),
+                "Real Madrid", "Manchester City", day.AddHours(20)),
             new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa05", "soccer_uefa_champs_league", "UEFA Champions League",
-                "Barcelona", "Paris Saint Germain", origin.AddHours(30))
+                "Barcelona", "Paris Saint Germain", day.AddHours(30))
         ];
     }
-
-    private static DateTimeOffset AlignHour(DateTimeOffset value) =>
-        new(value.Year, value.Month, value.Day, value.Hour, 0, 0, TimeSpan.Zero);
 
     private static int ScoreFor(string externalEventId, bool home) =>
         home ? externalEventId[^1] % 3 : (externalEventId[^1] + 1) % 3;

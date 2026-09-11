@@ -224,14 +224,18 @@ internal sealed class EfFootballOddsAutomationService(
              match.Status == FootballMatchStatus.AwaitingScore ||
              match.Status == FootballMatchStatus.Stalled), cancellationToken);
         var remaining = Math.Max(0, settings.MaxActiveEvents - active);
-        var eligible = await db.FootballMatches
+        var eligibleIds = await db.FootballMatches
             .Where(match => match.Provider == provider.Name && match.PredictionEventId == null)
             .OrderBy(match => match.CommenceTime)
             .ThenBy(match => match.ExternalEventId)
+            .Select(match => match.Id)
             .ToListAsync(cancellationToken);
 
-        foreach (var match in eligible)
+        foreach (var matchId in eligibleIds)
         {
+            // TryCreateMarketGroupAsync clears the tracker after each attempt. Reload so skip reasons and the
+            // sync-state success write land on tracked rows rather than detached instances.
+            var match = await db.FootballMatches.SingleAsync(item => item.Id == matchId, cancellationToken);
             if (remaining <= 0)
             {
                 match.RecordSkipReason($"Active football events already at the configured cap of {settings.MaxActiveEvents}.", now);
@@ -269,7 +273,8 @@ internal sealed class EfFootballOddsAutomationService(
             }
         }
 
-        state.RecordSuccess(now, settings.SyncInterval, snapshot.CreditsRemaining);
+        var persistedState = await db.FootballOddsSyncStates.SingleAsync(item => item.Id == state.Id, cancellationToken);
+        persistedState.RecordSuccess(now, settings.SyncInterval, snapshot.CreditsRemaining);
         await db.SaveChangesAsync(cancellationToken);
         return new FootballOddsSyncResult(true, true, true, snapshot.LeaguesFetched, discovered, updated, created,
             quotesStored, skipped, failed, snapshot.CreditsRemaining);

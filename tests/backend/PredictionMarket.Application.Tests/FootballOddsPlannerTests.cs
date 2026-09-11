@@ -44,7 +44,7 @@ public sealed class FootballOddsPlannerTests
         {
             Fixture("c", Kickoff.AddHours(8)),
             Fixture("a", Kickoff.AddHours(2)),
-            Fixture("past", Kickoff.AddHours(-1)),
+            Fixture("past", Now.AddHours(-1)),
             Fixture("b", Kickoff.AddHours(2))
         };
 
