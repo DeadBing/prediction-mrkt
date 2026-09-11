@@ -12,7 +12,7 @@ The only live fixture and score provider is [The Odds API](https://the-odds-api.
 - Fixture list: `GET /sports/{sport}/events` once per active league. The events endpoint is free and is never called per match.
 - Odds: `GET /sports/{sport}/odds` with `markets=h2h` for the selected nearest event ids in one request per league. Never one odds request per fixture.
 - Scores: two independent reads of the scores endpoint. A fixture is accepted only when both confirmations agree on external id, sport key, both team names, completion and both scores.
-- `Mock` mode exists for development and tests and is valid only when the configured provider mode and the stored match provider are both `mock`.
+- `Mock` mode exists for development and tests and is valid only when the configured provider mode and the stored match provider are both `mock`. The mock catalogue anchors kickoffs to the UTC calendar day so a later score read still observes the same fixture times; a sliding hourly catalogue would never become eligible to resolve.
 
 Provider timeout, transport failure, malformed payload, identity mismatch, or disagreement between the two score confirmations is retryable. It never selects a winner and never becomes an automatic void.
 
