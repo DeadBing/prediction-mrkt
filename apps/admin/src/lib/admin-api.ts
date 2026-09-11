@@ -187,7 +187,7 @@ class MockAdminApi implements AdminApi {
 /** The API clamps `limit` to 1..500 and defaults to 100; the mock keeps the same window. */
 const naturalTake = (limit?: number) => Math.min(500, Math.max(1, limit ?? 100));
 
-const naturalQuery = (options?: { status?: NaturalOccurrenceStatus; limit?: number }) => {
+const listQuery = (options?: { status?: string; limit?: number }) => {
   const query = new URLSearchParams();
   if (options?.status) query.set("status", options.status);
   if (options?.limit) query.set("limit", String(options.limit));
@@ -285,11 +285,11 @@ class HttpAdminApi implements AdminApi {
   }
 
   getNaturalEarthquakes(options?: { status?: NaturalOccurrenceStatus; limit?: number }) {
-    return this.request<NaturalEarthquakeDashboard>(`/admin/natural/earthquakes${naturalQuery(options)}`);
+    return this.request<NaturalEarthquakeDashboard>(`/admin/natural/earthquakes${listQuery(options)}`);
   }
 
   getNaturalWeather(options?: { status?: NaturalOccurrenceStatus; limit?: number }) {
-    return this.request<NaturalWeatherDashboard>(`/admin/natural/weather${naturalQuery(options)}`);
+    return this.request<NaturalWeatherDashboard>(`/admin/natural/weather${listQuery(options)}`);
   }
 
   getNaturalConfig() {
@@ -297,7 +297,7 @@ class HttpAdminApi implements AdminApi {
   }
 
   getFootballOdds(options?: { status?: FootballMatchStatus; limit?: number }) {
-    return this.request<FootballOddsDashboard>(`/admin/football-odds${naturalQuery(options)}`);
+    return this.request<FootballOddsDashboard>(`/admin/football-odds${listQuery(options)}`);
   }
 
   getAudit() {
