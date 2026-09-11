@@ -142,7 +142,7 @@ public sealed class FootballOddsProviderTests
     }
 
     [Fact]
-    public void The_mock_catalog_is_deterministic_and_never_invents_a_completed_score_before_observation()
+    public async Task The_mock_catalog_is_deterministic_and_never_invents_a_completed_score_before_observation()
     {
         var origin = new DateTimeOffset(2026, 9, 12, 12, 0, 0, TimeSpan.Zero);
         var fixtures = MockFootballOddsProvider.Catalog(origin);
@@ -153,14 +153,14 @@ public sealed class FootballOddsProviderTests
         Assert.Equal(origin.AddHours(3), fixtures[0].CommenceTime);
 
         var provider = new MockFootballOddsProvider(new FixedClock(origin));
-        var scores = provider.FetchConfirmedScoresAsync("soccer_germany_bundesliga",
-            ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01"], 1).GetAwaiter().GetResult();
+        var scores = await provider.FetchConfirmedScoresAsync("soccer_germany_bundesliga",
+            ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01"], 1);
         Assert.True(scores.IsAvailable);
         Assert.False(scores.Scores!.Single().Completed);
 
         var later = new MockFootballOddsProvider(new FixedClock(origin.AddHours(5)));
-        var completed = later.FetchConfirmedScoresAsync("soccer_germany_bundesliga",
-            ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01"], 1).GetAwaiter().GetResult();
+        var completed = await later.FetchConfirmedScoresAsync("soccer_germany_bundesliga",
+            ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01"], 1);
         Assert.True(completed.Scores!.Single().Completed);
         Assert.NotNull(completed.Scores!.Single().HomeScore);
     }

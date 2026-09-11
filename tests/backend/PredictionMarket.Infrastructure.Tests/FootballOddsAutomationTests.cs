@@ -122,7 +122,7 @@ public sealed class FootballOddsAutomationTests
     {
         await using var db = CreateDb();
         await SeedPlatformAsync(db);
-        var provider = new StubFootballOddsProvider([]) { EventsError = "events host down" };
+        var provider = new StubFootballOddsProvider([], []) { EventsError = "events host down" };
 
         var result = await CreateService(db, provider, new MutableClock(Now)).RunSyncCycleAsync();
 
