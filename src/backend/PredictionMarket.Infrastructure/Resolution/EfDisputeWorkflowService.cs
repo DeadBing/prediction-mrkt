@@ -174,7 +174,9 @@ public sealed class EfDisputeWorkflowService(
         if (marketScope.IsGroup &&
             marketScope.Markets.Any(sibling => sibling.Status != MarketStatus.Resolving))
             throw Error(DisputeWorkflowErrors.MarketNotResolving,
-                "Every market in the automated group must remain resolving to submit a dispute.");
+                market.Template == MarketTemplate.FootballMatch
+                    ? "Every market in the football-match group must remain resolving to submit a dispute."
+                    : "Every market in the economic-release group must remain resolving to submit a dispute.");
 
         if (market.Status != MarketStatus.Resolving)
             throw Error(DisputeWorkflowErrors.MarketNotResolving, "Only a resolving market can be disputed.");
