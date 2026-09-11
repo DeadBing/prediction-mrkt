@@ -45,6 +45,11 @@ x-dotnet-environment: &dotnet-environment
   NaturalWeather__EnsembleBaseUrl: ${NATURAL_WEATHER_ENSEMBLE_BASE_URL:-https://ensemble-api.open-meteo.com}
   NaturalWeather__SettlementBaseUrl: ${NATURAL_WEATHER_SETTLEMENT_BASE_URL:-https://historical-forecast-api.open-meteo.com}
   NaturalWeather__SettlementVerificationBaseUrl: ${NATURAL_WEATHER_SETTLEMENT_VERIFICATION_BASE_URL:-https://historical-forecast-api.open-meteo.com}
+  # Keep disabled until every API and Worker instance can deserialise FootballMatch.
+  FootballOdds__Enabled: ${FOOTBALL_ODDS_ENABLED:-false}
+  FootballOdds__Mode: ${FOOTBALL_ODDS_MODE:-OddsApi}
+  FootballOdds__BaseUrl: ${FOOTBALL_ODDS_BASE_URL:-https://api.the-odds-api.com/v4}
+  FootballOdds__MaxActiveEvents: ${FOOTBALL_ODDS_MAX_ACTIVE_EVENTS:-20}
   DataProtection__KeysPath: /var/lib/prediction-market/keys
 
 x-api-environment: &api-environment
@@ -159,6 +164,7 @@ services:
       ForexAutomation__Enabled: ${FOREX_AUTOMATION_ENABLED:-false}
       ForexAutomation__CompleteSets: ${FOREX_AUTOMATION_COMPLETE_SETS:-0}
       TwelveData__ApiKey: ${TWELVE_DATA_API_KEY:-}
+      FootballOdds__ApiKey: ${ODDS_API_KEY:-}
     depends_on:
       migrator:
         condition: service_completed_successfully

@@ -151,6 +151,20 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                          occurrence.ObservedMaximumMagnitude, occurrence.ObservedCount, link.Result))
                 .ToDictionaryAsync(x => x.MarketId, cancellationToken)
             : [];
+        var footballMatches = markets.Any(x => x.Template == MarketTemplate.FootballMatch)
+            ? await (from link in db.FootballMatchMarkets.AsNoTracking()
+                     join match in db.FootballMatches.AsNoTracking() on link.MatchId equals match.Id
+                     join league in db.FootballLeagues.AsNoTracking() on match.SportKey equals league.SportKey into leagues
+                     from league in leagues.DefaultIfEmpty()
+                     where ids.Contains(link.MarketId)
+                     select new FootballMatchProjection(link.MarketId, link.Variant, match.SportKey,
+                         league != null ? league.TitleEn : match.LeagueTitle,
+                         league != null ? league.TitleRu : match.LeagueTitle,
+                         match.HomeTeam, match.AwayTeam, match.CommenceTime, match.ExternalEventId,
+                         match.ProbabilitySource ?? FootballProbabilitySource.Fallback, match.HomeScore, match.AwayScore,
+                         match.Result))
+                .ToDictionaryAsync(x => x.MarketId, cancellationToken)
+            : [];
         var naturalWeather = markets.Any(x => x.Template == MarketTemplate.NaturalWeather)
             ? await (from link in db.NaturalWeatherMarkets.AsNoTracking()
                      join occurrence in db.NaturalWeatherOccurrences.AsNoTracking() on link.OccurrenceId equals occurrence.Id
@@ -244,10 +258,13 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
             var weather = naturalWeather.TryGetValue(market.Id, out var weatherProjection)
                 ? weatherProjection.ToDto()
                 : null;
+            var football = footballMatches.TryGetValue(market.Id, out var footballProjection)
+                ? footballProjection.ToDto()
+                : null;
             return new MarketSummaryDto(market.Id, market.EventId, market.Slug, market.Title, market.Rules, market.Template,
                 market.Status, market.OpensAt, market.ClosesAt, market.TradingClosesAt, market.ExpectedResolutionAt, market.SourceProvider,
                 market.SourceSymbol, market.SourceInterval, market.StrikePrice, market.BookVersion, books, volume, traders, liquidity, recent,
-                publicResolution, economicRelease, earthquake, weather);
+                publicResolution, economicRelease, earthquake, weather, football);
         }).ToArray();
     }
 
@@ -346,5 +363,25 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                 FallbackDetail, EnsembleMembers, EnsembleModel, isMaximum ? ActualMaximumCelsius : ActualMinimumCelsius,
                 Result);
         }
+    }
+
+    private sealed record FootballMatchProjection(
+        Guid MarketId,
+        FootballMatchWinner Variant,
+        string SportKey,
+        string LeagueTitleEn,
+        string LeagueTitleRu,
+        string HomeTeam,
+        string AwayTeam,
+        DateTimeOffset CommenceTime,
+        string ExternalEventId,
+        FootballProbabilitySource ProbabilitySource,
+        int? HomeScore,
+        int? AwayScore,
+        FootballMatchWinner? Result)
+    {
+        public FootballMatchMarketDto ToDto() =>
+            new(Variant, SportKey, LeagueTitleEn, LeagueTitleRu, HomeTeam, AwayTeam, CommenceTime, ExternalEventId,
+                ProbabilitySource, HomeScore, AwayScore, Result);
     }
 }

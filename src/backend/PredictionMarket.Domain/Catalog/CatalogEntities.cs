@@ -184,6 +184,27 @@ public sealed class Market
         ConfigureNaturalSource(provider, ["openmeteo", "mock"], occurrenceKey, "day", expectedResolutionAt);
     }
 
+    /// <summary>
+    /// Binds one football match-winner variant to the Odds API fixture it observes. Betting ends at kickoff;
+    /// resolution waits for a completed score after <paramref name="expectedResolutionAt"/>.
+    /// </summary>
+    public void ConfigureFootballMatch(string provider, string externalEventId, DateTimeOffset expectedResolutionAt)
+    {
+        if (Template != MarketTemplate.FootballMatch || Status != MarketStatus.Draft)
+            throw new DomainException("A football source can only be configured for a draft football market.");
+        var normalizedProvider = Category.Required(provider, 40).ToLowerInvariant();
+        if (normalizedProvider is not ("oddsapi" or "mock"))
+            throw new DomainException("Football-match source is not supported.");
+        var normalizedExternalId = Category.Required(externalEventId, 32);
+        if (normalizedExternalId.Any(character => !char.IsAsciiLetterOrDigit(character)))
+            throw new DomainException("Football-match external id contains unsupported characters.");
+        if (expectedResolutionAt < ClosesAt) throw new DomainException("Expected resolution must be at or after market close.");
+        SourceProvider = normalizedProvider;
+        SourceSymbol = normalizedExternalId;
+        SourceInterval = "match";
+        ExpectedResolutionAt = expectedResolutionAt;
+    }
+
     private void ConfigureNaturalSource(string provider, string[] supportedProviders, string occurrenceKey, string interval,
         DateTimeOffset expectedResolutionAt)
     {
@@ -277,12 +298,16 @@ public sealed class Market
         if (Outcomes.Count is < MarketConstants.MinOutcomes or > MarketConstants.MaxOutcomes) throw new DomainException("A market must have between 2 and 10 outcomes.");
         if (Outcomes.Sum(x => x.InitialProbabilityBps) != MarketConstants.ProbabilityBasisPoints) throw new DomainException("Initial probabilities must sum to 10,000 basis points.");
         if (Template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection or MarketTemplate.EconomicRelease
-            or MarketTemplate.NaturalEarthquake or MarketTemplate.NaturalWeather && Outcomes.Count != 2) throw new DomainException("Binary templates require exactly two outcomes.");
+            or MarketTemplate.NaturalEarthquake or MarketTemplate.NaturalWeather or MarketTemplate.FootballMatch
+            && Outcomes.Count != 2) throw new DomainException("Binary templates require exactly two outcomes.");
         if (Template == MarketTemplate.PriceDirection && (SourceProvider is null || SourceSymbol is null || SourceInterval is null)) throw new DomainException("Price-direction market requires a source definition.");
         if (Template == MarketTemplate.EconomicRelease && (SourceProvider is null || SourceSymbol is null || ExpectedResolutionAt is null)) throw new DomainException("Economic-release market requires a source definition and a resolution boundary.");
         if (Template is MarketTemplate.NaturalEarthquake or MarketTemplate.NaturalWeather &&
             (SourceProvider is null || SourceSymbol is null || SourceInterval is null || ExpectedResolutionAt is null))
             throw new DomainException("Natural market requires a source definition and a resolution boundary.");
+        if (Template == MarketTemplate.FootballMatch &&
+            (SourceProvider is null || SourceSymbol is null || SourceInterval is null || ExpectedResolutionAt is null))
+            throw new DomainException("Football market requires a source definition and a resolution boundary.");
     }
 }
 

@@ -227,7 +227,7 @@ function isNaturalTemplate(template: string | null | undefined): boolean {
 }
 
 /** Admin catalog families. Matches `GET /api/admin/events?type=` so the finished list can hide hourly windows. */
-export const ADMIN_EVENT_TYPES = ["hourly", "forex", "economic", "natural", "manual"] as const;
+export const ADMIN_EVENT_TYPES = ["hourly", "forex", "economic", "natural", "football", "manual"] as const;
 export type AdminEventType = (typeof ADMIN_EVENT_TYPES)[number];
 
 export const isAdminEventType = (value: string | null | undefined): value is AdminEventType =>
@@ -242,6 +242,7 @@ export function eventTypeOf(event: {
 }): AdminEventType | null {
   const markets = event.markets ?? [];
   if (markets.some((market) => isNaturalTemplate(market.template))) return "natural";
+  if (markets.some((market) => market.template === "FootballMatch")) return "football";
   if (markets.some((market) => market.template === "EconomicRelease")) return "economic";
   if (markets.some((market) => market.template === "PriceDirection" && isHourlyInterval(market.sourceInterval))) return "hourly";
   if (markets.some((market) => market.template === "PriceDirection")) return "forex";
@@ -254,6 +255,7 @@ export const adminEventTypeLabel: Record<AdminEventType, string> = {
   forex: "Forex и CFD",
   economic: "Экономика",
   natural: "Природа",
+  football: "Футбол",
   manual: "Ручные",
 };
 

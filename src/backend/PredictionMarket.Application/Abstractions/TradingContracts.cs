@@ -169,7 +169,8 @@ public sealed record MarketSummaryDto(
     MarketResolutionDto? Resolution,
     EconomicReleaseMarketDto? EconomicRelease = null,
     NaturalEarthquakeMarketDto? NaturalEarthquake = null,
-    NaturalWeatherMarketDto? NaturalWeather = null);
+    NaturalWeatherMarketDto? NaturalWeather = null,
+    FootballMatchMarketDto? FootballMatch = null);
 
 public interface IMarketQueryService
 {

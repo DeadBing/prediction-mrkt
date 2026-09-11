@@ -10,6 +10,8 @@ import type {
   JobSummary,
   MarketMonitor,
   NaturalConfig,
+  FootballMatchStatus,
+  FootballOddsDashboard,
   NaturalEarthquakeDashboard,
   NaturalOccurrenceStatus,
   NaturalWeatherDashboard,
@@ -23,6 +25,7 @@ import {
   auditRows,
   dashboardData,
   eventRows,
+  footballOddsDashboard,
   jobRows,
   marketMonitor,
   marketRows,
@@ -167,6 +170,15 @@ class MockAdminApi implements AdminApi {
     return naturalConfig;
   }
 
+  async getFootballOdds(options?: { status?: FootballMatchStatus; limit?: number }): Promise<FootballOddsDashboard> {
+    return {
+      ...footballOddsDashboard,
+      matches: footballOddsDashboard.matches
+        .filter((match) => !options?.status || match.status === options.status)
+        .slice(0, naturalTake(options?.limit)),
+    };
+  }
+
   async getAudit(): Promise<AuditEntry[]> {
     return auditRows;
   }
@@ -282,6 +294,10 @@ class HttpAdminApi implements AdminApi {
 
   getNaturalConfig() {
     return this.request<NaturalConfig>("/admin/natural/config");
+  }
+
+  getFootballOdds(options?: { status?: FootballMatchStatus; limit?: number }) {
+    return this.request<FootballOddsDashboard>(`/admin/football-odds${naturalQuery(options)}`);
   }
 
   getAudit() {

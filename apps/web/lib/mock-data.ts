@@ -25,6 +25,14 @@ import {
 } from "./economic-release-copy";
 import { marketAcceptsOrders } from "./market-trading";
 import {
+  footballDescription,
+  footballEventTitle,
+  footballEyebrow,
+  footballRules,
+  footballTitle,
+  type FootballMatchFacts,
+} from "./football-copy";
+import {
   naturalEarthquakeDescription,
   naturalEarthquakeEventTitle,
   naturalEarthquakeEyebrow,
@@ -40,10 +48,11 @@ import {
 } from "./natural-copy";
 
 const categories: Category[] = [
-  { id: "all", slug: "all", label: "Все рынки", count: 9 },
+  { id: "all", slug: "all", label: "Все рынки", count: 15 },
   { id: "crypto", slug: "crypto", label: "Крипто · 1 час", count: 2 },
   { id: "economy", slug: "economy", label: "Экономика", count: 3 },
   { id: "natural", slug: "natural", label: "Природа", count: 4 },
+  { id: "sports", slug: "sports", label: "Спорт", count: 6 },
 ];
 
 const generatedAtMs = Date.now();
@@ -563,6 +572,121 @@ const naturalDetails: Record<string, MarketDetail> = Object.fromEntries(naturalS
 
 for (const [slug, detail] of Object.entries(naturalDetails)) marketDetails[slug] = detail;
 
+// Two football fixtures mirror the automation: one Bundesliga and one UCL event, each with Home/Draw/Away.
+const footballKickoffMs = firstWindowStartMs + 48 * hourMs;
+const footballTradingClosesMs = footballKickoffMs - 5 * 60 * 1_000;
+const footballResolvedMs = footballKickoffMs + 2 * hourMs;
+const footballStatus = generatedAtMs < footballTradingClosesMs ? "open" as const : "closed" as const;
+
+const footballFixtureSeed = [
+  {
+    eventId: "e-fb-mock-bundesliga",
+    externalEventId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01",
+    sportKey: "soccer_germany_bundesliga",
+    leagueTitleEn: "Bundesliga",
+    leagueTitleRu: "Бундеслига",
+    homeTeam: "Bayern Munich",
+    awayTeam: "Borussia Dortmund",
+    variants: [
+      { variant: "Home" as const, probability: 52, volume: 2_140, traders: 186 },
+      { variant: "Draw" as const, probability: 24, volume: 980, traders: 94 },
+      { variant: "Away" as const, probability: 24, volume: 720, traders: 81 },
+    ],
+  },
+  {
+    eventId: "e-fb-mock-ucl",
+    externalEventId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa02",
+    sportKey: "soccer_uefa_champs_league",
+    leagueTitleEn: "UEFA Champions League",
+    leagueTitleRu: "Лига чемпионов УЕФА",
+    homeTeam: "Real Madrid",
+    awayTeam: "Bayern Munich",
+    variants: [
+      { variant: "Home" as const, probability: 48, volume: 1_860, traders: 154 },
+      { variant: "Draw" as const, probability: 26, volume: 1_040, traders: 102 },
+      { variant: "Away" as const, probability: 26, volume: 690, traders: 77 },
+    ],
+  },
+];
+
+const footballSummaries: MarketSummary[] = footballFixtureSeed.flatMap((fixture) =>
+  fixture.variants.map((seed) => {
+    const facts: FootballMatchFacts = {
+      variant: seed.variant,
+      sportKey: fixture.sportKey,
+      leagueTitleEn: fixture.leagueTitleEn,
+      leagueTitleRu: fixture.leagueTitleRu,
+      homeTeam: fixture.homeTeam,
+      awayTeam: fixture.awayTeam,
+      commenceTime: isoAt(footballKickoffMs),
+      externalEventId: fixture.externalEventId,
+      probabilitySource: "ConsensusOdds",
+      homeScore: null,
+      awayScore: null,
+      result: null,
+    };
+    const id = `m-fb-${fixture.externalEventId.slice(-2)}-${seed.variant.toLowerCase()}`;
+    const opensAt = isoAt(firstWindowStartMs);
+    const closesAt = isoAt(footballKickoffMs);
+    const tradingClosesAt = isoAt(footballTradingClosesMs);
+    return {
+      id,
+      slug: `fb-mock-${fixture.externalEventId}-${seed.variant.toLowerCase()}`,
+      eventId: fixture.eventId,
+      eyebrow: ["Спорт", footballEyebrow(facts, "ru")].join(" · "),
+      title: footballTitle(facts, "ru"),
+      category: "sports",
+      kind: "football_match" as const,
+      status: footballStatus,
+      opensAt,
+      closesAt,
+      tradingClosesAt,
+      acceptsOrders: marketAcceptsOrders(footballStatus, opensAt, closesAt, tradingClosesAt, generatedAtMs),
+      outcomes: [
+        { id: `${id}-yes`, label: "Да", shortLabel: "Да", probability: seed.probability, change24h: null, color: "#c9ff65" },
+        { id: `${id}-no`, label: "Нет", shortLabel: "Нет", probability: 100 - seed.probability, change24h: null, color: "#ff7b72" },
+      ],
+      volume: seed.volume,
+      traders: seed.traders,
+      liquidity: 1_040,
+      sparkline: [],
+      footballMatch: facts,
+    };
+  }));
+
+const footballDetails: Record<string, MarketDetail> = Object.fromEntries(footballSummaries.map((market) => {
+  const facts = market.footballMatch!;
+  const yes = market.outcomes[0];
+  const no = market.outcomes[1];
+  const resolvedAt = isoAt(footballResolvedMs);
+  const detail: MarketDetail = {
+    ...market,
+    eventTitle: footballEventTitle(facts, "ru"),
+    description: footballDescription(facts, "ru"),
+    rules: footballRules(facts, market.tradingClosesAt, resolvedAt, "ru"),
+    sourceLabel: "The Odds API · h2h · soccer",
+    sourceUrlLabel: "Два совпадающих чтения счёта The Odds API",
+    reference: { provider: "oddsapi", symbol: facts.externalEventId, interval: "match" },
+    observationStartsAt: facts.commenceTime,
+    observationEndsAt: resolvedAt,
+    challengeWindowMinutes: 5,
+    resolvedAt,
+    resolution: null,
+    priceHistory: {
+      [yes.id]: historyTimes.map((at) => ({ at, value: yes.probability })),
+      [no.id]: historyTimes.map((at) => ({ at, value: no.probability })),
+    },
+    orderBooks: {
+      [yes.id]: market.status === "open" ? createBook(yes.probability) : { bids: [], asks: [] },
+      [no.id]: market.status === "open" ? createBook(no.probability) : { bids: [], asks: [] },
+    },
+    recentTrades: [],
+  };
+  return [market.slug, detail];
+}));
+
+for (const [slug, detail] of Object.entries(footballDetails)) marketDetails[slug] = detail;
+
 const discoveryEvents: DiscoveryEvent[] = [
   ...marketSeed.map((seed) => ({
     id: `e-${seed.id}`,
@@ -592,13 +716,33 @@ const discoveryEvents: DiscoveryEvent[] = [
     seriesKey: `natural-weather:tokyo:${weatherTargetDate}`,
     marketCount: weatherSummaries.length,
   },
+  ...footballFixtureSeed.map((fixture) => ({
+    id: fixture.eventId,
+    title: footballEventTitle({
+      variant: "Home",
+      sportKey: fixture.sportKey,
+      leagueTitleEn: fixture.leagueTitleEn,
+      leagueTitleRu: fixture.leagueTitleRu,
+      homeTeam: fixture.homeTeam,
+      awayTeam: fixture.awayTeam,
+      commenceTime: isoAt(footballKickoffMs),
+      externalEventId: fixture.externalEventId,
+      probabilitySource: "ConsensusOdds" as const,
+      homeScore: null,
+      awayScore: null,
+      result: null,
+    }, "ru"),
+    grouping: "mutually_exclusive" as const,
+    seriesKey: `football:mock:${fixture.sportKey}`,
+    marketCount: fixture.variants.length,
+  })),
 ];
 
 export const homeSnapshot: HomeSnapshot = {
   categories,
-  markets: [...marketSummaries, ...economicSummaries, ...naturalSummaries],
+  markets: [...marketSummaries, ...economicSummaries, ...naturalSummaries, ...footballSummaries],
   events: discoveryEvents,
-  platformStats: { volume24h: 23_819, openMarkets: 7, tradersOnline: 84 },
+  platformStats: { volume24h: 23_819, openMarkets: 13, tradersOnline: 84 },
   pulse: marketSummaries.slice(0, 2).map((market) => ({
     id: market.id,
     label: market.eyebrow.replace(" · Binance Spot", ""),

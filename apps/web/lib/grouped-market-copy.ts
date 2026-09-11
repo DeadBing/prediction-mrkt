@@ -1,5 +1,6 @@
 import { localizedCategoryLabel } from "./category-copy";
 import { economicReleaseFamilyEyebrow, economicReleaseRowLabel } from "./economic-release-copy";
+import { footballFamilyEyebrow, footballRowLabel } from "./football-copy";
 import { localeTag, type Locale } from "./locale";
 import { naturalEarthquakeFamilyEyebrow, naturalEarthquakeRowLabel, naturalWeatherFamilyEyebrow, naturalWeatherRowLabel } from "./natural-copy";
 import { priceDirectionRowLabel } from "./price-direction-copy";
@@ -7,12 +8,12 @@ import type { MarketSummary } from "./types";
 
 export type GroupedMarketLabelSource = Pick<
   MarketSummary,
-  "title" | "economicRelease" | "naturalEarthquake" | "naturalWeather"
+  "title" | "economicRelease" | "naturalEarthquake" | "naturalWeather" | "footballMatch"
 >;
 
 export type GroupedEventEyebrowSource = Pick<
   MarketSummary,
-  "eyebrow" | "category" | "economicRelease" | "naturalEarthquake" | "naturalWeather"
+  "eyebrow" | "category" | "economicRelease" | "naturalEarthquake" | "naturalWeather" | "footballMatch"
 >;
 
 export type DiscoverySearchMarket = Pick<MarketSummary, "title" | "eyebrow"> & Partial<Pick<MarketSummary, "kind" | "strikePrice">> & GroupedMarketLabelSource;
@@ -27,6 +28,7 @@ export function groupedMarketRowLabel(market: GroupedMarketLabelSource, locale: 
   if (market.economicRelease) return economicReleaseRowLabel(market.economicRelease, locale);
   if (market.naturalEarthquake) return naturalEarthquakeRowLabel(market.naturalEarthquake, locale);
   if (market.naturalWeather) return naturalWeatherRowLabel(market.naturalWeather, locale);
+  if (market.footballMatch) return footballRowLabel(market.footballMatch, locale);
   return market.title;
 }
 
@@ -37,7 +39,7 @@ export type DiscoveryRowLabelSource = GroupedMarketLabelSource & Partial<Pick<Ma
  * crypto and Forex/CFD use the frozen strike or a rise verb so they share the same line as an economic variant.
  */
 export function discoveryMarketRowLabel(market: DiscoveryRowLabelSource, locale: Locale): string {
-  if (market.economicRelease || market.naturalEarthquake || market.naturalWeather) {
+  if (market.economicRelease || market.naturalEarthquake || market.naturalWeather || market.footballMatch) {
     return groupedMarketRowLabel(market, locale);
   }
   if (market.kind === "price_direction") return priceDirectionRowLabel(market, locale);
@@ -55,7 +57,9 @@ export function groupedEventEyebrow(market: GroupedEventEyebrowSource, locale: L
       ? naturalEarthquakeFamilyEyebrow(locale)
       : market.naturalWeather
         ? naturalWeatherFamilyEyebrow(locale)
-        : null;
+        : market.footballMatch
+          ? footballFamilyEyebrow(locale)
+          : null;
   if (!family) return market.eyebrow;
   const category = localizedCategoryLabel(market.category, locale);
   return category ? `${category} · ${family}` : family;

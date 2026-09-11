@@ -280,6 +280,418 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.FootballLeague", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SportKey")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<string>("TitleEn")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("TitleRu")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SortOrder");
+
+                    b.HasIndex("SportKey")
+                        .IsUnique();
+
+                    b.ToTable("football_leagues", (string)null);
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.FootballMatch", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("AwayScore")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("AwayTeam")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTimeOffset>("CommenceTime")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("EvidenceJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("ExternalEventId")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<int?>("HomeScore")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("HomeTeam")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTimeOffset?>("LastAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset>("LastSyncedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LeagueTitle")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTimeOffset?>("MarketsCreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("PredictionEventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ProbabilitySource")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("ProviderDriftNote")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Result")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTimeOffset?>("ScoreObservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SkipReason")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<string>("SourceUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<string>("Sport")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("SportKey")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("VerificationSourceUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CommenceTime");
+
+                    b.HasIndex("PredictionEventId")
+                        .IsUnique()
+                        .HasFilter("\"PredictionEventId\" IS NOT NULL");
+
+                    b.HasIndex("Provider", "ExternalEventId")
+                        .IsUnique();
+
+                    b.HasIndex("Status", "CommenceTime");
+
+                    b.HasIndex("Status", "NextAttemptAt");
+
+                    b.ToTable("football_matches", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_football_matches_attempts", "\"Attempts\" >= 0");
+
+                            t.HasCheckConstraint("ck_football_matches_resolved", "(\"Status\" <> 'Resolved') OR (\"Result\" IS NOT NULL AND \"HomeScore\" IS NOT NULL AND \"AwayScore\" IS NOT NULL AND \"ScoreObservedAt\" IS NOT NULL AND \"EvidenceJson\" IS NOT NULL AND \"ResolvedAt\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_football_matches_retry", "\"NextAttemptAt\" IS NULL OR \"LastAttemptAt\" IS NOT NULL");
+
+                            t.HasCheckConstraint("ck_football_matches_score_range", "(\"HomeScore\" IS NULL OR \"HomeScore\" >= 0) AND (\"AwayScore\" IS NULL OR \"AwayScore\" >= 0)");
+
+                            t.HasCheckConstraint("ck_football_matches_scores", "(\"HomeScore\" IS NULL) = (\"AwayScore\" IS NULL)");
+
+                            t.HasCheckConstraint("ck_football_matches_sport", "\"Sport\" = 'soccer'");
+
+                            t.HasCheckConstraint("ck_football_matches_status", "(\"Status\" = 'Discovered' AND \"PredictionEventId\" IS NULL) OR (\"Status\" <> 'Discovered' AND \"PredictionEventId\" IS NOT NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.FootballMatchMarket", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("MarketId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("MatchId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ResolutionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Variant")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MarketId")
+                        .IsUnique();
+
+                    b.HasIndex("ResolutionId")
+                        .IsUnique()
+                        .HasFilter("\"ResolutionId\" IS NOT NULL");
+
+                    b.HasIndex("MatchId", "Variant")
+                        .IsUnique();
+
+                    b.ToTable("football_match_markets", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_football_match_markets_resolved", "(\"ResolutionId\" IS NULL) = (\"ResolvedAt\" IS NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.FootballOddsApiRequestLog", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("CreditsRemaining")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("CreditsUsed")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("CreditsUsedTotal")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Endpoint")
+                        .IsRequired()
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)");
+
+                    b.Property<string>("Error")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<int?>("HttpStatus")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("RequestType")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("SportKey")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<bool>("Success")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset>("Timestamp")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Timestamp");
+
+                    b.HasIndex("RequestType", "Timestamp");
+
+                    b.ToTable("football_odds_api_request_logs", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_football_odds_api_request_logs_credits", "\"CreditsUsed\" >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.FootballOddsMonthlyCreditUsage", b =>
+                {
+                    b.Property<int>("UtcYear")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("UtcMonth")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("CreditsUsed")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("UtcYear", "UtcMonth");
+
+                    b.ToTable("football_odds_monthly_credit_usage", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_football_odds_monthly_credit_usage_month", "\"UtcMonth\" BETWEEN 1 AND 12");
+
+                            t.HasCheckConstraint("ck_football_odds_monthly_credit_usage_used", "\"CreditsUsed\" >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.FootballOddsQuote", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Bookmaker")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<string>("ExternalEventId")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset>("FetchedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("LastUpdate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Market")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<Guid>("MatchId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Outcome")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<decimal>("Price")
+                        .HasPrecision(18, 6)
+                        .HasColumnType("numeric(18,6)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExternalEventId");
+
+                    b.HasIndex("MatchId", "FetchedAt");
+
+                    b.ToTable("football_odds_quotes", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_football_odds_quotes_price", "\"Price\" > 0");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.FootballOddsSyncState", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("LastCreditsRemaining")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset?>("LastRunAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LastSuccessAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("NextEligibleAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Provider")
+                        .IsUnique();
+
+                    b.ToTable("football_odds_sync_states", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_football_odds_sync_attempts", "\"Attempts\" >= 0");
+                        });
+                });
+
             modelBuilder.Entity("PredictionMarket.Domain.Automation.HourlyMarketJob", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3228,6 +3640,43 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("ResolutionId")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.FootballMatch", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Catalog.PredictionEvent", null)
+                        .WithMany()
+                        .HasForeignKey("PredictionEventId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.FootballMatchMarket", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Catalog.Market", null)
+                        .WithOne()
+                        .HasForeignKey("PredictionMarket.Domain.Automation.FootballMatchMarket", "MarketId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Automation.FootballMatch", null)
+                        .WithMany()
+                        .HasForeignKey("MatchId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Resolution.MarketResolution", null)
+                        .WithMany()
+                        .HasForeignKey("ResolutionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.FootballOddsQuote", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Automation.FootballMatch", null)
+                        .WithMany()
+                        .HasForeignKey("MatchId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("PredictionMarket.Domain.Automation.HourlyMarketJob", b =>

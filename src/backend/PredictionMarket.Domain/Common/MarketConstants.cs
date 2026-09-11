@@ -14,7 +14,8 @@ public static class MarketConstants
 
     public static bool SupportsParticipantMint(MarketTemplate template, int outcomeCount) =>
         outcomeCount == 2 && template is MarketTemplate.ManualBinary or MarketTemplate.PriceDirection
-            or MarketTemplate.EconomicRelease or MarketTemplate.NaturalEarthquake or MarketTemplate.NaturalWeather;
+            or MarketTemplate.EconomicRelease or MarketTemplate.NaturalEarthquake or MarketTemplate.NaturalWeather
+            or MarketTemplate.FootballMatch;
 
     public static long Notional(int priceAtoms, long quantity)
     {

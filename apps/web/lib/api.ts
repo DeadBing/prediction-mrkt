@@ -28,6 +28,15 @@ import {
   economicReleaseTitle,
 } from "./economic-release-copy";
 import {
+  localizedFootballEventDescription,
+  footballDescription,
+  footballEventTitle,
+  footballEyebrow,
+  footballRules,
+  footballTitle,
+  type FootballMatchFacts,
+} from "./football-copy";
+import {
   localizedNaturalEventDescription,
   naturalEarthquakeDescription,
   naturalEarthquakeEventTitle,
@@ -212,6 +221,22 @@ interface BackendNaturalWeather {
   result: boolean | null;
 }
 
+/** Mirrors `FootballMatchMarketDto`. Scores stay null until two Odds API readings agree. */
+interface BackendFootballMatch {
+  variant: "Home" | "Draw" | "Away";
+  sportKey: string;
+  leagueTitleEn: string;
+  leagueTitleRu: string;
+  homeTeam: string;
+  awayTeam: string;
+  commenceTime: string;
+  externalEventId: string;
+  probabilitySource: "ConsensusOdds" | "Fallback";
+  homeScore: number | null;
+  awayScore: number | null;
+  result: "Home" | "Draw" | "Away" | null;
+}
+
 interface BackendMarket {
   id: string;
   eventId: string;
@@ -237,6 +262,7 @@ interface BackendMarket {
   economicRelease: BackendEconomicRelease | null;
   naturalEarthquake?: BackendNaturalEarthquake | null;
   naturalWeather?: BackendNaturalWeather | null;
+  footballMatch?: BackendFootballMatch | null;
   resolution: {
     id: string;
     revisionNumber: number;
@@ -498,6 +524,7 @@ function mapMarketKind(template: string | undefined): MarketKind {
   if (template === "EconomicRelease") return "economic_release";
   if (template === "NaturalEarthquake") return "natural_earthquake";
   if (template === "NaturalWeather") return "natural_weather";
+  if (template === "FootballMatch") return "football_match";
   return "manual";
 }
 
@@ -513,6 +540,10 @@ function naturalEarthquakeFacts(market: Pick<BackendMarket, "template" | "natura
 
 function naturalWeatherFacts(market: Pick<BackendMarket, "template" | "naturalWeather">): NaturalWeatherFacts | null {
   return market.template === "NaturalWeather" && market.naturalWeather ? market.naturalWeather : null;
+}
+
+function footballMatchFacts(market: Pick<BackendMarket, "template" | "footballMatch">): FootballMatchFacts | null {
+  return market.template === "FootballMatch" && market.footballMatch ? market.footballMatch : null;
 }
 
 function localizeKnownOutcomeTitle(title: string, locale: Locale): string {
@@ -547,13 +578,15 @@ function localizedCategoryTitle(category: BackendCategory | undefined, locale: L
   return category ? localizedCategoryLabel(category.slug, locale, category.title) : undefined;
 }
 
-function localizedAutomaticTitle(market: Pick<BackendMarket, "template" | "sourceSymbol" | "slug" | "title" | "strikePrice" | "opensAt" | "expectedResolutionAt" | "economicRelease" | "naturalEarthquake" | "naturalWeather">, locale: Locale): string {
+function localizedAutomaticTitle(market: Pick<BackendMarket, "template" | "sourceSymbol" | "slug" | "title" | "strikePrice" | "opensAt" | "expectedResolutionAt" | "economicRelease" | "naturalEarthquake" | "naturalWeather" | "footballMatch">, locale: Locale): string {
   const release = economicReleaseFacts(market);
   if (release) return economicReleaseTitle(release, locale);
   const earthquake = naturalEarthquakeFacts(market);
   if (earthquake) return naturalEarthquakeTitle(earthquake, locale);
   const weather = naturalWeatherFacts(market);
   if (weather) return naturalWeatherTitle(weather, locale);
+  const football = footballMatchFacts(market);
+  if (football) return footballTitle(football, locale);
   return localizedPriceDirectionTitle(market, locale);
 }
 
@@ -579,6 +612,8 @@ function automaticRules(market: BackendMarket, locale: Locale): string[] | null 
       expectedResolutionAt: market.expectedResolutionAt,
     }, locale);
   }
+  const football = footballMatchFacts(market);
+  if (football) return footballRules(football, market.tradingClosesAt, market.expectedResolutionAt, locale);
   if (market.template !== "PriceDirection") return null;
   return priceDirectionRules(market, locale);
 }
@@ -590,7 +625,8 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, 
   const release = economicReleaseFacts(market);
   const earthquake = naturalEarthquakeFacts(market);
   const weather = naturalWeatherFacts(market);
-  const automatic = template === "PriceDirection" || release !== null || earthquake !== null || weather !== null;
+  const football = footballMatchFacts(market);
+  const automatic = template === "PriceDirection" || release !== null || earthquake !== null || weather !== null || football !== null;
   const status = mapMarketStatus(market.status);
   const resolution = mapResolutionSummary(market.resolution);
   const outcomes = applyResolvedOutcomePresentation(
@@ -604,9 +640,11 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, 
       ? naturalEarthquakeEyebrow(earthquake, locale)
       : weather
         ? naturalWeatherEyebrow(weather, locale)
-        : template === "PriceDirection"
-          ? priceDirectionPeriodLabel(market, locale)
-          : predictionEvent?.title;
+        : football
+          ? footballEyebrow(football, locale)
+          : template === "PriceDirection"
+            ? priceDirectionPeriodLabel(market, locale)
+            : predictionEvent?.title;
   const eyebrow = [localizedCategoryTitle(category, locale), familyEyebrow];
   return {
     id: market.id,
@@ -632,6 +670,7 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, 
     economicRelease: release,
     naturalEarthquake: earthquake,
     naturalWeather: weather,
+    footballMatch: football,
   };
 }
 
@@ -646,6 +685,9 @@ function localizedEventDescription(
 ): string | null {
   if (first?.economicRelease) {
     return localizedEconomicReleaseEventDescription(first.economicRelease, authoredDescription, locale);
+  }
+  if (first?.footballMatch) {
+    return localizedFootballEventDescription(first.footballMatch, authoredDescription, locale);
   }
   return localizedNaturalEventDescription(first?.naturalEarthquake, first?.naturalWeather, authoredDescription, locale);
 }
@@ -869,6 +911,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
 
     const earthquake = summary.naturalEarthquake ?? null;
     const weather = summary.naturalWeather ?? null;
+    const football = summary.footballMatch ?? null;
     const naturalEventTitle = earthquake
       ? naturalEarthquakeEventTitle(earthquake, locale)
       : weather ? naturalWeatherEventTitle(weather, locale) : null;
@@ -893,18 +936,22 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       ...summary,
       eventTitle: summary.economicRelease
         ? economicReleaseEventTitle(summary.economicRelease, locale)
-        : naturalEventTitle
-          ?? (summary.kind === "price_direction"
-            ? isTwelveDataProvider(rawMarket.sourceProvider)
-              ? pick(locale, "Автоматические рынки Forex и CFD", "Forex & CFD automatic markets")
-              : pick(locale, "Автоматические рынки криптовалют", "Automatic cryptocurrency markets")
-            : predictionEvent?.title ?? localizedCategoryTitle(category, locale) ?? pick(locale, "Рынок прогнозов", "Prediction market")),
+        : football
+          ? footballEventTitle(football, locale)
+          : naturalEventTitle
+            ?? (summary.kind === "price_direction"
+              ? isTwelveDataProvider(rawMarket.sourceProvider)
+                ? pick(locale, "Автоматические рынки Forex и CFD", "Forex & CFD automatic markets")
+                : pick(locale, "Автоматические рынки криптовалют", "Automatic cryptocurrency markets")
+              : predictionEvent?.title ?? localizedCategoryTitle(category, locale) ?? pick(locale, "Рынок прогнозов", "Prediction market")),
       description: summary.economicRelease
         ? economicReleaseDescription(summary.economicRelease, locale)
-        : naturalDescription
-          ?? (summary.kind === "price_direction"
-            ? priceDirectionDescription(rawMarket, locale)
-            : predictionEvent?.description ?? pick(locale, "Описание события не указано.", "No event description was provided.")),
+        : football
+          ? footballDescription(football, locale)
+          : naturalDescription
+            ?? (summary.kind === "price_direction"
+              ? priceDirectionDescription(rawMarket, locale)
+              : predictionEvent?.description ?? pick(locale, "Описание события не указано.", "No event description was provided.")),
       rules,
       sourceLabel: sourceParts.length > 0 ? sourceParts.join(" · ") : pick(locale, "Источник определяется условиями рынка", "The source is defined by the market rules"),
       sourceUrlLabel: sourceParts.length > 0 ? pick(locale, "Параметры источника зафиксированы", "Source parameters are fixed") : pick(locale, "Источник описан в условиях", "The source is described in the rules"),
@@ -915,14 +962,18 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       } : null,
       observationStartsAt: summary.economicRelease
         ? rawMarket.closesAt
-        : naturalObservationStartsAt
-          ?? (summary.kind === "price_direction" ? (rawMarket.strikePrice != null ? rawMarket.opensAt : rawMarket.closesAt) : null),
+        : football
+          ? football.commenceTime
+          : naturalObservationStartsAt
+            ?? (summary.kind === "price_direction" ? (rawMarket.strikePrice != null ? rawMarket.opensAt : rawMarket.closesAt) : null),
       observationEndsAt: summary.economicRelease
         ? rawMarket.expectedResolutionAt ?? null
-        : naturalObservationEndsAt
-          ?? (summary.kind === "price_direction" ? rawMarket.expectedResolutionAt ?? null : null),
+        : football
+          ? rawMarket.expectedResolutionAt ?? null
+          : naturalObservationEndsAt
+            ?? (summary.kind === "price_direction" ? rawMarket.expectedResolutionAt ?? null : null),
       challengeWindowMinutes: 5,
-      resolvedAt: summary.economicRelease || earthquake || weather
+      resolvedAt: summary.economicRelease || earthquake || weather || football
         ? rawMarket.expectedResolutionAt ?? null
         : summary.kind === "price_direction" ? rawMarket.expectedResolutionAt ?? null : null,
       resolution: rawMarket.resolution ? {
@@ -1158,6 +1209,19 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
         })),
       };
     }
+    if (market.footballMatch) {
+      const facts = market.footballMatch;
+      return {
+        ...market,
+        eyebrow: ["Sports", footballEyebrow(facts, locale)].join(" \u00b7 "),
+        title: footballTitle(facts, locale),
+        outcomes: market.outcomes.map((outcome) => ({
+          ...outcome,
+          label: outcome.id.endsWith("-no") ? "No" : "Yes",
+          shortLabel: outcome.id.endsWith("-no") ? "No" : "Yes",
+        })),
+      };
+    }
     if (market.kind !== "price_direction") return market;
     const symbol = /btc/i.test(market.slug) ? "BTC/USDT" : /eth/i.test(market.slug) ? "ETH/USDT" : "Crypto";
     return {
@@ -1196,7 +1260,9 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
                 ? "Economy"
                 : category.slug === "natural"
                   ? "Natural"
-                  : category.label
+                  : category.slug === "sports"
+                    ? "Sports"
+                    : category.label
           : category.label,
       })),
       markets,
@@ -1251,6 +1317,16 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
           expectedResolutionAt: localized.resolvedAt,
         }, locale),
         sourceUrlLabel: "Two agreeing Open-Meteo confirmations",
+      };
+    }
+    if (localized.footballMatch) {
+      const facts = localized.footballMatch;
+      return {
+        ...localized,
+        eventTitle: footballEventTitle(facts, locale),
+        description: footballDescription(facts, locale),
+        rules: footballRules(facts, localized.tradingClosesAt, localized.resolvedAt, locale),
+        sourceUrlLabel: "Two agreeing Odds API score readings",
       };
     }
     return {

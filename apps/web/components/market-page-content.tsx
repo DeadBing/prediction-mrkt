@@ -6,6 +6,7 @@ import { displayResolutionDecision } from "@/lib/outcome-copy";
 import { formatStrikePrice } from "@/lib/price-direction-copy";
 import { getServerLocale } from "@/lib/server-locale";
 import { economicReleaseActualEvidence } from "@/lib/economic-release-copy";
+import { footballScoreEvidence } from "@/lib/football-copy";
 import { naturalConditionMetBadge, naturalConditionMetNote, naturalEvidence } from "@/lib/natural-copy";
 import { isChallengeWindowOpen } from "@/lib/settled-display";
 import type { MarketDetail, MarketStatus } from "@/lib/types";
@@ -48,12 +49,16 @@ export async function MarketPageContent({ market, liveMode, initialOutcomeId }: 
     ? economicReleaseActualEvidence(market.economicRelease, locale)
     : null;
   const naturalActualEvidence = naturalEvidence(market.naturalEarthquake, market.naturalWeather, locale);
+  const footballActualEvidence = market.footballMatch
+    ? footballScoreEvidence(market.footballMatch, locale)
+    : null;
   const conditionMetBadge = naturalConditionMetBadge(market.naturalEarthquake, locale);
   const conditionMetNote = naturalConditionMetNote(market.naturalEarthquake, locale);
   const automaticKind = market.kind === "price_direction"
     || market.kind === "economic_release"
     || market.kind === "natural_earthquake"
-    || market.kind === "natural_weather";
+    || market.kind === "natural_weather"
+    || market.kind === "football_match";
   const observationKnown = market.observationStartsAt !== null && market.observationEndsAt !== null;
   const terminal = market.status === "settled" || market.status === "cancelled";
   const revisionLabel = resolution?.correctionKind === "Reaffirmation"
@@ -123,9 +128,10 @@ export async function MarketPageContent({ market, liveMode, initialOutcomeId }: 
             {resolution.disputeStatus && <span className="resolution-dispute-badge">{pick(locale, "Спор рассматривается — выплата приостановлена", "Dispute under review — payout paused")}</span>}
             <h2>{winningOutcome ? pick(locale, `Победил исход «${winningOutcome.label}»`, `${winningOutcome.label} won`) : pick(locale, "Нейтральный расчёт рынка", "Neutral market settlement")}</h2>
             <p>{resolution.method === "Void" ? pick(locale, "Результат нельзя было надёжно определить: полный 1 VUSD делится между исходами по опубликованному правилу.", "The outcome could not be determined reliably: the full 1 VUSD is split between outcomes according to the published rule.") : pick(locale, `Решение получено из ${market.sourceLabel} и сохранено вместе с доказательствами.`, `The result was obtained from ${market.sourceLabel} and stored with its evidence.`)}</p>
-            {(economicActualEvidence || naturalActualEvidence || frozenStrike || evidenceOpen || evidenceClose || evidenceDecision) && <dl className="resolution-evidence">
+            {(economicActualEvidence || naturalActualEvidence || footballActualEvidence || frozenStrike || evidenceOpen || evidenceClose || evidenceDecision) && <dl className="resolution-evidence">
               {economicActualEvidence && <div><dt>{economicActualEvidence.label}</dt><dd>{economicActualEvidence.value}</dd></div>}
               {naturalActualEvidence && <div><dt>{naturalActualEvidence.label}</dt><dd>{naturalActualEvidence.value}</dd></div>}
+              {footballActualEvidence && <div><dt>{footballActualEvidence.label}</dt><dd>{footballActualEvidence.value}</dd></div>}
               {frozenStrike && <div><dt>{pick(locale, "Зафиксированный страйк", "Frozen strike")}</dt><dd>{frozenStrike}</dd></div>}
               {evidenceOpen && <div><dt>{pick(locale, "Open свечи источника", "Source candle Open")}</dt><dd>{evidenceOpen}</dd></div>}
               {evidenceClose && <div><dt>{pick(locale, "Закрытие", "Close")}</dt><dd>{evidenceClose}</dd></div>}

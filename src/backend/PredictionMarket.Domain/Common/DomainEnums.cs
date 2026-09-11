@@ -17,7 +17,7 @@ public enum LedgerJournalType
     Genesis, Grant, OrderReserve, OrderRelease, Fill, Split, Merge, Settlement, Adjustment,
     DisputeBondReserve, DisputeBondRelease, DisputeBondForfeit, ResolutionCompensation
 }
-public enum MarketTemplate { ManualBinary, PriceDirection, MutuallyExclusive, EconomicRelease, NaturalEarthquake, NaturalWeather }
+public enum MarketTemplate { ManualBinary, PriceDirection, MutuallyExclusive, EconomicRelease, NaturalEarthquake, NaturalWeather, FootballMatch }
 public enum MarketStatus { Draft, Scheduled, Open, Suspended, Closing, Closed, Resolving, Settling, Settled, Cancelled }
 
 /// <summary>
@@ -36,7 +36,8 @@ public enum FillKind { Trade, CompleteSetMint }
 public enum ResolutionMethod
 {
     Manual, BinanceSpotKline, TwelveDataTimeSeries, MockKline, Void, CoinbaseCandle, EconomicRelease, MockEconomicRelease,
-    UsgsEarthquake, MockUsgsEarthquake, OpenMeteoTemperature, MockOpenMeteoTemperature
+    UsgsEarthquake, MockUsgsEarthquake, OpenMeteoTemperature, MockOpenMeteoTemperature,
+    OddsApiScores, MockOddsApiScores
 }
 public enum ResolutionStatus { Proposed, Confirmed }
 public enum PositionMovementType { Mint, Trade, Merge, Settlement, Void }
@@ -74,3 +75,15 @@ public enum NaturalProbabilitySource { Ensemble, Fallback }
 /// human-readable detail is stored alongside it.
 /// </summary>
 public enum NaturalFallbackReason { None, EnsembleUnavailable, EnsembleInsufficientMembers }
+
+/// <summary>The three mutually exclusive answers one football match-winner group asks.</summary>
+public enum FootballMatchWinner { Home, Draw, Away }
+
+/// <summary>
+/// Lifecycle of one football match occurrence. <c>Discovered</c> is stored without markets; every later status
+/// requires the published Home/Draw/Away group.
+/// </summary>
+public enum FootballMatchStatus { Discovered, MarketsCreated, AwaitingScore, Stalled, Resolved }
+
+/// <summary>Where a published initial probability came from. Odds never rewrite a published market.</summary>
+public enum FootballProbabilitySource { ConsensusOdds, Fallback }
