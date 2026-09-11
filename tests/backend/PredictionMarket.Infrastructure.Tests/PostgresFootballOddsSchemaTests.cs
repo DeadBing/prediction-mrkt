@@ -230,12 +230,24 @@ public sealed class PostgresFootballOddsSchemaTests
         {
             await SeedAutomationPlatformAsync(seed);
             await SeedMatchWithMarketsAsync(seed, FootballMatchStatus.MarketsCreated);
+            foreach (var market in await seed.Markets.Where(item => item.Template == MarketTemplate.FootballMatch)
+                         .ToListAsync())
+            {
+                market.BeginClosing(Kickoff);
+                market.CompleteClosing(Kickoff);
+            }
+
+            var seededMatch = await seed.FootballMatches.SingleAsync();
+            seededMatch.MarkAwaitingScore(Kickoff);
+            await seed.SaveChangesAsync();
         }
 
         var provider = new CoordinatedFootballScoreProvider();
+        // The monitor lock is try-lock and is released before score I/O. Start the second worker only after
+        // the first has left that lock and entered the score fetch, so both persist paths can overlap.
         var first = RunMonitorAsync(database, "football-score-io-a", provider);
+        await provider.FirstScoreFetchEntered.WaitAsync(TimeSpan.FromSeconds(10));
         var second = RunMonitorAsync(database, "football-score-io-b", provider);
-
         await provider.AllScoreFetchesEntered.WaitAsync(TimeSpan.FromSeconds(10));
         provider.ReleaseScoreFetches();
         await Task.WhenAll(first, second);
@@ -313,6 +325,7 @@ public sealed class PostgresFootballOddsSchemaTests
     private static async Task SeedAutomationPlatformAsync(PredictionMarketDbContext db)
     {
         var admin = User.Register("admin@premarex.test", "Admin", Now);
+        admin.SetPasswordHash("test-password-hash", Now);
         admin.PromoteToAdmin(Now);
         db.Users.Add(admin);
         db.WalletAccounts.Add(WalletAccount.CreateSystem(
@@ -464,6 +477,8 @@ public sealed class PostgresFootballOddsSchemaTests
 
     private sealed class CoordinatedFootballScoreProvider : IFootballOddsProvider
     {
+        private readonly TaskCompletionSource _firstScoreFetchEntered =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _allScoreFetchesEntered =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _releaseScoreFetches =
@@ -471,6 +486,7 @@ public sealed class PostgresFootballOddsSchemaTests
         private int _scoreFetches;
 
         public string Name => "mock";
+        public Task FirstScoreFetchEntered => _firstScoreFetchEntered.Task;
         public Task AllScoreFetchesEntered => _allScoreFetchesEntered.Task;
 
         public Task<FootballEventsFetchResult> FetchEventsAsync(
@@ -485,6 +501,7 @@ public sealed class PostgresFootballOddsSchemaTests
             string sportKey, IReadOnlyList<string> eventIds, int daysFrom, CancellationToken cancellationToken = default)
         {
             var ticket = Interlocked.Increment(ref _scoreFetches);
+            if (ticket == 1) _firstScoreFetchEntered.TrySetResult();
             if (ticket >= 2) _allScoreFetchesEntered.TrySetResult();
             await _releaseScoreFetches.Task.WaitAsync(cancellationToken);
             var home = ticket == 1 ? 2 : 1;
