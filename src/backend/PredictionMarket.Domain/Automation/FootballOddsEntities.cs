@@ -503,4 +503,12 @@ public sealed class FootballOddsMonthlyCreditUsage
         UpdatedAt = now.ToUniversalTime();
         return true;
     }
+
+    public void Adjust(int delta, DateTimeOffset now)
+    {
+        var next = checked(CreditsUsed + delta);
+        if (next < 0) throw new DomainException("Football odds credit usage cannot be negative.");
+        CreditsUsed = next;
+        UpdatedAt = now.ToUniversalTime();
+    }
 }

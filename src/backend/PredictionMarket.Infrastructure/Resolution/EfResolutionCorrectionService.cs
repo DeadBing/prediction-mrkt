@@ -32,7 +32,7 @@ public sealed class EfResolutionCorrectionService(
         await MarketTransactionLock.AcquireAsync(db, command.MarketId, cancellationToken);
         var market = await MarketTransactionLock.LoadMarketAsync(db, command.MarketId, cancellationToken)
             ?? throw new DomainException("Market was not found.");
-        await EnsureNotAnEconomicReleaseVariantAsync(market.Id, cancellationToken);
+        await EnsureNotAGroupedAutomationVariantAsync(market.Id, cancellationToken);
         EnsureCorrectableStatus(market.Status);
 
         var baseline = await db.Set<MarketResolution>().Include(x => x.Payouts)
@@ -133,7 +133,7 @@ public sealed class EfResolutionCorrectionService(
             .Where(x => x.Id == correctionId).Select(x => (Guid?)x.MarketId)
             .SingleOrDefaultAsync(cancellationToken)
             ?? throw new DomainException("Resolution correction was not found.");
-        await EnsureNotAnEconomicReleaseVariantAsync(marketId, cancellationToken);
+        await EnsureNotAGroupedAutomationVariantAsync(marketId, cancellationToken);
 
         await using var transaction = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
@@ -562,16 +562,20 @@ public sealed class EfResolutionCorrectionService(
     }
 
     /// <summary>
-    /// An economic release resolves its three variant markets together so exactly one of them pays out. Correcting
-    /// one variant on its own would leave the group inconsistent, with two payout vectors from the original decision
-    /// and one from the correction.
+    /// An economic release and a football match both resolve three variant markets together so exactly one of them
+    /// pays out. Correcting one variant on its own would leave the group inconsistent, with two payout vectors from
+    /// the original decision and one from the correction.
     /// </summary>
-    private async Task EnsureNotAnEconomicReleaseVariantAsync(Guid marketId, CancellationToken cancellationToken)
+    private async Task EnsureNotAGroupedAutomationVariantAsync(Guid marketId, CancellationToken cancellationToken)
     {
         if (await db.Set<EconomicReleaseMarket>().AsNoTracking()
                 .AnyAsync(link => link.MarketId == marketId, cancellationToken))
             throw new DomainException(
                 "An economic-release market is corrected only as a whole group of three variants.");
+        if (await db.Set<FootballMatchMarket>().AsNoTracking()
+                .AnyAsync(link => link.MarketId == marketId, cancellationToken))
+            throw new DomainException(
+                "A football-match market is corrected only as a whole group of three variants.");
     }
 
     private static void RequireId(Guid value, string label)

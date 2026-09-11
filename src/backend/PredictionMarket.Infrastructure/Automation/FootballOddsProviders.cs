@@ -23,7 +23,8 @@ internal sealed class OddsApiFootballOddsProvider(
     public string Name => "oddsapi";
 
     public Task<FootballEventsFetchResult> FetchEventsAsync(string sportKey, CancellationToken cancellationToken = default) =>
-        SendAsync(sportKey, "events", $"/sports/{sportKey}/events?dateFormat=iso", EventsCreditCost, ParseEvents,
+        SendAsync(sportKey, "events", $"sports/{sportKey}/events?dateFormat=iso", EstimatedCreditCost("events", Regions),
+            ParseEvents,
             (fixtures, url, used, remaining, total) => FootballEventsFetchResult.Available(fixtures, url, used, remaining, total),
             FootballEventsFetchResult.Retryable, cancellationToken);
 
@@ -33,12 +34,12 @@ internal sealed class OddsApiFootballOddsProvider(
         CancellationToken cancellationToken = default)
     {
         if (eventIds.Count == 0)
-            return Task.FromResult(FootballOddsFetchResult.Available([], RedactedUrl($"/sports/{sportKey}/odds"), 0, null, null));
+            return Task.FromResult(FootballOddsFetchResult.Available([], RedactedUrl($"sports/{sportKey}/odds"), 0, null, null));
         var ids = string.Join(',', eventIds);
         var regions = Regions;
         return SendAsync(sportKey, "odds",
-            $"/sports/{sportKey}/odds?regions={Uri.EscapeDataString(regions)}&markets=h2h&oddsFormat=decimal&dateFormat=iso&eventIds={Uri.EscapeDataString(ids)}",
-            OddsCreditCost, ParseOdds,
+            $"sports/{sportKey}/odds?regions={Uri.EscapeDataString(regions)}&markets=h2h&oddsFormat=decimal&dateFormat=iso&eventIds={Uri.EscapeDataString(ids)}",
+            EstimatedCreditCost("odds", regions), ParseOdds,
             (quotes, url, used, remaining, total) => FootballOddsFetchResult.Available(quotes, url, used, remaining, total),
             FootballOddsFetchResult.Retryable, cancellationToken);
     }
@@ -50,7 +51,7 @@ internal sealed class OddsApiFootballOddsProvider(
         CancellationToken cancellationToken = default)
     {
         if (eventIds.Count == 0)
-            return FootballScoresFetchResult.Available([], RedactedUrl($"/sports/{sportKey}/scores"), null, 0, null, null);
+            return FootballScoresFetchResult.Available([], RedactedUrl($"sports/{sportKey}/scores"), null, 0, null, null);
 
         var first = await FetchScoresOnceAsync(sportKey, eventIds, daysFrom, cancellationToken);
         if (!first.IsAvailable)
@@ -75,8 +76,8 @@ internal sealed class OddsApiFootballOddsProvider(
         var clamped = Math.Clamp(daysFrom, 1, 3);
         var ids = string.Join(',', eventIds);
         return SendAsync(sportKey, "scores",
-            $"/sports/{sportKey}/scores?daysFrom={clamped}&dateFormat=iso&eventIds={Uri.EscapeDataString(ids)}",
-            ScoresWithDaysFromCreditCost, ParseScores,
+            $"sports/{sportKey}/scores?daysFrom={clamped}&dateFormat=iso&eventIds={Uri.EscapeDataString(ids)}",
+            EstimatedCreditCost("scores", Regions), ParseScores,
             (scores, url, used, remaining, total) => FootballScoresFetchResult.Available(scores, url, null, used, remaining, total),
             FootballScoresFetchResult.Retryable, cancellationToken);
     }
@@ -96,7 +97,7 @@ internal sealed class OddsApiFootballOddsProvider(
         if (!reservation.Acquired)
             return retryable("Odds API monthly credit budget is exhausted.", 0, null, null);
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, AppendApiKey(relativeUrl));
+        using var request = new HttpRequestMessage(HttpMethod.Get, ResolveRequestUri(http.BaseAddress, AppendApiKey(relativeUrl)));
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         HttpResponseMessage response;
         try
@@ -114,7 +115,8 @@ internal sealed class OddsApiFootballOddsProvider(
         {
             var remaining = ReadIntHeader(response, "x-requests-remaining");
             var usedTotal = ReadIntHeader(response, "x-requests-used");
-            var lastCost = ReadIntHeader(response, "x-requests-last") ?? creditCost;
+            var lastCost = await ReconcileCreditsAsync(creditCost, ReadIntHeader(response, "x-requests-last"),
+                cancellationToken);
             var body = await response.Content.ReadAsStringAsync(cancellationToken);
             var redacted = RedactedUrl(relativeUrl);
             if (!response.IsSuccessStatusCode)
@@ -291,6 +293,14 @@ internal sealed class OddsApiFootballOddsProvider(
         return confirmed;
     }
 
+    private async Task<int> ReconcileCreditsAsync(int reserved, int? headerLast, CancellationToken cancellationToken)
+    {
+        var actual = headerLast ?? reserved;
+        if (actual != reserved)
+            await credits.ReconcileAsync(reserved, actual, MonthlyLimit, cancellationToken);
+        return actual;
+    }
+
     private string AppendApiKey(string relativeUrl)
     {
         var key = ApiKey;
@@ -298,6 +308,36 @@ internal sealed class OddsApiFootballOddsProvider(
             throw new InvalidOperationException("FootballOdds:ApiKey is required when FootballOdds:Mode is OddsApi.");
         var separator = relativeUrl.Contains('?', StringComparison.Ordinal) ? '&' : '?';
         return $"{relativeUrl}{separator}apiKey={Uri.EscapeDataString(key)}";
+    }
+
+    internal static Uri ResolveRequestUri(Uri? baseAddress, string relativeUrl)
+    {
+        ArgumentNullException.ThrowIfNull(baseAddress);
+        ArgumentException.ThrowIfNullOrWhiteSpace(relativeUrl);
+        if (relativeUrl.StartsWith('/'))
+            throw new ArgumentException(
+                "Odds API request paths must stay relative to /v4 and must not start with '/'.", nameof(relativeUrl));
+        var resolved = new Uri(baseAddress, relativeUrl);
+        if (!resolved.AbsolutePath.StartsWith("/v4/", StringComparison.Ordinal))
+            throw new InvalidOperationException($"Odds API request left the /v4 prefix: {resolved.GetLeftPart(UriPartial.Path)}");
+        return resolved;
+    }
+
+    internal static int EstimatedCreditCost(string requestType, string regions) => requestType switch
+    {
+        "events" => EventsCreditCost,
+        "odds" => OddsCreditCost * CountRegions(regions),
+        "scores" => ScoresWithDaysFromCreditCost,
+        _ => throw new ArgumentOutOfRangeException(nameof(requestType), requestType, "Unknown Odds API request type.")
+    };
+
+    internal static int CountRegions(string regions)
+    {
+        var count = regions.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Select(region => region.ToLowerInvariant())
+            .Distinct(StringComparer.Ordinal)
+            .Count();
+        return count == 0 ? 1 : count;
     }
 
     private static string RedactedUrl(string relativeUrl) => relativeUrl;
@@ -356,7 +396,7 @@ internal sealed class MockFootballOddsProvider(TimeProvider clock) : IFootballOd
 
     public Task<FootballEventsFetchResult> FetchEventsAsync(string sportKey, CancellationToken cancellationToken = default)
     {
-        var fixtures = Catalog(clock.GetUtcNow()).Where(fixture =>
+        var fixtures = CatalogAround(clock.GetUtcNow(), 1).Where(fixture =>
             string.Equals(fixture.SportKey, sportKey, StringComparison.OrdinalIgnoreCase)).ToArray();
         return Task.FromResult(FootballEventsFetchResult.Available(fixtures, $"mock://football/events/{sportKey}", 0, 500, 0));
     }
@@ -367,7 +407,7 @@ internal sealed class MockFootballOddsProvider(TimeProvider clock) : IFootballOd
         CancellationToken cancellationToken = default)
     {
         var wanted = eventIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var quotes = Catalog(clock.GetUtcNow())
+        var quotes = CatalogAround(clock.GetUtcNow(), 1)
             .Where(fixture => wanted.Contains(fixture.ExternalEventId))
             .SelectMany(fixture => new[]
             {
@@ -387,7 +427,7 @@ internal sealed class MockFootballOddsProvider(TimeProvider clock) : IFootballOd
     {
         var now = clock.GetUtcNow().ToUniversalTime();
         var wanted = eventIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var scores = Catalog(now)
+        var scores = CatalogAround(now, Math.Clamp(daysFrom, 1, 3))
             .Where(fixture => wanted.Contains(fixture.ExternalEventId))
             .Select(fixture =>
             {
@@ -402,25 +442,47 @@ internal sealed class MockFootballOddsProvider(TimeProvider clock) : IFootballOd
             $"mock://football/scores/{sportKey}", 0, 500, 0));
     }
 
-    internal static IReadOnlyList<FootballFixtureEntry> Catalog(DateTimeOffset now)
+    internal static IReadOnlyList<FootballFixtureEntry> Catalog(DateTimeOffset now) => DayCatalog(UtcDay(now));
+
+    internal static IReadOnlyList<FootballFixtureEntry> CatalogAround(DateTimeOffset now, int lookbackDays)
     {
-        // Kickoffs are anchored to the UTC calendar day so a later score read still observes the same
-        // fixture times. A sliding hourly catalog would keep every id three hours in the future and
-        // would never become eligible to resolve.
-        var day = new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, TimeSpan.Zero);
+        var day = UtcDay(now);
+        var fixtures = new List<FootballFixtureEntry>();
+        for (var offset = 0; offset <= Math.Max(0, lookbackDays); offset++)
+            fixtures.AddRange(DayCatalog(day.AddDays(-offset)));
+        return fixtures;
+    }
+
+    internal static string CatalogId(DateTimeOffset day, string suffix)
+    {
+        var utc = UtcDay(day);
+        return $"aaaaaaaaaaaaaaaaaaaaaa{utc:yyyyMMdd}{suffix}";
+    }
+
+    private static IReadOnlyList<FootballFixtureEntry> DayCatalog(DateTimeOffset day)
+    {
+        // Identity includes the UTC calendar day so an overnight fixture keeps the kickoff it was
+        // published with after midnight. A stable 32-character id reused every day would slide
+        // forward and would never become eligible to resolve.
         return
         [
-            new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01", "soccer_germany_bundesliga", "Bundesliga",
+            new(CatalogId(day, "01"), "soccer_germany_bundesliga", "Bundesliga",
                 "Bayern Munich", "Borussia Dortmund", day.AddHours(15)),
-            new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa02", "soccer_germany_bundesliga", "Bundesliga",
+            new(CatalogId(day, "02"), "soccer_germany_bundesliga", "Bundesliga",
                 "RB Leipzig", "Bayer Leverkusen", day.AddHours(18)),
-            new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa03", "soccer_germany_bundesliga", "Bundesliga",
+            new(CatalogId(day, "03"), "soccer_germany_bundesliga", "Bundesliga",
                 "Eintracht Frankfurt", "VfB Stuttgart", day.AddHours(26)),
-            new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa04", "soccer_uefa_champs_league", "UEFA Champions League",
+            new(CatalogId(day, "04"), "soccer_uefa_champs_league", "UEFA Champions League",
                 "Real Madrid", "Manchester City", day.AddHours(20)),
-            new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa05", "soccer_uefa_champs_league", "UEFA Champions League",
+            new(CatalogId(day, "05"), "soccer_uefa_champs_league", "UEFA Champions League",
                 "Barcelona", "Paris Saint Germain", day.AddHours(30))
         ];
+    }
+
+    private static DateTimeOffset UtcDay(DateTimeOffset now)
+    {
+        var utc = now.ToUniversalTime();
+        return new DateTimeOffset(utc.Year, utc.Month, utc.Day, 0, 0, 0, TimeSpan.Zero);
     }
 
     private static int ScoreFor(string externalEventId, bool home) =>

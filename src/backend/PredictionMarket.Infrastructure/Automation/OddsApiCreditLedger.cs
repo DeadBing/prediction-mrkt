@@ -63,6 +63,92 @@ public sealed class OddsApiCreditLedger(PredictionMarketDbContext db, TimeProvid
         return new OddsApiCreditReservation(true, TimeSpan.Zero);
     }
 
+    /// <summary>
+    /// Aligns the local monthly counter with the provider's billed cost. Extra spend is reserved when it still
+    /// fits the cap; an already-billed overage is recorded even past the cap so later requests fail closed.
+    /// An over-reserve is released.
+    /// </summary>
+    public async Task<OddsApiCreditReservation> ReconcileAsync(int reserved, int actual, int monthlyLimit,
+        CancellationToken cancellationToken = default)
+    {
+        if (reserved < 0) throw new ArgumentOutOfRangeException(nameof(reserved));
+        if (actual < 0) throw new ArgumentOutOfRangeException(nameof(actual));
+        if (monthlyLimit <= 0) throw new ArgumentOutOfRangeException(nameof(monthlyLimit));
+        var delta = actual - reserved;
+        if (delta == 0) return new OddsApiCreditReservation(true, TimeSpan.Zero);
+        if (delta > 0)
+        {
+            var extra = await TryReserveAsync(delta, monthlyLimit, cancellationToken);
+            if (extra.Acquired) return extra;
+            await ForceAddAsync(delta, cancellationToken);
+            return new OddsApiCreditReservation(false, UntilNextMonth(clock.GetUtcNow()));
+        }
+
+        await ForceAddAsync(delta, cancellationToken);
+        return new OddsApiCreditReservation(true, TimeSpan.Zero);
+    }
+
+    private async Task ForceAddAsync(int delta, CancellationToken cancellationToken)
+    {
+        if (delta == 0) return;
+        var now = clock.GetUtcNow().ToUniversalTime();
+        if (db.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL")
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            if (delta > 0)
+            {
+                await db.Database.ExecuteSqlInterpolatedAsync($$"""
+                    INSERT INTO football_odds_monthly_credit_usage ("UtcYear", "UtcMonth", "CreditsUsed", "UpdatedAt")
+                    VALUES ({{now.Year}}, {{now.Month}}, {{delta}}, {{now}})
+                    ON CONFLICT ("UtcYear", "UtcMonth") DO UPDATE
+                    SET "CreditsUsed" = football_odds_monthly_credit_usage."CreditsUsed" + EXCLUDED."CreditsUsed",
+                        "UpdatedAt" = EXCLUDED."UpdatedAt"
+                    """, cancellationToken);
+            }
+            else
+            {
+                var released = await db.Database.ExecuteSqlInterpolatedAsync($$"""
+                    UPDATE football_odds_monthly_credit_usage
+                    SET "CreditsUsed" = "CreditsUsed" + {{delta}},
+                        "UpdatedAt" = {{now}}
+                    WHERE "UtcYear" = {{now.Year}} AND "UtcMonth" = {{now.Month}}
+                      AND "CreditsUsed" + {{delta}} >= 0
+                    """, cancellationToken);
+                if (released != 1)
+                    throw new InvalidOperationException("Odds API credit release would make monthly usage negative.");
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
+
+        if (db.Database.IsRelational())
+            throw new InvalidOperationException("Odds API durable credit reservations require PostgreSQL.");
+
+        await InMemoryGate.WaitAsync(cancellationToken);
+        try
+        {
+            var usage = await db.FootballOddsMonthlyCreditUsages
+                .SingleOrDefaultAsync(x => x.UtcYear == now.Year && x.UtcMonth == now.Month, cancellationToken);
+            if (usage is null)
+            {
+                if (delta < 0)
+                    throw new InvalidOperationException("Odds API credit release would make monthly usage negative.");
+                db.FootballOddsMonthlyCreditUsages.Add(FootballOddsMonthlyCreditUsage.Create(now.Year, now.Month, delta, now));
+            }
+            else
+            {
+                usage.Adjust(delta, now);
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        finally
+        {
+            InMemoryGate.Release();
+        }
+    }
+
     private static TimeSpan UntilNextMonth(DateTimeOffset now)
     {
         var utc = now.ToUniversalTime();

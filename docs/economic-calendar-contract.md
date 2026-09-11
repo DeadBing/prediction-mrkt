@@ -105,7 +105,7 @@ The comparison tolerance is frozen together with the previous value when the mar
 
 A release is only ever observed and resolved by the provider that created it, because mock evidence must not settle a live market. Switching `EconomicCalendar:Mode` therefore strands releases created by the previous provider; the monitor reports them on every pass so the condition is visible.
 
-An `EconomicRelease` market cannot be resolved or corrected one variant at a time. The resolution-correction workflow refuses it for the same reason. `POST /api/admin/markets/{id}/resolution-preview` and `POST /api/admin/resolutions/{id}/confirm` return `409 economic_release_group_resolution_required`, because resolving one variant by hand would settle it while its siblings stay closed.
+An `EconomicRelease` market cannot be resolved or corrected one variant at a time. The resolution-correction workflow refuses it for the same reason. `POST /api/admin/markets/{id}/resolution-preview` and `POST /api/admin/resolutions/{id}/confirm` return `409 economic_release_group_resolution_required`, because resolving one variant by hand would settle it while its siblings stay closed. `POST /api/admin/markets/{id}/resolution-corrections/preview` and `POST /api/admin/resolution-corrections/{id}/confirm` return `409 economic_release_group_correction_required`.
 The manual pending-resolution read model excludes all three variants, so the admin workspace never presents a single-market action that the group contract forbids.
 
 The per-market admin lifecycle route refuses `schedule`, `open`, `suspend`, `resume` and `close` with

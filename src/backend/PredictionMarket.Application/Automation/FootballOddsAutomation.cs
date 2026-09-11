@@ -240,7 +240,52 @@ public static class FootballMatchProbabilities
         var rawHome = (int)Math.Round(home.Value / total * MarketConstants.ProbabilityBasisPoints, MidpointRounding.AwayFromZero);
         var rawDraw = (int)Math.Round(draw.Value / total * MarketConstants.ProbabilityBasisPoints, MidpointRounding.AwayFromZero);
         var rawAway = MarketConstants.ProbabilityBasisPoints - rawHome - rawDraw;
-        return new Snapshot(Clamp(rawHome), Clamp(rawDraw), Clamp(rawAway), FootballProbabilitySource.ConsensusOdds);
+        return Allocate(rawHome, rawDraw, rawAway);
+    }
+
+    private static Snapshot Allocate(int home, int draw, int away)
+    {
+        var values = new[] { home, draw, away };
+        for (var pass = 0; pass < 6; pass++)
+        {
+            for (var i = 0; i < values.Length; i++)
+                values[i] = Math.Clamp(values[i], MinimumYesBps, MaximumYesBps);
+            var delta = MarketConstants.ProbabilityBasisPoints - values.Sum();
+            if (delta == 0)
+                return new Snapshot(values[0], values[1], values[2], FootballProbabilitySource.ConsensusOdds);
+
+            if (delta > 0)
+            {
+                var index = IndexWithMostRoom(values, towardMaximum: true);
+                var room = MaximumYesBps - values[index];
+                if (room <= 0) break;
+                values[index] += Math.Min(delta, room);
+            }
+            else
+            {
+                var index = IndexWithMostRoom(values, towardMaximum: false);
+                var room = values[index] - MinimumYesBps;
+                if (room <= 0) break;
+                values[index] -= Math.Min(-delta, room);
+            }
+        }
+
+        return Fallback;
+    }
+
+    private static int IndexWithMostRoom(IReadOnlyList<int> values, bool towardMaximum)
+    {
+        var best = 0;
+        var bestRoom = towardMaximum ? MaximumYesBps - values[0] : values[0] - MinimumYesBps;
+        for (var i = 1; i < values.Count; i++)
+        {
+            var room = towardMaximum ? MaximumYesBps - values[i] : values[i] - MinimumYesBps;
+            if (room <= bestRoom) continue;
+            best = i;
+            bestRoom = room;
+        }
+
+        return best;
     }
 
     private static decimal? MedianImplied(IReadOnlyList<FootballOddsQuoteEntry> quotes, string outcomeName)
@@ -255,8 +300,6 @@ public static class FootballMatchProbabilities
         var mid = implied.Length / 2;
         return implied.Length % 2 == 1 ? implied[mid] : (implied[mid - 1] + implied[mid]) / 2m;
     }
-
-    private static int Clamp(int value) => Math.Clamp(value, MinimumYesBps, MaximumYesBps);
 }
 
 public static class FootballMatchResolver

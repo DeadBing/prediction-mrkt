@@ -8,6 +8,7 @@ using PredictionMarket.Application.Trading;
 using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Identity;
 using PredictionMarket.Domain.Safety;
 using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Automation;
@@ -221,6 +222,34 @@ public sealed class PostgresFootballOddsSchemaTests
     }
 
     [Fact]
+    public async Task Concurrent_score_persistence_cannot_overwrite_a_resolved_match()
+    {
+        await using var database = await FootballOddsDatabase.TryCreateAsync();
+        if (database is null) return;
+        await using (var seed = database.CreateDbContext())
+        {
+            await SeedAutomationPlatformAsync(seed);
+            await SeedMatchWithMarketsAsync(seed, FootballMatchStatus.MarketsCreated);
+        }
+
+        var provider = new CoordinatedFootballScoreProvider();
+        var first = RunMonitorAsync(database, "football-score-io-a", provider);
+        var second = RunMonitorAsync(database, "football-score-io-b", provider);
+
+        await provider.AllScoreFetchesEntered.WaitAsync(TimeSpan.FromSeconds(10));
+        provider.ReleaseScoreFetches();
+        await Task.WhenAll(first, second);
+
+        await using var verify = database.CreateDbContext();
+        var match = await verify.FootballMatches.AsNoTracking().SingleAsync();
+        Assert.Equal(FootballMatchStatus.Resolved, match.Status);
+        Assert.NotNull(match.HomeScore);
+        Assert.NotNull(match.AwayScore);
+        Assert.Equal(FootballMatchResolver.Decide(match.HomeScore.Value, match.AwayScore.Value), match.Result);
+        Assert.False(match.Result == FootballMatchWinner.Home && match.HomeScore == 1 && match.AwayScore == 2);
+    }
+
+    [Fact]
     public async Task Rolling_back_the_migration_succeeds_when_no_football_market_was_published()
     {
         await using var database = await FootballOddsDatabase.TryCreateAsync();
@@ -283,12 +312,26 @@ public sealed class PostgresFootballOddsSchemaTests
 
     private static async Task SeedAutomationPlatformAsync(PredictionMarketDbContext db)
     {
+        var admin = User.Register("admin@premarex.test", "Admin", Now);
+        admin.PromoteToAdmin(Now);
+        db.Users.Add(admin);
         db.WalletAccounts.Add(WalletAccount.CreateSystem(
             WalletAccountKind.SystemMarketMaker, "Football odds test MM", Now));
+        db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.Treasury, "Treasury", Now));
         if (!await db.PlatformSafetyStates.AnyAsync())
             db.PlatformSafetyStates.Add(PlatformSafetyState.CreateOperational(Now));
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
+    }
+
+    private static async Task<FootballOddsMonitorResult> RunMonitorAsync(
+        FootballOddsDatabase database,
+        string applicationName,
+        IFootballOddsProvider provider)
+    {
+        await using var db = database.CreateDbContext(applicationName);
+        var clock = new FixedClock(Kickoff.AddHours(2));
+        return await CreateService(db, provider, clock).RunMonitorCycleAsync();
     }
 
     private static async Task<FootballOddsSyncResult> RunSyncAsync(
@@ -417,6 +460,43 @@ public sealed class PostgresFootballOddsSchemaTests
         public Task<FootballScoresFetchResult> FetchConfirmedScoresAsync(
             string sportKey, IReadOnlyList<string> eventIds, int daysFrom, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Disabled close must not fetch football scores.");
+    }
+
+    private sealed class CoordinatedFootballScoreProvider : IFootballOddsProvider
+    {
+        private readonly TaskCompletionSource _allScoreFetchesEntered =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _releaseScoreFetches =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _scoreFetches;
+
+        public string Name => "mock";
+        public Task AllScoreFetchesEntered => _allScoreFetchesEntered.Task;
+
+        public Task<FootballEventsFetchResult> FetchEventsAsync(
+            string sportKey, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Score race must not fetch football events.");
+
+        public Task<FootballOddsFetchResult> FetchOddsAsync(
+            string sportKey, IReadOnlyList<string> eventIds, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Score race must not fetch football odds.");
+
+        public async Task<FootballScoresFetchResult> FetchConfirmedScoresAsync(
+            string sportKey, IReadOnlyList<string> eventIds, int daysFrom, CancellationToken cancellationToken = default)
+        {
+            var ticket = Interlocked.Increment(ref _scoreFetches);
+            if (ticket >= 2) _allScoreFetchesEntered.TrySetResult();
+            await _releaseScoreFetches.Task.WaitAsync(cancellationToken);
+            var home = ticket == 1 ? 2 : 1;
+            var away = ticket == 1 ? 1 : 2;
+            return FootballScoresFetchResult.Available(
+            [
+                new FootballScoreEntry(ExternalId, "soccer_germany_bundesliga", "Bayern Munich", "Borussia Dortmund",
+                    true, home, away, Kickoff.AddHours(2))
+            ], "mock://scores", "mock://scores#verify", 2, 498, 2);
+        }
+
+        public void ReleaseScoreFetches() => _releaseScoreFetches.TrySetResult();
     }
 
     private sealed class CoordinatedFootballOddsProvider(

@@ -9,14 +9,14 @@ The source requirement document is «ТЗ — подключение спорт�
 The only live fixture and score provider is [The Odds API](https://the-odds-api.com/) `v4` at `https://api.the-odds-api.com/v4`. The Worker is the only process that holds `FootballOdds:ApiKey` / `ODDS_API_KEY`.
 
 - Soccer only. The accepted sport keys start with `soccer_`. The MVP seeds Bundesliga (`soccer_germany_bundesliga`) and UEFA Champions League (`soccer_uefa_champs_league`) in `football_leagues`. The table can grow without a code change.
-- Fixture list: `GET /sports/{sport}/events` once per active league. The events endpoint is free and is never called per match.
-- Odds: `GET /sports/{sport}/odds` with `markets=h2h` for the selected nearest event ids in one request per league. Never one odds request per fixture.
+- Fixture list: `GET /v4/sports/{sport}/events` once per active league. The events endpoint is free and is never called per match. Live request paths are relative to `https://api.the-odds-api.com/v4/` and must not start with `/`; a leading slash would drop the `/v4` prefix.
+- Odds: `GET /v4/sports/{sport}/odds` with `markets=h2h` for the selected nearest event ids in one request per league. Never one odds request per fixture.
 - Scores: two independent reads of the scores endpoint. A fixture is accepted only when both confirmations agree on external id, sport key, both team names, completion and both scores.
-- `Mock` mode exists for development and tests and is valid only when the configured provider mode and the stored match provider are both `mock`. The mock catalogue anchors kickoffs to the UTC calendar day so a later score read still observes the same fixture times; a sliding hourly catalogue would never become eligible to resolve.
+- `Mock` mode exists for development and tests and is valid only when the configured provider mode and the stored match provider are both `mock`. The mock catalogue stamps each external id with the UTC calendar day and looks back through `daysFrom` previous days for scores, so an overnight fixture keeps the kickoff it was published with after midnight. A sliding hourly catalogue, or a stable id whose kickoff is recomputed from today's midnight, would never become eligible to resolve.
 
 Provider timeout, transport failure, malformed payload, identity mismatch, or disagreement between the two score confirmations is retryable. It never selects a winner and never becomes an automatic void.
 
-The monthly credit budget is 500 by default. Header values `x-requests-remaining`, `x-requests-used` and `x-requests-last` are the source of truth when present. A request is reserved in `football_odds_monthly_credit_usage` before it is sent. A missing `FootballOdds:ApiKey` with `Mode=OddsApi` fails closed.
+The monthly credit budget is 500 by default. Header values `x-requests-remaining`, `x-requests-used` and `x-requests-last` are the source of truth when present. A request is reserved in `football_odds_monthly_credit_usage` before it is sent. Odds reservations multiply the h2h cost by the number of configured `FootballOdds:Regions` (default `eu`). After the response, `x-requests-last` is reconciled with the reservation: extra billed credits are reserved or recorded even past the local cap so later requests fail closed, and an over-reserve is released. A missing `FootballOdds:ApiKey` with `Mode=OddsApi` fails closed.
 
 ## Filters
 
@@ -73,7 +73,7 @@ HOME is a home win in regular time, DRAW is a draw, AWAY is an away win. Extra t
 
 After the market group is published the teams, kickoff, league, market type and outcomes do not change. A later provider revision is recorded as `ProviderDriftNote` and never rewrites the traded question.
 
-h2h prices are used once to set the opening Yes probabilities (median implied probability per outcome, normalised to 10,000 bps, clamped to `500..9500`). Missing or unusable prices use the documented fallback `4000 / 2000 / 4000`. Later odds never change structure or probabilities.
+h2h prices are used once to set the opening Yes probabilities (median implied probability per outcome, normalised to 10,000 bps). Each published Yes value stays in `500..9500`, and the three mutually exclusive Yes values are reallocated so they always sum to 10,000. Missing or unusable prices use the documented fallback `4000 / 2000 / 4000`. Later odds never change structure or probabilities.
 
 ## Winner and evidence
 
@@ -98,9 +98,11 @@ Discovered -> MarketsCreated -> AwaitingScore -> Resolved
 
 The football monitor is always the only pass that closes these markets; the generic scheduled lifecycle cycle excludes them even when `FootballOdds:Enabled` is false, because its per-market close path would split the three-market unit. Switching the flag off disables discovery, odds, observation and resolution, but the monitor still performs the provider-free group close for existing matches.
 
-Football discovery and football monitoring run in independent Worker loops and dependency-injection scopes. A slow events or odds fetch cannot postpone an already-created match's kickoff close or score observation. No provider request runs while a PostgreSQL advisory, row or transaction lock is held. Discovery fetches events (and selected odds) first; only then does it take the session advisory lock, recheck the sync interval and persist. Monitoring uses its cycle advisory lock only for the provider-free group-close pass and releases the connection before confirmed score reads.
+Football discovery and football monitoring run in independent Worker loops and dependency-injection scopes. A slow events or odds fetch cannot postpone an already-created match's kickoff close or score observation. No provider request runs while a PostgreSQL advisory, row or transaction lock is held. Discovery fetches events (and selected odds) first; only then does it take the session advisory lock, recheck the sync interval and persist. Monitoring uses its cycle advisory lock only for the provider-free group-close pass and releases the connection before confirmed score reads. Observed scores are then loaded with `FOR UPDATE`, rechecked, and saved in one short transaction so a second Worker cannot overwrite a score that has already been recorded or resolved.
 
 `Resolved` is the terminal automation state. The markets reach `Settled` through the ordinary `IMarketSettlementService` batch.
+
+Manual preview, confirmation and single-variant resolution corrections are refused. `POST /api/admin/markets/{marketId}/resolution-corrections/preview` and `POST /api/admin/resolution-corrections/{correctionId}/confirm` return `409 football_match_group_correction_required`. Settlement uses the active correction of one market and does not re-check that exactly one sibling pays out, so a lone Draw correction after an automated Home win would leave two Yes vectors.
 
 ## Identity, restart, and rolling deploy
 
@@ -135,12 +137,12 @@ At minimum, preserve these suites when changing this contract:
 
 - planner, probabilities, slugs, resolver and copy: `FootballOddsPlannerTests`;
 - match entity invariants, frozen fixture, status machine: `FootballMatchEntityTests`;
-- provider parsing, mock catalogue, fail-closed key: `FootballOddsProviderTests`;
+- provider parsing, `/v4` request URIs, region credit estimates, mock catalogue across midnight: `FootballOddsProviderTests`;
 - sync, cap, immutability, staged close, dual-confirm resolution, fallback odds: `FootballOddsAutomationTests`;
 - independent discovery/monitor loops and scopes: `FootballOddsWorkerLoopTests`;
 - schema shape, migration registration, fail-closed rollback: `FootballOddsConfigurationTests`;
-- monthly credit reservation: `OddsApiCreditLedgerTests`;
+- monthly credit reservation and header reconcile: `OddsApiCreditLedgerTests`;
 - HTTP contract and admin surface: `FootballOddsAdminContractTests`, `AdminReadContractTests`;
-- schema shape on real PostgreSQL, upgrade from the previous schema with existing market rows, unique identity, enum round-trip, concurrent sync and fail-closed rollback: `PostgresFootballOddsSchemaTests` with `ConnectionStrings__Postgres` set.
+- schema shape on real PostgreSQL, upgrade from the previous schema with existing market rows, unique identity, enum round-trip, concurrent sync, concurrent score persistence and fail-closed rollback: `PostgresFootballOddsSchemaTests` with `ConnectionStrings__Postgres` set.
 
 New time behavior requires tests immediately before, exactly at, and immediately after the boundary.

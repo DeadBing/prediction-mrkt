@@ -104,6 +104,27 @@ public sealed class FootballOddsPlannerTests
     }
 
     [Fact]
+    public void Extreme_favourite_odds_keep_the_three_yes_vectors_at_10_000_bps()
+    {
+        var snapshot = FootballMatchProbabilities.Resolve("Home", "Away",
+        [
+            new("id", "book", "Home", 1.01m, Now),
+            new("id", "book", "Draw", 100m, Now),
+            new("id", "book", "Away", 100m, Now)
+        ]);
+
+        Assert.Equal(FootballProbabilitySource.ConsensusOdds, snapshot.Source);
+        Assert.Equal(MarketConstants.ProbabilityBasisPoints,
+            snapshot.HomeYesBps + snapshot.DrawYesBps + snapshot.AwayYesBps);
+        Assert.Equal(FootballMatchProbabilities.MinimumYesBps, snapshot.DrawYesBps);
+        Assert.Equal(FootballMatchProbabilities.MinimumYesBps, snapshot.AwayYesBps);
+        Assert.Equal(MarketConstants.ProbabilityBasisPoints - 2 * FootballMatchProbabilities.MinimumYesBps,
+            snapshot.HomeYesBps);
+        Assert.InRange(snapshot.HomeYesBps, FootballMatchProbabilities.MinimumYesBps,
+            FootballMatchProbabilities.MaximumYesBps);
+    }
+
+    [Fact]
     public void Missing_or_unusable_odds_fall_back_to_the_documented_40_20_40_split()
     {
         Assert.Equal(FootballMatchProbabilities.Fallback,

@@ -8,11 +8,13 @@ using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Identity;
+using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Domain.Safety;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Resolution;
 using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Infrastructure.Tests;
@@ -286,6 +288,24 @@ public sealed class FootballOddsAutomationTests
                 : market.Outcomes.Single(outcome => outcome.Slug == "no").Id;
             Assert.Equal(expectedWinner, resolution.WinningOutcomeId);
         }
+    }
+
+    [Fact]
+    public async Task A_single_variant_market_cannot_be_corrected_on_its_own()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(Now);
+        await CreateService(db, new StubFootballOddsProvider([Fixture()], Quotes()), clock).RunSyncCycleAsync();
+        var marketId = (await db.FootballMatchMarkets.AsNoTracking().FirstAsync()).MarketId;
+
+        var failure = await Assert.ThrowsAsync<DomainException>(() => new EfResolutionCorrectionService(db, clock)
+            .ProposeAsync(new ProposeResolutionCorrectionCommand(marketId, null, Guid.NewGuid(), null, false,
+                "Проверено оператором", "{}", null), CancellationToken.None));
+
+        Assert.Contains("football-match", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("whole group", failure.Message, StringComparison.Ordinal);
+        Assert.Empty(await db.Set<ResolutionCorrection>().AsNoTracking().ToListAsync());
     }
 
     [Fact]

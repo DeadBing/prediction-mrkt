@@ -1,6 +1,11 @@
+using System.Net;
+using System.Text;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using PredictionMarket.Application.Automation;
 using PredictionMarket.Infrastructure.Automation;
+using PredictionMarket.Infrastructure.Persistence;
 
 namespace PredictionMarket.Infrastructure.Tests;
 
@@ -142,31 +147,138 @@ public sealed class FootballOddsProviderTests
     }
 
     [Fact]
+    public void Live_request_paths_keep_the_v4_prefix()
+    {
+        var baseAddress = new Uri("https://api.the-odds-api.com/v4/");
+        var resolved = OddsApiFootballOddsProvider.ResolveRequestUri(baseAddress,
+            "sports/soccer_germany_bundesliga/events?dateFormat=iso");
+
+        Assert.Equal("/v4/sports/soccer_germany_bundesliga/events", resolved.AbsolutePath);
+        Assert.Equal("https://api.the-odds-api.com/v4/sports/soccer_germany_bundesliga/events?dateFormat=iso",
+            resolved.ToString());
+        Assert.Equal("/sports/soccer_germany_bundesliga/events",
+            new Uri(baseAddress, "/sports/soccer_germany_bundesliga/events?dateFormat=iso").AbsolutePath);
+        Assert.Throws<ArgumentException>(() =>
+            OddsApiFootballOddsProvider.ResolveRequestUri(baseAddress,
+                "/sports/soccer_germany_bundesliga/events?dateFormat=iso"));
+    }
+
+    [Theory]
+    [InlineData("events", "eu", 0)]
+    [InlineData("odds", "eu", 1)]
+    [InlineData("odds", "eu,us", 2)]
+    [InlineData("odds", "eu, eu", 1)]
+    [InlineData("scores", "eu,us", 2)]
+    public void Credit_estimates_scale_odds_by_distinct_regions(string requestType, string regions, int expected)
+    {
+        Assert.Equal(expected, OddsApiFootballOddsProvider.EstimatedCreditCost(requestType, regions));
+    }
+
+    [Fact]
     public async Task The_mock_catalog_is_deterministic_and_never_invents_a_completed_score_before_observation()
     {
         var origin = new DateTimeOffset(2026, 9, 12, 12, 0, 0, TimeSpan.Zero);
         var fixtures = MockFootballOddsProvider.Catalog(origin);
+        var firstId = MockFootballOddsProvider.CatalogId(origin, "01");
 
         Assert.Equal(5, fixtures.Count);
         Assert.All(fixtures, fixture => Assert.StartsWith("soccer_", fixture.SportKey, StringComparison.Ordinal));
-        Assert.Equal("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01", fixtures[0].ExternalEventId);
+        Assert.Equal(firstId, fixtures[0].ExternalEventId);
+        Assert.Equal(32, firstId.Length);
         Assert.Equal(origin.AddHours(3), fixtures[0].CommenceTime);
 
         var provider = new MockFootballOddsProvider(new FixedClock(origin));
         var scores = await provider.FetchConfirmedScoresAsync("soccer_germany_bundesliga",
-            ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01"], 1);
+            [firstId], 1);
         Assert.True(scores.IsAvailable);
         Assert.False(scores.Scores!.Single().Completed);
 
         var later = new MockFootballOddsProvider(new FixedClock(origin.AddHours(5)));
         var completed = await later.FetchConfirmedScoresAsync("soccer_germany_bundesliga",
-            ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01"], 1);
+            [firstId], 1);
         Assert.True(completed.Scores!.Single().Completed);
         Assert.NotNull(completed.Scores!.Single().HomeScore);
+    }
+
+    [Fact]
+    public async Task Overnight_mock_fixtures_keep_their_original_kickoff_after_midnight()
+    {
+        var friday = new DateTimeOffset(2026, 9, 11, 12, 0, 0, TimeSpan.Zero);
+        var saturdayMorning = new DateTimeOffset(2026, 9, 12, 4, 0, 0, TimeSpan.Zero);
+        var overnight = MockFootballOddsProvider.Catalog(friday)
+            .Single(fixture => fixture.ExternalEventId.EndsWith("03", StringComparison.Ordinal));
+
+        Assert.Equal(new DateTimeOffset(2026, 9, 12, 2, 0, 0, TimeSpan.Zero), overnight.CommenceTime);
+        Assert.DoesNotContain(MockFootballOddsProvider.Catalog(saturdayMorning),
+            fixture => fixture.ExternalEventId == overnight.ExternalEventId);
+
+        var beforeKickoff = await new MockFootballOddsProvider(new FixedClock(saturdayMorning.AddHours(-3)))
+            .FetchEventsAsync("soccer_germany_bundesliga");
+        Assert.Contains(beforeKickoff.Fixtures!, fixture =>
+            fixture.ExternalEventId == overnight.ExternalEventId && fixture.CommenceTime == overnight.CommenceTime);
+
+        var scores = await new MockFootballOddsProvider(new FixedClock(saturdayMorning))
+            .FetchConfirmedScoresAsync(overnight.SportKey, [overnight.ExternalEventId], 1);
+        var score = Assert.Single(scores.Scores!);
+        Assert.True(score.Completed);
+        Assert.Equal(overnight.HomeTeam, score.HomeTeam);
+        Assert.Equal(overnight.AwayTeam, score.AwayTeam);
+        Assert.NotNull(score.HomeScore);
+    }
+
+    [Fact]
+    public async Task Live_odds_requests_keep_v4_and_reserve_one_credit_per_region()
+    {
+        await using var db = new PredictionMarketDbContext(
+            new DbContextOptionsBuilder<PredictionMarketDbContext>()
+                .UseInMemoryDatabase($"football-odds-http-{Guid.NewGuid():N}").Options);
+        var handler = new RecordingHandler(request =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("[]", Encoding.UTF8, "application/json")
+            };
+            response.Headers.TryAddWithoutValidation("x-requests-last", "2");
+            response.Headers.TryAddWithoutValidation("x-requests-used", "2");
+            response.Headers.TryAddWithoutValidation("x-requests-remaining", "498");
+            return response;
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://api.the-odds-api.com/v4/") };
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["FootballOdds:ApiKey"] = "test-key",
+            ["FootballOdds:Regions"] = "eu,us",
+            ["FootballOdds:MonthlyCreditLimit"] = "500"
+        }).Build();
+        var clock = new FixedClock(new DateTimeOffset(2026, 9, 12, 12, 0, 0, TimeSpan.Zero));
+        var provider = new OddsApiFootballOddsProvider(http, new OddsApiCreditLedger(db, clock), db, clock,
+            configuration);
+
+        var result = await provider.FetchOddsAsync("soccer_germany_bundesliga",
+            ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01"]);
+
+        Assert.True(result.IsAvailable);
+        Assert.NotNull(handler.LastRequestUri);
+        Assert.Equal("/v4/sports/soccer_germany_bundesliga/odds", handler.LastRequestUri.AbsolutePath);
+        Assert.Contains("regions=eu%2Cus", handler.LastRequestUri.Query, StringComparison.Ordinal);
+        Assert.Equal(2, await db.FootballOddsMonthlyCreditUsages.AsNoTracking().Select(x => x.CreditsUsed).SingleAsync());
+        Assert.Equal(2, result.CreditsUsed);
     }
 
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private sealed class RecordingHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public Uri? LastRequestUri { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            LastRequestUri = request.RequestUri;
+            return Task.FromResult(respond(request));
+        }
     }
 }

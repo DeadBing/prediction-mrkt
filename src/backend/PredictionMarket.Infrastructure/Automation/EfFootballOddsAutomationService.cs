@@ -682,14 +682,9 @@ internal sealed class EfFootballOddsAutomationService(
 
                 try
                 {
-                    db.ChangeTracker.Clear();
-                    var tracked = await LoadMatchForUpdateAsync(match.Id, cancellationToken);
-                    if (tracked is null || tracked.Status == FootballMatchStatus.Resolved) continue;
-                    tracked.RecordScore(score.HomeScore.Value, score.AwayScore.Value, fetch.SourceUrl,
-                        fetch.VerificationSourceUrl, clock.GetUtcNow().ToUniversalTime());
-                    tracked.ClearRetry(clock.GetUtcNow().ToUniversalTime());
-                    await db.SaveChangesAsync(cancellationToken);
-                    observed++;
+                    if (await PersistObservedScoreAsync(match.Id, score.HomeScore.Value, score.AwayScore.Value,
+                            fetch.SourceUrl, fetch.VerificationSourceUrl, cancellationToken))
+                        observed++;
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
@@ -945,16 +940,60 @@ internal sealed class EfFootballOddsAutomationService(
         return marketIdentity == "oddsapi" ? ResolutionMethod.OddsApiScores : ResolutionMethod.MockOddsApiScores;
     }
 
+    private async Task<bool> PersistObservedScoreAsync(
+        Guid matchId,
+        int homeScore,
+        int awayScore,
+        string? sourceUrl,
+        string? verificationSourceUrl,
+        CancellationToken cancellationToken)
+    {
+        return await InShortTransactionAsync(async () =>
+        {
+            var tracked = await LoadMatchForUpdateAsync(matchId, cancellationToken);
+            if (tracked is null || tracked.Status == FootballMatchStatus.Resolved || tracked.HomeScore is not null)
+                return false;
+            var now = clock.GetUtcNow().ToUniversalTime();
+            tracked.RecordScore(homeScore, awayScore, sourceUrl, verificationSourceUrl, now);
+            tracked.ClearRetry(now);
+            await db.SaveChangesAsync(cancellationToken);
+            return true;
+        }, cancellationToken);
+    }
+
     private async Task ScheduleMatchRetryAsync(Guid matchId, string error, TimeSpan retryDelay,
         CancellationToken cancellationToken)
     {
+        await InShortTransactionAsync(async () =>
+        {
+            var now = clock.GetUtcNow().ToUniversalTime();
+            var match = await LoadMatchForUpdateAsync(matchId, cancellationToken);
+            if (match is null || match.Status == FootballMatchStatus.Resolved) return false;
+            match.ScheduleRetry(error, now.Add(retryDelay), now);
+            await db.SaveChangesAsync(cancellationToken);
+            return true;
+        }, cancellationToken);
+    }
+
+    private async Task<T> InShortTransactionAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken)
+    {
         db.ChangeTracker.Clear();
-        var now = clock.GetUtcNow().ToUniversalTime();
-        var match = await LoadMatchForUpdateAsync(matchId, cancellationToken);
-        if (match is null || match.Status == FootballMatchStatus.Resolved) return;
-        match.ScheduleRetry(error, now.Add(retryDelay), now);
-        await db.SaveChangesAsync(cancellationToken);
-        db.ChangeTracker.Clear();
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        try
+        {
+            var result = await action();
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+            db.ChangeTracker.Clear();
+            return result;
+        }
+        catch
+        {
+            if (transaction is not null) await transaction.RollbackAsync(CancellationToken.None);
+            db.ChangeTracker.Clear();
+            throw;
+        }
     }
 
     private async Task EnsureLeaguesAsync(FootballOddsSettings settings, DateTimeOffset now,

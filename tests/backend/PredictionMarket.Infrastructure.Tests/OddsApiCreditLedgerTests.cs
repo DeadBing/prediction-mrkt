@@ -32,6 +32,39 @@ public sealed class OddsApiCreditLedgerTests
     }
 
     [Fact]
+    public async Task Reconcile_reserves_the_header_overage_and_releases_an_over_reserve()
+    {
+        await using var db = new PredictionMarketDbContext(
+            new DbContextOptionsBuilder<PredictionMarketDbContext>()
+                .UseInMemoryDatabase($"football-credits-reconcile-{Guid.NewGuid():N}").Options);
+        var ledger = new OddsApiCreditLedger(db, new FixedClock(Now));
+
+        Assert.True((await ledger.TryReserveAsync(1, 500)).Acquired);
+        Assert.True((await ledger.ReconcileAsync(1, 2, 500)).Acquired);
+        Assert.Equal(2, (await db.FootballOddsMonthlyCreditUsages.AsNoTracking().SingleAsync()).CreditsUsed);
+
+        Assert.True((await ledger.ReconcileAsync(2, 1, 500)).Acquired);
+        Assert.Equal(1, (await db.FootballOddsMonthlyCreditUsages.AsNoTracking().SingleAsync()).CreditsUsed);
+    }
+
+    [Fact]
+    public async Task A_billed_overage_past_the_local_cap_is_recorded_so_later_requests_stop()
+    {
+        await using var db = new PredictionMarketDbContext(
+            new DbContextOptionsBuilder<PredictionMarketDbContext>()
+                .UseInMemoryDatabase($"football-credits-overage-{Guid.NewGuid():N}").Options);
+        var ledger = new OddsApiCreditLedger(db, new FixedClock(Now));
+
+        Assert.True((await ledger.TryReserveAsync(499, 500)).Acquired);
+        Assert.True((await ledger.TryReserveAsync(1, 500)).Acquired);
+        var overage = await ledger.ReconcileAsync(1, 2, 500);
+
+        Assert.False(overage.Acquired);
+        Assert.Equal(501, (await db.FootballOddsMonthlyCreditUsages.AsNoTracking().SingleAsync()).CreditsUsed);
+        Assert.False((await ledger.TryReserveAsync(1, 500)).Acquired);
+    }
+
+    [Fact]
     public async Task A_zero_cost_request_does_not_consume_the_budget()
     {
         await using var db = new PredictionMarketDbContext(

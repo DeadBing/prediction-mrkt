@@ -1034,6 +1034,8 @@ const english: Record<string, string> = {
   "Футбольные рынки создаются только автоматикой как целая группа из трёх исходов матча.": "Football markets are created only by automation as a complete three-outcome match group.",
   "Рынками футбольного матча можно управлять только целой группой из трёх исходов.": "Football-match markets can only be managed as a complete three-outcome group.",
   "Футбольный рынок разрешается только автоматикой целой группой из трёх исходов.": "A football market is resolved only by automation as a complete three-outcome group.",
+  "Футбольный рынок исправляется только целой группой из трёх исходов.": "A football market is corrected only as a complete three-outcome group.",
+  "Экономический релиз исправляется только целой группой из трёх вариантов.": "An economic release is corrected only as a complete group of three variants.",
   "Футбол": "Football",
   "Часовой пояс города недоступен на этом хосте, город нельзя активировать": "The city's time zone is unavailable on this host, so the city cannot be activated",
   "Неизвестный тип события": "Unknown event type",
