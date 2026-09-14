@@ -16,7 +16,7 @@ The only live fixture and score provider is [The Odds API](https://the-odds-api.
 
 Provider timeout, transport failure, malformed payload, identity mismatch, or disagreement between the two score confirmations is retryable. It never selects a winner and never becomes an automatic void.
 
-The monthly credit budget is 500 by default. Header values `x-requests-remaining`, `x-requests-used` and `x-requests-last` are the source of truth when present. A request is reserved in `football_odds_monthly_credit_usage` before it is sent. Odds reservations multiply the h2h cost by the number of configured `FootballOdds:Regions` (default `eu`). After the response, `x-requests-last` is reconciled with the reservation: extra billed credits are reserved or recorded even past the local cap so later requests fail closed, and an over-reserve is released. A missing `FootballOdds:ApiKey` with `Mode=OddsApi` fails closed.
+The monthly credit budget is 500 by default. Header values `x-requests-remaining`, `x-requests-used` and `x-requests-last` are the source of truth when present. A request is reserved in `football_odds_monthly_credit_usage` before it is sent. Odds reservations multiply the h2h cost by the number of configured `FootballOdds:Regions` (default `eu`). After the response, `x-requests-last` is reconciled against the UTC month of that reservation, including when the Worker clock has crossed midnight on the first of the month: extra billed credits are reserved or recorded on that same month even past the local cap so later requests in the month fail closed, and an over-reserve is released from that month. A missing `FootballOdds:ApiKey` with `Mode=OddsApi` fails closed.
 
 ## Filters
 
@@ -98,7 +98,7 @@ Discovered -> MarketsCreated -> AwaitingScore -> Resolved
 
 The football monitor is always the only pass that closes these markets; the generic scheduled lifecycle cycle excludes them even when `FootballOdds:Enabled` is false, because its per-market close path would split the three-market unit. Switching the flag off disables discovery, odds, observation and resolution, but the monitor still performs the provider-free group close for existing matches.
 
-Football discovery and football monitoring run in independent Worker loops and dependency-injection scopes. A slow events or odds fetch cannot postpone an already-created match's kickoff close or score observation. No provider request runs while a PostgreSQL advisory, row or transaction lock is held. Discovery fetches events (and selected odds) first; only then does it take the session advisory lock, recheck the sync interval and persist. Monitoring uses its cycle advisory lock only for the provider-free group-close pass and releases the connection before confirmed score reads. Observed scores are then loaded with `FOR UPDATE`, rechecked, and saved in one short transaction so a second Worker cannot overwrite a score that has already been recorded or resolved.
+Football discovery and football monitoring run in independent Worker loops and dependency-injection scopes. A slow events or odds fetch cannot postpone an already-created match's kickoff close or score observation. No provider request runs while a PostgreSQL advisory, row or transaction lock is held. Discovery fetches events (and selected odds) first; only then does it take the session advisory lock, recheck the sync interval and persist. Monitoring uses its cycle advisory lock only for the provider-free group-close pass and releases the connection before confirmed score reads. Observed scores and the `Stalled` transition are then loaded with `FOR UPDATE`, rechecked, and saved in one short transaction so a second Worker cannot overwrite a score or move an already-resolved match back to an active status.
 
 `Resolved` is the terminal automation state. The markets reach `Settled` through the ordinary `IMarketSettlementService` batch.
 
@@ -143,6 +143,6 @@ At minimum, preserve these suites when changing this contract:
 - schema shape, migration registration, fail-closed rollback: `FootballOddsConfigurationTests`;
 - monthly credit reservation and header reconcile: `OddsApiCreditLedgerTests`;
 - HTTP contract and admin surface: `FootballOddsAdminContractTests`, `AdminReadContractTests`;
-- schema shape on real PostgreSQL, upgrade from the previous schema with existing market rows, unique identity, enum round-trip, concurrent sync, concurrent score persistence and fail-closed rollback: `PostgresFootballOddsSchemaTests` with `ConnectionStrings__Postgres` set.
+- schema shape on real PostgreSQL, upgrade from the previous schema with existing market rows, unique identity, enum round-trip, concurrent sync, concurrent score persistence, concurrent stall versus resolve and fail-closed rollback: `PostgresFootballOddsSchemaTests` with `ConnectionStrings__Postgres` set.
 
 New time behavior requires tests immediately before, exactly at, and immediately after the boundary.

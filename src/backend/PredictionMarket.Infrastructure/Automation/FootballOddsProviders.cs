@@ -116,7 +116,7 @@ internal sealed class OddsApiFootballOddsProvider(
             var remaining = ReadIntHeader(response, "x-requests-remaining");
             var usedTotal = ReadIntHeader(response, "x-requests-used");
             var lastCost = await ReconcileCreditsAsync(creditCost, ReadIntHeader(response, "x-requests-last"),
-                cancellationToken);
+                reservation.PeriodUtc, cancellationToken);
             var body = await response.Content.ReadAsStringAsync(cancellationToken);
             var redacted = RedactedUrl(relativeUrl);
             if (!response.IsSuccessStatusCode)
@@ -293,11 +293,15 @@ internal sealed class OddsApiFootballOddsProvider(
         return confirmed;
     }
 
-    private async Task<int> ReconcileCreditsAsync(int reserved, int? headerLast, CancellationToken cancellationToken)
+    private async Task<int> ReconcileCreditsAsync(
+        int reserved,
+        int? headerLast,
+        DateTimeOffset reservedAt,
+        CancellationToken cancellationToken)
     {
         var actual = headerLast ?? reserved;
         if (actual != reserved)
-            await credits.ReconcileAsync(reserved, actual, MonthlyLimit, cancellationToken);
+            await credits.ReconcileAsync(reserved, actual, MonthlyLimit, reservedAt, cancellationToken);
         return actual;
     }
 

@@ -262,6 +262,76 @@ public sealed class PostgresFootballOddsSchemaTests
     }
 
     [Fact]
+    public async Task Stall_cannot_overwrite_a_match_resolved_by_another_worker()
+    {
+        await using var database = await FootballOddsDatabase.TryCreateAsync();
+        if (database is null) return;
+        await using (var seed = database.CreateDbContext())
+        {
+            await SeedAutomationPlatformAsync(seed);
+            await SeedMatchWithMarketsAsync(seed, FootballMatchStatus.MarketsCreated);
+            foreach (var market in await seed.Markets.Where(item => item.Template == MarketTemplate.FootballMatch)
+                         .ToListAsync())
+            {
+                market.BeginClosing(Kickoff);
+                market.CompleteClosing(Kickoff);
+            }
+
+            var seededMatch = await seed.FootballMatches.SingleAsync();
+            seededMatch.MarkAwaitingScore(Kickoff);
+            await seed.SaveChangesAsync();
+        }
+
+        var stallProvider = new IncompleteScoreProvider();
+        var resolveProvider = new CompletedScoreProvider();
+        var extra = new Dictionary<string, string?> { ["FootballOdds:StallAfterHours"] = "2" };
+        var clock = new FixedClock(Kickoff.AddHours(2));
+        // The stall worker leaves the monitor try-lock before score I/O. Start the resolver only after that
+        // so both the stall write and the resolve write can contend for the match row.
+        var stalling = RunMonitorAsync(database, "football-stall-io-a", stallProvider, clock, extra);
+        await stallProvider.ScoreFetchEntered.WaitAsync(TimeSpan.FromSeconds(10));
+        var resolving = RunMonitorAsync(database, "football-stall-io-b", resolveProvider, clock, extra);
+        await Task.WhenAll(stalling, resolving);
+
+        await using var verify = database.CreateDbContext();
+        var match = await verify.FootballMatches.AsNoTracking().SingleAsync();
+        if (match.Result is not null || match.ResolvedAt is not null)
+        {
+            Assert.Equal(FootballMatchStatus.Resolved, match.Status);
+            Assert.Equal(FootballMatchWinner.Home, match.Result);
+            Assert.False(match.IsActive);
+        }
+        else
+        {
+            Assert.Equal(FootballMatchStatus.Stalled, match.Status);
+            Assert.Null(match.HomeScore);
+            Assert.True(match.IsActive);
+        }
+    }
+
+    [Fact]
+    public async Task Credit_reconcile_adjusts_the_reserved_month_across_a_utc_boundary()
+    {
+        await using var database = await FootballOddsDatabase.TryCreateAsync();
+        if (database is null) return;
+        var september = new DateTimeOffset(2026, 9, 30, 23, 59, 59, TimeSpan.Zero);
+        var october = new DateTimeOffset(2026, 10, 1, 0, 0, 1, TimeSpan.Zero);
+        var clock = new MutableClock(september);
+        await using var db = database.CreateDbContext();
+        var ledger = new OddsApiCreditLedger(db, clock);
+
+        var reservation = await ledger.TryReserveAsync(2, 500);
+        clock.Set(october);
+        var released = await ledger.ReconcileAsync(2, 1, 500, reservation.PeriodUtc);
+
+        Assert.True(released.Acquired);
+        var usage = Assert.Single(await db.FootballOddsMonthlyCreditUsages.AsNoTracking().ToListAsync());
+        Assert.Equal(2026, usage.UtcYear);
+        Assert.Equal(9, usage.UtcMonth);
+        Assert.Equal(1, usage.CreditsUsed);
+    }
+
+    [Fact]
     public async Task Rolling_back_the_migration_succeeds_when_no_football_market_was_published()
     {
         await using var database = await FootballOddsDatabase.TryCreateAsync();
@@ -306,21 +376,27 @@ public sealed class PostgresFootballOddsSchemaTests
         new(ExternalId, "pinnacle", "Borussia Dortmund", 5.00m, Now)
     ];
 
-    private static IConfiguration FootballConfiguration(bool enabled = true) =>
-        new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+    private static IConfiguration FootballConfiguration(bool enabled = true, IDictionary<string, string?>? extra = null)
+    {
+        var values = new Dictionary<string, string?>
         {
             ["FootballOdds:Enabled"] = enabled ? "true" : "false",
             ["FootballOdds:Mode"] = "Mock",
             ["FootballOdds:SyncIntervalHours"] = "6"
-        }).Build();
+        };
+        if (extra is not null)
+            foreach (var pair in extra) values[pair.Key] = pair.Value;
+        return new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+    }
 
     private static EfFootballOddsAutomationService CreateService(
         PredictionMarketDbContext db,
         IFootballOddsProvider provider,
         TimeProvider clock,
-        bool enabled = true) =>
+        bool enabled = true,
+        IDictionary<string, string?>? extra = null) =>
         new(db, new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build()),
-            provider, FootballConfiguration(enabled), clock, NullLogger<EfFootballOddsAutomationService>.Instance);
+            provider, FootballConfiguration(enabled, extra), clock, NullLogger<EfFootballOddsAutomationService>.Instance);
 
     private static async Task SeedAutomationPlatformAsync(PredictionMarketDbContext db)
     {
@@ -340,11 +416,13 @@ public sealed class PostgresFootballOddsSchemaTests
     private static async Task<FootballOddsMonitorResult> RunMonitorAsync(
         FootballOddsDatabase database,
         string applicationName,
-        IFootballOddsProvider provider)
+        IFootballOddsProvider provider,
+        TimeProvider? clock = null,
+        IDictionary<string, string?>? extra = null)
     {
         await using var db = database.CreateDbContext(applicationName);
-        var clock = new FixedClock(Kickoff.AddHours(2));
-        return await CreateService(db, provider, clock).RunMonitorCycleAsync();
+        return await CreateService(db, provider, clock ?? new FixedClock(Kickoff.AddHours(2)), extra: extra)
+            .RunMonitorCycleAsync();
     }
 
     private static async Task<FootballOddsSyncResult> RunSyncAsync(
@@ -457,6 +535,62 @@ public sealed class PostgresFootballOddsSchemaTests
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private sealed class MutableClock(DateTimeOffset now) : TimeProvider
+    {
+        private DateTimeOffset _now = now;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Set(DateTimeOffset value) => _now = value;
+    }
+
+    private sealed class IncompleteScoreProvider : IFootballOddsProvider
+    {
+        private readonly TaskCompletionSource _scoreFetchEntered =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public string Name => "mock";
+        public Task ScoreFetchEntered => _scoreFetchEntered.Task;
+
+        public Task<FootballEventsFetchResult> FetchEventsAsync(
+            string sportKey, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Stall race must not fetch football events.");
+
+        public Task<FootballOddsFetchResult> FetchOddsAsync(
+            string sportKey, IReadOnlyList<string> eventIds, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Stall race must not fetch football odds.");
+
+        public Task<FootballScoresFetchResult> FetchConfirmedScoresAsync(
+            string sportKey, IReadOnlyList<string> eventIds, int daysFrom, CancellationToken cancellationToken = default)
+        {
+            _scoreFetchEntered.TrySetResult();
+            return Task.FromResult(FootballScoresFetchResult.Available(
+            [
+                new FootballScoreEntry(ExternalId, "soccer_germany_bundesliga", "Bayern Munich", "Borussia Dortmund",
+                    false, null, null, null)
+            ], "mock://scores", "mock://scores#verify", 2, 498, 2));
+        }
+    }
+
+    private sealed class CompletedScoreProvider : IFootballOddsProvider
+    {
+        public string Name => "mock";
+
+        public Task<FootballEventsFetchResult> FetchEventsAsync(
+            string sportKey, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Stall race must not fetch football events.");
+
+        public Task<FootballOddsFetchResult> FetchOddsAsync(
+            string sportKey, IReadOnlyList<string> eventIds, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Stall race must not fetch football odds.");
+
+        public Task<FootballScoresFetchResult> FetchConfirmedScoresAsync(
+            string sportKey, IReadOnlyList<string> eventIds, int daysFrom, CancellationToken cancellationToken = default) =>
+            Task.FromResult(FootballScoresFetchResult.Available(
+            [
+                new FootballScoreEntry(ExternalId, "soccer_germany_bundesliga", "Bayern Munich", "Borussia Dortmund",
+                    true, 2, 1, Kickoff.AddHours(2))
+            ], "mock://scores", "mock://scores#verify", 2, 498, 2));
     }
 
     private sealed class UnusedFootballOddsProvider : IFootballOddsProvider

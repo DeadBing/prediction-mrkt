@@ -748,23 +748,31 @@ internal sealed class EfFootballOddsAutomationService(
         }
 
         var stallBefore = now - settings.StallAfter;
-        var stalling = await db.FootballMatches
+        var stallCandidates = await db.FootballMatches.AsNoTracking()
             .Where(match => match.Provider == provider.Name &&
                 match.PredictionEventId != null &&
                 match.Status != FootballMatchStatus.Resolved &&
                 match.Status != FootballMatchStatus.Stalled &&
                 match.CommenceTime <= stallBefore)
+            .OrderBy(match => match.CommenceTime)
+            .ThenBy(match => match.Id)
+            .Select(match => match.Id)
             .ToListAsync(cancellationToken);
-        foreach (var match in stalling)
+        foreach (var matchId in stallCandidates)
         {
-            match.MarkStalled(now);
-            stalled++;
-            logger.LogWarning(
-                "Football match {MatchId} is stalled after {StallAfter}; it is not voided and will keep retrying",
-                match.Id, settings.StallAfter);
+            try
+            {
+                if (await PersistStalledAsync(matchId, stallBefore, settings.StallAfter, cancellationToken))
+                    stalled++;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                failed++;
+                db.ChangeTracker.Clear();
+                logger.LogError(exception, "Football stall persistence failed for match {MatchId}", matchId);
+            }
         }
 
-        if (stalling.Count > 0) await db.SaveChangesAsync(cancellationToken);
         return new ResolutionPassResult(resolved, stalled, retried, failed);
     }
 
@@ -957,6 +965,31 @@ internal sealed class EfFootballOddsAutomationService(
             tracked.RecordScore(homeScore, awayScore, sourceUrl, verificationSourceUrl, now);
             tracked.ClearRetry(now);
             await db.SaveChangesAsync(cancellationToken);
+            return true;
+        }, cancellationToken);
+    }
+
+    private async Task<bool> PersistStalledAsync(
+        Guid matchId,
+        DateTimeOffset stallBefore,
+        TimeSpan stallAfter,
+        CancellationToken cancellationToken)
+    {
+        return await InShortTransactionAsync(async () =>
+        {
+            var match = await LoadMatchForUpdateAsync(matchId, cancellationToken);
+            if (match is null ||
+                match.PredictionEventId is null ||
+                match.Status is FootballMatchStatus.Resolved or FootballMatchStatus.Stalled ||
+                match.CommenceTime > stallBefore)
+                return false;
+            var now = clock.GetUtcNow().ToUniversalTime();
+            match.MarkStalled(now);
+            if (match.Status != FootballMatchStatus.Stalled) return false;
+            await db.SaveChangesAsync(cancellationToken);
+            logger.LogWarning(
+                "Football match {MatchId} is stalled after {StallAfter}; it is not voided and will keep retrying",
+                match.Id, stallAfter);
             return true;
         }, cancellationToken);
     }
