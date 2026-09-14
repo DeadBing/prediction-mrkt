@@ -1,4 +1,5 @@
 import type { EconomicReleaseFacts } from "./economic-release-copy";
+import type { FootballMatchFacts } from "./football-copy";
 import type { Locale } from "./locale";
 import type { NaturalEarthquakeFacts, NaturalWeatherFacts } from "./natural-copy";
 import type { WhiteLabelMode, WhiteLabelPalette } from "./white-label";
@@ -19,7 +20,8 @@ export type MarketKind =
   | "price_direction"
   | "economic_release"
   | "natural_earthquake"
-  | "natural_weather";
+  | "natural_weather"
+  | "football_match";
 
 /** How the markets of one event relate to each other. `none` means the event is a plain container. */
 export type MarketGroupingKind = "none" | "independent" | "mutually_exclusive";
@@ -119,6 +121,7 @@ export type EconomicReleaseSummary = EconomicReleaseFacts;
  */
 export type NaturalEarthquakeSummary = NaturalEarthquakeFacts;
 export type NaturalWeatherSummary = NaturalWeatherFacts;
+export type FootballMatchSummary = FootballMatchFacts;
 
 export interface DiscoveryEvent {
   id: string;
@@ -165,6 +168,8 @@ export interface MarketSummary {
   /** Only one natural family is ever present on a market, and only for the two natural templates. */
   naturalEarthquake?: NaturalEarthquakeSummary | null;
   naturalWeather?: NaturalWeatherSummary | null;
+  /** Present only on the three Home/Draw/Away variants of one football fixture. */
+  footballMatch?: FootballMatchSummary | null;
 }
 
 export interface MarketDetail extends MarketSummary {

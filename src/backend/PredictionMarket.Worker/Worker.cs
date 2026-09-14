@@ -20,7 +20,9 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
             RunNaturalEarthquakeIngestionLoopAsync(loopsCancellation.Token),
             RunNaturalEarthquakeMarketLoopAsync(loopsCancellation.Token),
             RunNaturalWeatherMarketLoopAsync(loopsCancellation.Token),
-            RunNaturalWeatherSettlementLoopAsync(loopsCancellation.Token)
+            RunNaturalWeatherSettlementLoopAsync(loopsCancellation.Token),
+            RunFootballOddsSyncLoopAsync(loopsCancellation.Token),
+            RunFootballOddsMonitorLoopAsync(loopsCancellation.Token)
         };
         var firstCompleted = await Task.WhenAny(loops);
 
@@ -114,6 +116,77 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
             catch (Exception exception) { logger.LogError(exception, "Economic-calendar monitor iteration failed"); }
+        }
+    }
+
+    internal async Task RunFootballOddsSyncLoopAsync(CancellationToken stoppingToken)
+    {
+        var cycleSeconds = Math.Clamp(configuration.GetValue("FootballOdds:SyncCycleSeconds", 60), 5, 3_600);
+        var cycleDeadline = TimeSpan.FromSeconds(
+            Math.Clamp(configuration.GetValue("FootballOdds:SyncCycleDeadlineSeconds", 300), 30, 3_600));
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(cycleSeconds), clock);
+        var runImmediately = true;
+        while (!stoppingToken.IsCancellationRequested &&
+               (runImmediately || await timer.WaitForNextTickAsync(stoppingToken)))
+        {
+            runImmediately = false;
+            using var deadlineCancellation = new CancellationTokenSource(cycleDeadline, clock);
+            using var attemptCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+                stoppingToken, deadlineCancellation.Token);
+            try
+            {
+                await using var scope = scopes.CreateAsyncScope();
+                var football = scope.ServiceProvider.GetRequiredService<IFootballOddsAutomationService>();
+                var sync = await football.RunSyncCycleAsync(attemptCancellation.Token);
+                if (sync.SyncRan)
+                    logger.LogInformation(
+                        "Football-odds sync: {Leagues} leagues fetched, {Discovered} discovered, {Updated} updated, {Created} market groups, {Quotes} quotes, {Skipped} skipped, {Failed} failed, remaining credits {Credits}",
+                        sync.LeaguesFetched, sync.MatchesDiscovered, sync.MatchesUpdated, sync.MarketGroupsCreated,
+                        sync.OddsQuotesStored, sync.Skipped, sync.Failed, sync.CreditsRemaining);
+            }
+            catch (OperationCanceledException) when (deadlineCancellation.IsCancellationRequested &&
+                                                     !stoppingToken.IsCancellationRequested)
+            {
+                logger.LogWarning("Football-odds sync reached its {Seconds}s deadline and will retry", cycleDeadline.TotalSeconds);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
+            catch (Exception exception) { logger.LogError(exception, "Football-odds sync iteration failed"); }
+        }
+    }
+
+    internal async Task RunFootballOddsMonitorLoopAsync(CancellationToken stoppingToken)
+    {
+        var cycleSeconds = Math.Clamp(configuration.GetValue("FootballOdds:MonitorCycleSeconds", 60), 5, 3_600);
+        var cycleDeadline = TimeSpan.FromSeconds(
+            Math.Clamp(configuration.GetValue("FootballOdds:MonitorCycleDeadlineSeconds", 60), 5, 3_600));
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(cycleSeconds), clock);
+        var runImmediately = true;
+        while (!stoppingToken.IsCancellationRequested &&
+               (runImmediately || await timer.WaitForNextTickAsync(stoppingToken)))
+        {
+            runImmediately = false;
+            using var deadlineCancellation = new CancellationTokenSource(cycleDeadline, clock);
+            using var attemptCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+                stoppingToken, deadlineCancellation.Token);
+            try
+            {
+                await using var scope = scopes.CreateAsyncScope();
+                var monitor = await scope.ServiceProvider.GetRequiredService<IFootballOddsAutomationService>()
+                    .RunMonitorCycleAsync(attemptCancellation.Token);
+                if (monitor.MarketsClosed > 0 || monitor.ScoresObserved > 0 || monitor.MatchesResolved > 0 ||
+                    monitor.MatchesStalled > 0 || monitor.Retried > 0 || monitor.Failed > 0)
+                    logger.LogInformation(
+                        "Football-odds monitor: {Closed} closed, {Observed} scores, {Resolved} resolved, {Stalled} stalled, {Retried} retried, {Failed} failed",
+                        monitor.MarketsClosed, monitor.ScoresObserved, monitor.MatchesResolved,
+                        monitor.MatchesStalled, monitor.Retried, monitor.Failed);
+            }
+            catch (OperationCanceledException) when (deadlineCancellation.IsCancellationRequested &&
+                                                     !stoppingToken.IsCancellationRequested)
+            {
+                logger.LogWarning("Football-odds monitor reached its {Seconds}s deadline and will retry", cycleDeadline.TotalSeconds);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
+            catch (Exception exception) { logger.LogError(exception, "Football-odds monitor iteration failed"); }
         }
     }
 

@@ -13,5 +13,6 @@ export function localizedCategoryLabel(
   if (slug === "forex") return pick(locale, "Forex и CFD", "Forex & CFDs");
   if (slug === "economy") return pick(locale, "Экономика", "Economy");
   if (slug === "natural") return pick(locale, "Природа", "Natural");
+  if (slug === "sports") return pick(locale, "Спорт", "Sports");
   return fallback;
 }

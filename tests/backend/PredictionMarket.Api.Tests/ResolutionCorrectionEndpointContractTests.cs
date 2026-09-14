@@ -36,6 +36,10 @@ public sealed class ResolutionCorrectionEndpointContractTests
     [InlineData("Resolution incident is not open for this correction.", "resolution_incident_not_open", StatusCodes.Status409Conflict)]
     [InlineData("Treasury balance is insufficient for resolution compensation.", "resolution_treasury_insufficient", StatusCodes.Status503ServiceUnavailable)]
     [InlineData("Correction evidence must be a valid JSON object.", "invalid_resolution_correction", StatusCodes.Status400BadRequest)]
+    [InlineData("An economic-release market is corrected only as a whole group of three variants.",
+        "economic_release_group_correction_required", StatusCodes.Status409Conflict)]
+    [InlineData("A football-match market is corrected only as a whole group of three variants.",
+        "football_match_group_correction_required", StatusCodes.Status409Conflict)]
     public void Domain_failures_have_stable_error_codes_and_http_statuses(
         string message,
         string expectedCode,

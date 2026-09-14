@@ -31,6 +31,7 @@ public static class AdminReadEndpoints
         admin.MapGet("/users", GetUsersAsync);
         admin.MapGet("/jobs", GetJobsAsync);
         admin.MapGet("/economic-calendar", GetEconomicCalendarAsync);
+        admin.MapGet("/football-odds", GetFootballOddsAsync);
         admin.MapGet("/natural/earthquakes", GetNaturalEarthquakesAsync);
         admin.MapGet("/natural/weather", GetNaturalWeatherAsync);
         admin.MapGet("/natural/config", GetNaturalConfigAsync);
@@ -513,6 +514,23 @@ public static class AdminReadEndpoints
         return Results.Ok(await LoadEconomicCalendarAsync(db, statusFilter, Math.Clamp(limit ?? 100, 1, 500), ct));
     }
 
+    private static async Task<IResult> GetFootballOddsAsync(
+        string? status,
+        int? limit,
+        PredictionMarketDbContext db,
+        CancellationToken ct)
+    {
+        FootballMatchStatus? statusFilter = null;
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            if (!Enum.TryParse<FootballMatchStatus>(status, ignoreCase: true, out var parsed))
+                return Results.BadRequest(new { error = "unknown_football_status" });
+            statusFilter = parsed;
+        }
+
+        return Results.Ok(await LoadFootballOddsAsync(db, statusFilter, Math.Clamp(limit ?? 100, 1, 500), ct));
+    }
+
     private static async Task<IResult> GetNaturalEarthquakesAsync(
         string? status,
         int? limit,
@@ -842,6 +860,115 @@ public static class AdminReadEndpoints
         };
     }
 
+    internal static async Task<object> LoadFootballOddsAsync(
+        PredictionMarketDbContext db,
+        FootballMatchStatus? statusFilter,
+        int limit,
+        CancellationToken ct)
+    {
+        var query = db.FootballMatches.AsNoTracking();
+        if (statusFilter.HasValue) query = query.Where(match => match.Status == statusFilter.Value);
+        var matches = await query.OrderByDescending(match => match.UpdatedAt).ThenBy(match => match.Id)
+            .Take(limit).ToListAsync(ct);
+        var matchIds = matches.Select(match => match.Id).ToArray();
+        var links = await (from link in db.FootballMatchMarkets.AsNoTracking()
+                           join market in db.Markets.AsNoTracking() on link.MarketId equals market.Id
+                           where matchIds.Contains(link.MatchId)
+                           select new
+                           {
+                               link.MatchId,
+                               link.MarketId,
+                               Variant = link.Variant.ToString(),
+                               market.Slug,
+                               market.Title,
+                               Status = market.Status.ToString(),
+                               market.ClosesAt,
+                               market.TradingClosesAt,
+                               market.ExpectedResolutionAt,
+                               link.ResolutionId
+                           }).ToListAsync(ct);
+        var leagues = await db.FootballLeagues.AsNoTracking()
+            .OrderBy(league => league.SortOrder).ThenBy(league => league.SportKey).ToListAsync(ct);
+        var sync = await db.FootballOddsSyncStates.AsNoTracking().ToListAsync(ct);
+        var latestCredits = await db.FootballOddsApiRequestLogs.AsNoTracking()
+            .OrderByDescending(log => log.Timestamp).Select(log => new
+            {
+                log.Timestamp,
+                log.CreditsRemaining,
+                log.CreditsUsedTotal,
+                log.RequestType,
+                log.Success
+            }).FirstOrDefaultAsync(ct);
+        return new
+        {
+            Leagues = leagues.Select(league => new
+            {
+                league.Id,
+                league.SportKey,
+                league.TitleEn,
+                league.TitleRu,
+                league.IsActive,
+                league.SortOrder
+            }),
+            Sync = sync.Select(state => new
+            {
+                state.Provider,
+                state.LastRunAt,
+                state.LastSuccessAt,
+                state.NextEligibleAt,
+                state.LastCreditsRemaining,
+                state.Attempts,
+                state.LastError,
+                state.UpdatedAt
+            }),
+            Credits = latestCredits,
+            Matches = matches.Select(match => new
+            {
+                match.Id,
+                match.Provider,
+                match.ExternalEventId,
+                match.Sport,
+                match.SportKey,
+                match.LeagueTitle,
+                match.HomeTeam,
+                match.AwayTeam,
+                match.CommenceTime,
+                Status = match.Status.ToString(),
+                Result = match.Result == null ? null : match.Result.ToString(),
+                match.HomeScore,
+                match.AwayScore,
+                ProbabilitySource = match.ProbabilitySource == null ? null : match.ProbabilitySource.ToString(),
+                match.SkipReason,
+                match.ProviderDriftNote,
+                match.PredictionEventId,
+                match.SourceUrl,
+                match.VerificationSourceUrl,
+                match.MarketsCreatedAt,
+                match.ScoreObservedAt,
+                match.ResolvedAt,
+                match.Attempts,
+                match.NextAttemptAt,
+                match.LastError,
+                match.CreatedAt,
+                match.UpdatedAt,
+                Markets = links.Where(link => link.MatchId == match.Id)
+                    .OrderBy(link => link.Variant)
+                    .Select(link => new
+                    {
+                        link.MarketId,
+                        link.Variant,
+                        link.Slug,
+                        link.Title,
+                        link.Status,
+                        link.ClosesAt,
+                        link.TradingClosesAt,
+                        link.ExpectedResolutionAt,
+                        link.ResolutionId
+                    })
+            })
+        };
+    }
+
     private static async Task<IResult> GetAuditAsync(
         PredictionMarketDbContext db,
         IConfiguration configuration,
@@ -882,6 +1009,7 @@ public static class AdminReadEndpoints
         Forex,
         Economic,
         Natural,
+        Football,
         Manual
     }
 
@@ -942,6 +1070,9 @@ public static class AdminReadEndpoints
                 db.Markets.Any(market => market.EventId == row.predictionEvent.Id &&
                     (market.Template == MarketTemplate.NaturalEarthquake ||
                      market.Template == MarketTemplate.NaturalWeather))),
+            AdminEventType.Football => eventsQuery.Where(row =>
+                db.Markets.Any(market => market.EventId == row.predictionEvent.Id &&
+                    market.Template == MarketTemplate.FootballMatch)),
             AdminEventType.Manual => eventsQuery.Where(row =>
                 db.Markets.Any(market => market.EventId == row.predictionEvent.Id &&
                     (market.Template == MarketTemplate.ManualBinary ||
@@ -1109,6 +1240,7 @@ public static class AdminReadEndpoints
                                    !db.EconomicReleaseMarkets.Any(link => link.MarketId == market.Id) &&
                                    !db.NaturalEarthquakeMarkets.Any(link => link.MarketId == market.Id) &&
                                    !db.NaturalWeatherMarkets.Any(link => link.MarketId == market.Id) &&
+                                   !db.FootballMatchMarkets.Any(link => link.MarketId == market.Id) &&
                                    (!market.ExpectedResolutionAt.HasValue || market.ExpectedResolutionAt.Value <= now)
                              orderby market.ClosesAt
                              select new { market, predictionEvent }).Take(take).ToListAsync(ct);
@@ -1226,6 +1358,20 @@ public static class AdminReadEndpoints
         var weatherFallbacks = await db.NaturalWeatherOccurrences.CountAsync(
             x => x.ProbabilitySource == NaturalProbabilitySource.Fallback, ct);
         var lastWeather = await db.NaturalWeatherOccurrences.MaxAsync(x => (DateTimeOffset?)x.UpdatedAt, ct);
+        var footballEnabled = configuration.GetValue("FootballOdds:Enabled", false);
+        var footballPending = await db.FootballMatches.CountAsync(
+            x => x.PredictionEventId != null && x.Status != FootballMatchStatus.Resolved, ct);
+        var footballStalled = await db.FootballMatches.CountAsync(x => x.Status == FootballMatchStatus.Stalled, ct);
+        var lastFootball = await db.FootballMatches.MaxAsync(x => (DateTimeOffset?)x.UpdatedAt, ct);
+        var footballMode = configuration["FootballOdds:Mode"]?.Trim() ?? "OddsApi";
+        var footballProvider = footballMode.Equals("Mock", StringComparison.OrdinalIgnoreCase) ? "mock" : "oddsapi";
+        var footballSync = await db.FootballOddsSyncStates.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Provider == footballProvider, ct);
+        var footballSyncWarning = footballSync is not null &&
+                                  (footballSync.Attempts > 0 || !string.IsNullOrWhiteSpace(footballSync.LastError));
+        var footballStatus = !footballEnabled
+            ? "paused"
+            : footballSyncWarning || footballStalled > 0 ? "warning" : "healthy";
         return
         [
             Job("realtime-outbox", "Доставка realtime событий", "Outbox",
@@ -1245,6 +1391,9 @@ public static class AdminReadEndpoints
             Job("natural-weather", "Температура: создание и расчёт", "Lifecycle",
                 !weatherEnabled ? "paused" : weatherStalled > 0 ? "warning" : weatherFallbacks > 0 ? "warning" : "healthy",
                 "worker cycle", lastWeather ?? now, now.AddSeconds(60), weatherPending, weatherStalled + weatherFallbacks),
+            Job("football-odds", "Футбол: ближайшие матчи и разрешение счёта", "Lifecycle",
+                footballStatus, "каждые 6 часов / monitor cycle", footballSync?.UpdatedAt ?? lastFootball ?? now,
+                now.AddHours(6), footballPending, footballStalled + (footballSync?.Attempts ?? 0)),
             Job("reference-quotes", "Котировки Twelve Data: поток и запасной REST", "Lifecycle", quotes.Status,
                 "worker session", quotes.LastRunAt ?? now, now.AddSeconds(60), quotes.ActiveCount, quotes.FallbackCount)
         ];

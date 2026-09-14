@@ -19,6 +19,13 @@ export function discoveryLocation(market: MarketSummary, locale: Locale): { valu
   if (earthquake) return { value: earthquake.countryCode, label: pick(locale, earthquake.countryNameRu, earthquake.countryNameEn) };
   const country = market.economicRelease?.country;
   if (country) return { value: country, label: new Intl.DisplayNames([locale], { type: "region" }).of(country) ?? country };
+  const football = market.footballMatch;
+  if (football) {
+    return {
+      value: football.sportKey,
+      label: pick(locale, football.leagueTitleRu, football.leagueTitleEn),
+    };
+  }
   return null;
 }
 

@@ -84,6 +84,8 @@ public static class AdminEndpoints
             if (economicReleaseGuard is not null) return economicReleaseGuard;
             var naturalGuard = GuardNaturalMarketCreation(request.Template);
             if (naturalGuard is not null) return naturalGuard;
+            var footballGuard = GuardFootballMatchCreation(request.Template);
+            if (footballGuard is not null) return footballGuard;
             var now = clock.GetUtcNow();
             var market = Market.Create(request.EventId, request.Slug, request.Title, request.Rules, request.Template, request.OpensAt, request.ClosesAt, now);
             foreach (var outcome in request.Outcomes.OrderBy(x => x.SortOrder)) market.AddOutcome(outcome.Slug, outcome.Title, outcome.InitialProbabilityBps, outcome.SortOrder);
@@ -112,6 +114,8 @@ public static class AdminEndpoints
             if (economicReleaseGuard is not null) return economicReleaseGuard;
             var naturalLifecycleGuard = await GuardNaturalMarketLifecycleAsync(id, actionKey, db, ct);
             if (naturalLifecycleGuard is not null) return naturalLifecycleGuard;
+            var footballLifecycleGuard = await GuardFootballMatchLifecycleAsync(id, actionKey, db, ct);
+            if (footballLifecycleGuard is not null) return footballLifecycleGuard;
             if (actionKey is "schedule" or "open")
             {
                 var publication = actionKey == "schedule"
@@ -326,6 +330,15 @@ public static class AdminEndpoints
             })
             : null;
 
+    internal static IResult? GuardFootballMatchCreation(MarketTemplate template) =>
+        template == MarketTemplate.FootballMatch
+            ? Results.Conflict(new
+            {
+                error = "football_match_automation_only",
+                detail = "Футбольные рынки создаются только автоматикой как целая группа из трёх исходов матча."
+            })
+            : null;
+
     /// <summary>
     /// A natural market's threshold, probability, title and boundaries are derived from provider evidence and frozen at
     /// publication. Creating one by hand would produce a market with no occurrence behind it and nothing to settle it.
@@ -402,6 +415,23 @@ public static class AdminEndpoints
         });
     }
 
+    internal static async Task<IResult?> GuardFootballMatchLifecycleAsync(
+        Guid marketId,
+        string action,
+        PredictionMarketDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var actionKey = action.Trim().ToLowerInvariant();
+        if (actionKey is not ("schedule" or "open" or "suspend" or "resume" or "close")) return null;
+        if (!await db.FootballMatchMarkets.AsNoTracking()
+                .AnyAsync(link => link.MarketId == marketId, cancellationToken)) return null;
+        return Results.Conflict(new
+        {
+            error = "football_match_group_lifecycle_required",
+            detail = "Рынками футбольного матча можно управлять только целой группой из трёх исходов."
+        });
+    }
+
     internal static async Task<IResult> PreviewResolutionAsync(
         Guid marketId,
         ResolutionPreviewRequest request,
@@ -425,6 +455,12 @@ public static class AdminEndpoints
             {
                 error = "economic_release_group_resolution_required",
                 detail = "Рынок экономического релиза разрешается только целой группой из трёх вариантов."
+            });
+        if (await db.FootballMatchMarkets.AnyAsync(x => x.MarketId == marketId, cancellationToken))
+            return Results.Conflict(new
+            {
+                error = "football_match_group_resolution_required",
+                detail = "Футбольный рынок разрешается только автоматикой целой группой из трёх исходов."
             });
         var naturalResolutionGuard = await GuardNaturalMarketResolutionAsync(marketId, db, cancellationToken);
         if (naturalResolutionGuard is not null) return naturalResolutionGuard;
@@ -476,6 +512,12 @@ public static class AdminEndpoints
             {
                 error = "economic_release_group_resolution_required",
                 detail = "Рынок экономического релиза разрешается только целой группой из трёх вариантов."
+            });
+        if (await db.FootballMatchMarkets.AnyAsync(x => x.MarketId == market.Id, cancellationToken))
+            return Results.Conflict(new
+            {
+                error = "football_match_group_resolution_required",
+                detail = "Футбольный рынок разрешается только автоматикой целой группой из трёх исходов."
             });
         // Guarded here too: a proposal that predates this rule must not be confirmable into a half-resolved occurrence.
         var naturalResolutionGuard = await GuardNaturalMarketResolutionAsync(market.Id, db, cancellationToken);

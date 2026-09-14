@@ -12,6 +12,7 @@ These instructions apply to the entire repository. Keep this file concise and en
    - automated hourly and Forex/CFD markets: `docs/hourly-market-contract.md`, `docs/forex-cfd-market-contract.md`, and `src/backend/README.md`;
    - automated economic-calendar markets: `docs/economic-calendar-contract.md`;
    - automated natural markets (earthquakes and daily temperature): `docs/natural-market-contract.md`;
+   - automated football match-winner markets: `docs/football-odds-market-contract.md`;
    - white-label tenants and colour schemes: `docs/white-label-contract.md`;
    - release limitations: `docs/premarex-v2.1-audit.md`.
 3. Trace behavior end to end: domain, application contracts, infrastructure, API/worker, public web, admin, mocks, documentation, and tests. Do not fix only the first visible layer.

@@ -35,7 +35,7 @@ internal sealed class EfMarketSettlementService(
         EnsureExpectedResolutionTimeReached(initial, eligibilityCheckedAt);
 
         var initialResolution = await LoadActiveResolutionAsync(marketId, false, cancellationToken);
-        var initialScopeMarketIds = await EconomicReleaseMarketTransactionLock.LoadScopeMarketIdsAsync(
+        var initialScopeMarketIds = await GroupedMarketTransactionLock.LoadScopeMarketIdsAsync(
             db, marketId, cancellationToken);
         await EnsureResolutionWorkflowAllowsSettlementAsync(
             initialScopeMarketIds, initialResolution, eligibilityCheckedAt, cancellationToken);
@@ -48,7 +48,7 @@ internal sealed class EfMarketSettlementService(
 
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await PlatformSafetyGate.AcquireSharedAndEnsureOperationalAsync(db, cancellationToken);
-        var lockScope = await EconomicReleaseMarketTransactionLock.AcquireAndLoadAsync(db, marketId, cancellationToken)
+        var lockScope = await GroupedMarketTransactionLock.AcquireAndLoadAsync(db, marketId, cancellationToken)
             ?? throw new DomainException("Market was not found.");
         var market = lockScope.TargetMarket;
         if (market.Status is MarketStatus.Settled or MarketStatus.Cancelled)
@@ -171,6 +171,11 @@ internal sealed class EfMarketSettlementService(
                                targetLink.MarketId == market.Id &&
                                db.EconomicReleaseMarkets.AsNoTracking().Any(disputeLink =>
                                    disputeLink.ReleaseId == targetLink.ReleaseId &&
+                                   disputeLink.MarketId == dispute.MarketId)) ||
+                           db.FootballMatchMarkets.AsNoTracking().Any(targetLink =>
+                               targetLink.MarketId == market.Id &&
+                               db.FootballMatchMarkets.AsNoTracking().Any(disputeLink =>
+                                   disputeLink.MatchId == targetLink.MatchId &&
                                    disputeLink.MarketId == dispute.MarketId)))) &&
                       !db.Set<ResolutionIncident>().AsNoTracking().Any(incident =>
                           incident.Status == ResolutionIncidentStatus.Open &&
@@ -179,6 +184,11 @@ internal sealed class EfMarketSettlementService(
                                targetLink.MarketId == market.Id &&
                                db.EconomicReleaseMarkets.AsNoTracking().Any(incidentLink =>
                                    incidentLink.ReleaseId == targetLink.ReleaseId &&
+                                   incidentLink.MarketId == incident.MarketId)) ||
+                           db.FootballMatchMarkets.AsNoTracking().Any(targetLink =>
+                               targetLink.MarketId == market.Id &&
+                               db.FootballMatchMarkets.AsNoTracking().Any(incidentLink =>
+                                   incidentLink.MatchId == targetLink.MatchId &&
                                    incidentLink.MarketId == incident.MarketId)))) &&
                       !db.Set<ResolutionCorrection>().AsNoTracking().Any(correction =>
                           correction.Status == ResolutionCorrectionStatus.Proposed &&
@@ -187,6 +197,11 @@ internal sealed class EfMarketSettlementService(
                                targetLink.MarketId == market.Id &&
                                db.EconomicReleaseMarkets.AsNoTracking().Any(correctionLink =>
                                    correctionLink.ReleaseId == targetLink.ReleaseId &&
+                                   correctionLink.MarketId == correction.MarketId)) ||
+                           db.FootballMatchMarkets.AsNoTracking().Any(targetLink =>
+                               targetLink.MarketId == market.Id &&
+                               db.FootballMatchMarkets.AsNoTracking().Any(correctionLink =>
+                                   correctionLink.MatchId == targetLink.MatchId &&
                                    correctionLink.MarketId == correction.MarketId)))) &&
                       (latestCorrectionAt.HasValue
                           ? latestCorrectionAt.Value <= challengeCutoff

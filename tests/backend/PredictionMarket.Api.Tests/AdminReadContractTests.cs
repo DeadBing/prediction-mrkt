@@ -249,6 +249,7 @@ public sealed class AdminReadContractTests
     [InlineData("all", true, null)]
     [InlineData("hourly", true, "Hourly")]
     [InlineData("Natural", true, "Natural")]
+    [InlineData("football", true, "Football")]
     [InlineData("0", false, null)]
     [InlineData("priceDirection", false, null)]
     public void Event_type_tokens_are_the_named_catalog_families(string? type, bool accepted, string? expected)
@@ -277,6 +278,7 @@ public sealed class AdminReadContractTests
         var forex = AddTypedEvent(db, "forex", "forex-eurusd-1d", MarketTemplate.PriceDirection, "1d");
         var economic = AddTypedEvent(db, "economy", "econ-cpi", MarketTemplate.EconomicRelease, "release");
         var natural = AddTypedEvent(db, "natural", "natural-eq-jp", MarketTemplate.NaturalEarthquake, "month");
+        var football = AddTypedEvent(db, "sports", "fb-bundesliga", MarketTemplate.FootballMatch, "match");
         var manual = AddTypedEvent(db, "science", "manual-binary", MarketTemplate.ManualBinary, null);
         await db.SaveChangesAsync();
 
@@ -284,8 +286,9 @@ public sealed class AdminReadContractTests
         Assert.Equal([forex], await LoadEventSlugsAsync(db, AdminReadEndpoints.AdminEventType.Forex));
         Assert.Equal([economic], await LoadEventSlugsAsync(db, AdminReadEndpoints.AdminEventType.Economic));
         Assert.Equal([natural], await LoadEventSlugsAsync(db, AdminReadEndpoints.AdminEventType.Natural));
+        Assert.Equal([football], await LoadEventSlugsAsync(db, AdminReadEndpoints.AdminEventType.Football));
         Assert.Equal([manual], await LoadEventSlugsAsync(db, AdminReadEndpoints.AdminEventType.Manual));
-        Assert.Equal(5, (await AdminReadEndpoints.LoadEventsAsync(db, CancellationToken.None)).Count);
+        Assert.Equal(6, (await AdminReadEndpoints.LoadEventsAsync(db, CancellationToken.None)).Count);
     }
 
     [Fact]
@@ -349,6 +352,8 @@ public sealed class AdminReadContractTests
             market.ConfigureNaturalEarthquake("usgs", "jp-202604", closesAt);
         else if (template == MarketTemplate.NaturalWeather)
             market.ConfigureNaturalWeather("openmeteo", "tokyo-20260805", closesAt);
+        else if (template == MarketTemplate.FootballMatch)
+            market.ConfigureFootballMatch("oddsapi", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01", closesAt);
         market.AddOutcome("yes", "Yes", 5_000, 0);
         market.AddOutcome("no", "No", 5_000, 1);
         market.Open(opensAt.AddMinutes(1));

@@ -7,6 +7,7 @@ import {
   marketOutcomeHref,
 } from "./grouped-market-copy";
 import type { EconomicReleaseFacts } from "./economic-release-copy";
+import type { FootballMatchFacts } from "./football-copy";
 import { homeSnapshot } from "./mock-data";
 import type { NaturalEarthquakeFacts, NaturalWeatherFacts } from "./natural-copy";
 
@@ -41,6 +42,21 @@ const earthquake: NaturalEarthquakeFacts = {
   conditionMetAt: null,
   observedMaximumMagnitude: null,
   observedCount: null,
+  result: null,
+};
+
+const football: FootballMatchFacts = {
+  variant: "Home",
+  sportKey: "soccer_germany_bundesliga",
+  leagueTitleEn: "Bundesliga",
+  leagueTitleRu: "Бундеслига",
+  homeTeam: "Bayern Munich",
+  awayTeam: "Borussia Dortmund",
+  commenceTime: "2026-09-12T16:30:00.000Z",
+  externalEventId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01",
+  probabilitySource: "ConsensusOdds",
+  homeScore: null,
+  awayScore: null,
   result: null,
 };
 
@@ -81,6 +97,10 @@ assert.equal(
 assert.equal(
   groupedMarketRowLabel({ title: "Will the maximum temperature in Tokyo reach 34°C or higher on August 5, 2026?", naturalWeather: weather }, "en"),
   "Maximum 34°C or higher",
+);
+assert.equal(
+  groupedMarketRowLabel({ title: "Победит ли Bayern Munich в матче с Borussia Dortmund?", footballMatch: football }, "en"),
+  "Bayern Munich win",
 );
 
 // A manual market has no structured facts, so the authored title is the only honest label.
@@ -134,6 +154,19 @@ assert.equal(
   }, "en"),
   "Politics · Confirmation",
 );
+assert.equal(
+  groupedEventEyebrow({
+    eyebrow: "Спорт · Победитель матча · Хозяева",
+    category: "sports",
+    footballMatch: football,
+  }, "en"),
+  "Sports · Match winner",
+);
+assert.ok(!groupedEventEyebrow({
+  eyebrow: "Спорт · Победитель матча · Хозяева",
+  category: "sports",
+  footballMatch: football,
+}, "ru").includes("Хозяева"));
 
 const searchable = {
   title: "US PPI m/m, 13 Aug 2026: will the reading rise above -0.4%?",
@@ -157,6 +190,7 @@ assert.equal(discoveryMarketMatchesQuery(earthquakeSearch, "Magnitude", "en"), t
 const mockBtc = homeSnapshot.markets.find((market) => market.id === "m-btc-current");
 const mockIncrease = homeSnapshot.markets.find((market) => market.id === "m-econ-increase");
 const mockMagnitude = homeSnapshot.markets.find((market) => market.naturalEarthquake?.kind === "MaximumMagnitude");
+const mockFootballHome = homeSnapshot.markets.find((market) => market.id === "m-fb-01-home");
 assert.ok(mockBtc, "the mock BTC hourly market exists");
 assert.match(discoveryMarketRowLabel(mockBtc, "ru"), /Выше 118\s500/);
 assert.equal(discoveryMarketRowLabel(mockBtc, "en"), "Above 118,500");
@@ -170,6 +204,11 @@ assert.equal(discoveryMarketMatchesQuery(mockMagnitude, "Магнитуда", "r
 assert.equal(groupedEventEyebrow(mockIncrease, "ru"), "Экономика · Экономический релиз");
 assert.ok(!groupedEventEyebrow(mockIncrease, "ru").includes("Рост"));
 assert.equal(groupedEventEyebrow(mockMagnitude, "ru"), "Природа · Землетрясения");
+assert.ok(mockFootballHome, "the mock Bundesliga home market exists");
+assert.equal(discoveryMarketRowLabel(mockFootballHome, "en"), "Bayern Munich win");
+assert.equal(discoveryMarketMatchesQuery(mockFootballHome, "Bayern", "en"), true);
+assert.equal(groupedEventEyebrow(mockFootballHome, "ru"), "Спорт · Победитель матча");
+assert.ok(!groupedEventEyebrow(mockFootballHome, "ru").includes("Хозяева"));
 
 assert.equal(marketOutcomeHref("m-econ-increase", "m-econ-increase-yes"), "/markets/id/m-econ-increase?outcome=m-econ-increase-yes");
 assert.equal(

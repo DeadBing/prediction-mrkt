@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, ArrowDownUp, Bitcoin, ChartNoAxesCombined, ChevronDown, CloudSun, Globe2, LayoutGrid, Leaf, Search, SlidersHorizontal, X } from "lucide-react";
+import { Activity, ArrowDownUp, Bitcoin, ChartNoAxesCombined, ChevronDown, CloudSun, Globe2, LayoutGrid, Leaf, Search, SlidersHorizontal, Trophy, X } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { buildDiscoveryCards } from "@/lib/discovery-grouping";
 import { localizedCategoryLabel } from "@/lib/category-copy";
@@ -12,7 +12,7 @@ import { EventCard } from "./event-card";
 import { MarketCard } from "./market-card";
 
 const initialFilters: DiscoveryFilters = { category: "all", family: "all", location: "all", query: "", sort: "recommended" };
-const categoryIcons = { all: LayoutGrid, crypto: Bitcoin, forex: ArrowDownUp, economy: ChartNoAxesCombined, natural: Leaf };
+const categoryIcons = { all: LayoutGrid, crypto: Bitcoin, forex: ArrowDownUp, economy: ChartNoAxesCombined, natural: Leaf, sports: Trophy };
 
 export function HomeDiscovery({ categories, markets, events, children }: {
   categories: Category[];
@@ -53,6 +53,7 @@ export function HomeDiscovery({ categories, markets, events, children }: {
     natural: t("Температура в городах и сейсмическая активность стран.", "City temperatures and earthquake activity around the world."),
     natural_weather: t("Максимальная и минимальная температура в городах мира.", "Daily highs and lows in cities around the world."),
     natural_earthquake: t("Магнитуда и количество землетрясений за месяц.", "Monthly earthquake magnitude and event counts."),
+    sports: t("Победитель ближайших футбольных матчей: хозяева, ничья или гости.", "Match winner for upcoming football fixtures: home, draw or away."),
   };
   const hasFilters = category !== "all" || query !== "" || sort !== "recommended";
 

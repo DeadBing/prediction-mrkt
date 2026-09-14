@@ -57,6 +57,11 @@ const adminErrorMessages: Record<string, string> = {
   natural_market_automation_only: "Рынки природных событий создаются только автоматикой целой группой",
   natural_market_lifecycle_automation_only: "Жизненным циклом рынков природных событий управляет только автоматика",
   natural_market_resolution_automation_only: "Рынки природных событий рассчитываются только автоматикой по данным источника",
+  football_match_automation_only: "Футбольные рынки создаются только автоматикой как целая группа из трёх исходов матча.",
+  football_match_group_lifecycle_required: "Рынками футбольного матча можно управлять только целой группой из трёх исходов.",
+  football_match_group_resolution_required: "Футбольный рынок разрешается только автоматикой целой группой из трёх исходов.",
+  football_match_group_correction_required: "Футбольный рынок исправляется только целой группой из трёх исходов.",
+  economic_release_group_correction_required: "Экономический релиз исправляется только целой группой из трёх вариантов.",
   natural_city_time_zone_unavailable: "Часовой пояс города недоступен на этом хосте, город нельзя активировать",
   unknown_event_type: "Неизвестный тип события",
   market_maker_runtime_disabled: "System MM отключён конфигурацией запуска",
@@ -120,6 +125,10 @@ const adminDetailMessages: Record<string, string> = {
   "Only a proposed correction can be confirmed.": "Подтвердить можно только предложенную коррекцию",
   "Only a proposed correction can be rejected.": "Отклонить можно только предложенную коррекцию",
   "A different administrator must confirm the correction.": "Коррекцию должен подтвердить другой администратор",
+  "An economic-release market is corrected only as a whole group of three variants.":
+    "Экономический релиз исправляется только целой группой из трёх вариантов.",
+  "A football-match market is corrected only as a whole group of three variants.":
+    "Футбольный рынок исправляется только целой группой из трёх исходов.",
   "Exactly one Treasury wallet is required for resolution compensation.": "Для компенсации должен быть настроен ровно один кошелёк казначейства",
   "Treasury balance is insufficient for resolution compensation.": "В казначействе недостаточно средств для компенсации",
 };

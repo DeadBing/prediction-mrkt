@@ -35,6 +35,7 @@ internal sealed class EfMarketLifecycleAutomationService(
                 !db.EconomicReleaseMarkets.Any(link => link.MarketId == market.Id) &&
                 !db.NaturalEarthquakeMarkets.Any(link => link.MarketId == market.Id) &&
                 !db.NaturalWeatherMarkets.Any(link => link.MarketId == market.Id) &&
+                !db.FootballMatchMarkets.Any(link => link.MarketId == market.Id) &&
                 ((market.Status == MarketStatus.Scheduled && market.OpensAt <= now) ||
                  (market.ClosesAt <= now &&
                   (market.Status == MarketStatus.Scheduled || market.Status == MarketStatus.Open ||
@@ -214,7 +215,9 @@ internal sealed class EfMarketLifecycleAutomationService(
             return true;
         if (await db.NaturalEarthquakeMarkets.AsNoTracking().AnyAsync(link => link.MarketId == marketId, cancellationToken))
             return true;
-        return await db.NaturalWeatherMarkets.AsNoTracking().AnyAsync(link => link.MarketId == marketId, cancellationToken);
+        if (await db.NaturalWeatherMarkets.AsNoTracking().AnyAsync(link => link.MarketId == marketId, cancellationToken))
+            return true;
+        return await db.FootballMatchMarkets.AsNoTracking().AnyAsync(link => link.MarketId == marketId, cancellationToken);
     }
 
     private sealed record MarketAdvanceResult(bool Opened, bool Closed, int OrdersCancelled)

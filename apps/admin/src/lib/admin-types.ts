@@ -397,7 +397,7 @@ export interface CreateMarketInput {
   slug: string;
   title: string;
   rules: string;
-  template: "ManualBinary" | "PriceDirection" | "MutuallyExclusive" | "EconomicRelease" | "NaturalEarthquake" | "NaturalWeather";
+  template: "ManualBinary" | "PriceDirection" | "MutuallyExclusive" | "EconomicRelease" | "NaturalEarthquake" | "NaturalWeather" | "FootballMatch";
   opensAt: string;
   closesAt: string;
   outcomes: Array<{
@@ -809,6 +809,88 @@ export interface WhiteLabelCatalog {
   items: WhiteLabelSummary[];
 }
 
+export type FootballMatchStatus = "Discovered" | "MarketsCreated" | "AwaitingScore" | "Stalled" | "Resolved";
+export type FootballMatchWinner = "Home" | "Draw" | "Away";
+export type FootballProbabilitySource = "ConsensusOdds" | "Fallback";
+
+export interface FootballOddsLeague {
+  id: string;
+  sportKey: string;
+  titleEn: string;
+  titleRu: string;
+  isActive: boolean;
+  sortOrder: number;
+}
+
+export interface FootballOddsSyncEntry {
+  provider: string;
+  lastRunAt: string | null;
+  lastSuccessAt: string | null;
+  nextEligibleAt: string | null;
+  lastCreditsRemaining: number | null;
+  attempts: number;
+  lastError: string | null;
+  updatedAt: string;
+}
+
+export interface FootballOddsCredits {
+  timestamp: string;
+  creditsRemaining: number | null;
+  creditsUsedTotal: number | null;
+  requestType: string;
+  success: boolean;
+}
+
+export interface FootballOddsMatchMarket {
+  marketId: string;
+  variant: FootballMatchWinner;
+  slug: string;
+  title: string;
+  status: string;
+  closesAt: string;
+  tradingClosesAt: string | null;
+  expectedResolutionAt: string | null;
+  resolutionId: string | null;
+}
+
+export interface FootballOddsMatch {
+  id: string;
+  provider: string;
+  externalEventId: string;
+  sport: string;
+  sportKey: string;
+  leagueTitle: string;
+  homeTeam: string;
+  awayTeam: string;
+  commenceTime: string;
+  status: FootballMatchStatus;
+  result: FootballMatchWinner | null;
+  homeScore: number | null;
+  awayScore: number | null;
+  probabilitySource: FootballProbabilitySource | null;
+  skipReason: string | null;
+  providerDriftNote: string | null;
+  predictionEventId: string | null;
+  sourceUrl: string | null;
+  verificationSourceUrl: string | null;
+  marketsCreatedAt: string | null;
+  scoreObservedAt: string | null;
+  resolvedAt: string | null;
+  attempts: number;
+  nextAttemptAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+  markets: FootballOddsMatchMarket[];
+}
+
+export interface FootballOddsDashboard {
+  leagues: FootballOddsLeague[];
+  sync: FootballOddsSyncEntry[];
+  credits: FootballOddsCredits | null;
+  matches: FootballOddsMatch[];
+}
+
 export interface AdminApi {
   getDashboard(): Promise<DashboardData>;
   getWhiteLabels(): Promise<WhiteLabelCatalog>;
@@ -824,5 +906,6 @@ export interface AdminApi {
   getNaturalEarthquakes(options?: { status?: NaturalOccurrenceStatus; limit?: number }): Promise<NaturalEarthquakeDashboard>;
   getNaturalWeather(options?: { status?: NaturalOccurrenceStatus; limit?: number }): Promise<NaturalWeatherDashboard>;
   getNaturalConfig(): Promise<NaturalConfig>;
+  getFootballOdds(options?: { status?: FootballMatchStatus; limit?: number }): Promise<FootballOddsDashboard>;
   getAudit(): Promise<AuditEntry[]>;
 }

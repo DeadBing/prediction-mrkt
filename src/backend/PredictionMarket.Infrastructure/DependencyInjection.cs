@@ -28,6 +28,7 @@ public static class DependencyInjection
     private const string WeatherEnsembleClientName = "NaturalWeatherEnsemble";
     private const string WeatherSettlementPrimaryClientName = "NaturalWeatherSettlementPrimary";
     private const string WeatherSettlementVerificationClientName = "NaturalWeatherSettlementVerification";
+    private const string FootballOddsClientName = "FootballOddsApi";
 
     public static IServiceCollection AddPredictionMarketInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
@@ -161,6 +162,7 @@ public static class DependencyInjection
         });
         services.AddScoped<IEconomicCalendarAutomationService, EfEconomicCalendarAutomationService>();
         AddNaturalMarketAutomation(services);
+        AddFootballOddsAutomation(services, configuration);
         return services;
     }
 
@@ -228,6 +230,34 @@ public static class DependencyInjection
         });
         services.AddScoped<INaturalEarthquakeAutomationService, EfNaturalEarthquakeAutomationService>();
         services.AddScoped<INaturalWeatherAutomationService, EfNaturalWeatherAutomationService>();
+    }
+
+    private static void AddFootballOddsAutomation(IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddScoped<OddsApiCreditLedger>();
+        services.AddHttpClient(FootballOddsClientName, (provider, client) => ConfigureJsonClient(
+            provider.GetRequiredService<IConfiguration>(), client, "FootballOdds:BaseUrl",
+            "https://api.the-odds-api.com/v4", "FootballOdds:UserAgent", "FootballOdds:TimeoutSeconds", 20, 4_000_000))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        services.AddTransient<OddsApiFootballOddsProvider>(provider =>
+            new OddsApiFootballOddsProvider(
+                provider.GetRequiredService<IHttpClientFactory>().CreateClient(FootballOddsClientName),
+                provider.GetRequiredService<OddsApiCreditLedger>(),
+                provider.GetRequiredService<PredictionMarketDbContext>(),
+                provider.GetRequiredService<TimeProvider>(),
+                provider.GetRequiredService<IConfiguration>()));
+        services.AddTransient<MockFootballOddsProvider>(provider =>
+            new MockFootballOddsProvider(provider.GetRequiredService<TimeProvider>()));
+        services.AddTransient<IFootballOddsProvider>(provider =>
+        {
+            var mode = provider.GetRequiredService<IConfiguration>()["FootballOdds:Mode"] ?? "OddsApi";
+            return mode.Equals("Mock", StringComparison.OrdinalIgnoreCase)
+                ? provider.GetRequiredService<MockFootballOddsProvider>()
+                : mode.Equals("OddsApi", StringComparison.OrdinalIgnoreCase)
+                    ? provider.GetRequiredService<OddsApiFootballOddsProvider>()
+                    : throw new InvalidOperationException("FootballOdds:Mode must be Mock or OddsApi.");
+        });
+        services.AddScoped<IFootballOddsAutomationService, EfFootballOddsAutomationService>();
     }
 
     private static void ConfigureJsonClient(

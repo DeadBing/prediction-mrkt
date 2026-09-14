@@ -178,6 +178,10 @@ public static class ResolutionCorrectionEndpoints
         "A confirmed baseline resolution is required." or
         "Confirmed baseline resolution was not found." =>
             ("resolution_correction_conflict", StatusCodes.Status409Conflict),
+        "An economic-release market is corrected only as a whole group of three variants." =>
+            ("economic_release_group_correction_required", StatusCodes.Status409Conflict),
+        "A football-match market is corrected only as a whole group of three variants." =>
+            ("football_match_group_correction_required", StatusCodes.Status409Conflict),
 
         "Exactly one Treasury wallet is required for resolution compensation." =>
             ("resolution_treasury_configuration_invalid", StatusCodes.Status503ServiceUnavailable),

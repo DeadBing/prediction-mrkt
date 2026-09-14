@@ -34,6 +34,13 @@ public sealed class PredictionMarketDbContext(DbContextOptions<PredictionMarketD
     public DbSet<NaturalEarthquakeMarket> NaturalEarthquakeMarkets => Set<NaturalEarthquakeMarket>();
     public DbSet<NaturalWeatherOccurrence> NaturalWeatherOccurrences => Set<NaturalWeatherOccurrence>();
     public DbSet<NaturalWeatherMarket> NaturalWeatherMarkets => Set<NaturalWeatherMarket>();
+    public DbSet<FootballMatch> FootballMatches => Set<FootballMatch>();
+    public DbSet<FootballMatchMarket> FootballMatchMarkets => Set<FootballMatchMarket>();
+    public DbSet<FootballLeague> FootballLeagues => Set<FootballLeague>();
+    public DbSet<FootballOddsQuote> FootballOddsQuotes => Set<FootballOddsQuote>();
+    public DbSet<FootballOddsApiRequestLog> FootballOddsApiRequestLogs => Set<FootballOddsApiRequestLog>();
+    public DbSet<FootballOddsSyncState> FootballOddsSyncStates => Set<FootballOddsSyncState>();
+    public DbSet<FootballOddsMonthlyCreditUsage> FootballOddsMonthlyCreditUsages => Set<FootballOddsMonthlyCreditUsage>();
 
     public DbSet<ReferenceSubscriptionHealth> ReferenceSubscriptionHealth => Set<ReferenceSubscriptionHealth>();
     public DbSet<QuoteCandle> QuoteCandles => Set<QuoteCandle>();

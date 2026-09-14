@@ -226,6 +226,21 @@ The scraper listens on `http://127.0.0.1:5055` on the host and `http://economic-
 
 Useful overrides: `ECONOMIC_CALENDAR_ENABLED`, `EconomicCalendar__PrimaryBaseUrl`, `EconomicCalendar__VerificationBaseUrl`, `EconomicCalendar__SyncHorizonDays`.
 
+## Football-odds automation
+
+Automated `FootballMatch` markets are created by the Worker from The Odds API. The process default is `FootballOdds:Enabled=false`. Compose interpolates `FOOTBALL_ODDS_ENABLED` (default `false`) and `FOOTBALL_ODDS_MODE` (default `OddsApi`). The Worker is the only process that receives `ODDS_API_KEY` -> `FootballOdds__ApiKey`. A missing key with `Mode=OddsApi` fails closed. `docs/football-odds-market-contract.md` is the normative behavior contract.
+
+Two independent Worker loops run in their own dependency-injection scope:
+
+| Loop | Advisory lock | Interval / deadline settings |
+| --- | --- | --- |
+| Sync | `prediction-market:football-odds-sync:v1` | `FootballOdds__SyncCycleSeconds` (default `60`, clamp `5..3600`), `FootballOdds__SyncCycleDeadlineSeconds` (default `300`, clamp `30..3600`) |
+| Monitor | `prediction-market:football-odds-monitor:v1` | `FootballOdds__MonitorCycleSeconds` (default `60`, clamp `5..3600`), `FootballOdds__MonitorCycleDeadlineSeconds` (default `60`, clamp `5..3600`) |
+
+Sync fetches the in-season fixture list of each active `football_leagues` row (MVP: Bundesliga and UEFA Champions League), then one batched `h2h` odds request for the nearest fixtures that still have a free active slot (`MaxActiveEvents`, default 20). Live Odds API paths are relative to `/v4/` and must not start with `/`. The events endpoint is free; odds cost one credit per configured region (`FootballOdds:Regions`, default `eu`) and scores with `daysFrom` cost two. The local monthly ledger reserves that estimate and then reconciles `x-requests-last`. Monitor closes due groups at kickoff even when the family is disabled, then observes scores and resolves only while enabled. Provider failure stays retryable and never invents a fixture or a winner.
+
+Useful overrides: `FOOTBALL_ODDS_ENABLED`, `FOOTBALL_ODDS_MODE`, `FOOTBALL_ODDS_MAX_ACTIVE_EVENTS`, `ODDS_API_KEY`, `FootballOdds__Regions`, `FootballOdds__MonthlyCreditLimit`, `FootballOdds__SyncIntervalHours`, `FootballOdds__BettingCutoffMinutes`, `FootballOdds__ObservationDelayMinutes`.
+
 ## Admin accountability boundary
 
 Manual market lifecycle changes and user block/unblock require a meaningful reason between 5 and 500 characters. Their system outbox audit payload records authenticated actor, entity, action, reason, before/after and timestamp. Resolution confirmation records both proposer and confirmer. Admin read models distinguish pending/retrying/success/dead-letter delivery.
