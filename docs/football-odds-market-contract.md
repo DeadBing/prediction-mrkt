@@ -16,6 +16,8 @@ The only live fixture and score provider is [The Odds API](https://the-odds-api.
 
 Provider timeout, transport failure, malformed payload, identity mismatch, or disagreement between the two score confirmations is retryable. It never selects a winner and never becomes an automatic void.
 
+The credit-audit request log stores an API-key-free endpoint preview of at most 400 characters, ending in `...` when shortened. Batched `eventIds` can exceed this display limit; logging must still record the result and credit cost without aborting discovery or score confirmation. Outbound requests and the source URLs returned for resolution evidence retain the complete event-id list.
+
 The monthly credit budget is 500 by default. Header values `x-requests-remaining`, `x-requests-used` and `x-requests-last` are the source of truth when present. A request is reserved in `football_odds_monthly_credit_usage` before it is sent. Odds reservations multiply the h2h cost by the number of configured `FootballOdds:Regions` (default `eu`). After the response, `x-requests-last` is reconciled against the UTC month of that reservation, including when the Worker clock has crossed midnight on the first of the month: extra billed credits are reserved or recorded on that same month even past the local cap so later requests in the month fail closed, and an over-reserve is released from that month. A missing `FootballOdds:ApiKey` with `Mode=OddsApi` fails closed.
 
 ## Filters
