@@ -193,7 +193,7 @@ public sealed class WhiteLabelConstructorContractTests
         var stranger = await MediaEndpoints.UploadWhiteLabelDraftMediaAsync(id, "favicon", file, Principal(Guid.NewGuid()), db, storage, CancellationToken.None);
 
         Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(uploaded).StatusCode);
-        Assert.StartsWith($"/api/media/white-labels/{id:D}/logo.png?v=", Body(uploaded).GetProperty("MediaUrl").GetString());
+        Assert.StartsWith($"/api/media/white-labels/{id:D}/logo.png?v=", Body(uploaded).GetProperty("mediaUrl").GetString());
         Assert.Equal($"white-labels/{id:D}/logo.png", storage.ObjectName);
         Assert.Equal("image/png", storage.ContentType);
         Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(stranger).StatusCode);
