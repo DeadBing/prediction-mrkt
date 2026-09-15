@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using PredictionMarket.Api;
+using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Branding;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Identity;
@@ -177,6 +178,28 @@ public sealed class WhiteLabelConstructorContractTests
     }
 
     [Fact]
+    public async Task A_constructor_owner_can_upload_a_logo_only_to_its_own_editable_draft()
+    {
+        await using var db = CreateDb();
+        var author = Guid.NewGuid();
+        await WhiteLabelEndpoints.CreateDraftAsync(Draft("Solaris", ColorSchemeMode.Dark), Principal(author), db, Clock, CancellationToken.None);
+        db.ChangeTracker.Clear();
+        var id = await db.WhiteLabels.AsNoTracking().Select(x => x.Id).SingleAsync();
+        var storage = new TestMediaStorage();
+        await using var content = new MemoryStream([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        var file = new FormFile(content, 0, content.Length, "file", "logo.png") { Headers = new HeaderDictionary(), ContentType = "image/png" };
+
+        var uploaded = await MediaEndpoints.UploadWhiteLabelDraftMediaAsync(id, "logo", file, Principal(author), db, storage, CancellationToken.None);
+        var stranger = await MediaEndpoints.UploadWhiteLabelDraftMediaAsync(id, "favicon", file, Principal(Guid.NewGuid()), db, storage, CancellationToken.None);
+
+        Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(uploaded).StatusCode);
+        Assert.StartsWith($"/api/media/white-labels/{id:D}/logo.png?v=", Body(uploaded).GetProperty("MediaUrl").GetString());
+        Assert.Equal($"white-labels/{id:D}/logo.png", storage.ObjectName);
+        Assert.Equal("image/png", storage.ContentType);
+        Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(stranger).StatusCode);
+    }
+
+    [Fact]
     public async Task A_save_with_no_palette_a_repeated_theme_or_an_unsafe_token_writes_nothing()
     {
         await using var db = CreateDb();
@@ -320,5 +343,20 @@ public sealed class WhiteLabelConstructorContractTests
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private sealed class TestMediaStorage : IMediaStorage
+    {
+        public string? ObjectName { get; private set; }
+        public string? ContentType { get; private set; }
+
+        public Task PutAsync(string objectName, ReadOnlyMemory<byte> content, string contentType, CancellationToken cancellationToken = default)
+        {
+            ObjectName = objectName;
+            ContentType = contentType;
+            return Task.CompletedTask;
+        }
+
+        public Task<MediaBlob?> GetAsync(string objectName, CancellationToken cancellationToken = default) => Task.FromResult<MediaBlob?>(null);
     }
 }

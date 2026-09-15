@@ -57,6 +57,10 @@ export interface UploadAvatarResponse {
   avatarUrl: string;
 }
 
+export interface UploadWhiteLabelMediaResponse {
+  mediaUrl: string;
+}
+
 export type DisputeStatus = "PendingReview" | "Accepted" | "Rejected" | "Resolved";
 
 export interface AccountDisputeSummary {
@@ -248,6 +252,31 @@ export async function uploadAccountAvatar(file: File): Promise<UploadAvatarRespo
   return payload;
 }
 
+/** Uploads one image belonging to an editable brand draft; the draft id keeps the object private to its author. */
+export async function uploadWhiteLabelDraftMedia(
+  draftId: string,
+  asset: "logo" | "favicon",
+  file: File,
+): Promise<UploadWhiteLabelMediaResponse> {
+  const csrf = await getCsrfToken();
+  const form = new FormData();
+  form.append("file", file);
+  const response = await fetch(browserApiPath(`/whitelabels/drafts/${encodeURIComponent(draftId)}/media/${asset}`), {
+    method: "POST",
+    credentials: "include",
+    cache: "no-store",
+    headers: {
+      Accept: "application/json",
+      [csrf.header]: csrf.token,
+    },
+    body: form,
+  });
+  if (!response.ok) throw await readError(response);
+  const payload = await response.json() as UploadWhiteLabelMediaResponse;
+  if (!payload.mediaUrl) throw new BrowserApiError(pick(browserLocale(), "Сервер не вернул адрес изображения бренда.", "The server did not return a brand image URL."), 502);
+  return payload;
+}
+
 export interface WhiteLabelDraftPayload {
   name: string;
   defaultLocale: Locale;
@@ -258,6 +287,7 @@ export interface WhiteLabelDraftPayload {
     mode: WhiteLabelMode;
     name: string;
     palette: WhiteLabelPalette;
+    extraTokens?: Record<string, string> | null;
   }>;
 }
 

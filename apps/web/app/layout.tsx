@@ -96,7 +96,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
       {/* The palette goes on the body so it also covers the ground behind the frame, not only the frame itself. */}
-      <body style={scheme ? paletteStyle(scheme.palette) : undefined} data-brand={brand?.slug}>
+      <body style={scheme ? paletteStyle(scheme.palette, scheme.extraTokens) : undefined} data-brand={brand?.slug}>
         <I18nProvider locale={locale}>
           <a className="skip-link" href="#main-content">{pick(locale, "Перейти к содержанию", "Skip to content")}</a>
           <div className="app-frame">

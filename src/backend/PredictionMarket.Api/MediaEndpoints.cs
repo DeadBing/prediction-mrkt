@@ -33,6 +33,16 @@ public static class MediaEndpoints
                 new RequestSizeLimitAttribute(MaxRequestBytes),
                 new RequestFormLimitsAttribute { MultipartBodyLengthLimit = MaxRequestBytes });
 
+        endpoints.MapPost("/api/whitelabels/drafts/{id:guid}/media/{asset}", UploadWhiteLabelDraftMediaAsync)
+            .WithTags("Media", "White label")
+            .Accepts<IFormFile>("multipart/form-data")
+            .RequireAuthorization(AuthPolicies.User)
+            .RequireAntiforgery()
+            .RequireRateLimiting(AuthPolicies.MediaRateLimit)
+            .WithMetadata(
+                new RequestSizeLimitAttribute(MaxRequestBytes),
+                new RequestFormLimitsAttribute { MultipartBodyLengthLimit = MaxRequestBytes });
+
         endpoints.MapGet("/api/media/{**objectName}", GetMediaAsync)
             .WithTags("Media");
 
@@ -89,6 +99,33 @@ public static class MediaEndpoints
             clock.GetUtcNow());
         await db.SaveChangesAsync(cancellationToken);
         return Results.Ok(new { imageUrl });
+    }
+
+    /// <summary>
+    /// Stores a brand asset only after a draft exists, tying the stable object name to that draft. This avoids a
+    /// free-form upload bucket and means a participant cannot replace another participant's visual identity.
+    /// </summary>
+    internal static async Task<IResult> UploadWhiteLabelDraftMediaAsync(
+        Guid id,
+        string asset,
+        [FromForm(Name = "file")] IFormFile file,
+        ClaimsPrincipal principal,
+        PredictionMarketDbContext db,
+        IMediaStorage mediaStorage,
+        CancellationToken cancellationToken)
+    {
+        if (!TryWhiteLabelAssetName(asset, out var assetName)) return Results.NotFound();
+
+        var whiteLabel = await db.WhiteLabels.SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+        if (whiteLabel is null || !whiteLabel.IsEditableBy(principal.GetUserId())) return Results.NotFound();
+
+        var (upload, error) = await ReadImageAsync(file, cancellationToken);
+        if (error is not null) return error;
+
+        var objectName = $"white-labels/{id:D}/{assetName}.{upload!.Format.Extension}";
+        var mediaUrl = $"/api/media/{objectName}?v={Guid.NewGuid():N}";
+        await mediaStorage.PutAsync(objectName, upload.Content, upload.Format.ContentType, cancellationToken);
+        return Results.Ok(new { mediaUrl });
     }
 
     private static async Task<IResult> GetMediaAsync(
@@ -157,6 +194,12 @@ public static class MediaEndpoints
 
         etag = $"\"{value}\"";
         return true;
+    }
+
+    private static bool TryWhiteLabelAssetName(string? asset, out string assetName)
+    {
+        assetName = asset?.Trim().ToLowerInvariant() ?? string.Empty;
+        return assetName is "logo" or "favicon";
     }
 
     private sealed record ValidatedUpload(byte[] Content, MediaFileFormat Format);

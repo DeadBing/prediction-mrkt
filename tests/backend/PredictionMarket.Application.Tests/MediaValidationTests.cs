@@ -32,6 +32,8 @@ public sealed class MediaValidationTests
     [InlineData("events/8f452ed071554c96af476369d10dcc47/40d9eb66-2596-42c7-8e29-57ef2626bbbd.png", "image/png")]
     [InlineData("events/8f452ed0-7155-4c96-af47-6369d10dcc47/40d9eb66259642c78e2957ef2626bbbd.webp", "image/webp")]
     [InlineData("avatars/8f452ed0-7155-4c96-af47-6369d10dcc47/40d9eb66259642c78e2957ef2626bbbd.gif", "image/gif")]
+    [InlineData("white-labels/8f452ed0-7155-4c96-af47-6369d10dcc47/logo.png", "image/png")]
+    [InlineData("white-labels/8f452ed0-7155-4c96-af47-6369d10dcc47/favicon.webp", "image/webp")]
     public void Accepts_only_canonical_media_object_paths(string objectName, string expectedContentType)
     {
         var valid = MediaObjectNameValidator.TryValidate(objectName, out var format);
@@ -50,6 +52,8 @@ public sealed class MediaValidationTests
     [InlineData("avatars/8f452ed0-7155-4c96-af47-6369d10dcc47/40d9eb66259642c78e2957ef2626bbbd.exe")]
     [InlineData("avatars/8f452ed0-7155-4c96-af47-6369d10dcc47/40d9eb66259642c78e2957ef2626bbbd.JPG")]
     [InlineData("avatars/8f452ed0-7155-4c96-af47-6369d10dcc47/40d9eb66259642c78e2957ef2626bbbd.jpg/extra")]
+    [InlineData("white-labels/8f452ed0-7155-4c96-af47-6369d10dcc47/logo.svg")]
+    [InlineData("white-labels/8f452ed0-7155-4c96-af47-6369d10dcc47/banner.png")]
     public void Rejects_traversal_and_noncanonical_media_object_paths(string objectName)
     {
         Assert.False(MediaObjectNameValidator.TryValidate(objectName, out _));
