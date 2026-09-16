@@ -1315,8 +1315,21 @@ public static class AdminReadEndpoints
         var outboxDeadLetters = await db.OutboxMessages.CountAsync(
             x => x.ProcessedAt == null && x.Attempts >= maxAttempts, ct);
         var settlement = await db.Markets.CountAsync(x => x.Status == MarketStatus.Resolving || x.Status == MarketStatus.Settling, ct);
-        var mmErrors = await db.MarketMakerStates.SumAsync(x => (int?)x.ConsecutiveErrors, ct) ?? 0;
-        var lastMm = await db.MarketMakerStates.MaxAsync(x => (DateTimeOffset?)x.LastRefreshAt, ct);
+        var mmRuntime = MarketMakerRuntimeOptions.Read(configuration);
+        var mmMarkets = await (from config in db.MarketMakerConfigs.AsNoTracking()
+                               join market in db.Markets on config.MarketId equals market.Id
+                               join state in db.MarketMakerStates on config.MarketId equals state.MarketId into states
+                               from state in states.DefaultIfEmpty()
+                               where config.Enabled && market.Status == MarketStatus.Open && market.OpensAt <= now &&
+                                   (market.TradingClosesAt ?? market.ClosesAt) > now && market.TradingEndedAt == null
+                               select new { config.KillSwitch, LastRefreshAt = state == null ? (DateTimeOffset?)null : state.LastRefreshAt,
+                                   Errors = state == null ? 0 : state.ConsecutiveErrors }).ToArrayAsync(ct);
+        var mmErrors = mmMarkets.Sum(x => x.Errors);
+        var lastMm = mmMarkets.Length == 0 || mmMarkets.Any(x => x.LastRefreshAt == null)
+            ? null : mmMarkets.Min(x => x.LastRefreshAt);
+        var mmStatus = !mmRuntime.Enabled ? "disabled" : mmMarkets.Length == 0 ? "idle"
+            : mmErrors > 0 || mmMarkets.Any(x => x.KillSwitch) ? "error"
+            : mmMarkets.Any(x => !MarketMakerQuoteSafety.HasFreshHeartbeat(x.LastRefreshAt, now, mmRuntime.RefreshSeconds)) ? "stale" : "healthy";
         var hourlyPending = await db.HourlyMarketJobs.CountAsync(x => x.Status != HourlyMarketJobStatus.Completed, ct);
         var hourlyErrors = await db.HourlyMarketJobs.CountAsync(x => x.LastError != null, ct);
         var lastHourly = await db.HourlyMarketJobs.MaxAsync(x => (DateTimeOffset?)x.UpdatedAt, ct);
@@ -1377,7 +1390,8 @@ public static class AdminReadEndpoints
             Job("realtime-outbox", "Доставка realtime событий", "Outbox",
                 outboxDeadLetters > 0 ? "failed" : outboxRetrying > 0 ? "warning" : "healthy",
                 "250 мс", now, now.AddMilliseconds(250), outboxPending, outboxDeadLetters),
-            Job("market-maker", "Системная ликвидность", "Matching", mmErrors > 0 ? "warning" : "healthy", "каждые 5 сек", lastMm ?? now, now.AddSeconds(5), 0, mmErrors),
+            Job("market-maker", "Системная ликвидность", "Matching", mmStatus, $"{mmRuntime.RefreshSeconds} s", lastMm,
+                mmRuntime.Enabled && mmMarkets.Length > 0 ? lastMm?.AddSeconds(mmRuntime.RefreshSeconds) : null, mmMarkets.Length, mmErrors),
             Job("settlement", "Пакетный расчёт позиций", "Settlement", "healthy", "каждые 2 сек", now, now.AddSeconds(2), settlement, 0),
             Job("hourly-markets", "BTC/ETH: создание и разрешение", "Lifecycle", hourlyErrors > 0 ? "warning" : "healthy",
                 "worker cycle", lastHourly ?? now, now.AddSeconds(10), hourlyPending, hourlyErrors),
@@ -1451,8 +1465,8 @@ public static class AdminReadEndpoints
     private static object Queue(string id, string title, string description, int count, string sla, string tone, string href) =>
         new { Id = id, Title = title, Description = description, Count = count, Sla = sla, Tone = tone, Href = href };
 
-    private static object Job(string id, string name, string group, string status, string cadence, DateTimeOffset last,
-        DateTimeOffset next, int processed, int failed) => new
+    private static object Job(string id, string name, string group, string status, string cadence, DateTimeOffset? last,
+        DateTimeOffset? next, int processed, int failed) => new
         {
             Id = id, Name = name, Group = group, Status = status, Cadence = cadence, LastRunAt = last,
             DurationMs = 0, NextRunAt = next, Processed = processed, Failed = failed

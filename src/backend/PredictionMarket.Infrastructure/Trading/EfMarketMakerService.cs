@@ -24,8 +24,9 @@ internal sealed class EfMarketMakerService(
     ILogger<EfMarketMakerService> logger,
     IMarketMakerCapitalService capitalService) : IMarketMakerService
 {
-    public async Task<MarketMakerRefreshResult> ConfigureMarketAsync(Guid marketId, MarketMakerConfiguration request, CancellationToken cancellationToken = default)
+    public async Task<MarketMakerRefreshResult> ConfigureMarketAsync(Guid marketId, MarketMakerConfiguration request, Guid actorId, CancellationToken cancellationToken = default)
     {
+        var reason = SwitchReason(request.Reason, !request.Enabled);
         if (request.Enabled && !MarketMakerRuntimeOptions.Read(configuration).Enabled)
             throw new DomainException("System market-maker orders are disabled for the launch runtime.");
         await using (var transaction = db.Database.IsRelational()
@@ -42,6 +43,7 @@ internal sealed class EfMarketMakerService(
             if (config is null) { config = MarketMakerConfig.Create(marketId, request.SystemAccountId, clock.GetUtcNow()); db.MarketMakerConfigs.Add(config); }
             if (config.SystemAccountId != request.SystemAccountId) throw new DomainException("System market-maker account is immutable.");
             var capital = await db.MarketMakerCapitals.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == marketId, cancellationToken);
+            var before = JsonSerializer.Serialize(config);
             if (capital is not null && (request.SpreadAtoms != config.SpreadAtoms || request.Levels != config.Levels ||
                 request.LevelSpacingAtoms != config.LevelSpacingAtoms || request.QuoteSize != config.QuoteSize ||
                 request.MaxCashBudgetAtoms != config.MaxCashBudgetAtoms || request.MaxInventoryPerOutcome != config.MaxInventoryPerOutcome))
@@ -56,17 +58,20 @@ internal sealed class EfMarketMakerService(
             {
                 var halted = config.KillSwitch;
                 var cancelled = await CancelOwnOrdersAsync(marketId, request.SystemAccountId, cancellationToken);
+                await AuditSwitchAsync(marketId, actorId, reason, before, cancellationToken);
                 if (transaction is not null) await transaction.CommitAsync(cancellationToken);
                 return new MarketMakerRefreshResult(marketId, false, halted, 0, cancelled, null);
             }
+            await AuditSwitchAsync(marketId, actorId, reason, before, cancellationToken);
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         }
         db.ChangeTracker.Clear();
         return await RefreshMarketAsync(marketId, cancellationToken);
     }
 
-    public async Task<MarketMakerRefreshResult?> SetKillSwitchAsync(Guid marketId, bool active, CancellationToken cancellationToken = default)
+    public async Task<MarketMakerRefreshResult?> SetKillSwitchAsync(Guid marketId, bool active, Guid actorId, string? reason = null, CancellationToken cancellationToken = default)
     {
+        reason = SwitchReason(reason, active);
         if (!active && !MarketMakerRuntimeOptions.Read(configuration).Enabled)
             throw new DomainException("System market-maker orders are disabled for the launch runtime.");
         await using (var transaction = db.Database.IsRelational()
@@ -79,14 +84,17 @@ internal sealed class EfMarketMakerService(
             var config = await db.MarketMakerConfigs.SingleOrDefaultAsync(x => x.MarketId == marketId, cancellationToken);
             if (config is null) return null;
             if (!active) await RequireCapitalAsync(marketId, config.SystemAccountId, cancellationToken);
+            var before = JsonSerializer.Serialize(config);
             config.SetKillSwitch(active, clock.GetUtcNow());
             await db.SaveChangesAsync(cancellationToken);
             if (active)
             {
                 var cancelled = await CancelOwnOrdersAsync(marketId, config.SystemAccountId, cancellationToken);
+                await AuditSwitchAsync(marketId, actorId, reason, before, cancellationToken);
                 if (transaction is not null) await transaction.CommitAsync(cancellationToken);
                 return new MarketMakerRefreshResult(marketId, false, true, 0, cancelled, null);
             }
+            await AuditSwitchAsync(marketId, actorId, reason, before, cancellationToken);
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         }
         db.ChangeTracker.Clear();
@@ -157,22 +165,15 @@ internal sealed class EfMarketMakerService(
             .ToDictionaryAsync(x => x.OutcomeId, cancellationToken);
         if (positions.Values.Any(x => x.ReservedQuantity != 0)) throw new DomainException("MM inventory remains reserved after quote cancellation.");
 
-        var userOrders = await db.Orders.AsNoTracking().Where(x => x.MarketId == marketId && x.AccountId != config.SystemAccountId &&
-            (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled)).ToListAsync(cancellationToken);
-        var lastPrices = await db.Fills.AsNoTracking().Where(x => x.MarketId == marketId).GroupBy(x => x.OutcomeId)
-            .Select(group => new { OutcomeId = group.Key, Price = group.OrderByDescending(x => x.CreatedAt).Select(x => x.PriceAtoms).First() })
-            .ToDictionaryAsync(x => x.OutcomeId, x => x.Price, cancellationToken);
-        var inputs = outcomes.Select(outcome =>
-        {
-            var bids = userOrders.Where(x => x.OutcomeId == outcome.Id && x.Side == OrderSide.Buy).Select(x => x.LimitPriceAtoms).ToArray();
-            var asks = userOrders.Where(x => x.OutcomeId == outcome.Id && x.Side == OrderSide.Sell).Select(x => x.LimitPriceAtoms).ToArray();
-            decimal weight = bids.Length > 0 && asks.Length > 0 ? (bids.Max() + asks.Min()) / 2m
-                : lastPrices.TryGetValue(outcome.Id, out var last) ? last : outcome.InitialProbabilityBps;
-            return new MarketMakerOutcomeInput(outcome.Id, weight, outcome.SortOrder, positions.GetValueOrDefault(outcome.Id)?.Quantity ?? 0);
-        }).ToArray();
+        var fairValue = await MarketMakerQuoteSafety.ReadAsync(db, marketId, cancellationToken);
+        MarketMakerQuoteSafety.ValidateFairValue(market, outcomeIds, fairValue, clock.GetUtcNow());
+        var inputs = outcomes.Select(outcome => new MarketMakerOutcomeInput(outcome.Id,
+            fairValue!.ProbabilitiesBps[outcome.Id], outcome.SortOrder, positions.GetValueOrDefault(outcome.Id)?.Quantity ?? 0)).ToArray();
         var plan = MarketMakerQuotePlanner.Build(inputs, config.SpreadAtoms, config.Levels, config.LevelSpacingAtoms,
             config.QuoteSize, config.MaxCashBudgetAtoms, wallet.AvailableAtoms, config.MaxInventoryPerOutcome);
 
+        // Visible only inside this replacement transaction; a failed refresh rolls the lease back as well.
+        await RecordSuccessAsync(marketId, market.BookVersion, cancellationToken);
         var placed = 0;
         foreach (var quote in plan.Quotes.OrderBy(x => x.Level).ThenBy(x => x.OutcomeId).ThenBy(x => x.Side))
         {
@@ -363,6 +364,35 @@ internal sealed class EfMarketMakerService(
         if (clearError) state.RecordSuccess(bookVersion, clock.GetUtcNow());
         else state.RecordHeartbeat(bookVersion, clock.GetUtcNow());
         await db.SaveChangesAsync(cancellationToken);
+    }
+
+    private static string SwitchReason(string? reason, bool emergencyStop)
+    {
+        if (emergencyStop)
+        {
+            var text = reason?.Trim();
+            return string.IsNullOrEmpty(text) ? "Emergency MM stop" : text[..Math.Min(text.Length, 1000)];
+        }
+        if (string.IsNullOrWhiteSpace(reason) || reason.Trim().Length is < 5 or > 1000)
+            throw new DomainException("mm_switch_reason_required");
+        return reason.Trim();
+    }
+
+    private async Task AuditSwitchAsync(Guid marketId, Guid actorId, string reason, string before, CancellationToken ct)
+    {
+        // Lock the actor after cancellation's wallet locks; never invert the trading lock order.
+        var actor = db.Database.IsNpgsql()
+            ? await db.Users.FromSqlInterpolated($"SELECT * FROM users WHERE \"Id\" = {actorId} FOR UPDATE").SingleOrDefaultAsync(ct)
+            : await db.Users.SingleOrDefaultAsync(x => x.Id == actorId, ct);
+        if (actor is null || actor.Role != UserRole.Admin || actor.IsBlocked) throw new DomainException("mm_capital_admin_required");
+        var after = await db.MarketMakerConfigs.AsNoTracking().SingleAsync(x => x.MarketId == marketId, ct);
+        var now = clock.GetUtcNow();
+        db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.mm-switch", JsonSerializer.Serialize(new
+        {
+            actorId, entityType = "market", entityId = marketId, action = "mm-switch", reason,
+            before, after = JsonSerializer.Serialize(after), timestamp = now
+        }), now));
+        await db.SaveChangesAsync(ct);
     }
 
     private static Guid DeterministicGuid(string value)

@@ -16,6 +16,10 @@ const jobStatus = {
   warning: { label: "Внимание", tone: "warning" as const },
   failed: { label: "Ошибка", tone: "danger" as const },
   paused: { label: "Пауза", tone: "neutral" as const },
+  disabled: { label: "Отключён на запуске", tone: "neutral" as const },
+  idle: { label: "Нет включённых рынков", tone: "neutral" as const },
+  stale: { label: "Нет свежего подтверждения Worker", tone: "warning" as const },
+  error: { label: "Ошибка котирования", tone: "danger" as const },
 };
 
 export default async function JobsPage() {
@@ -25,7 +29,7 @@ export default async function JobsPage() {
   const failures = jobs.reduce((sum, job) => sum + job.failed, 0);
   const outbox = jobs.find((job) => job.id === "realtime-outbox");
   const settlement = jobs.find((job) => job.id === "settlement");
-  const overall = jobs.some((job) => job.status === "failed") ? "Есть ошибки" : jobs.some((job) => job.status === "warning") ? "Требует внимания" : "Стабильно";
+  const overall = jobs.some((job) => job.status === "failed" || job.status === "error") ? "Есть ошибки" : jobs.some((job) => job.status === "warning" || job.status === "stale") ? "Требует внимания" : "Стабильно";
 
   return (
     <div className="page-stack">

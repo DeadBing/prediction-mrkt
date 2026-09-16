@@ -47,6 +47,7 @@ public sealed partial class UserAdministrationTests
         var proposer = await host.SeedUserAsync(admin: true);
         var approver = await host.SeedUserAsync(admin: true);
         Guid marketId;
+        Dictionary<Guid, int> probabilities;
         await using (var scope = host.Factory.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
@@ -56,6 +57,7 @@ public sealed partial class UserAdministrationTests
             var market = Market.Create(ev.Id, $"mm-api-{Guid.NewGuid():N}", "MM API test", "Immutable API test rules",
                 MarketTemplate.ManualBinary, now.AddHours(-1), now.AddHours(1), now.AddHours(-2));
             market.AddOutcome("yes", "Yes", 5000, 0); market.AddOutcome("no", "No", 5000, 1);
+            probabilities = market.Outcomes.ToDictionary(x => x.Id, x => x.InitialProbabilityBps);
             var legacy = WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "Legacy collateral", now); legacy.Credit(500_000, now);
             var treasury = WalletAccount.CreateSystem(WalletAccountKind.Treasury, "Treasury", now); treasury.Credit(2_000_000, now);
             db.AddRange(category, ev, market, legacy, treasury, MarketMakerConfig.Create(market.Id, legacy.Id, now));
@@ -69,7 +71,9 @@ public sealed partial class UserAdministrationTests
         var empty = await first.GetAsync(route);
         Assert.Equal("no-store", empty.Headers.CacheControl!.ToString());
         Assert.Equal(JsonValueKind.Null, (await empty.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("capital").ValueKind);
-        var request = new MarketMakerCapitalRequest(Guid.NewGuid(), 1_000_000, 100_000, 20, 200, 3, 100, 10, 200_000, 100, "Approve isolated API pilot");
+        var evidenceAt = DateTimeOffset.UtcNow;
+        var request = new MarketMakerCapitalRequest(Guid.NewGuid(), 1_000_000, 100_000, 20, 200, 3, 100, 10, 200_000, 100, "Approve isolated API pilot",
+            new MarketMakerFairValue("Independent API test evidence", evidenceAt, evidenceAt.AddMinutes(15), probabilities));
         var proposed = await first.PostAsJsonAsync(route + "/proposals", request);
         Assert.Equal(HttpStatusCode.OK, proposed.StatusCode);
         var body = await proposed.Content.ReadFromJsonAsync<JsonElement>();
@@ -97,6 +101,15 @@ public sealed partial class UserAdministrationTests
         Assert.False(monitor.GetProperty("config").GetProperty("enabled").GetBoolean());
         Assert.Equal(capital.GetProperty("accountId").GetGuid(), monitor.GetProperty("config").GetProperty("systemAccountId").GetGuid());
         Assert.Equal(HttpStatusCode.OK, (await second.PostAsJsonAsync(confirm, new { })).StatusCode);
+        Assert.Equal(request.FairValue!.ValidUntil, capital.GetProperty("fairValue").GetProperty("validUntil").GetDateTimeOffset());
+        var settings = new MarketMakerConfiguration(capital.GetProperty("accountId").GetGuid(), true,
+            MaxCashBudgetAtoms: 200_000, MaxInventoryPerOutcome: 100, Reason: "Start reviewed valuation");
+        var mmRoute = $"/api/admin/markets/{marketId}/market-maker";
+        var started = await first.PutAsJsonAsync(mmRoute, settings);
+        Assert.Equal(HttpStatusCode.OK, started.StatusCode);
+        Assert.True((await started.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("refreshed").GetBoolean());
+        Assert.Equal(HttpStatusCode.OK, (await second.PostAsJsonAsync(mmRoute + "/kill-switch", new { active = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await first.PutAsJsonAsync(mmRoute, settings with { Enabled = false, Reason = "Operator stopped pilot" })).StatusCode);
         await using var auditScope = host.Factory.Services.CreateAsyncScope();
         var auditDb = auditScope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
         var confirmedAudit = await auditDb.OutboxMessages.SingleAsync(x => x.Type == "admin.mm-capital-confirmed");
@@ -105,5 +118,15 @@ public sealed partial class UserAdministrationTests
         Assert.Equal(approver.Id, metadata.ActorId);
         Assert.Equal(marketId.ToString(), metadata.EntityId);
         Assert.Equal(request.Reason, metadata.Reason);
+        var switches = await auditDb.OutboxMessages.Where(x => x.Type == "admin.mm-switch").OrderBy(x => x.OccurredAt).ToArrayAsync();
+        Assert.Equal(3, switches.Length);
+        var switchActors = switches.Select(x => AdminActionAudit.ReadMetadata(x.PayloadJson)!.ActorId).ToArray();
+        Assert.Equal(new[] { proposer.Id, approver.Id, proposer.Id }, switchActors);
+        Assert.Equal("Emergency MM stop", AdminActionAudit.ReadMetadata(switches[1].PayloadJson)!.Reason);
+        using var switchJson = JsonDocument.Parse(switches[1].PayloadJson);
+        using var beforeSwitch = JsonDocument.Parse(switchJson.RootElement.GetProperty("before").GetString()!);
+        using var afterSwitch = JsonDocument.Parse(switchJson.RootElement.GetProperty("after").GetString()!);
+        Assert.False(beforeSwitch.RootElement.GetProperty("KillSwitch").GetBoolean());
+        Assert.True(afterSwitch.RootElement.GetProperty("KillSwitch").GetBoolean());
     }
 }

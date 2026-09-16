@@ -108,7 +108,7 @@ public sealed partial class PostgresTradingRaceTests
         Assert.Equal(1, await db.LedgerJournals.CountAsync(x => x.IdempotencyKey == $"mm-capital:fund:{replacement.Id}"));
         Assert.Equal(1, await db.OutboxMessages.CountAsync(x => x.Type == "admin.mm-capital-confirmed"));
         await Assert.ThrowsAsync<DomainException>(() => Maker(db, clock).ConfigureMarketAsync(seed.MarketId,
-            MakerSettings(snapshot.Capital.AccountId) with { QuoteSize = 99 }));
+            MakerSettings(snapshot.Capital.AccountId) with { QuoteSize = 99 }, seed.AdminId));
         await AssertBalancedJournalsAsync(db);
     }
 
@@ -153,9 +153,9 @@ public sealed partial class PostgresTradingRaceTests
         var seed = await SeedMakerAsync(database, clock);
         await using var db = database.CreateDbContext();
         var service = CapitalService(db, clock);
-        var proposal = await service.ProposeAsync(seed.MarketId, seed.AdminId, CapitalRequest(50_000, 0));
+        var proposal = await service.ProposeAsync(seed.MarketId, seed.AdminId, CapitalRequest(50_000, 0) with { FairValue = FixtureFairValue(seed.YesId, seed.NoId, clock.GetUtcNow()) });
         await service.ConfirmAsync(seed.MarketId, proposal.Id, seed.ApproverId);
-        var start = await Maker(db, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId));
+        var start = await Maker(db, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId), seed.AdminId);
         Assert.True(start.Refreshed, start.Error);
         Assert.InRange(start.QuotesPlaced, 1, 11);
         var snapshot = await service.GetAsync(seed.MarketId);
@@ -180,7 +180,7 @@ public sealed partial class PostgresTradingRaceTests
         Assert.Equal(1_500_000, snapshot.Capital.FundedAtoms);
         Assert.False((await db.MarketMakerConfigs.SingleAsync()).Enabled);
         Assert.False(await db.Orders.AnyAsync(x => x.Source == OrderSource.MarketMaker && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled)));
-        var restarted = await Maker(db, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId));
+        var restarted = await Maker(db, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId), seed.AdminId);
         Assert.True(restarted.Halted);
         Assert.Equal("mm_capital_risk_limit", restarted.Error);
         Assert.Equal(snapshot.Capital.FundedAtoms, (await service.GetAsync(seed.MarketId)).Capital!.FundedAtoms);

@@ -10,6 +10,7 @@ import { formatNumber, formatVusdFromAtoms } from "@/lib/format";
 import { useAdminI18n } from "@/i18n/provider";
 import { Badge } from "./ui";
 import { Icon } from "./icon";
+import { LocalDateTime } from "./local-date-time";
 
 const quoteFields = [
   ["spreadAtoms", "Спред, атомы"], ["levels", "Уровни котирования"], ["levelSpacingAtoms", "Шаг уровней"],
@@ -25,8 +26,8 @@ const configFromInitial = (initial: MarketMonitor["mm"]): MarketMakerConfigInput
 });
 
 type Action = "start" | "stop" | "kill" | "propose" | "confirm";
-export function MmControl({ marketId, initial, mockMode }: {
-  marketId: string; initial: MarketMonitor["mm"]; mockMode: boolean;
+export function MmControl({ marketId, template, initial, mockMode }: {
+  marketId: string; template: string | undefined; initial: MarketMonitor["mm"]; mockMode: boolean;
 }) {
   const { locale, t } = useAdminI18n();
   const [config, setConfig] = useState(() => configFromInitial(initial));
@@ -34,12 +35,15 @@ export function MmControl({ marketId, initial, mockMode }: {
     config: { ...configFromInitial(initial), killSwitch: initial.killSwitch ?? false },
     state: { lastRefreshAt: initial.lastHeartbeat, lastError: null, consecutiveErrors: 0 },
     runtimeEnabled: false, refreshSeconds: 5, activeQuotes: 0, reservedQuoteAtoms: 0,
+    fairValueValidUntil: null,
     inventories: initial.inventories ?? [], acceptsOrders: false, observedAt: initial.lastHeartbeat,
   } : null);
   const [budget, setBudget] = useState<MarketMakerCapitalSnapshot | null>(() => mockMode ? {
     runtimeEnabled: false, pilotMaxLossAtoms: 0, pilotUsedRiskAtoms: 0, capital: null, pendingProposal: null,
   } : null);
   const [draft, setDraft] = useState({ capitalAtoms: 0, maxLossAtoms: 0, completeSets: 0, reason: "" });
+  const [fairDraft, setFairDraft] = useState({ source: "", observedAt: "", validUntil: "", probabilitiesBps: {} as Record<string, number> });
+  const [switchReason, setSwitchReason] = useState("");
   const [adminId, setAdminId] = useState(mockMode ? "mock-admin" : "");
   const [expanded, setExpanded] = useState(false);
   const [now, setNow] = useState(0);
@@ -88,10 +92,26 @@ export function MmControl({ marketId, initial, mockMode }: {
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [marketId, mockMode]);
 
+  const inventories = snapshot?.inventories ?? initial.inventories ?? [];
+
   const mutate = async (requested: Action) => {
     if (busy.current) return;
+    if ((requested === "propose" || requested === "start" || requested === "confirm") && template !== "ManualBinary") {
+      setFeedback({ error: true, text: "MM доступен только для ManualBinary" }); return;
+    }
+    if ((requested === "start" || (requested === "kill" && killSwitch)) && switchReason.trim().length < 5) {
+      setFeedback({ error: true, text: "Укажите причину переключения MM: от 5 до 1000 символов" }); return;
+    }
     let proposal: MarketMakerCapitalRequest | null = null;
     if (requested === "propose") {
+      const observedAt = Date.parse(fairDraft.observedAt), validUntil = Date.parse(fairDraft.validUntil);
+      const probabilities = Object.values(fairDraft.probabilitiesBps);
+      if (fairDraft.source.trim().length < 5 || !Number.isFinite(observedAt) || !Number.isFinite(validUntil) ||
+          observedAt > Date.now() || validUntil <= Date.now() || validUntil - observedAt > 900_000 ||
+          inventories.length !== 2 || inventories.some((x) => !Number.isInteger(fairDraft.probabilitiesBps[x.outcomeId])) ||
+          probabilities.length !== 2 || probabilities.some((x) => x < 100 || x > 9900) || probabilities.reduce((a, b) => a + b, 0) !== 10_000) {
+        setFeedback({ error: true, text: "Укажите источник, вероятности и срок оценки до 15 минут" }); return;
+      }
       const values = [...quoteFields.map(([key]) => config[key]), draft.capitalAtoms, draft.maxLossAtoms, draft.completeSets];
       if (values.some((value) => !Number.isSafeInteger(value) || value < 0) || draft.capitalAtoms <= 0 ||
           draft.capitalAtoms < (capital?.fundedAtoms ?? 0) || draft.maxLossAtoms > draft.capitalAtoms || draft.completeSets > 10_000 ||
@@ -100,7 +120,8 @@ export function MmControl({ marketId, initial, mockMode }: {
           config.quoteSize <= 0 || config.maxCashBudgetAtoms <= 0 || config.maxInventoryPerOutcome <= 0) {
         setFeedback({ error: true, text: "Проверьте капитал, лимит потерь, полные наборы и причину" }); return;
       }
-      const fields = { ...draft, reason: draft.reason.trim(), spreadAtoms: config.spreadAtoms, levels: config.levels,
+      const fields = { ...draft, fairValue: { ...fairDraft, source: fairDraft.source.trim(), observedAt: new Date(observedAt).toISOString(), validUntil: new Date(validUntil).toISOString() },
+        reason: draft.reason.trim(), spreadAtoms: config.spreadAtoms, levels: config.levels,
         levelSpacingAtoms: config.levelSpacingAtoms, quoteSize: config.quoteSize,
         maxCashBudgetAtoms: config.maxCashBudgetAtoms, maxInventoryPerOutcome: config.maxInventoryPerOutcome };
       const body = JSON.stringify(fields);
@@ -119,8 +140,8 @@ export function MmControl({ marketId, initial, mockMode }: {
       } else {
         if (requested === "propose" && proposal) await proposeMarketMakerCapital(marketId, proposal);
         else if (requested === "confirm" && pending) await confirmMarketMakerCapital(marketId, pending.id);
-        else if (requested === "kill") error = (await setMarketMakerKillSwitch(marketId, !killSwitch)).error;
-        else error = (await updateMarketMaker(marketId, { ...saved, enabled: requested === "start" })).error;
+        else if (requested === "kill") error = (await setMarketMakerKillSwitch(marketId, !killSwitch, switchReason)).error;
+        else error = (await updateMarketMaker(marketId, { ...saved, enabled: requested === "start", reason: switchReason })).error;
         const [remote, remoteBudget] = await Promise.all([getMarketMaker(marketId), getMarketMakerCapital(marketId)]);
         if (current !== version.current) return;
         setSnapshot(remote); setBudget(remoteBudget); setFresh(true); setNow(Date.now());
@@ -141,11 +162,11 @@ export function MmControl({ marketId, initial, mockMode }: {
   };
 
   const status = loading ? "загрузка конфигурации…" : marketMakerStatus(snapshot, now);
-  const canStart = fresh && runtime && capital && !capital.returnedAt && !killSwitch && snapshot?.acceptsOrders &&
+  const canStart = template === "ManualBinary" && fresh && runtime && capital && !capital.returnedAt && !killSwitch && snapshot?.acceptsOrders &&
+    Date.parse(snapshot.fairValueValidUntil ?? "") > now &&
     capital.risk.worstLossAtoms <= capital.maxLossAtoms && budget.pilotMaxLossAtoms > 0 && budget.pilotUsedRiskAtoms <= budget.pilotMaxLossAtoms;
   const stopped = !snapshot?.config.enabled;
   const terminal = !!capital?.returnedAt;
-  const inventories = snapshot?.inventories ?? initial.inventories ?? [];
   const heartbeat = snapshot?.state?.lastRefreshAt;
   const heartbeatText = heartbeat ? new Intl.DateTimeFormat(locale === "ru" ? "ru-RU" : "en-US",
     { dateStyle: "short", timeStyle: "medium" }).format(new Date(heartbeat)) : t("Обновлений ещё не было");
@@ -177,6 +198,10 @@ export function MmControl({ marketId, initial, mockMode }: {
         <small>{formatNumber(inventory.reservedQuantity, locale)} {t("в резерве")}</small>
         {risk ? <><small>{t("Остаток при победе: {value}", { value: amount(risk.terminalAtoms) })}</small><small>{t("Результат: {value}", { value: amount(risk.profitLossAtoms) })}</small></> : null}</span>;
     })}</div>}
+    <p className="inline-feedback">{t("MM доступен только для ManualBinary")}. {t("Оценка действует до")} · <LocalDateTime value={capital?.fairValue?.validUntil ?? null} /></p>
+    {capital?.fairValue ? <p className="inline-feedback">{capital.fairValue.source}</p> : null}
+    <label className="mm-capital-reason">{t("Причина переключения MM")}<textarea maxLength={1000} value={switchReason}
+      onChange={(event) => setSwitchReason(event.target.value)} /></label>
     <div className="mm-actions">
       <button className="button button--primary" type="button" disabled={!!action || !snapshot || (stopped && !canStart)}
         onClick={() => void mutate(stopped ? "start" : "stop")}>{t(stopped ? "Запустить утверждённые котировки" : "Остановить котирование")}</button>
@@ -194,6 +219,9 @@ export function MmControl({ marketId, initial, mockMode }: {
         <dt>{t("Добавить полных наборов")}</dt><dd>{formatNumber(pending.request.completeSets, locale)}</dd>
         {quoteFields.map(([key, label]) => <div key={key}><dt>{t(label)}</dt><dd>{formatNumber(pending.request[key], locale)}</dd></div>)}</dl>
       <p>{pending.request.reason}</p>
+      {pending.request.fairValue ? <><p>{pending.request.fairValue.source}</p>
+        <p>{t("Время оценки")} · <LocalDateTime value={pending.request.fairValue.observedAt} /> · {t("Оценка действует до")} · <LocalDateTime value={pending.request.fairValue.validUntil} /></p>
+        <dl>{inventories.map((item) => <div key={item.outcomeId}><dt>{t(item.title)}</dt><dd>{formatNumber((pending.request.fairValue!.probabilitiesBps[item.outcomeId] ?? 0) / 100, locale)}%</dd></div>)}</dl></> : null}
       <button className="button button--primary" type="button" onClick={() => void mutate("confirm")}
         disabled={!!action || !fresh || !runtime || !adminId || pending.proposedBy === adminId || !snapshot?.acceptsOrders || terminal || pending.expectedRevision !== (capital?.revision ?? 0)}>
         {t("Подтвердить параметры и выделить средства")}</button>
@@ -208,6 +236,16 @@ export function MmControl({ marketId, initial, mockMode }: {
             <label key={key}>{t(label)}<div><input type="number" min="0" step="1" value={draft[key]} onChange={(event) => setDraft((previous) => ({ ...previous, [key]: Number(event.target.value) }))} /></div></label>)}
           {quoteFields.map(([key, label]) => <label key={key}>{t(label)}<div><input type="number" min="1" step="1" value={config[key]}
             onChange={(event) => setConfig((previous) => ({ ...previous, [key]: Number(event.target.value) }))} /></div></label>)}
+        </div>
+        <p>{t("Оценка ManualBinary: независимый источник, два исхода с суммой 10 000 bps, срок до 15 минут. При известном результате остановите MM.")}</p>
+        <label className="mm-capital-reason">{t("Источник оценки")}<textarea maxLength={1000} value={fairDraft.source}
+          onChange={(event) => setFairDraft((previous) => ({ ...previous, source: event.target.value }))} /></label>
+        <div className="mm-settings">
+          {([["observedAt", "Время оценки"], ["validUntil", "Оценка действует до"]] as const).map(([key, label]) =>
+            <label key={key}>{t(label)}<div><input type="datetime-local" value={fairDraft[key]} onChange={(event) => setFairDraft((previous) => ({ ...previous, [key]: event.target.value }))} /></div></label>)}
+          {inventories.map((item) => <label key={item.outcomeId}>{t(item.title)} · {t("Вероятность, bps")}<div><input type="number" min="100" max="9900" step="1"
+            value={fairDraft.probabilitiesBps[item.outcomeId] ?? ""} onChange={(event) => setFairDraft((previous) => ({ ...previous,
+              probabilitiesBps: { ...previous.probabilitiesBps, [item.outcomeId]: Number(event.target.value) } }))} /></div></label>)}
         </div>
         <label className="mm-capital-reason">{t("Причина")}<textarea maxLength={1000} value={draft.reason} onChange={(event) => setDraft((previous) => ({ ...previous, reason: event.target.value }))} /></label>
         <p>{t("Новое предложение заменяет прежнее согласование. Финансирование само по себе не запускает котировки.")}</p>

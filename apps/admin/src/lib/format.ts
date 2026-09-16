@@ -135,7 +135,7 @@ export const formatCalendarDate = (value: string, locale: AdminLocale = "ru") =>
 };
 
 export const translatedCadence = (cadence: string, t: Translate) =>
-  t(cadence === "worker cycle"
+  /^\d+ s$/.test(cadence) ? t("каждые {seconds} сек", { seconds: cadence.split(" ")[0] }) : t(cadence === "worker cycle"
     ? "цикл обработчика"
     : cadence === "worker session"
       ? "сессия обработчика"

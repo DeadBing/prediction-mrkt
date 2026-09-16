@@ -15,10 +15,12 @@ export function marketMakerStatus(snapshot: MarketMakerResponse | null, nowMilli
   if (snapshot.config.killSwitch) return "Kill switch активен";
   if (!snapshot.config.enabled) return "Котирование остановлено";
   if (!snapshot.acceptsOrders) return "Торговое окно закрыто";
+  const validUntil = Date.parse(snapshot.fairValueValidUntil ?? "");
+  if (!Number.isFinite(validUntil) || nowMilliseconds >= validUntil) return "Нет действующей оценки MM";
   const lastRefresh = Date.parse(snapshot.state?.lastRefreshAt ?? "");
   const maxAge = Math.max(15, snapshot.refreshSeconds * 3) * 1_000;
   if (!Number.isFinite(lastRefresh) || !Number.isFinite(nowMilliseconds) ||
-      nowMilliseconds - lastRefresh >= maxAge || lastRefresh > nowMilliseconds + 5_000)
+      nowMilliseconds - lastRefresh >= maxAge || lastRefresh > nowMilliseconds)
     return "Нет свежего подтверждения Worker";
   return snapshot.activeQuotes > 0 ? "Котирование активно" : "Котировки отсутствуют";
 }

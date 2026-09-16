@@ -39,13 +39,15 @@ public static class AdminEndpoints
                     .Select(position => (long?)position.ReservedQuantity).FirstOrDefault() ?? 0
             }).ToArrayAsync(ct);
         var runtime = MarketMakerRuntimeOptions.Read(configuration);
+        var fairValue = await MarketMakerQuoteSafety.ReadAsync(db, id, ct);
         var now = clock.GetUtcNow();
         if (transaction is not null) await transaction.CommitAsync(ct);
         return Results.Ok(new
         {
             Config = config, State = state, RuntimeEnabled = runtime.Enabled, runtime.RefreshSeconds,
             ActiveQuotes = activeQuotes, ReservedQuoteAtoms = reservedQuoteAtoms, Inventories = inventories,
-            AcceptsOrders = market.AcceptsOrdersAt(now), ObservedAt = now
+            AcceptsOrders = market.AcceptsOrdersAt(now), ObservedAt = now,
+            FairValueValidUntil = market.Template == MarketTemplate.ManualBinary ? fairValue?.ValidUntil : null
         });
     }
 
@@ -215,7 +217,7 @@ public static class AdminEndpoints
             System.Security.Claims.ClaimsPrincipal principal, IMarketMakerCapitalService service, CancellationToken ct) =>
             Results.Ok(await service.ConfirmAsync(id, proposalId, principal.GetUserId(), ct))).RequireAntiforgery();
         admin.MapPut("/markets/{id:guid}/market-maker", async (Guid id, MarketMakerConfiguration request, PredictionMarketDbContext db,
-            IMarketMakerService service, IConfiguration configuration, CancellationToken ct) =>
+            IMarketMakerService service, IConfiguration configuration, System.Security.Claims.ClaimsPrincipal principal, CancellationToken ct) =>
         {
             if (request.Enabled && !MarketMakerRuntimeOptions.Read(configuration).Enabled)
                 return Results.Conflict(new { error = "market_maker_runtime_disabled" });
@@ -226,14 +228,14 @@ public static class AdminEndpoints
                 .Select(x => (Guid?)x.SystemAccountId).SingleOrDefaultAsync(ct);
             if (existingAccountId.HasValue && existingAccountId != request.SystemAccountId)
                 return Results.Conflict(new { error = "system_account_is_immutable" });
-            return Results.Ok(await service.ConfigureMarketAsync(id, request, ct));
+            return Results.Ok(await service.ConfigureMarketAsync(id, request, principal.GetUserId(), ct));
         }).RequireAntiforgery();
         admin.MapPost("/markets/{id:guid}/market-maker/kill-switch", async (Guid id, KillSwitchRequest request,
-            IMarketMakerService service, IConfiguration configuration, CancellationToken ct) =>
+            IMarketMakerService service, IConfiguration configuration, System.Security.Claims.ClaimsPrincipal principal, CancellationToken ct) =>
         {
             if (!request.Active && !MarketMakerRuntimeOptions.Read(configuration).Enabled)
                 return Results.Conflict(new { error = "market_maker_runtime_disabled" });
-            return await service.SetKillSwitchAsync(id, request.Active, ct) is { } result
+            return await service.SetKillSwitchAsync(id, request.Active, principal.GetUserId(), request.Reason, ct) is { } result
                 ? Results.Ok(result) : Results.NotFound();
         }).RequireAntiforgery();
 
@@ -636,5 +638,5 @@ public sealed record MarketRequest(Guid EventId, string Slug, string Title, stri
     DateTimeOffset ClosesAt, IReadOnlyList<OutcomeRequest> Outcomes, string? SourceSymbol, string? SourceInterval);
 public sealed record ResolutionPreviewRequest(Guid? WinningOutcomeId, bool Void, string EvidenceJson, string? SourceUrl);
 public sealed record AdminActionRequest(string Reason);
-public sealed record KillSwitchRequest(bool Active);
+public sealed record KillSwitchRequest(bool Active, string? Reason = null);
 public sealed record NaturalActivationRequest(bool IsActive, string Reason);

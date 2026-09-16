@@ -7,12 +7,16 @@ const snapshot = {
     levels: 3, levelSpacingAtoms: 100, quoteSize: 10, maxCashBudgetAtoms: 100000, maxInventoryPerOutcome: 100 },
   state: { lastRefreshAt: new Date(now).toISOString(), lastError: null, consecutiveErrors: 0 },
   runtimeEnabled: true, acceptsOrders: true, activeQuotes: 12, reservedQuoteAtoms: 10000,
+  fairValueValidUntil: new Date(now + 900000).toISOString(),
   refreshSeconds: 5, inventories: [], observedAt: new Date(now).toISOString(),
 };
 assert.equal(marketMakerStatus(snapshot, now), "Котирование активно");
 assert.equal(marketMakerStatus(snapshot, now + 14999), "Котирование активно");
 assert.equal(marketMakerStatus(snapshot, now + 15000), "Нет свежего подтверждения Worker");
 assert.equal(marketMakerStatus(snapshot, now + 15001), "Нет свежего подтверждения Worker");
+assert.equal(marketMakerStatus(snapshot, now - 1), "Нет свежего подтверждения Worker");
+assert.equal(marketMakerStatus({ ...snapshot, fairValueValidUntil: null }, now), "Нет действующей оценки MM");
+assert.equal(marketMakerStatus({ ...snapshot, fairValueValidUntil: new Date(now).toISOString() }, now), "Нет действующей оценки MM");
 assert.equal(marketMakerStatus({ ...snapshot, activeQuotes: 0 }, now), "Котировки отсутствуют");
 assert.equal(marketMakerStatus({ ...snapshot, acceptsOrders: false }, now), "Торговое окно закрыто");
 assert.equal(marketMakerStatus({ ...snapshot, runtimeEnabled: false }, now), "Отключён на запуске");

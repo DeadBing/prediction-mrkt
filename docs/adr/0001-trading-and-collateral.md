@@ -43,3 +43,9 @@ Public split/merge, N-outcome basket matching and negative-risk conversion remai
 - No automatic top-ups, early withdrawals, inventory unwind or dynamic allocation. After settlement, a separate short transaction returns the remaining cash to Treasury and persists the final result. Retries are idempotent; later positive credits can also be swept without resetting finalized loss usage. Platform safe-stop blocks funding, quoting and returns while cancellation stays available.
 
 See [MM pilot operations and migration procedure](../market-maker-pilot.md). Keep runtime disabled across the migration and until all API/worker binaries support the new wallet kind. After any capital approval, rollback must use a compatible forward repair; the migration refuses to discard the financial or approval history.
+
+### MM pricing acceptance — 2026-09-16
+
+The accepted first price policy permits only ManualBinary. An independent, explicitly sourced probability vector and observation/expiry timestamps are part of the existing two-admin capital approval. The vector sums to 10000 bps; validity is at most 15 minutes and ends no later than the betting cutoff. Participant orders, historical fills and initial probabilities cannot move MM fair value. Missing, future or expired evidence fails closed. Other templates remain excluded until their own price and occurrence policies are approved. Operators must stop manual quoting when its result becomes known; expiry is a maximum validity bound, not proof of economic accuracy.
+
+Matching independently validates both quote age and persisted Worker heartbeat under the trading locks, with an exclusive TTL boundary of max(15 seconds, three refresh intervals). New evidence requires a new independent approval; Worker cannot renew it. Start/stop/kill changes retain actor/reason/before/after in the same transaction. A-book, external hedging, funding and production activation are outside this change.

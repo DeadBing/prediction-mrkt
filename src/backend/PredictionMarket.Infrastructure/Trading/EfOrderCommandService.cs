@@ -149,6 +149,25 @@ internal sealed class EfOrderCommandService(
         // A wallet shared with another market can keep this command waiting beyond the betting cutoff.
         now = clock.GetUtcNow();
         if (!market.AcceptsOrdersAt(now)) throw new DomainException("Market is not open for trading.");
+        if (command.Source == OrderSource.MarketMaker || directMakers.Any(x => x.Source == OrderSource.MarketMaker))
+        {
+            var runtime = MarketMakerRuntimeOptions.Read(configuration);
+            var mmConfig = await db.MarketMakerConfigs.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == market.Id, cancellationToken);
+            var mmState = await db.MarketMakerStates.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == market.Id, cancellationToken);
+            var fairValue = await MarketMakerQuoteSafety.ReadAsync(db, market.Id, cancellationToken);
+            // Wallet/user locks can wait past either deadline. Check immediately before reservation and matching.
+            now = clock.GetUtcNow();
+            var quoteError = !runtime.Enabled || mmConfig is not { Enabled: true, KillSwitch: false } ||
+                !MarketMakerQuoteSafety.HasFreshHeartbeat(mmState?.LastRefreshAt, now, runtime.RefreshSeconds)
+                    ? "mm_quote_lease_expired" : null;
+            try { MarketMakerQuoteSafety.ValidateFairValue(market, outcomeIds, fairValue, now); }
+            catch (DomainException exception) { quoteError ??= exception.Message; }
+            if (command.Source == OrderSource.MarketMaker && quoteError is not null) throw new DomainException(quoteError);
+            eligibleDirectMakers = eligibleDirectMakers.Where(x => x.Source != OrderSource.MarketMaker ||
+                (quoteError is null && x.AccountId == mmConfig!.SystemAccountId &&
+                 MarketMakerQuoteSafety.HasFreshHeartbeat(x.CreatedAt, now, runtime.RefreshSeconds))).ToArray();
+            if (!market.AcceptsOrdersAt(now)) throw new DomainException("Market is not open for trading.");
+        }
         var order = Order.Create(command.AccountId, command.MarketId, command.OutcomeId, command.Side, command.TimeInForce,
             command.Source, command.LimitPriceAtoms, command.Quantity, command.ClientOrderId, checked(market.BookVersion + 1), now);
 

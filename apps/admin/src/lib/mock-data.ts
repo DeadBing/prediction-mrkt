@@ -525,6 +525,8 @@ export const resolutionRows: ResolutionCandidate[] = [
 ];
 
 export const jobRows: JobSummary[] = [
+  { id: "market-maker", name: "Системная ликвидность", group: "Matching", status: "disabled",
+    cadence: "5 s", lastRunAt: null, nextRunAt: null, durationMs: 0, processed: 0, failed: 0 },
   {
     id: "reference-quotes",
     name: "Котировки Twelve Data: поток и запасной REST",
@@ -1523,6 +1525,10 @@ export const marketMonitor: MarketMonitor = {
     },
   ],
   mm: {
+    inventories: [
+      { outcomeId: "out_btc_up", title: "UP", sortOrder: 0, quantity: 0, reservedQuantity: 0 },
+      { outcomeId: "out_btc_not_up", title: "NOT_UP", sortOrder: 1, quantity: 0, reservedQuantity: 0 },
+    ],
     runtimeEnabled: false,
     enabled: false,
     strategy: "future-feature-disabled",

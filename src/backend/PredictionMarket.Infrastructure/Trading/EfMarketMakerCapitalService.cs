@@ -26,7 +26,8 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
             var wallet = await db.WalletAccounts.AsNoTracking().SingleAsync(x => x.Id == capital.AccountId, cancellationToken);
             var risk = await EfMarketMakerRisk.ReadAsync(db, capital, checked(wallet.AvailableAtoms + wallet.ReservedAtoms), cancellationToken);
             view = new(capital.AccountId, capital.FundedAtoms, capital.MaxLossAtoms, capital.ReservedRiskAtoms, capital.Revision,
-                capital.ApprovedProposalId, wallet.AvailableAtoms, wallet.ReservedAtoms, capital.ReturnedAtoms, capital.FinalLossAtoms, capital.ReturnedAt, risk);
+                capital.ApprovedProposalId, wallet.AvailableAtoms, wallet.ReservedAtoms, capital.ReturnedAtoms, capital.FinalLossAtoms, capital.ReturnedAt, risk,
+                await MarketMakerQuoteSafety.ReadAsync(db, marketId, cancellationToken));
         }
         var pending = await db.MarketMakerCapitalProposals.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == marketId &&
             x.ConfirmedAt == null && x.CancelledAt == null, cancellationToken);
@@ -61,6 +62,9 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
         if (capital?.ReturnedAt is not null || request.CapitalAtoms < (capital?.FundedAtoms ?? 0))
             throw new DomainException("mm_capital_cannot_withdraw");
         var now = clock.GetUtcNow();
+        if (request.FairValue is not null)
+            MarketMakerQuoteSafety.ValidateFairValue(market,
+                await db.Outcomes.Where(x => x.MarketId == marketId).Select(x => x.Id).ToArrayAsync(cancellationToken), request.FairValue, now);
         var pending = await db.MarketMakerCapitalProposals.SingleOrDefaultAsync(x => x.MarketId == marketId &&
             x.ConfirmedAt == null && x.CancelledAt == null, cancellationToken);
         pending?.Cancel(now);
@@ -155,6 +159,9 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
             throw new DomainException("mm_capital_insufficient_funds");
         if (!market.AcceptsOrdersAt(clock.GetUtcNow())) throw new DomainException("mm_capital_market_closed");
         now = clock.GetUtcNow();
+        if (request.FairValue is not null)
+            MarketMakerQuoteSafety.ValidateFairValue(market,
+                await db.Outcomes.Where(x => x.MarketId == marketId).Select(x => x.Id).ToArrayAsync(cancellationToken), request.FairValue, now);
         Transfer(wallets[treasuryId], wallet, delta, LedgerJournalType.Adjustment, $"mm-capital:fund:{proposal.Id}", now);
         if (mintAtoms > 0)
         {

@@ -6,7 +6,7 @@ import { useAdminI18n } from "@/i18n/provider";
 
 const subscribe = () => () => {};
 
-export function LocalDateTime({ value }: { value: string }) {
+export function LocalDateTime({ value }: { value: string | null }) {
   const { locale } = useAdminI18n();
   const formatter = useMemo(() => new Intl.DateTimeFormat(localeTag(locale), {
     day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit",
@@ -14,11 +14,12 @@ export function LocalDateTime({ value }: { value: string }) {
   const formatted = useSyncExternalStore(
     subscribe,
     () => {
+      if (!value) return "—";
       const date = new Date(value);
       return Number.isNaN(date.getTime()) ? "—" : formatter.format(date);
     },
     () => "—",
   );
 
-  return <time dateTime={value}>{formatted}</time>;
+  return <time dateTime={value ?? undefined}>{formatted}</time>;
 }

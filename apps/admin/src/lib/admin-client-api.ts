@@ -75,6 +75,11 @@ const adminErrorMessages: Record<string, string> = {
   mm_capital_pilot_disabled: "Для финансирования включите пилот и задайте общий лимит риска",
   mm_capital_pilot_limit_exceeded: "Превышен общий лимит риска пилота",
   mm_capital_risk_limit: "Достигнут лимит потерь по худшему исходу",
+  mm_quote_lease_expired: "Нет свежего подтверждения Worker",
+  mm_fair_value_required: "Укажите источник, вероятности и срок оценки до 15 минут",
+  mm_fair_value_expired: "Срок оценки MM истёк",
+  mm_family_not_allowed: "MM доступен только для ManualBinary",
+  mm_switch_reason_required: "Укажите причину переключения MM: от 5 до 1000 символов",
   mm_capital_market_closed: "Финансирование доступно только в торговом окне рынка",
   mm_capital_cannot_withdraw: "Досрочное изъятие капитала и повторное финансирование рассчитанного рынка недоступны",
   mm_capital_insufficient_funds: "Недостаточно средств Treasury или свободного капитала для полных наборов",
@@ -304,8 +309,8 @@ export const updateMarketMaker = (marketId: string, input: MarketMakerConfigInpu
     body: JSON.stringify(input),
   });
 
-export const setMarketMakerKillSwitch = (marketId: string, active: boolean) =>
+export const setMarketMakerKillSwitch = (marketId: string, active: boolean, reason?: string) =>
   csrfRequest<MarketMakerRefreshResult>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker/kill-switch`, {
     method: "POST",
-    body: JSON.stringify({ active }),
+    body: JSON.stringify({ active, reason }),
   });

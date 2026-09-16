@@ -121,7 +121,8 @@ class MockAdminApi implements AdminApi {
       openOrderHumanParticipantsTotal: new Set(allOpenOrders.map((order) => order.user?.id).filter(Boolean)).size,
       openOrders,
       fills,
-      mm: { ...marketMonitor.mm, fairValue: market.yesPrice },
+      mm: { ...marketMonitor.mm, fairValue: market.yesPrice,
+        inventories: marketMonitor.mm.inventories?.map((item) => ({ ...item, outcomeId: item.outcomeId.replace("btc", asset) })) },
     };
   }
 

@@ -430,6 +430,7 @@ export interface ResolutionPreviewResult {
 }
 
 export interface MarketMakerConfigInput {
+  reason?: string;
   systemAccountId: string;
   enabled: boolean;
   spreadAtoms: number;
@@ -441,6 +442,7 @@ export interface MarketMakerConfigInput {
 }
 
 export interface MarketMakerResponse {
+  fairValueValidUntil: string | null;
   runtimeEnabled: boolean;
   refreshSeconds: number;
   activeQuotes: number;
@@ -475,7 +477,15 @@ export interface MarketMakerRefreshResult {
   error: string | null;
 }
 
+export interface MarketMakerFairValue {
+  source: string;
+  observedAt: string;
+  validUntil: string;
+  probabilitiesBps: Record<string, number>;
+}
+
 export interface MarketMakerCapitalRequest extends Omit<MarketMakerConfigInput, "systemAccountId" | "enabled"> {
+  fairValue?: MarketMakerFairValue | null;
   id: string;
   capitalAtoms: number;
   maxLossAtoms: number;
@@ -506,6 +516,7 @@ export interface MarketMakerCapitalSnapshot {
     reservedRiskAtoms: number;
     revision: number;
     approvedProposalId: string;
+    fairValue: MarketMakerFairValue | null;
     availableAtoms: number;
     reservedAtoms: number;
     returnedAtoms: number;
@@ -537,11 +548,11 @@ export interface JobSummary {
   id: string;
   name: string;
   group: string;
-  status: "healthy" | "warning" | "failed" | "paused";
+  status: "healthy" | "warning" | "failed" | "paused" | "disabled" | "idle" | "stale" | "error";
   cadence: string;
-  lastRunAt: string;
+  lastRunAt: string | null;
   durationMs: number;
-  nextRunAt: string;
+  nextRunAt: string | null;
   processed: number;
   failed: number;
 }

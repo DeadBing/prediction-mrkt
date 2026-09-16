@@ -31,7 +31,7 @@ public sealed partial class PostgresTradingRaceTests
         var seed = await SeedMakerAsync(database, clock);
         await using var db = database.CreateDbContext();
         var maker = Maker(db, clock);
-        var configured = await maker.ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId));
+        var configured = await maker.ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId), seed.AdminId);
         Assert.True(configured.Refreshed, configured.Error);
         Assert.Equal(12, configured.QuotesPlaced);
         var originalQuotes = await db.Orders.AsNoTracking().Select(x => x.Id).ToArrayAsync();
@@ -127,7 +127,7 @@ public sealed partial class PostgresTradingRaceTests
         var clock = new MutableTimeProvider(Now);
         var seed = await SeedMakerAsync(database, clock);
         await using var setup = database.CreateDbContext();
-        Assert.True((await Maker(setup, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId))).Refreshed);
+        Assert.True((await Maker(setup, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId), seed.AdminId)).Refreshed);
         var participant = await new EfOrderCommandService(setup, new OrderMatchingEngine(), clock, MakerRuntime).PlaceAsync(
             new PlaceOrderCommand(seed.ParticipantAccountId, seed.MarketId, seed.YesId, OrderSide.Buy,
                 OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 100, 1, Guid.NewGuid()));
@@ -153,8 +153,8 @@ public sealed partial class PostgresTradingRaceTests
             Assert.Equal(12, await setup.Orders.AsNoTracking().CountAsync(x => originalQuotes.Contains(x.Id) &&
                 (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled)));
             async Task<MarketMakerRefreshResult?> StopAsync() => killSwitch
-                ? await Maker(stopDb, clock).SetKillSwitchAsync(seed.MarketId, true)
-                : await Maker(stopDb, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId) with { Enabled = false });
+                ? await Maker(stopDb, clock).SetKillSwitchAsync(seed.MarketId, true, seed.AdminId)
+                : await Maker(stopDb, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId) with { Enabled = false }, seed.AdminId);
             stopTask = StopAsync();
             Assert.True(await WaitForDatabaseWaitAsync(database.ConnectionString, "mm-stop", "Lock", null));
             Assert.False(stopTask.IsCompleted);
@@ -185,7 +185,7 @@ public sealed partial class PostgresTradingRaceTests
         var clock = new MutableTimeProvider(Now);
         var seed = await SeedMakerAsync(database, clock);
         await using var db = database.CreateDbContext();
-        Assert.True((await Maker(db, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId))).Refreshed);
+        Assert.True((await Maker(db, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId), seed.AdminId)).Refreshed);
         var oldCount = await db.Orders.CountAsync();
         Guid? rolledBackOrder = null;
         var failing = new InterceptingMakerCommands(new EfOrderCommandService(db, new OrderMatchingEngine(), clock, MakerRuntime), result =>
@@ -218,8 +218,8 @@ public sealed partial class PostgresTradingRaceTests
         var second = await SeedMakerAsync(database, clock);
         await using var db = database.CreateDbContext();
         var maker = Maker(db, clock);
-        Assert.True((await maker.ConfigureMarketAsync(first.MarketId, MakerSettings(first.AccountId))).Refreshed);
-        Assert.True((await maker.ConfigureMarketAsync(second.MarketId, MakerSettings(second.AccountId))).Refreshed);
+        Assert.True((await maker.ConfigureMarketAsync(first.MarketId, MakerSettings(first.AccountId), first.AdminId)).Refreshed);
+        Assert.True((await maker.ConfigureMarketAsync(second.MarketId, MakerSettings(second.AccountId), second.AdminId)).Refreshed);
         db.MarketMakerStates.Remove(await db.MarketMakerStates.SingleAsync(x => x.MarketId == first.MarketId));
         await db.SaveChangesAsync();
         clock.SetUtcNow(Now.AddSeconds(10));
@@ -238,7 +238,7 @@ public sealed partial class PostgresTradingRaceTests
         var clock = new MutableTimeProvider(Now);
         var seed = await SeedMakerAsync(database, clock);
         await using var setup = database.CreateDbContext();
-        Assert.True((await Maker(setup, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId))).Refreshed);
+        Assert.True((await Maker(setup, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId), seed.AdminId)).Refreshed);
         await using var refreshDb = database.CreateDbContext("mm-safety-refresh");
         await using var participantDb = database.CreateDbContext("mm-safety-participant");
         await using var safetyDb = database.CreateDbContext("mm-safety-reconcile");
@@ -275,7 +275,7 @@ public sealed partial class PostgresTradingRaceTests
     }
 
     private static MarketMakerConfiguration MakerSettings(Guid accountId) =>
-        new(accountId, true, MaxCashBudgetAtoms: 400_000, MaxInventoryPerOutcome: 100);
+        new(accountId, true, MaxCashBudgetAtoms: 400_000, MaxInventoryPerOutcome: 100, Reason: "Start approved fixture");
 
     private static EfMarketMakerService Maker(PredictionMarketDbContext db, TimeProvider clock, IOrderCommandService? commands = null) =>
         new(db, commands ?? new EfOrderCommandService(db, new OrderMatchingEngine(), clock, MakerRuntime),
@@ -314,11 +314,14 @@ public sealed partial class PostgresTradingRaceTests
         var capitalService = new EfMarketMakerCapitalService(db,
             new EfOrderCommandService(db, new OrderMatchingEngine(), clock, MakerRuntime), MakerRuntime, clock);
         var proposal = await capitalService.ProposeAsync(market.Id, admin.Id,
-            new MarketMakerCapitalRequest(Guid.NewGuid(), 1_500_000, 600_000, 50, 200, 3, 100, 10, 400_000, 100, "Fund isolated MM fixture"));
+            new MarketMakerCapitalRequest(Guid.NewGuid(), 1_500_000, 600_000, 50, 200, 3, 100, 10, 400_000, 100, "Fund isolated MM fixture", FixtureFairValue(yes.Id, no.Id, clock.GetUtcNow())));
         await capitalService.ConfirmAsync(market.Id, proposal.Id, approver.Id);
         var accountId = (await capitalService.GetAsync(market.Id)).Capital!.AccountId;
         return new MakerMarket(market.Id, yes.Id, no.Id, accountId, participant.Id, admin.Id, approver.Id);
     }
+
+    private static MarketMakerFairValue FixtureFairValue(Guid yesId, Guid noId, DateTimeOffset at) =>
+        new("Independent test evidence", at, at.AddMinutes(15), new Dictionary<Guid, int> { [yesId] = 5000, [noId] = 5000 });
 
     private sealed record MakerMarket(Guid MarketId, Guid YesId, Guid NoId, Guid AccountId, Guid ParticipantAccountId, Guid AdminId, Guid ApproverId);
 
