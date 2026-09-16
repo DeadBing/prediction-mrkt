@@ -157,6 +157,8 @@ internal sealed class OddsApiFootballOddsProvider(
         int creditsUsed, int? creditsRemaining, int? creditsUsedTotal, bool success, string? error, int? httpStatus,
         CancellationToken cancellationToken)
     {
+        if (endpoint.Length > FootballOddsApiRequestLog.MaximumEndpointLength)
+            endpoint = endpoint[..(FootballOddsApiRequestLog.MaximumEndpointLength - 3)] + "...";
         db.FootballOddsApiRequestLogs.Add(FootballOddsApiRequestLog.Create(timestamp, endpoint, requestType, sportKey,
             creditsUsed, creditsRemaining, creditsUsedTotal, success, error, httpStatus));
         await db.SaveChangesAsync(cancellationToken);

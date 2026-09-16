@@ -58,7 +58,8 @@ public static class MediaFileValidator
 
 public static class MediaObjectNameValidator
 {
-    private static readonly HashSet<string> AllowedPrefixes = new(StringComparer.Ordinal) { "avatars", "events" };
+    private static readonly HashSet<string> GuidNamedPrefixes = new(StringComparer.Ordinal) { "avatars", "events" };
+    private static readonly HashSet<string> WhiteLabelAssetNames = new(StringComparer.Ordinal) { "logo", "favicon" };
 
     public static bool TryValidate(string? objectName, out MediaFileFormat format)
     {
@@ -69,12 +70,23 @@ public static class MediaObjectNameValidator
             return false;
 
         var segments = objectName.Split('/');
-        if (segments.Length != 3 || !AllowedPrefixes.Contains(segments[0]) || !IsGuidSegment(segments[1]))
+        if (segments.Length != 3 || !IsGuidSegment(segments[1]))
             return false;
 
         var dot = segments[2].LastIndexOf('.');
-        if (dot <= 0 || dot != segments[2].IndexOf('.') || !IsGuidSegment(segments[2][..dot]))
+        if (dot <= 0 || dot != segments[2].IndexOf('.'))
             return false;
+
+        var fileName = segments[2][..dot];
+        if (GuidNamedPrefixes.Contains(segments[0]))
+        {
+            if (!IsGuidSegment(fileName)) return false;
+        }
+        else if (segments[0] == "white-labels")
+        {
+            if (!WhiteLabelAssetNames.Contains(fileName)) return false;
+        }
+        else return false;
 
         return MediaFileValidator.TryFromExtension(segments[2][(dot + 1)..], out format);
     }

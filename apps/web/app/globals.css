@@ -1212,11 +1212,23 @@ h1, h2, h3, p { margin-top: 0; }
 .wl-field input:focus-visible { outline: 2px solid var(--lime); outline-offset: 1px; }
 .wl-field input::placeholder { color: var(--placeholder); }
 .wl-field__error { color: var(--danger-copy); font-size: 11px; font-style: normal; }
+.wl-file-field { display: grid; gap: 6px; }
+.wl-file-field > span { color: var(--muted-bright); font-size: 11px; font-weight: 640; letter-spacing: .03em; text-transform: uppercase; }
+.wl-file-field__picker { display: flex; min-height: 40px; align-items: center; gap: 9px; padding: 0 12px; overflow: hidden; border: 1px dashed var(--line-hover); border-radius: var(--radius-sm); color: var(--text); background: var(--inset); cursor: pointer; font-size: 13px; }
+.wl-file-field__picker:hover { border-color: var(--lime); background: var(--surface-mute); }
+.wl-file-field__picker span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wl-file-field__picker input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.wl-file-field small { color: var(--muted); font-size: 11px; }
 
 .wl-preset-row { display: inline-flex; gap: 6px; }
 .wl-preset-row button { min-height: 30px; padding: 0 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-mute); color: var(--muted-bright); font-size: 11px; font-weight: 640; cursor: pointer; }
 .wl-preset-row button:hover { border-color: var(--line-hover); color: var(--text); }
 
+.wl-color-section { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line-soft); }
+.wl-color-section:first-of-type { padding-top: 0; border-top: 0; }
+.wl-color-section__heading { display: grid; gap: 3px; }
+.wl-color-section__heading h3 { margin: 0; color: var(--text); font-size: 13px; font-weight: 680; }
+.wl-color-section__heading p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
 .wl-color { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; }
 .wl-color > label { color: var(--text); font-size: 13px; }
 .wl-color__inputs { display: inline-flex; align-items: center; gap: 8px; }
@@ -1249,7 +1261,7 @@ h1, h2, h3, p { margin-top: 0; }
 
 /* The frame owns the brand palette: everything below reads var(--bg), var(--lime) and friends. */
 .wl-preview-frame { display: grid; gap: 16px; overflow: hidden; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--text); }
-.wl-preview-header { display: flex; align-items: center; gap: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.wl-preview-header { display: flex; align-items: center; gap: 14px; margin: -16px -16px 0; padding: 16px; border-bottom: 1px solid var(--line); background: var(--header-bg); }
 .wl-preview-logo { display: inline-flex; align-items: center; gap: 9px; min-width: 0; }
 .wl-preview-logo img { width: 28px; height: 28px; border-radius: 8px; object-fit: cover; }
 .wl-preview-logo i { display: grid; width: 28px; height: 28px; place-items: center; border-radius: 8px; background: var(--lime); color: var(--on-accent); font-size: 11px; font-style: normal; font-weight: 750; }

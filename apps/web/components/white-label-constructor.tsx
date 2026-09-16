@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
-import { Check, ExternalLink, Loader2, Palette, RotateCcw } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { Check, ExternalLink, ImageUp, Loader2, Palette, RotateCcw } from "lucide-react";
 import {
   BrowserApiError,
   saveWhiteLabelDraft,
+  uploadWhiteLabelDraftMedia,
   updateWhiteLabelDraft,
   type WhiteLabelDraftPayload,
   type WhiteLabelDraftResponse,
@@ -13,26 +14,39 @@ import {
 import {
   brandFieldErrors,
   brandInitials,
-  constructorTokens,
   contrastingInk,
   defaultConstructorColors,
+  defaultConstructorExtraTokens,
+  headerBackgroundToken,
   lightConstructorColors,
+  lightConstructorExtraTokens,
   modeForColors,
   normalizeHexColor,
   paletteFromConstructor,
   paletteStyle,
   type BrandFields,
   type ConstructorColors,
+  type ConstructorExtraTokens,
   type ConstructorToken,
 } from "@/lib/white-label";
 import { useI18n } from "./i18n-provider";
 
 const MAXIMUM_SCHEME_NAME = 120;
+const MAXIMUM_MEDIA_BYTES = 5 * 1024 * 1024;
+const allowedBrandMediaTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+type BrandMediaAsset = "logo" | "favicon";
+type BrandMediaFiles = Record<BrandMediaAsset, File | null>;
+type BrandMediaPreviews = Record<BrandMediaAsset, string | null>;
 
 export function WhiteLabelConstructor() {
   const { t, locale } = useI18n();
   const [colors, setColors] = useState<ConstructorColors>(defaultConstructorColors);
+  const [extraTokens, setExtraTokens] = useState<ConstructorExtraTokens>(defaultConstructorExtraTokens);
   const [fields, setFields] = useState<BrandFields>({ name: "", logoUrl: "", faviconUrl: "", supportEmail: "" });
+  const [mediaFiles, setMediaFiles] = useState<BrandMediaFiles>({ logo: null, favicon: null });
+  const [mediaPreviews, setMediaPreviews] = useState<BrandMediaPreviews>({ logo: null, favicon: null });
+  const [mediaErrors, setMediaErrors] = useState<Partial<Record<BrandMediaAsset, string>>>({});
+  const mediaObjectUrls = useRef<BrandMediaPreviews>({ logo: null, favicon: null });
   const [saved, setSaved] = useState<WhiteLabelDraftResponse | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,6 +60,13 @@ export function WhiteLabelConstructor() {
   const mode = modeForColors(colors);
   const errors = brandFieldErrors(fields);
   const brandName = fields.name.trim() || t("Ваш бренд", "Your brand");
+  const logoPreviewUrl = mediaPreviews.logo ?? fields.logoUrl.trim();
+
+  useEffect(() => () => {
+    for (const objectUrl of Object.values(mediaObjectUrls.current)) {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    }
+  }, []);
 
   const tokenLabels: Record<ConstructorToken, string> = {
     background: t("Фон страницы", "Page background"),
@@ -55,6 +76,24 @@ export function WhiteLabelConstructor() {
     textPrimary: t("Основной текст", "Body text"),
     border: t("Границы", "Borders"),
   };
+
+  const colorSections: Array<{ title: string; description: string; tokens: ConstructorToken[] }> = [
+    {
+      title: t("Основная область", "Main area"),
+      description: t("Фон и основной текст страницы.", "Page background and body text."),
+      tokens: ["background", "textPrimary"],
+    },
+    {
+      title: t("Карточки", "Cards"),
+      description: t("Поверхность карточек и их границы.", "Card surface and borders."),
+      tokens: ["surface", "border"],
+    },
+    {
+      title: t("Кнопки", "Buttons"),
+      description: t("Акцентный цвет и текст на кнопке.", "Accent colour and button text."),
+      tokens: ["accent", "accentContrast"],
+    },
+  ];
 
   const fieldErrorText: Record<"required" | "tooLong" | "invalid", string> = {
     required: t("Укажите название бренда.", "Enter a brand name."),
@@ -73,6 +112,34 @@ export function WhiteLabelConstructor() {
     setTouched((current) => ({ ...current, [key]: true }));
   }
 
+  function replaceMediaPreview(asset: BrandMediaAsset, nextUrl: string | null) {
+    const previous = mediaObjectUrls.current[asset];
+    if (previous) URL.revokeObjectURL(previous);
+    mediaObjectUrls.current[asset] = nextUrl;
+    setMediaPreviews((current) => ({ ...current, [asset]: nextUrl }));
+  }
+
+  function selectMedia(asset: BrandMediaAsset, event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    // Let someone select the same file again after correcting an upload error.
+    event.target.value = "";
+    if (!file) return;
+
+    const assetName = asset === "logo" ? t("логотип", "logo") : t("favicon", "favicon");
+    if (!allowedBrandMediaTypes.has(file.type)) {
+      setMediaErrors((current) => ({ ...current, [asset]: t(`Выберите для ${assetName} изображение JPEG, PNG, WebP или GIF.`, `Choose a JPEG, PNG, WebP, or GIF image for the ${assetName}.`) }));
+      return;
+    }
+    if (file.size === 0 || file.size > MAXIMUM_MEDIA_BYTES) {
+      setMediaErrors((current) => ({ ...current, [asset]: t(`Файл ${assetName} должен быть не больше 5 МБ и не пустым.`, `The ${assetName} file must be non-empty and no larger than 5 MiB.`) }));
+      return;
+    }
+
+    replaceMediaPreview(asset, URL.createObjectURL(file));
+    setMediaFiles((current) => ({ ...current, [asset]: file }));
+    setMediaErrors((current) => ({ ...current, [asset]: undefined }));
+  }
+
   function setColor(token: ConstructorToken, value: string) {
     setColors((current) => ({ ...current, [token]: value }));
     // A saved draft stays linked, so the next save replaces it rather than creating a near-identical brand.
@@ -83,12 +150,44 @@ export function WhiteLabelConstructor() {
     if (normalized) setColor(token, normalized);
   }
 
-  function applyPreset(preset: ConstructorColors) {
+  function applyPreset(preset: ConstructorColors, presetExtraTokens: ConstructorExtraTokens) {
     setColors(preset);
+    setExtraTokens(presetExtraTokens);
   }
 
   function useReadableButtonText() {
     setColor("accentContrast", contrastingInk(colors.accent));
+  }
+
+  function draftPayload(brandFields: BrandFields): WhiteLabelDraftPayload {
+    const trimmedName = brandFields.name.trim();
+    return {
+      name: trimmedName,
+      defaultLocale: locale,
+      logoUrl: brandFields.logoUrl.trim() || null,
+      faviconUrl: brandFields.faviconUrl.trim() || null,
+      supportEmail: brandFields.supportEmail.trim() || null,
+      colorSchemes: [{
+        mode,
+        name: `${trimmedName} ${mode === "Light" ? "light" : "dark"}`.slice(0, MAXIMUM_SCHEME_NAME),
+        palette,
+        extraTokens,
+      }],
+    };
+  }
+
+  async function uploadSelectedMedia(draftId: string): Promise<Partial<BrandFields>> {
+    const uploads = await Promise.all((Object.entries(mediaFiles) as Array<[BrandMediaAsset, File | null]>).map(async ([asset, file]) => {
+      if (!file) return null;
+      const response = await uploadWhiteLabelDraftMedia(draftId, asset, file);
+      return [asset, response.mediaUrl] as const;
+    }));
+    const uploaded: Partial<BrandFields> = {};
+    for (const item of uploads) {
+      if (!item) continue;
+      uploaded[item[0] === "logo" ? "logoUrl" : "faviconUrl"] = item[1];
+    }
+    return uploaded;
   }
 
   async function save() {
@@ -101,25 +200,22 @@ export function WhiteLabelConstructor() {
     setSaving(true);
     setError(null);
     setNeedsLogin(false);
-    const trimmedName = fields.name.trim();
-    const payload: WhiteLabelDraftPayload = {
-      name: trimmedName,
-      defaultLocale: locale,
-      logoUrl: fields.logoUrl.trim() || null,
-      faviconUrl: fields.faviconUrl.trim() || null,
-      supportEmail: fields.supportEmail.trim() || null,
-      colorSchemes: [{
-        mode,
-        name: `${trimmedName} ${mode === "Light" ? "light" : "dark"}`.slice(0, MAXIMUM_SCHEME_NAME),
-        palette,
-      }],
-    };
-
     try {
-      const response = saved
-        ? await updateWhiteLabelDraft(saved.id, payload)
-        : await saveWhiteLabelDraft(payload);
+      let response = saved
+        ? await updateWhiteLabelDraft(saved.id, draftPayload(fields))
+        : await saveWhiteLabelDraft(draftPayload(fields));
       setSaved(response);
+
+      const uploaded = await uploadSelectedMedia(response.id);
+      if (Object.keys(uploaded).length > 0) {
+        const updatedFields = { ...fields, ...uploaded };
+        response = await updateWhiteLabelDraft(response.id, draftPayload(updatedFields));
+        setFields(updatedFields);
+        setMediaFiles({ logo: null, favicon: null });
+        replaceMediaPreview("logo", null);
+        replaceMediaPreview("favicon", null);
+        setSaved(response);
+      }
     } catch (failure) {
       if (failure instanceof BrowserApiError && (failure.status === 401 || failure.status === 403)) {
         setNeedsLogin(true);
@@ -163,26 +259,26 @@ export function WhiteLabelConstructor() {
               />
               {fieldError("name")}
             </label>
-            <label className="wl-field">
-              <span>{t("Ссылка на логотип", "Logo URL")}</span>
-              <input
-                type="url"
-                value={fields.logoUrl}
-                placeholder="https://cdn.example.com/logo.svg"
-                onChange={(event) => editField("logoUrl", event.target.value)}
-              />
-              {fieldError("logoUrl")}
-            </label>
-            <label className="wl-field">
-              <span>{t("Ссылка на favicon", "Favicon URL")}</span>
-              <input
-                type="url"
-                value={fields.faviconUrl}
-                placeholder="https://cdn.example.com/favicon.png"
-                onChange={(event) => editField("faviconUrl", event.target.value)}
-              />
-              {fieldError("faviconUrl")}
-            </label>
+            <div className="wl-file-field">
+              <span>{t("Логотип", "Logo")}</span>
+              <label className="wl-file-field__picker">
+                <ImageUp size={15} aria-hidden="true" />
+                <span>{mediaFiles.logo ? mediaFiles.logo.name : t("Выбрать файл", "Choose file")}</span>
+                <input type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={(event) => selectMedia("logo", event)} />
+              </label>
+              <small>{t("JPEG, PNG, WebP или GIF · до 5 МБ", "JPEG, PNG, WebP, or GIF · up to 5 MiB")}</small>
+              {mediaErrors.logo ? <em className="wl-field__error">{mediaErrors.logo}</em> : null}
+            </div>
+            <div className="wl-file-field">
+              <span>{t("Favicon", "Favicon")}</span>
+              <label className="wl-file-field__picker">
+                <ImageUp size={15} aria-hidden="true" />
+                <span>{mediaFiles.favicon ? mediaFiles.favicon.name : t("Выбрать файл", "Choose file")}</span>
+                <input type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={(event) => selectMedia("favicon", event)} />
+              </label>
+              <small>{t("JPEG, PNG, WebP или GIF · до 5 МБ", "JPEG, PNG, WebP, or GIF · up to 5 MiB")}</small>
+              {mediaErrors.favicon ? <em className="wl-field__error">{mediaErrors.favicon}</em> : null}
+            </div>
             <label className="wl-field">
               <span>{t("Почта поддержки", "Support email")}</span>
               <input
@@ -199,32 +295,71 @@ export function WhiteLabelConstructor() {
             <div className="wl-panel__heading">
               <h2>{t("Цвета", "Colours")}</h2>
               <div className="wl-preset-row">
-                <button type="button" onClick={() => applyPreset(defaultConstructorColors)}>{t("Тёмная основа", "Dark base")}</button>
-                <button type="button" onClick={() => applyPreset(lightConstructorColors)}>{t("Светлая основа", "Light base")}</button>
+                <button type="button" onClick={() => applyPreset(defaultConstructorColors, defaultConstructorExtraTokens)}>{t("Тёмная основа", "Dark base")}</button>
+                <button type="button" onClick={() => applyPreset(lightConstructorColors, lightConstructorExtraTokens)}>{t("Светлая основа", "Light base")}</button>
               </div>
             </div>
-            {constructorTokens.map((token) => (
-              <div className="wl-color" key={token}>
-                <label htmlFor={`wl-color-${token}`}>{tokenLabels[token]}</label>
+            <div className="wl-color-section">
+              <div className="wl-color-section__heading">
+                <h3>{t("Шапка", "Header")}</h3>
+                <p>{t("Отдельный фон верхней панели сайта.", "A separate background for the top site bar.")}</p>
+              </div>
+              <div className="wl-color">
+                <label htmlFor="wl-color-header-background">{t("Фон шапки", "Header background")}</label>
                 <div className="wl-color__inputs">
                   <input
-                    id={`wl-color-${token}`}
+                    id="wl-color-header-background"
                     type="color"
-                    value={colors[token]}
-                    aria-label={tokenLabels[token]}
-                    onChange={(event) => setColor(token, event.target.value)}
+                    value={extraTokens[headerBackgroundToken]}
+                    aria-label={t("Фон шапки", "Header background")}
+                    onChange={(event) => setExtraTokens({ [headerBackgroundToken]: event.target.value })}
                   />
                   <input
                     type="text"
                     className="wl-color__hex"
-                    value={colors[token]}
+                    value={extraTokens[headerBackgroundToken]}
                     spellCheck={false}
                     maxLength={7}
-                    aria-label={`${tokenLabels[token]} — HEX`}
-                    onChange={(event) => setColors((current) => ({ ...current, [token]: event.target.value }))}
-                    onBlur={(event) => commitHex(token, event.target.value)}
+                    aria-label={`${t("Фон шапки", "Header background")} — HEX`}
+                    onChange={(event) => setExtraTokens({ [headerBackgroundToken]: event.target.value })}
+                    onBlur={(event) => {
+                      const normalized = normalizeHexColor(event.target.value);
+                      if (normalized) setExtraTokens({ [headerBackgroundToken]: normalized });
+                    }}
                   />
                 </div>
+              </div>
+            </div>
+            {colorSections.map((section) => (
+              <div className="wl-color-section" key={section.title}>
+                <div className="wl-color-section__heading">
+                  <h3>{section.title}</h3>
+                  <p>{section.description}</p>
+                </div>
+                {section.tokens.map((token) => (
+                  <div className="wl-color" key={token}>
+                    <label htmlFor={`wl-color-${token}`}>{tokenLabels[token]}</label>
+                    <div className="wl-color__inputs">
+                      <input
+                        id={`wl-color-${token}`}
+                        type="color"
+                        value={colors[token]}
+                        aria-label={tokenLabels[token]}
+                        onChange={(event) => setColor(token, event.target.value)}
+                      />
+                      <input
+                        type="text"
+                        className="wl-color__hex"
+                        value={colors[token]}
+                        spellCheck={false}
+                        maxLength={7}
+                        aria-label={`${tokenLabels[token]} — HEX`}
+                        onChange={(event) => setColors((current) => ({ ...current, [token]: event.target.value }))}
+                        onBlur={(event) => commitHex(token, event.target.value)}
+                      />
+                    </div>
+                  </div>
+                ))}
               </div>
             ))}
             <div className="wl-color__hint">
@@ -264,12 +399,12 @@ export function WhiteLabelConstructor() {
         </form>
 
         <div className="wl-constructor__preview" aria-label={t("Предпросмотр сайта", "Site preview")}>
-          <div className="wl-preview-frame" style={paletteStyle(palette)} data-mode={mode.toLowerCase()}>
+          <div className="wl-preview-frame" style={paletteStyle(palette, extraTokens)} data-mode={mode.toLowerCase()}>
             <div className="wl-preview-header">
               <span className="wl-preview-logo">
-                {fields.logoUrl.trim()
-                  // eslint-disable-next-line @next/next/no-img-element -- an arbitrary operator URL cannot be pre-declared for next/image
-                  ? <img src={fields.logoUrl.trim()} alt="" width={28} height={28} />
+                {logoPreviewUrl
+                  // eslint-disable-next-line @next/next/no-img-element -- the selected local file and API media URL cannot be pre-declared for next/image
+                  ? <img src={logoPreviewUrl} alt="" width={28} height={28} />
                   : <i>{brandInitials(brandName)}</i>}
                 <strong>{brandName}</strong>
               </span>

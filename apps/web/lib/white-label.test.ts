@@ -30,6 +30,12 @@ assert.equal(style["--bg"], "#080b0d");
 assert.equal(style["--lime"], "#c9ff65");
 assert.equal(style["--on-accent"], "#0a1005");
 
+// A header can be distinct from the page ground. Overrides are applied to both the live preview and the brand page,
+// while malformed values stay out of the inline style even if an unexpected response somehow reaches the client.
+const headerStyle = paletteStyle(palette, { "--header-bg": "#123456", "--unsafe": "url(https://attacker.test)" }) as unknown as Record<string, string>;
+assert.equal(headerStyle["--header-bg"], "#123456");
+assert.equal(headerStyle["--unsafe"], undefined);
+
 // A brand palette is applied to a wrapper, not to :root, so every colour variable globals.css defines must be
 // re-emitted here. One left out would keep the platform's value inside brand content — invisible for a dark brand
 // over the dark theme, and unreadable for a light brand seen by a viewer whose theme is dark.

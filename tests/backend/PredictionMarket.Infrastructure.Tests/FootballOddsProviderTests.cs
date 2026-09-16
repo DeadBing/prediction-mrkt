@@ -265,6 +265,83 @@ public sealed class FootballOddsProviderTests
         Assert.Equal(2, result.CreditsUsed);
     }
 
+    [Theory]
+    [InlineData("odds", HttpStatusCode.OK)]
+    [InlineData("odds", HttpStatusCode.BadGateway)]
+    [InlineData("scores", HttpStatusCode.OK)]
+    [InlineData("scores", HttpStatusCode.BadGateway)]
+    public async Task Long_batched_requests_preserve_results_and_credit_logs(string requestType, HttpStatusCode status)
+    {
+        await using var db = new PredictionMarketDbContext(
+            new DbContextOptionsBuilder<PredictionMarketDbContext>()
+                .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var eventCount = requestType == "odds" ? 20 : 40;
+        var eventIds = Enumerable.Range(2, eventCount - 1).Select(value => value.ToString("x32"))
+            .Prepend("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01").ToArray();
+        var successful = status == HttpStatusCode.OK;
+        var cost = requestType == "odds" ? 1 : 2;
+        var requests = 0;
+        using var handler = new RecordingHandler(_ =>
+        {
+            requests++;
+            var response = new HttpResponseMessage(status)
+            {
+                Content = new StringContent(requestType == "odds" ? OddsPayload : ScoresPayload,
+                    Encoding.UTF8, "application/json")
+            };
+            response.Headers.TryAddWithoutValidation("x-requests-last", cost.ToString());
+            return response;
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://api.the-odds-api.com/v4/") };
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["FootballOdds:ApiKey"] = "test-key"
+        }).Build();
+        var clock = new FixedClock(new DateTimeOffset(2026, 9, 12, 18, 30, 0, TimeSpan.Zero));
+        var provider = new OddsApiFootballOddsProvider(http, new OddsApiCreditLedger(db, clock), db, clock,
+            configuration);
+
+        if (requestType == "odds")
+        {
+            var result = await provider.FetchOddsAsync("soccer_germany_bundesliga", eventIds);
+            Assert.Equal(successful, result.IsAvailable);
+            if (successful)
+            {
+                Assert.Equal(3, result.Quotes!.Count);
+                Assert.Contains(eventIds[^1], Uri.UnescapeDataString(result.SourceUrl!));
+            }
+        }
+        else
+        {
+            var result = await provider.FetchConfirmedScoresAsync("soccer_germany_bundesliga", eventIds, 3);
+            Assert.Equal(successful, result.IsAvailable);
+            if (successful)
+            {
+                Assert.Single(result.Scores!);
+                Assert.Contains(eventIds[^1], Uri.UnescapeDataString(result.SourceUrl!));
+                Assert.Contains(eventIds[^1], Uri.UnescapeDataString(result.VerificationSourceUrl!));
+            }
+        }
+
+        Assert.Equal(requestType == "scores" && successful ? 2 : 1, requests);
+        Assert.NotNull(handler.LastRequestUri);
+        Assert.Contains($"eventIds={string.Join(',', eventIds)}",
+            Uri.UnescapeDataString(handler.LastRequestUri.Query), StringComparison.Ordinal);
+        var logs = await db.FootballOddsApiRequestLogs.AsNoTracking().ToListAsync();
+        Assert.Equal(requests, logs.Count);
+        Assert.All(logs, entry =>
+        {
+            Assert.InRange(entry.Endpoint.Length, 1, 400);
+            Assert.StartsWith($"sports/soccer_germany_bundesliga/{requestType}?", entry.Endpoint, StringComparison.Ordinal);
+            Assert.DoesNotContain("test-key", entry.Endpoint, StringComparison.Ordinal);
+            Assert.Equal(successful, entry.Success);
+            Assert.Equal((int)status, entry.HttpStatus);
+            Assert.Equal(cost, entry.CreditsUsed);
+        });
+        Assert.Equal(cost * requests,
+            await db.FootballOddsMonthlyCreditUsages.AsNoTracking().Select(x => x.CreditsUsed).SingleAsync());
+    }
+
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;

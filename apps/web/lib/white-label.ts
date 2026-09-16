@@ -80,6 +80,23 @@ export const lightConstructorColors: ConstructorColors = {
   border: "#d3d9d0",
 };
 
+/**
+ * Header paint is an override rather than another stored palette column. A header can be a distinct band without
+ * changing the page ground, and `ExtraTokensJson` is the contract-approved home for that long-tail presentation
+ * choice.
+ */
+export const headerBackgroundToken = "--header-bg";
+
+export type ConstructorExtraTokens = Record<typeof headerBackgroundToken, string>;
+
+export const defaultConstructorExtraTokens: ConstructorExtraTokens = {
+  [headerBackgroundToken]: "#080b0d",
+};
+
+export const lightConstructorExtraTokens: ConstructorExtraTokens = {
+  [headerBackgroundToken]: "#f3f5f0",
+};
+
 /** Semantic colours the constructor does not expose: profit, loss, warning and information keep their meaning. */
 const semanticColors = {
   positive: "#bbd78e",
@@ -239,12 +256,20 @@ function derivedVariables(palette: WhiteLabelPalette): Record<string, string> {
  * The palette as inline custom properties for a wrapper element. The constructor preview and the brand page both
  * render through this, so what a person designs is exactly what the brand page shows.
  */
-export function paletteStyle(palette: WhiteLabelPalette): CSSProperties {
+export function paletteStyle(palette: WhiteLabelPalette, extraTokens?: Record<string, string> | null): CSSProperties {
   const style: Record<string, string> = {};
   for (const [token, variable] of Object.entries(paletteVariables)) {
     style[variable] = palette[token as keyof WhiteLabelPalette];
   }
-  return { ...style, ...derivedVariables(palette) } as CSSProperties;
+  // Values passed here were accepted by the API's colour-literal validation. Keep the defensive check as this helper
+  // is also used by the live preview, where a malformed value must not become an arbitrary inline CSS declaration.
+  const safeExtraTokens = Object.fromEntries(
+    Object.entries(extraTokens ?? {}).filter(([name, value]) =>
+      /^--[a-z0-9][a-z0-9-]{0,61}$/.test(name)
+      && /^(?:#[0-9a-f]{3}|#[0-9a-f]{4}|#[0-9a-f]{6}|#[0-9a-f]{8}|rgba?\([0-9 ,.\/%]+\))$/i.test(value.trim()),
+    ),
+  );
+  return { ...style, ...derivedVariables(palette), ...safeExtraTokens } as CSSProperties;
 }
 
 /** The variable names `paletteStyle` emits beyond the stored palette, exposed so the test can pin the set. */
