@@ -106,8 +106,9 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
   const [title, setTitle] = useState(example.title);
   const [description, setDescription] = useState(example.description);
   const [slug, setSlug] = useState("ecb-september-2026");
-  const [opensAt, setOpensAt] = useState("2026-08-18T09:00");
-  const [closesAt, setClosesAt] = useState("2026-09-17T12:30");
+  // Keep the demo window after the current calendar day so mock publish stays valid.
+  const [opensAt, setOpensAt] = useState("2026-10-18T09:00");
+  const [closesAt, setClosesAt] = useState("2026-12-17T12:30");
   const [rules, setRules] = useState(example.rules);
   const [sourceName, setSourceName] = useState("European Central Bank");
   const [sourceUrl, setSourceUrl] = useState("https://www.ecb.europa.eu/press/pr/date/2026/");
