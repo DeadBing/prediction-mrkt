@@ -304,7 +304,18 @@ public sealed partial class PostgresTradingRaceTests
         admin.PromoteToAdmin(Now);
         var approver = User.RegisterExternal($"mm-approver-{Guid.NewGuid():N}@example.test", "Approver", Now);
         approver.PromoteToAdmin(Now);
-        db.AddRange(category, predictionEvent, market, mm, user, participant, admin,
+        db.Categories.Add(category);
+        await db.SaveChangesAsync();
+        // Seeded with raw SQL on purpose: the EF model already knows events.SubcategoryId, which older upgrade
+        // schemas (WhiteLabelOwner) do not have yet.
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            INSERT INTO events ("Id", "CategoryId", "Slug", "Title", "Description", "ImageUrl", "StartsAt", "Grouping", "SeriesKey", "CreatedAt", "UpdatedAt")
+            VALUES ({predictionEvent.Id}, {predictionEvent.CategoryId}, {predictionEvent.Slug}, {predictionEvent.Title},
+                    {predictionEvent.Description}, {predictionEvent.ImageUrl}, {predictionEvent.StartsAt},
+                    {predictionEvent.Grouping.ToString()}, {predictionEvent.SeriesKey}, {predictionEvent.CreatedAt}, {predictionEvent.UpdatedAt})
+            """);
+        db.AddRange(market, mm, user, participant, admin,
             approver, MarketMakerConfig.Create(market.Id, mm.Id, Now));
         await db.SaveChangesAsync();
         var provisioning = new EfMarketProvisioningService(db, MakerRuntime, clock);

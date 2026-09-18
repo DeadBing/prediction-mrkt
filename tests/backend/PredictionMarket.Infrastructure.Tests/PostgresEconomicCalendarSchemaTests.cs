@@ -777,7 +777,8 @@ public sealed class PostgresEconomicCalendarSchemaTests
         market.AddOutcome("no", "Нет", 5_000, 1);
         market.Open(Now);
         db.Categories.Add(category);
-        db.Events.Add(predictionEvent);
+        await db.SaveChangesAsync();
+        await InsertEventCompatibleWithPreSubcategorySchemaAsync(db, predictionEvent);
         db.Markets.Add(market);
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
@@ -789,7 +790,7 @@ public sealed class PostgresEconomicCalendarSchemaTests
     {
         var release = NewRelease(externalId);
         var predictionEvent = PredictionEvent.Create(categoryId, $"econ-forexfactory-{externalId}", "Economic release", null, Now);
-        db.Events.Add(predictionEvent);
+        await InsertEventCompatibleWithPreSubcategorySchemaAsync(db, predictionEvent);
         db.EconomicReleases.Add(release);
         var marketIds = new List<Guid>(3);
         foreach (var variant in new[] { EconomicReleaseVariant.Increase, EconomicReleaseVariant.Decrease, EconomicReleaseVariant.Unchanged })
@@ -811,6 +812,20 @@ public sealed class PostgresEconomicCalendarSchemaTests
         db.ChangeTracker.Clear();
         return (release.Id, marketIds.ToArray());
     }
+
+    /// <summary>
+    /// The current EF model emits <c>events.SubcategoryId</c>. Upgrade tests seed after an older migration that
+    /// does not have that column yet, so the event row is written with the shared pre-subcategory columns only.
+    /// </summary>
+    private static Task InsertEventCompatibleWithPreSubcategorySchemaAsync(
+        PredictionMarketDbContext db, PredictionEvent predictionEvent) =>
+        db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            INSERT INTO events ("Id", "CategoryId", "Slug", "Title", "Description", "ImageUrl", "StartsAt", "Grouping", "SeriesKey", "CreatedAt", "UpdatedAt")
+            VALUES ({predictionEvent.Id}, {predictionEvent.CategoryId}, {predictionEvent.Slug}, {predictionEvent.Title},
+                    {predictionEvent.Description}, {predictionEvent.ImageUrl}, {predictionEvent.StartsAt},
+                    {predictionEvent.Grouping.ToString()}, {predictionEvent.SeriesKey}, {predictionEvent.CreatedAt}, {predictionEvent.UpdatedAt})
+            """);
 
     private sealed class EconomicCalendarDatabase(string adminConnectionString, string testConnectionString, string databaseName)
         : IAsyncDisposable
