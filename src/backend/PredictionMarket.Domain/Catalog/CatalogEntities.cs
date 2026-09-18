@@ -13,7 +13,26 @@ public sealed class Category
     public bool IsActive { get; private set; } = true;
     public int SortOrder { get; private set; }
     public static Category Create(string slug, string title) => new(slug, title);
+    public static Category CreateFromTitle(string title) => new(SlugFromTitle(title), title);
     public void Update(string title, int sortOrder, bool isActive) { Title = Required(title, 120); SortOrder = sortOrder; IsActive = isActive; }
+
+    /// <summary>
+    /// Builds a catalog slug from a display title so an admin can create a category by name alone.
+    /// Spaces become hyphens; anything that is not a letter, digit or hyphen is dropped.
+    /// </summary>
+    public static string SlugFromTitle(string title)
+    {
+        var words = (title ?? string.Empty).Trim().ToLowerInvariant()
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var slug = string.Join("-", words.Select(word => new string(word.Where(character =>
+            char.IsLetterOrDigit(character) || character == '-').ToArray())));
+        while (slug.Contains("--", StringComparison.Ordinal)) slug = slug.Replace("--", "-", StringComparison.Ordinal);
+        slug = slug.Trim('-');
+        if (slug.Length > 100) slug = slug[..100].TrimEnd('-');
+        return Slugify(slug);
+    }
+
+    public static string NormalizeSlug(string slug) => Slugify(slug);
 
     internal static string Slugify(string value)
     {
@@ -30,17 +49,49 @@ public sealed class Category
     }
 }
 
+/// <summary>
+/// Optional second catalog level under a <see cref="Category"/>. A category may have none, one, or many
+/// subcategories; an event may omit this assignment and still belong to the parent category.
+/// </summary>
+public sealed class Subcategory
+{
+    private Subcategory() { }
+    private Subcategory(Guid categoryId, string slug, string title)
+    {
+        Id = Guid.NewGuid();
+        CategoryId = categoryId;
+        Slug = Category.Slugify(slug);
+        Title = Category.Required(title, 120);
+    }
+
+    public Guid Id { get; private set; }
+    public Guid CategoryId { get; private set; }
+    public string Slug { get; private set; } = string.Empty;
+    public string Title { get; private set; } = string.Empty;
+    public bool IsActive { get; private set; } = true;
+    public int SortOrder { get; private set; }
+    public static Subcategory Create(Guid categoryId, string slug, string title) => new(categoryId, slug, title);
+    public static Subcategory CreateFromTitle(Guid categoryId, string title) => new(categoryId, Category.SlugFromTitle(title), title);
+    public void Update(string title, int sortOrder, bool isActive)
+    {
+        Title = Category.Required(title, 120);
+        SortOrder = sortOrder;
+        IsActive = isActive;
+    }
+}
+
 public sealed class PredictionEvent
 {
     private PredictionEvent() { }
-    private PredictionEvent(Guid categoryId, string slug, string title, string? description, DateTimeOffset now)
+    private PredictionEvent(Guid categoryId, string slug, string title, string? description, DateTimeOffset now, Guid? subcategoryId)
     {
-        Id = Guid.NewGuid(); CategoryId = categoryId; Slug = Category.Slugify(slug); Title = Category.Required(title, 200);
+        Id = Guid.NewGuid(); CategoryId = categoryId; SubcategoryId = subcategoryId; Slug = Category.Slugify(slug); Title = Category.Required(title, 200);
         Description = description?.Trim(); CreatedAt = now; UpdatedAt = now;
     }
 
     public Guid Id { get; private set; }
     public Guid CategoryId { get; private set; }
+    public Guid? SubcategoryId { get; private set; }
     public string Slug { get; private set; } = string.Empty;
     public string Title { get; private set; } = string.Empty;
     public string? Description { get; private set; }
@@ -58,7 +109,8 @@ public sealed class PredictionEvent
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
     public List<Market> Markets { get; private set; } = [];
-    public static PredictionEvent Create(Guid categoryId, string slug, string title, string? description, DateTimeOffset now) => new(categoryId, slug, title, description, now);
+    public static PredictionEvent Create(Guid categoryId, string slug, string title, string? description, DateTimeOffset now, Guid? subcategoryId = null) =>
+        new(categoryId, slug, title, description, now, subcategoryId);
 
     /// <summary>
     /// Declares how the event's markets relate and which recurring family it belongs to. Kept separate from

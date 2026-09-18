@@ -95,6 +95,9 @@ export interface EventSummary {
   seriesKey?: string | null;
   category: string;
   categorySlug?: string;
+  subcategoryId?: string | null;
+  subcategory?: string | null;
+  subcategorySlug?: string | null;
   status: EventStatus;
   marketsCount: number;
   liveMarketsCount: number;
@@ -377,14 +380,35 @@ export interface MarketMonitor {
   }>;
 }
 
+export interface SubcategoryOption {
+  id: string;
+  slug: string;
+  title: string;
+  isActive?: boolean;
+  sortOrder?: number;
+}
+
 export interface CategoryOption {
   id: string;
   slug: string;
+  title: string;
+  isActive?: boolean;
+  sortOrder?: number;
+  subcategories: SubcategoryOption[];
+}
+
+export interface CreateCategoryInput {
+  title: string;
+  subcategoryTitle?: string | null;
+}
+
+export interface CreateSubcategoryInput {
   title: string;
 }
 
 export interface CreateEventInput {
   categoryId: string;
+  subcategoryId?: string | null;
   slug: string;
   title: string;
   description: string | null;
@@ -905,6 +929,7 @@ export interface FootballOddsDashboard {
 export interface AdminApi {
   getDashboard(): Promise<DashboardData>;
   getWhiteLabels(): Promise<WhiteLabelCatalog>;
+  getCategories(): Promise<CategoryOption[]>;
   getEvents(options?: { type?: string }): Promise<EventSummary[]>;
   getEvent(id: string): Promise<EventSummary | null>;
   getMarket(id: string, options?: { openOrdersPage?: number; openOrdersPageSize?: number }): Promise<MarketMonitor>;

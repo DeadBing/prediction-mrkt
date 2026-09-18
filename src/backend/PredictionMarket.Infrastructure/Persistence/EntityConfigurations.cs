@@ -60,6 +60,22 @@ internal sealed class CategoryConfiguration : IEntityTypeConfiguration<Category>
     }
 }
 
+internal sealed class SubcategoryConfiguration : IEntityTypeConfiguration<Subcategory>
+{
+    public void Configure(EntityTypeBuilder<Subcategory> b)
+    {
+        b.ToTable("subcategories");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Slug).HasMaxLength(100).IsRequired();
+        b.Property(x => x.Title).HasMaxLength(120).IsRequired();
+        // (CategoryId, Id) is the principal for the event composite FK so an event cannot pick a subcategory
+        // that belongs to a different category.
+        b.HasIndex(x => new { x.CategoryId, x.Id }).IsUnique();
+        b.HasIndex(x => new { x.CategoryId, x.Slug }).IsUnique();
+        b.HasOne<Category>().WithMany().HasForeignKey(x => x.CategoryId).OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
 internal sealed class EventConfiguration : IEntityTypeConfiguration<PredictionEvent>
 {
     public void Configure(EntityTypeBuilder<PredictionEvent> b)
@@ -69,7 +85,12 @@ internal sealed class EventConfiguration : IEntityTypeConfiguration<PredictionEv
         b.Property(x => x.Grouping).HasConversion<string>().HasMaxLength(30).IsRequired();
         b.Property(x => x.SeriesKey).HasMaxLength(200);
         b.HasIndex(x => new { x.CategoryId, x.Slug }).IsUnique(); b.HasIndex(x => new { x.SeriesKey, x.CreatedAt });
+        b.HasIndex(x => x.SubcategoryId);
         b.HasOne<Category>().WithMany().HasForeignKey(x => x.CategoryId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<Subcategory>().WithMany().HasForeignKey(x => new { x.CategoryId, x.SubcategoryId })
+            .HasPrincipalKey(x => new { x.CategoryId, x.Id })
+            .OnDelete(DeleteBehavior.Restrict)
+            .IsRequired(false);
         b.HasMany(x => x.Markets).WithOne().HasForeignKey(x => x.EventId).OnDelete(DeleteBehavior.Cascade);
     }
 }

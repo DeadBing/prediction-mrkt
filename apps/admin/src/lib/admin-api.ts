@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import type {
   AdminDispute,
   AdminApi,
+  CategoryOption,
   AuditEntry,
   DashboardData,
   EventSummary,
@@ -23,6 +24,7 @@ import type {
 } from "./admin-types";
 import {
   auditRows,
+  categoryRows,
   dashboardData,
   eventRows,
   footballOddsDashboard,
@@ -45,6 +47,10 @@ class MockAdminApi implements AdminApi {
 
   async getWhiteLabels(): Promise<WhiteLabelCatalog> {
     return whiteLabelCatalog;
+  }
+
+  async getCategories(): Promise<CategoryOption[]> {
+    return categoryRows;
   }
 
   async getEvents(options?: { type?: string }): Promise<EventSummary[]> {
@@ -239,6 +245,10 @@ class HttpAdminApi implements AdminApi {
 
   getWhiteLabels() {
     return this.request<WhiteLabelCatalog>("/admin/whitelabels");
+  }
+
+  getCategories() {
+    return this.request<CategoryOption[]>("/admin/categories");
   }
 
   getEvents(options?: { type?: string }) {

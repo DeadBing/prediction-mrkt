@@ -60,6 +60,7 @@ public sealed record MarketResolutionDto(
 public sealed record EventSummaryDto(
     Guid Id,
     Guid CategoryId,
+    Guid? SubcategoryId,
     string Slug,
     string Title,
     string? Description,

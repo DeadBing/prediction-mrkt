@@ -263,7 +263,7 @@ public sealed class PublicMarketContractTests : IClassFixture<WebApplicationFact
 
         public Task<EventSummaryDto?> GetEventAsync(Guid eventId, CancellationToken cancellationToken = default) =>
             Task.FromResult<EventSummaryDto?>(market.EventId == eventId
-                ? new EventSummaryDto(eventId, Guid.NewGuid(), "event-slug", "Event title", null, null, null,
+                ? new EventSummaryDto(eventId, Guid.NewGuid(), null, "event-slug", "Event title", null, null, null,
                     MarketGrouping.MutuallyExclusive, "series:key", [market])
                 : null);
     }

@@ -2,8 +2,10 @@ import type {
   AdminDispute,
   AdminActionInput,
   CategoryOption,
+  CreateCategoryInput,
   CreateEventInput,
   CreateMarketInput,
+  CreateSubcategoryInput,
   DisputeDecisionResult,
   MarketLifecycleAction,
   MarketMakerConfigInput,
@@ -45,6 +47,10 @@ const adminErrorMessages: Record<string, string> = {
   user_blocked: "Перед назначением администратора разблокируйте пользователя",
   admin_password_login_required: "Для назначения нужен аккаунт с email и паролем. Вход администраторов через Google недоступен.",
   category_not_found: "Категория не найдена",
+  category_slug_taken: "Категория с таким названием уже есть",
+  subcategory_not_found: "Подкатегория не найдена",
+  subcategory_slug_taken: "Подкатегория с таким названием уже есть в этой категории",
+  subcategory_category_mismatch: "Подкатегория не относится к выбранной категории",
   event_not_found: "Событие не найдено",
   unknown_lifecycle_action: "Неизвестное lifecycle-действие",
   market_must_be_closed: "Перед решением рынок должен быть закрыт",
@@ -116,6 +122,9 @@ const adminDetailMessages: Record<string, string> = {
   "Only JPEG, PNG and WebP images are supported.": "Поддерживаются только JPEG, PNG и WebP.",
   "Only JPEG, PNG, WebP and GIF images are supported.": "Поддерживаются только JPEG, PNG, WebP и GIF.",
   "Source symbol is required.": "Не указан символ источника",
+  "Slug is invalid.": "Не удалось построить slug из названия. Используйте буквы, цифры или дефисы.",
+  "Text is required and must not exceed 120 characters.": "Название обязательно и не длиннее 120 символов.",
+  "Text is required and must not exceed 200 characters.": "Название обязательно и не длиннее 200 символов.",
   "Market is not in a correctable resolution state.": "Рынок находится в статусе, где коррекция недоступна",
   "A confirmed baseline resolution is required.": "Для коррекции требуется подтверждённое исходное решение",
   "Resolution incident was not found.": "Инцидент решения не найден",
@@ -192,7 +201,19 @@ async function csrfRequest<T>(path: string, init: RequestInit): Promise<T> {
   });
 }
 
-export const getCategories = () => request<CategoryOption[]>("/api/catalog/categories");
+export const getCategories = () => request<CategoryOption[]>("/api/admin/categories");
+
+export const createCategory = (input: CreateCategoryInput) =>
+  csrfRequest<{ id: string; slug: string; title: string; subcategoryId?: string | null }>("/api/admin/categories", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+
+export const createSubcategory = (categoryId: string, input: CreateSubcategoryInput) =>
+  csrfRequest<{ id: string; slug: string; title: string }>(`/api/admin/categories/${encodeURIComponent(categoryId)}/subcategories`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 
 export const getMarketOutcomes = (marketId: string) =>
   request<{ outcomes: Array<{ outcomeId: string; title: string; initialProbabilityBps: number }> }>(`/api/markets/${encodeURIComponent(marketId)}`);

@@ -308,6 +308,25 @@ svg { display: block; }
 .category-mark--крипто { color: #a86713; background: #fff4df; border-color: #fae6c0; }
 .category-mark--наука { color: #1a8769; background: #e8f8f2; border-color: #d7eee6; }
 .category-mark--спорт { color: #b44757; background: #fff0f2; border-color: #f3dce0; }
+.category-mark--sports { color: #b44757; background: #fff0f2; border-color: #f3dce0; }
+.category-mark--natural, .category-mark--природа { color: #1a8769; background: #e8f8f2; border-color: #d7eee6; }
+.category-mark--politics, .category-mark--политика { color: #6b4bb1; background: #f3efff; border-color: #e4dbf7; }
+.category-mark--economy, .category-mark--экономика { color: #2f6f9f; background: #eef6fc; border-color: #d7e8f5; }
+
+.category-manager { display: flex; flex-direction: column; gap: 16px; }
+.category-manager__create { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 13px; align-items: end; }
+.category-manager__create .field { margin-bottom: 0; }
+.category-manager__create .button { height: 39px; }
+.category-manager__list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+.category-card { display: flex; flex-direction: column; gap: 10px; padding: 13px; background: #fbfbfc; border: 1px solid var(--line); border-radius: 10px; }
+.category-card__head { display: flex; align-items: center; gap: 10px; }
+.category-card__head strong { display: block; font-size: 12px; }
+.category-card__head small { display: block; margin-top: 2px; color: var(--muted); font-size: 9px; }
+.category-card__children { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.category-card__children li { padding: 4px 8px; color: var(--ink-soft); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; font-size: 10px; }
+.category-card__add { display: flex; gap: 8px; }
+.category-card__add input { flex: 1; height: 34px; padding: 0 10px; color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; font-size: 10px; }
+.category-card__add .button { height: 34px; padding: 0 10px; font-size: 10px; }
 .binary-price { display: flex; flex-direction: column; gap: 3px; font-variant-numeric: tabular-nums; }
 .binary-price b { color: var(--green); font-size: 10px; }
 .binary-price span { color: var(--red); font-size: 8px; }
@@ -990,7 +1009,7 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8
   .wizard-steps button strong { font-size: 7px; }
   .wizard-card { min-height: 0; }
   .form-section { padding: 20px 15px 15px; }
-  .field-grid, .review-checks { grid-template-columns: 1fr; }
+  .field-grid, .review-checks, .category-manager__create { grid-template-columns: 1fr; }
   .event-image-upload { grid-template-columns: 54px 1fr; }
   .event-image-upload__preview { width: 54px; height: 48px; }
   .event-image-upload__actions { grid-column: 1/3; }

@@ -1,5 +1,6 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
@@ -57,19 +58,44 @@ public static class AdminEndpoints
 
         admin.MapPost("/categories", async (CategoryRequest request, PredictionMarketDbContext db, CancellationToken ct) =>
         {
-            var category = Category.Create(request.Slug, request.Title); category.Update(request.Title, request.SortOrder, request.IsActive);
-            db.Categories.Add(category); await db.SaveChangesAsync(ct); return Results.Created($"/api/catalog/categories/{category.Id}", new { category.Id });
+            var created = await CreateCategoryAsync(request, db, ct);
+            return created.Result ?? Results.Created($"/api/catalog/categories/{created.Category!.Id}", new
+            {
+                created.Category.Id,
+                created.Category.Slug,
+                created.Category.Title,
+                SubcategoryId = created.Subcategory?.Id
+            });
         }).RequireAntiforgery();
         admin.MapPut("/categories/{id:guid}", async (Guid id, CategoryRequest request, PredictionMarketDbContext db, CancellationToken ct) =>
         {
             var category = await db.Categories.FindAsync([id], ct); if (category is null) return Results.NotFound();
             category.Update(request.Title, request.SortOrder, request.IsActive); await db.SaveChangesAsync(ct); return Results.NoContent();
         }).RequireAntiforgery();
+        admin.MapPost("/categories/{id:guid}/subcategories", async (Guid id, SubcategoryRequest request, PredictionMarketDbContext db, CancellationToken ct) =>
+        {
+            var created = await CreateSubcategoryAsync(id, request, db, ct);
+            return created.Result ?? Results.Created($"/api/admin/categories/{id}/subcategories/{created.Subcategory!.Id}", new
+            {
+                created.Subcategory.Id,
+                created.Subcategory.Slug,
+                created.Subcategory.Title
+            });
+        }).RequireAntiforgery();
+        admin.MapPut("/categories/{id:guid}/subcategories/{subcategoryId:guid}", async (Guid id, Guid subcategoryId, SubcategoryRequest request, PredictionMarketDbContext db, CancellationToken ct) =>
+        {
+            var subcategory = await db.Subcategories.SingleOrDefaultAsync(x => x.Id == subcategoryId && x.CategoryId == id, ct);
+            if (subcategory is null) return Results.NotFound();
+            subcategory.Update(request.Title, request.SortOrder, request.IsActive);
+            await db.SaveChangesAsync(ct);
+            return Results.NoContent();
+        }).RequireAntiforgery();
 
         admin.MapPost("/events", async (EventRequest request, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct) =>
         {
-            if (!await db.Categories.AnyAsync(x => x.Id == request.CategoryId, ct)) return Results.BadRequest(new { error = "category_not_found" });
-            var predictionEvent = PredictionEvent.Create(request.CategoryId, request.Slug, request.Title, request.Description, clock.GetUtcNow());
+            var catalog = await ValidateEventCatalogAsync(request.CategoryId, request.SubcategoryId, db, ct);
+            if (catalog.Result is not null) return catalog.Result;
+            var predictionEvent = PredictionEvent.Create(request.CategoryId, request.Slug, request.Title, request.Description, clock.GetUtcNow(), request.SubcategoryId);
             predictionEvent.Update(request.Title, request.Description, request.ImageUrl, request.StartsAt, clock.GetUtcNow());
             db.Events.Add(predictionEvent); await db.SaveChangesAsync(ct); return Results.Created($"/api/catalog/events/{predictionEvent.Id}", new { predictionEvent.Id });
         }).RequireAntiforgery();
@@ -322,6 +348,96 @@ public static class AdminEndpoints
         catch (TimeZoneNotFoundException) { return false; }
         catch (InvalidTimeZoneException) { return false; }
     }
+
+    internal static async Task<CatalogWriteResult<Category>> CreateCategoryAsync(
+        CategoryRequest request,
+        PredictionMarketDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var slug = ResolveCatalogSlug(request.Slug, request.Title);
+        if (await db.Categories.AnyAsync(row => row.Slug == slug, cancellationToken))
+            return new(Results.Conflict(new { error = "category_slug_taken" }), null, null);
+        var category = string.IsNullOrWhiteSpace(request.Slug)
+            ? Category.CreateFromTitle(request.Title)
+            : Category.Create(slug, request.Title);
+        category.Update(request.Title, request.SortOrder, request.IsActive);
+        db.Categories.Add(category);
+        Subcategory? subcategory = null;
+        var subcategoryTitle = request.SubcategoryTitle?.Trim();
+        if (!string.IsNullOrEmpty(subcategoryTitle))
+        {
+            var subcategorySlug = ResolveCatalogSlug(request.SubcategorySlug, subcategoryTitle);
+            subcategory = string.IsNullOrWhiteSpace(request.SubcategorySlug)
+                ? Subcategory.CreateFromTitle(category.Id, subcategoryTitle)
+                : Subcategory.Create(category.Id, subcategorySlug, subcategoryTitle);
+            db.Subcategories.Add(subcategory);
+        }
+
+        var conflict = await TrySaveCatalogAsync(db, cancellationToken);
+        return conflict is not null ? new(conflict, null, null) : new(null, category, subcategory);
+    }
+
+    internal static async Task<CatalogWriteResult<Subcategory>> CreateSubcategoryAsync(
+        Guid categoryId,
+        SubcategoryRequest request,
+        PredictionMarketDbContext db,
+        CancellationToken cancellationToken)
+    {
+        if (!await db.Categories.AnyAsync(row => row.Id == categoryId, cancellationToken))
+            return new(Results.BadRequest(new { error = "category_not_found" }), null, null);
+        var slug = ResolveCatalogSlug(request.Slug, request.Title);
+        if (await db.Subcategories.AnyAsync(row => row.CategoryId == categoryId && row.Slug == slug, cancellationToken))
+            return new(Results.Conflict(new { error = "subcategory_slug_taken" }), null, null);
+        var subcategory = string.IsNullOrWhiteSpace(request.Slug)
+            ? Subcategory.CreateFromTitle(categoryId, request.Title)
+            : Subcategory.Create(categoryId, slug, request.Title);
+        subcategory.Update(request.Title, request.SortOrder, request.IsActive);
+        db.Subcategories.Add(subcategory);
+        var conflict = await TrySaveCatalogAsync(db, cancellationToken);
+        return conflict is not null ? new(conflict, null, null) : new(null, subcategory, subcategory);
+    }
+
+    internal static async Task<(IResult? Result, Category? Category, Subcategory? Subcategory)> ValidateEventCatalogAsync(
+        Guid categoryId,
+        Guid? subcategoryId,
+        PredictionMarketDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var category = await db.Categories.AsNoTracking().SingleOrDefaultAsync(row => row.Id == categoryId, cancellationToken);
+        if (category is null) return (Results.BadRequest(new { error = "category_not_found" }), null, null);
+        if (subcategoryId is null) return (null, category, null);
+        var subcategory = await db.Subcategories.AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Id == subcategoryId.Value, cancellationToken);
+        if (subcategory is null) return (Results.BadRequest(new { error = "subcategory_not_found" }), category, null);
+        if (subcategory.CategoryId != categoryId) return (Results.BadRequest(new { error = "subcategory_category_mismatch" }), category, subcategory);
+        return (null, category, subcategory);
+    }
+
+    private static string ResolveCatalogSlug(string? slug, string title) =>
+        string.IsNullOrWhiteSpace(slug) ? Category.SlugFromTitle(title) : Category.NormalizeSlug(slug);
+
+    private static async Task<IResult?> TrySaveCatalogAsync(PredictionMarketDbContext db, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            return null;
+        }
+        catch (DbUpdateException error) when (CatalogUniqueViolationCode(error) is { } code)
+        {
+            return Results.Conflict(new { error = code });
+        }
+    }
+
+    internal static string? CatalogUniqueViolationCode(DbUpdateException error) =>
+        error.InnerException is PostgresException { SqlState: "23505" } violation
+            ? violation.ConstraintName switch
+            {
+                "IX_categories_Slug" => "category_slug_taken",
+                "IX_subcategories_CategoryId_Slug" => "subcategory_slug_taken",
+                _ => null
+            }
+            : null;
 
     internal static IResult? GuardEconomicReleaseCreation(MarketTemplate template) =>
         template == MarketTemplate.EconomicRelease
@@ -631,8 +747,16 @@ internal sealed record AdminMarketCloseResult(
     int OrdersExpired,
     DateTimeOffset? ExpectedResolutionAt);
 
-public sealed record CategoryRequest(string Slug, string Title, int SortOrder = 0, bool IsActive = true);
-public sealed record EventRequest(Guid CategoryId, string Slug, string Title, string? Description, string? ImageUrl, DateTimeOffset? StartsAt);
+public sealed record CategoryRequest(
+    string Title,
+    string? Slug = null,
+    string? SubcategoryTitle = null,
+    string? SubcategorySlug = null,
+    int SortOrder = 0,
+    bool IsActive = true);
+public sealed record SubcategoryRequest(string Title, string? Slug = null, int SortOrder = 0, bool IsActive = true);
+public sealed record EventRequest(Guid CategoryId, string Slug, string Title, string? Description, string? ImageUrl, DateTimeOffset? StartsAt, Guid? SubcategoryId = null);
+internal sealed record CatalogWriteResult<T>(IResult? Result, T? Category, Subcategory? Subcategory);
 public sealed record OutcomeRequest(string Slug, string Title, int InitialProbabilityBps, int SortOrder);
 public sealed record MarketRequest(Guid EventId, string Slug, string Title, string Rules, MarketTemplate Template, DateTimeOffset OpensAt,
     DateTimeOffset ClosesAt, IReadOnlyList<OutcomeRequest> Outcomes, string? SourceSymbol, string? SourceInterval);

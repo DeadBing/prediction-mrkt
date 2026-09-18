@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { CategoryManager } from "@/components/category-manager";
 import { Icon } from "@/components/icon";
 import { LocalDateTime } from "@/components/local-date-time";
 import { Badge, ButtonLink, PageHeader, Stat } from "@/components/ui";
-import { getAdminApi } from "@/lib/admin-api";
+import { getAdminApi, isAdminMockMode } from "@/lib/admin-api";
 import { formatNumber, formatVusdFromAtoms, translatedEventStatus } from "@/lib/format";
 import { getAdminI18n } from "@/i18n/server";
 import { localeTag } from "@/i18n/core";
@@ -11,6 +12,7 @@ import {
   ADMIN_EVENT_TYPES,
   adminEventTypeLabel,
   isAdminEventType,
+  catalogPathLabel,
   localizedCategoryTitle,
   localizedEventTitle,
 } from "@/lib/catalog-localization";
@@ -43,14 +45,16 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
   const query = await searchParams;
   const activeStatus = statusTabs.some((tab) => tab.value === query.status) ? query.status! : "all";
   const activeType = isAdminEventType(query.type) ? query.type : "all";
-  const events = await getAdminApi().getEvents({ type: activeType });
+  const adminApi = getAdminApi();
+  const events = await adminApi.getEvents({ type: activeType });
+  const categories = await adminApi.getCategories().catch(() => []);
   const search = query.q?.trim() ?? "";
   const searchNeedle = search.toLocaleLowerCase(localeTag(locale));
   const live = events.filter((event) => event.status === "live");
   const drafts = events.filter((event) => event.status === "draft");
   const visibleEvents = events.filter((event) =>
     (activeStatus === "all" || event.status === activeStatus) &&
-    (!searchNeedle || `${event.title} ${localizedEventTitle(event, locale)} ${event.id} ${event.category} ${localizedCategoryTitle(event.category, event.categorySlug, locale)}`.toLocaleLowerCase(localeTag(locale)).includes(searchNeedle)));
+    (!searchNeedle || `${event.title} ${localizedEventTitle(event, locale)} ${event.id} ${event.category} ${event.subcategory ?? ""} ${localizedCategoryTitle(event.category, event.categorySlug, locale)}`.toLocaleLowerCase(localeTag(locale)).includes(searchNeedle)));
 
   return (
     <div className="page-stack">
@@ -67,6 +71,8 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
         <Stat label={t("Черновики")} value={formatNumber(drafts.length, locale)} hint={t("Требуют ревью правил")} tone="warning" />
         <Stat label={t("Оборот каталога")} value={formatVusdFromAtoms(events.reduce((sum, event) => sum + event.volumeAtoms, 0), true, locale)} hint={t("за всё время")} tone="info" />
       </div>
+
+      <CategoryManager initialCategories={categories} mockMode={isAdminMockMode()} />
 
       <section className="panel panel--flush">
         <div className="list-toolbar">
@@ -99,7 +105,7 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
             <tbody>
               {visibleEvents.map((event) => {
                 const displayTitle = localizedEventTitle(event, locale);
-                const displayCategory = localizedCategoryTitle(event.category, event.categorySlug, locale);
+                const displayCategory = catalogPathLabel(event.category, event.categorySlug, event.subcategory, event.subcategorySlug, locale);
                 return <tr key={event.id}>
                   <td>
                     <div className="event-title-cell">

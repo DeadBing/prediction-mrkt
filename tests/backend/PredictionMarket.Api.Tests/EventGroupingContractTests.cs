@@ -27,7 +27,7 @@ public sealed class EventGroupingContractTests : IClassFixture<WebApplicationFac
         var eventId = Guid.NewGuid();
         var market = MarketFixture.Create(eventId, "econ-forexfactory-148387-increase");
         using var factory = WithQueries(new StaticEventQueryService(
-            new EventSummaryDto(eventId, Guid.NewGuid(), "econ-forexfactory-148387", "US PPI m/m", "Release description",
+            new EventSummaryDto(eventId, Guid.NewGuid(), null, "econ-forexfactory-148387", "US PPI m/m", "Release description",
                 null, Now, MarketGrouping.MutuallyExclusive, "econ:forexfactory:US:ppi-m-m", [market])));
         using var client = factory.CreateClient();
 
@@ -37,6 +37,7 @@ public sealed class EventGroupingContractTests : IClassFixture<WebApplicationFac
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(eventId, root.GetProperty("id").GetGuid());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("subcategoryId").ValueKind);
         Assert.Equal("econ-forexfactory-148387", root.GetProperty("slug").GetString());
         Assert.Equal("US PPI m/m", root.GetProperty("title").GetString());
         Assert.Equal("Release description", root.GetProperty("description").GetString());
@@ -54,7 +55,7 @@ public sealed class EventGroupingContractTests : IClassFixture<WebApplicationFac
     {
         var eventId = Guid.NewGuid();
         using var factory = WithQueries(new StaticEventQueryService(
-            new EventSummaryDto(eventId, Guid.NewGuid(), "slug", "Title", null, null, null,
+            new EventSummaryDto(eventId, Guid.NewGuid(), null, "slug", "Title", null, null, null,
                 MarketGrouping.None, null, [MarketFixture.Create(eventId, "slug-market")])));
         using var client = factory.CreateClient();
 
@@ -91,11 +92,51 @@ public sealed class EventGroupingContractTests : IClassFixture<WebApplicationFac
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("MutuallyExclusive", events["econ-forexfactory-148387"].GetProperty("grouping").GetString());
+        Assert.Equal(JsonValueKind.Null, events["econ-forexfactory-148387"].GetProperty("subcategoryId").ValueKind);
         Assert.Equal("econ:forexfactory:US:ppi-m-m", events["econ-forexfactory-148387"].GetProperty("seriesKey").GetString());
         Assert.Equal(3, events["econ-forexfactory-148387"].GetProperty("marketCount").GetInt32());
         Assert.Equal("None", events["crypto-hourly-btc-usdt-20260813-1400"].GetProperty("grouping").GetString());
         Assert.Equal(1, events["crypto-hourly-btc-usdt-20260813-1400"].GetProperty("marketCount").GetInt32());
         Assert.Equal(JsonValueKind.Null, events["crypto-hourly-btc-usdt-20260813-1400"].GetProperty("startsAt").ValueKind);
+    }
+
+    [Fact]
+    public async Task The_public_catalog_lists_active_subcategories_under_each_category()
+    {
+        using var factory = WithDatabase($"category-contract-{Guid.NewGuid():N}");
+        Guid weatherId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+            var natural = Category.Create("natural", "Природа");
+            var sports = Category.Create("sports", "Спорт");
+            var weather = Subcategory.CreateFromTitle(natural.Id, "Weather");
+            var earthquakes = Subcategory.CreateFromTitle(natural.Id, "Earthquakes");
+            weatherId = weather.Id;
+            db.Categories.AddRange(natural, sports);
+            db.Subcategories.AddRange(weather, earthquakes);
+            var london = PredictionEvent.Create(natural.Id, "london-20260920", "Temperature in London", null, Now, weather.Id);
+            db.Events.Add(london);
+            db.Markets.Add(OpenMarket(london.Id, "london-20260920-exceed-20c"));
+            await db.SaveChangesAsync();
+        }
+
+        using var client = factory.CreateClient();
+        var categoriesResponse = await client.GetAsync("/api/catalog/categories");
+        using var categoriesJson = JsonDocument.Parse(await categoriesResponse.Content.ReadAsStringAsync());
+        var categories = categoriesJson.RootElement.EnumerateArray()
+            .ToDictionary(item => item.GetProperty("slug").GetString()!, item => item);
+
+        Assert.Equal(HttpStatusCode.OK, categoriesResponse.StatusCode);
+        Assert.Equal(2, categories["natural"].GetProperty("subcategories").GetArrayLength());
+        Assert.Equal("earthquakes", categories["natural"].GetProperty("subcategories")[0].GetProperty("slug").GetString());
+        Assert.Equal(0, categories["sports"].GetProperty("subcategories").GetArrayLength());
+
+        var eventsResponse = await client.GetAsync($"/api/catalog/events?subcategoryId={weatherId}");
+        using var eventsJson = JsonDocument.Parse(await eventsResponse.Content.ReadAsStringAsync());
+        var events = eventsJson.RootElement.EnumerateArray().ToArray();
+        Assert.Single(events);
+        Assert.Equal(weatherId, events[0].GetProperty("subcategoryId").GetGuid());
     }
 
     private static Market OpenMarket(Guid eventId, string slug)

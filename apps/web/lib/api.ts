@@ -83,6 +83,7 @@ interface BackendCategory {
   id: string;
   slug: string;
   title: string;
+  subcategories?: Array<{ id: string; slug: string; title: string }>;
 }
 
 interface BackendWhiteLabelPreview {
@@ -126,6 +127,7 @@ function mapWhiteLabelPreview(raw: BackendWhiteLabelPreview): WhiteLabelPreview 
 interface BackendEvent {
   id: string;
   categoryId: string;
+  subcategoryId?: string | null;
   slug: string;
   title: string;
   description: string | null;
@@ -139,6 +141,7 @@ interface BackendEvent {
 interface BackendEventDetail {
   id: string;
   categoryId: string;
+  subcategoryId?: string | null;
   slug: string;
   title: string;
   description: string | null;
@@ -516,6 +519,7 @@ function mapDiscoveryEvent(event: BackendEvent): DiscoveryEvent {
     grouping: mapMarketGrouping(event.grouping),
     seriesKey: event.seriesKey,
     marketCount: event.marketCount,
+    subcategoryId: event.subcategoryId ?? null,
   };
 }
 
@@ -861,6 +865,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       description: localizedEventDescription(markets[0], raw.description, locale),
       grouping: mapMarketGrouping(raw.grouping),
       seriesKey: raw.seriesKey,
+      subcategoryId: raw.subcategoryId ?? null,
       markets,
     };
   }
@@ -1362,6 +1367,7 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
       description: localizedEventDescription(markets[0], null, locale),
       grouping: event.grouping,
       seriesKey: event.seriesKey,
+      subcategoryId: event.subcategoryId ?? null,
       markets,
     };
   }

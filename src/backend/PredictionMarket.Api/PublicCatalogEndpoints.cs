@@ -11,11 +11,22 @@ public static class PublicCatalogEndpoints
         var catalog = endpoints.MapGroup("/api/catalog").WithTags("Catalog");
         catalog.MapGet("/categories", async (PredictionMarketDbContext db, CancellationToken ct) => Results.Ok(
             await db.Categories.AsNoTracking().Where(x => x.IsActive).OrderBy(x => x.SortOrder).ThenBy(x => x.Title)
-                .Select(x => new { x.Id, x.Slug, x.Title }).ToListAsync(ct)));
-        catalog.MapGet("/events", async (Guid? categoryId, PredictionMarketDbContext db, CancellationToken ct) =>
+                .Select(x => new
+                {
+                    x.Id,
+                    x.Slug,
+                    x.Title,
+                    Subcategories = db.Subcategories.AsNoTracking()
+                        .Where(subcategory => subcategory.CategoryId == x.Id && subcategory.IsActive)
+                        .OrderBy(subcategory => subcategory.SortOrder).ThenBy(subcategory => subcategory.Title)
+                        .Select(subcategory => new { subcategory.Id, subcategory.Slug, subcategory.Title })
+                        .ToList()
+                }).ToListAsync(ct)));
+        catalog.MapGet("/events", async (Guid? categoryId, Guid? subcategoryId, PredictionMarketDbContext db, CancellationToken ct) =>
         {
             var query = db.Events.AsNoTracking().AsQueryable();
             if (categoryId.HasValue) query = query.Where(x => x.CategoryId == categoryId.Value);
+            if (subcategoryId.HasValue) query = query.Where(x => x.SubcategoryId == subcategoryId.Value);
 
             var discoverableStatuses = new[]
             {
@@ -45,6 +56,7 @@ public static class PublicCatalogEndpoints
                 {
                     x.Id,
                     x.CategoryId,
+                    x.SubcategoryId,
                     x.Slug,
                     x.Title,
                     x.Description,

@@ -13,7 +13,7 @@ Public web indexing, canonical domains, sitemap behavior and search-operator set
 - `GET /api` — gateway index JSON; it must not 301 to another host or port
 - `GET /api/home`
 - `GET /api/catalog/categories`
-- `GET /api/catalog/events?categoryId={guid}`
+- `GET /api/catalog/events?categoryId={guid}&subcategoryId={guid}`
 - `GET /api/markets`
 - `GET /api/markets/{marketId}` — canonical exact lookup
 - `GET /api/markets/by-slug/{slug}` — legacy lookup; ambiguous slugs are rejected
@@ -96,6 +96,10 @@ A football market carries its structured facts on `footballMatch`. The field is 
 
 HOME wins when `homeScore > awayScore`, DRAW when the scores are equal, AWAY otherwise. Extra time and penalties are ignored.
 
+`GET /api/catalog/categories` returns active categories ordered by `sortOrder` then title. Each row is `{ id, slug, title, subcategories }`. `subcategories` is the active children of that category, each `{ id, slug, title }`, or an empty array when the category has none. A category without children is valid: events then attach to the category alone.
+
+`GET /api/catalog/events` may filter by `categoryId` and optionally `subcategoryId`. Each event includes `categoryId` and nullable `subcategoryId`. `subcategoryId` is omitted from the parent-child relationship only when the event was published without a subcategory; it is never inferred from the event title.
+
 The public event catalog includes up to 500 events that own a scheduled, active, or resolution-pending market plus the 100 newest events. This keeps long-lived day/month/year markets discoverable even after newer event rows are created.
 
 Public discovery uses the same two-column card grid for standalone markets and grouped events, with one column at phone widths (720px and below). Its left sidebar filters the loaded catalogue by category, natural family (Weather / Earthquakes), search, and a city or country drawn from structured market facts. Changing the category or family resets the location filter. Sidebar counts represent visible cards before search and location filtering; the result count reflects all active filters. Sorting preserves the catalogue order by default, or orders whole cards by combined trading volume or earliest trading-close time. Group questions remain together unless the search matches only a subset. On screens up to 900px, a labelled expand/collapse button reveals the same filters. The shared home component applies this behaviour to white-label pages and both live and mock adapters.
@@ -106,7 +110,7 @@ An event is one question occurrence, and it owns one or more markets. Every auto
 
 `seriesKey` names the recurring family the occurrence belongs to — `crypto-hourly:BTC-USDT`, `automatic:1h:EUR-USD`, `econ:forexfactory:US:cpi-y-y`, `natural-earthquake:usgs:JP`, `natural-weather:openmeteo:tokyo`, `football:oddsapi:soccer_germany_bundesliga`. Because every occurrence owns its own event, this key is the only way to relate one window, release, month, day or fixture to the previous ones. A natural occurrence declares `grouping` `Independent`: its two markets describe the same month or day but settle on their own evidence, so they may both resolve `yes`, both resolve `no`, or disagree.
 
-`GET /api/events/{eventId}` returns one event with `id`, `categoryId`, `slug`, `title`, `description`, `imageUrl`, `startsAt`, `grouping`, `seriesKey` and `markets`. Each entry of `markets` is the same market object the `/api/markets` routes return, so a client has one market shape everywhere. Draft markets are excluded, markets are ordered by close time and then slug, and an unknown event is `404`.
+`GET /api/events/{eventId}` returns one event with `id`, `categoryId`, `subcategoryId`, `slug`, `title`, `description`, `imageUrl`, `startsAt`, `grouping`, `seriesKey` and `markets`. `subcategoryId` is null when the event sits directly under its category. Each entry of `markets` is the same market object the `/api/markets` routes return, so a client has one market shape everywhere. Draft markets are excluded, markets are ordered by close time and then slug, and an unknown event is `404`.
 
 For a binary `ManualBinary`, `PriceDirection`, `EconomicRelease`, `NaturalEarthquake`, `NaturalWeather` or `FootballMatch` market, outcome `bestAsk` includes executable implied liquidity from the best opposite participant bid: `10_000 − oppositeBid` atoms. This does not make Premarex the seller; the matching engine can mint one fully backed complete set from the two participant BUY orders.
 
@@ -253,7 +257,8 @@ Corrections are append-only and confirmation requires an administrator other tha
 
 All routes below require the `Admin` role. Mutations also require CSRF.
 
-- CRUD commands: `POST|PUT /api/admin/categories`, `POST|PUT /api/admin/events`, `POST /api/admin/markets`
+- CRUD commands: `POST|PUT /api/admin/categories`, `POST /api/admin/categories/{categoryId}/subcategories`, `PUT /api/admin/categories/{categoryId}/subcategories/{subcategoryId}`, `POST|PUT /api/admin/events`, `POST /api/admin/markets`
+- Catalog reads: `GET /api/admin/categories` returns every category, including inactive rows, each with its `subcategories` array (`id`, `slug`, `title`, `isActive`, `sortOrder`)
 - Media: `POST /api/admin/events/{eventId}/image` (`multipart/form-data`, field `file`, JPEG/PNG/WebP/GIF, at most 5 MiB)
 - Lifecycle: `POST /api/admin/markets/{marketId}/lifecycle/{schedule|open|suspend|resume|close}`
 - Resolution: preview and second-admin confirmation described above
@@ -262,7 +267,7 @@ All routes below require the `Admin` role. Mutations also require CSRF.
 - Future market maker controls: eligible accounts, per-market config, state and kill switch under `/api/admin/market-maker` and `/api/admin/markets/{marketId}/market-maker`
 - Natural market coverage: `PUT /api/admin/natural/countries/{code}`, `PUT /api/admin/natural/cities/{code}`
 - Read models: `/api/admin/dashboard`, `/events`, `/markets/{marketId}/monitor`, `/resolutions/pending`, `/users`, `/jobs`, `/audit`, `/economic-calendar`, `/football-odds`, `/natural/earthquakes`, `/natural/weather`, `/natural/config`
-- Admin event read models additionally report `grouping` and `seriesKey` per event
+- Admin event read models additionally report `grouping`, `seriesKey`, `subcategoryId`, `subcategory` and `subcategorySlug` per event. `subcategory*` are null when the event has no subcategory.
 - `GET /api/admin/events?type={hourly|forex|economic|natural|football|manual}` returns the 200 newest events of one automation family. The catalog is intentionally bounded, not paginated; without `type`, finished hourly windows crowd out every other family. `hourly` is every `PriceDirection` market whose `sourceInterval` is `1h` (crypto and Forex/CFD hour windows). `forex` is the remaining `PriceDirection` periods (`1d`, `1mo`, `1y`). `economic` is `EconomicRelease`. `natural` is `NaturalEarthquake` and `NaturalWeather`. `football` is `FootballMatch`. `manual` is `ManualBinary` and `MutuallyExclusive`. An omitted, empty or `all` `type` returns every family. An unknown value is `400 unknown_event_type`.
 - User access: `POST /api/admin/users/{userId}/block|unblock`
 - Administrator appointment: `POST /api/admin/users/{userId}/promote-admin`
@@ -310,6 +315,10 @@ The admin `football-odds` job is `paused` while `FootballOdds:Enabled` is false.
 `GET /api/admin/football-odds?status={FootballMatchStatus}&limit={1..500}` returns the football automation state: `leagues` ordered by sort order, one `sync` entry per provider, the latest `credits` reading from the Odds API request log, and `matches` ordered by update time descending. Each match carries provider identity, sport key, frozen teams and kickoff, status (`Discovered`, `MarketsCreated`, `AwaitingScore`, `Stalled`, `Resolved`), the realised `result` (`Home`, `Draw`, `Away`), both scores, the probability source, the skip reason when it never received markets, `providerDriftNote` when the source later disagreed with the frozen basis, retry accounting, both confirmation URLs, and its three variant markets. An unknown status returns `400 unknown_football_status`.
 
 The admin `economic-calendar` job is `paused` while `EconomicCalendar:Enabled` is false. Compose defaults the flag to true against the live scraper unless `.env` sets `ECONOMIC_CALENDAR_ENABLED=false`, so the job is `warning` until the configured provider has completed the current weekly sync epoch, and remains `warning` for sync errors, retry attempts or stalled releases. The Worker does not wait for the scraper to become healthy; a down feed retries on the next tick. It is `healthy` only after a current successful sync with no such issues; its last-run timestamp comes from the provider sync state.
+
+`POST /api/admin/categories` accepts `{ "title": "Natural", "subcategoryTitle": "Weather" }`. `title` is required. `slug` is optional and is derived from the title when omitted (`Natural` → `natural`). `subcategoryTitle` is optional: when present, the same command also creates that subcategory under the new category. A second subcategory is added with `POST /api/admin/categories/{categoryId}/subcategories` and `{ "title": "Earthquakes" }`. Duplicate category slugs return `409 category_slug_taken`; a duplicate subcategory slug inside the same category returns `409 subcategory_slug_taken`.
+
+`POST /api/admin/events` requires `categoryId` and accepts optional `subcategoryId`. An unknown category is `400 category_not_found`. An unknown subcategory is `400 subcategory_not_found`. A subcategory that belongs to a different category is `400 subcategory_category_mismatch`.
 
 Manual lifecycle, user block/unblock and administrator appointment mutations require a JSON body such as:
 

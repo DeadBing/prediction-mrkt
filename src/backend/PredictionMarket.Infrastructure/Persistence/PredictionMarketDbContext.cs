@@ -19,6 +19,7 @@ public sealed class PredictionMarketDbContext(DbContextOptions<PredictionMarketD
     public DbSet<WhiteLabel> WhiteLabels => Set<WhiteLabel>();
     public DbSet<ColorScheme> ColorSchemes => Set<ColorScheme>();
     public DbSet<Category> Categories => Set<Category>();
+    public DbSet<Subcategory> Subcategories => Set<Subcategory>();
     public DbSet<PredictionEvent> Events => Set<PredictionEvent>();
     public DbSet<Market> Markets => Set<Market>();
     public DbSet<HourlyMarketJob> HourlyMarketJobs => Set<HourlyMarketJob>();

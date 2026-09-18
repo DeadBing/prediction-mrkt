@@ -2334,6 +2334,9 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("StartsAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("SubcategoryId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Title")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -2344,12 +2347,52 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("SubcategoryId");
+
                     b.HasIndex("CategoryId", "Slug")
                         .IsUnique();
+
+                    b.HasIndex("CategoryId", "SubcategoryId");
 
                     b.HasIndex("SeriesKey", "CreatedAt");
 
                     b.ToTable("events", (string)null);
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Catalog.Subcategory", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CategoryId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Slug")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CategoryId", "Id")
+                        .IsUnique();
+
+                    b.HasIndex("CategoryId", "Slug")
+                        .IsUnique();
+
+                    b.ToTable("subcategories", (string)null);
                 });
 
             modelBuilder.Entity("PredictionMarket.Domain.Identity.User", b =>
@@ -3806,6 +3849,21 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                 });
 
             modelBuilder.Entity("PredictionMarket.Domain.Catalog.PredictionEvent", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Catalog.Category", null)
+                        .WithMany()
+                        .HasForeignKey("CategoryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Catalog.Subcategory", null)
+                        .WithMany()
+                        .HasForeignKey("CategoryId", "SubcategoryId")
+                        .HasPrincipalKey("CategoryId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Catalog.Subcategory", b =>
                 {
                     b.HasOne("PredictionMarket.Domain.Catalog.Category", null)
                         .WithMany()

@@ -129,6 +129,7 @@ export interface DiscoveryEvent {
   grouping: MarketGroupingKind;
   seriesKey: string | null;
   marketCount: number;
+  subcategoryId?: string | null;
 }
 
 export interface EventDetail {
@@ -138,6 +139,7 @@ export interface EventDetail {
   description: string | null;
   grouping: MarketGroupingKind;
   seriesKey: string | null;
+  subcategoryId?: string | null;
   markets: MarketSummary[];
 }
 

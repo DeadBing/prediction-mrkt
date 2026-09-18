@@ -241,6 +241,9 @@ public sealed class AdminReadContractTests
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(Assert.Single(events)));
 
         Assert.Equal("finished", json.RootElement.GetProperty("Status").GetString());
+        Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("SubcategoryId").ValueKind);
+        Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("Subcategory").ValueKind);
+        Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("SubcategorySlug").ValueKind);
     }
 
     [Theory]

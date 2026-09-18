@@ -402,8 +402,29 @@ export function localizedCategoryTitle(title: string, slug: string | null | unde
   if (slug === "crypto") return "Cryptocurrency";
   if (slug === "economy") return "Economy";
   if (slug === "natural") return "Natural";
+  if (slug === "politics") return "Politics";
+  if (slug === "sports" || slug === "sport") return "Sports";
   if (slug?.includes("crypto") && slug?.includes("hour")) return "Crypto · 1 hour";
   return title;
+}
+
+export function localizedSubcategoryTitle(title: string, slug: string | null | undefined, locale: AdminLocale): string {
+  if (locale === "ru") return title;
+  if (slug === "weather") return "Weather";
+  if (slug === "earthquakes") return "Earthquakes";
+  return title;
+}
+
+export function catalogPathLabel(
+  categoryTitle: string,
+  categorySlug: string | null | undefined,
+  subcategoryTitle: string | null | undefined,
+  subcategorySlug: string | null | undefined,
+  locale: AdminLocale,
+): string {
+  const category = localizedCategoryTitle(categoryTitle, categorySlug, locale);
+  if (!subcategoryTitle && !subcategorySlug) return category;
+  return `${category} · ${localizedSubcategoryTitle(subcategoryTitle ?? "", subcategorySlug, locale)}`;
 }
 
 function localizeStoredTwelveDataTitle(title: string, locale: AdminLocale): string | null {

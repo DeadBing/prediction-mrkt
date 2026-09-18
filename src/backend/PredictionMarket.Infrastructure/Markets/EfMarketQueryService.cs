@@ -66,7 +66,7 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
             .Where(x => x.Id == eventId)
             .Select(x => new
             {
-                x.Id, x.CategoryId, x.Slug, x.Title, x.Description, x.ImageUrl, x.StartsAt, x.Grouping, x.SeriesKey
+                x.Id, x.CategoryId, x.SubcategoryId, x.Slug, x.Title, x.Description, x.ImageUrl, x.StartsAt, x.Grouping, x.SeriesKey
             })
             .SingleOrDefaultAsync(cancellationToken);
         if (predictionEvent is null) return null;
@@ -78,9 +78,9 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
             .Select(x => x.Id)
             .ToListAsync(cancellationToken);
         var markets = await BuildAsync(marketIds, cancellationToken);
-        return new EventSummaryDto(predictionEvent.Id, predictionEvent.CategoryId, predictionEvent.Slug,
-            predictionEvent.Title, predictionEvent.Description, predictionEvent.ImageUrl, predictionEvent.StartsAt,
-            predictionEvent.Grouping, predictionEvent.SeriesKey, markets);
+        return new EventSummaryDto(predictionEvent.Id, predictionEvent.CategoryId, predictionEvent.SubcategoryId,
+            predictionEvent.Slug, predictionEvent.Title, predictionEvent.Description, predictionEvent.ImageUrl,
+            predictionEvent.StartsAt, predictionEvent.Grouping, predictionEvent.SeriesKey, markets);
     }
 
     private async Task<IReadOnlyList<MarketSummaryDto>> BuildAsync(IReadOnlyCollection<Guid> marketIds, CancellationToken cancellationToken)

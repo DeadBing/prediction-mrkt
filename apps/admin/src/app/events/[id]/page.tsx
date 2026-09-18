@@ -9,7 +9,7 @@ import { getAdminApi } from "@/lib/admin-api";
 import {
   formatSourceSymbol,
   formatSourceProvider,
-  localizedCategoryTitle,
+  catalogPathLabel,
   localizedEventTitle,
   localizedMarketTitle,
 } from "@/lib/catalog-localization";
@@ -31,7 +31,7 @@ export default async function EventDetailPage({ params }: { params: Promise<{ id
 
   const markets = event.markets ?? [];
   const displayTitle = localizedEventTitle(event, locale);
-  const displayCategory = localizedCategoryTitle(event.category, event.categorySlug, locale);
+  const displayCategory = catalogPathLabel(event.category, event.categorySlug, event.subcategory, event.subcategorySlug, locale);
   const openOrders = markets.reduce((total, market) => total + market.openOrders, 0);
   const fills = markets.reduce((total, market) => total + market.fillCount, 0);
 

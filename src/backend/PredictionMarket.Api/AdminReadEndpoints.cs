@@ -24,6 +24,7 @@ public static class AdminReadEndpoints
         var admin = endpoints.MapGroup("/api/admin").WithTags("Admin operations").RequireAuthorization(AuthPolicies.Admin);
 
         admin.MapGet("/dashboard", GetDashboardAsync);
+        admin.MapGet("/categories", GetCategoriesAsync);
         admin.MapGet("/events", GetEventsAsync);
         admin.MapGet("/events/{id:guid}", GetEventAsync);
         admin.MapGet("/markets/{id:guid}/monitor", GetMarketMonitorPageAsync);
@@ -163,6 +164,33 @@ public static class AdminReadEndpoints
                 ActiveConnections = 0
             }
         });
+    }
+
+    internal static async Task<IResult> GetCategoriesAsync(PredictionMarketDbContext db, CancellationToken ct)
+    {
+        var categories = await db.Categories.AsNoTracking()
+            .OrderBy(category => category.SortOrder).ThenBy(category => category.Title)
+            .ToListAsync(ct);
+        var subcategories = await db.Subcategories.AsNoTracking()
+            .OrderBy(subcategory => subcategory.SortOrder).ThenBy(subcategory => subcategory.Title)
+            .ToListAsync(ct);
+        return Results.Ok(categories.Select(category => new
+        {
+            category.Id,
+            category.Slug,
+            category.Title,
+            category.IsActive,
+            category.SortOrder,
+            Subcategories = subcategories.Where(subcategory => subcategory.CategoryId == category.Id)
+                .Select(subcategory => new
+                {
+                    subcategory.Id,
+                    subcategory.Slug,
+                    subcategory.Title,
+                    subcategory.IsActive,
+                    subcategory.SortOrder
+                }).ToArray()
+        }).ToList());
     }
 
     /// <summary>
@@ -1051,7 +1079,9 @@ public static class AdminReadEndpoints
     {
         var eventsQuery = from predictionEvent in db.Events.AsNoTracking()
                           join category in db.Categories.AsNoTracking() on predictionEvent.CategoryId equals category.Id
-                          select new { predictionEvent, category };
+                          join subcategory in db.Subcategories.AsNoTracking() on predictionEvent.SubcategoryId equals subcategory.Id into subcategoryGroup
+                          from subcategory in subcategoryGroup.DefaultIfEmpty()
+                          select new { predictionEvent, category, subcategory };
         if (onlyId.HasValue) eventsQuery = eventsQuery.Where(row => row.predictionEvent.Id == onlyId.Value);
         // Family filter is applied before the newest-200 cap so a finished natural or economic event is still
         // reachable after days of hourly windows.
@@ -1136,6 +1166,9 @@ public static class AdminReadEndpoints
                 row.predictionEvent.SeriesKey,
                 Category = row.category.Title,
                 CategorySlug = row.category.Slug,
+                SubcategoryId = row.subcategory == null ? (Guid?)null : row.subcategory.Id,
+                Subcategory = row.subcategory == null ? null : row.subcategory.Title,
+                SubcategorySlug = row.subcategory == null ? null : row.subcategory.Slug,
                 Status = status,
                 MarketsCount = eventMarkets.Length,
                 LiveMarketsCount = live,

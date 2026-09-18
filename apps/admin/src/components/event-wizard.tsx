@@ -31,11 +31,20 @@ const steps = [
 ];
 
 const mockCategories: CategoryOption[] = [
-  { id: "mock-economy", slug: "economy", title: "Экономика" },
-  { id: "mock-politics", slug: "politics", title: "Политика" },
-  { id: "mock-crypto", slug: "crypto", title: "Крипто" },
-  { id: "mock-sport", slug: "sport", title: "Спорт" },
-  { id: "mock-science", slug: "science", title: "Наука" },
+  { id: "mock-economy", slug: "economy", title: "Экономика", subcategories: [] },
+  { id: "mock-politics", slug: "politics", title: "Политика", subcategories: [] },
+  { id: "mock-crypto", slug: "crypto", title: "Крипто", subcategories: [] },
+  { id: "mock-sport", slug: "sports", title: "Спорт", subcategories: [] },
+  { id: "mock-science", slug: "science", title: "Наука", subcategories: [] },
+  {
+    id: "mock-natural",
+    slug: "natural",
+    title: "Природа",
+    subcategories: [
+      { id: "mock-weather", slug: "weather", title: "Погода" },
+      { id: "mock-earthquakes", slug: "earthquakes", title: "Землетрясения" },
+    ],
+  },
 ];
 
 type PublishState =
@@ -105,6 +114,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
   const [publishReason, setPublishReason] = useState("");
   const [categories, setCategories] = useState<CategoryOption[]>(mockMode ? mockCategories : []);
   const [categoryId, setCategoryId] = useState(mockMode ? mockCategories[0].id : "");
+  const [subcategoryId, setSubcategoryId] = useState("");
   const [categoryError, setCategoryError] = useState<string | null>(null);
   const [publish, setPublish] = useState<PublishState>({ status: "idle" });
   const [imageFile, setImageFile] = useState<File | null>(null);
@@ -118,7 +128,12 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
   const [markets, setMarkets] = useState<MarketDraft[]>(example.markets);
 
   const completed = useMemo(() => Math.round((step / (steps.length - 1)) * 100), [step]);
-  const category = t(categories.find((item) => item.id === categoryId)?.title ?? "Без категории");
+  const selectedCategory = categories.find((item) => item.id === categoryId);
+  const selectedSubcategories = selectedCategory?.subcategories ?? [];
+  const selectedSubcategory = selectedSubcategories.find((item) => item.id === subcategoryId);
+  const category = t(selectedCategory?.title ?? "Без категории");
+  const subcategory = selectedSubcategory ? t(selectedSubcategory.title) : "";
+  const catalogLabel = subcategory ? `${category} · ${subcategory}` : category;
   const marketStructureValid = markets.length > 0 && markets.every((market) => market.title.trim() && market.outcomes.length >= 2 && market.outcomes.length <= 10 &&
     market.outcomes.every((outcome) => outcome.title.trim() && outcome.probability > 0 && outcome.probability < 100) &&
     market.outcomes.reduce((sum, outcome) => sum + Math.round(outcome.probability * 100), 0) === 10_000);
@@ -141,8 +156,9 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
     getCategories()
       .then((items) => {
         if (cancelled) return;
-        setCategories(items);
-        setCategoryId((current) => current || items[0]?.id || "");
+        const normalized = items.map((item) => ({ ...item, subcategories: item.subcategories ?? [] }));
+        setCategories(normalized);
+        setCategoryId((current) => current || normalized[0]?.id || "");
       })
       .catch((error) => {
         if (!cancelled) setCategoryError(t(error instanceof AdminClientApiError ? error.message : "Не удалось загрузить категории"));
@@ -254,6 +270,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
         setPublish({ status: "pending", message: t("Создаём событие…") });
         const createdEvent = await createEvent({
           categoryId,
+          subcategoryId: subcategoryId || null,
           slug: slug.trim(),
           title: title.trim(),
           description: description.trim() || null,
@@ -355,9 +372,10 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
               <div className="form-section__heading"><span>01</span><div><h2>{t("Контекст события")}</h2><p>{t("Объедините связанные рынки в одну понятную историю.")}</p></div></div>
               <label className="field field--wide"><span>{t("Название события")}</span><input value={title} maxLength={200} onChange={(event) => setTitle(event.target.value)} /><small>{title.length}/200</small></label>
               <div className="field-grid">
-                <label className="field"><span>{t("Категория")}</span><select value={categoryId} onChange={(event) => setCategoryId(event.target.value)} disabled={!categories.length}>{categories.length ? categories.map((item) => <option value={item.id} key={item.id}>{t(item.title)}</option>) : <option>{t("Загрузка…")}</option>}</select>{categoryError ? <small className="field-error">{categoryError}</small> : null}</label>
+                <label className="field"><span>{t("Категория")}</span><select value={categoryId} onChange={(event) => { setCategoryId(event.target.value); setSubcategoryId(""); }} disabled={!categories.length}>{categories.length ? categories.map((item) => <option value={item.id} key={item.id}>{t(item.title)}</option>) : <option>{t("Загрузка…")}</option>}</select>{categoryError ? <small className="field-error">{categoryError}</small> : null}</label>
                 <label className="field"><span>Slug</span><div className="input-prefix"><span>/event/</span><input value={slug} onChange={(event) => setSlug(event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))} /></div></label>
               </div>
+              {selectedSubcategories.length ? <label className="field field--wide"><span>{t("Подкатегория")}</span><select value={subcategoryId} onChange={(event) => setSubcategoryId(event.target.value)}><option value="">{t("Без подкатегории")}</option>{selectedSubcategories.map((item) => <option value={item.id} key={item.id}>{t(item.title)}</option>)}</select><small>{t("Необязательно · только для выбранной категории.")}</small></label> : null}
               <label className="field field--wide"><span>{t("Краткое описание")}</span><textarea rows={5} maxLength={2000} value={description} onChange={(event) => setDescription(event.target.value)} /><small>{t("Покажем на странице события над списком рынков.")}</small></label>
             </div>
           ) : null}
@@ -369,7 +387,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
                 {markets.map((market, index) => (
                   <article className="market-builder" key={market.id}>
                     <div className="market-builder__top"><strong>{t("Рынок {index}", { index: index + 1 })}</strong><Badge tone="info">{t("Исходов · {count}", { count: market.outcomes.length })}</Badge><button type="button" aria-label={t("Удалить рынок")} onClick={() => setMarkets((current) => current.filter((item) => item.id !== market.id))}><Icon name="x" width={16} height={16} /></button></div>
-                    <label className="field field--wide"><span>{t("Вопрос рынка")}</span><input value={market.title} maxLength={200} onChange={(event) => setMarkets((current) => current.map((item) => item.id === market.id ? { ...item, title: event.target.value } : item))} /></label>
+                    <label className="field field--wide"><span>{t("Название рынка")}</span><input value={market.title} maxLength={200} onChange={(event) => setMarkets((current) => current.map((item) => item.id === market.id ? { ...item, title: event.target.value } : item))} /></label>
                     <div className="market-builder__outcomes">
                       {market.outcomes.map((outcome, outcomeIndex) => (
                         <div className="market-outcome-editor" key={outcome.id}>
@@ -409,7 +427,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
           {step === 3 ? (
             <div className="form-section review-section">
               <div className="form-section__heading"><span>04</span><div><h2>{t("Проверка перед публикацией")}</h2><p>{t("После публикации критические условия станут неизменяемыми.")}</p></div></div>
-              <div className="review-hero"><div><span className="category-mark">{category.slice(0, 1).toUpperCase()}</span><div><Badge tone="info">{category}</Badge><h3>{title}</h3><p>{t("Рынков · {markets} · исходов · {outcomes}", { markets: markets.length, outcomes: markets.reduce((sum, market) => sum + market.outcomes.length, 0) })}</p></div></div><span className="review-score"><strong>{readiness}</strong><small>{t("готовность")}</small></span></div>
+              <div className="review-hero"><div><span className="category-mark">{catalogLabel.slice(0, 1).toUpperCase()}</span><div><Badge tone="info">{catalogLabel}</Badge><h3>{title}</h3><p>{t("Рынков · {markets} · исходов · {outcomes}", { markets: markets.length, outcomes: markets.reduce((sum, market) => sum + market.outcomes.length, 0) })}</p></div></div><span className="review-score"><strong>{readiness}</strong><small>{t("готовность")}</small></span></div>
               <div className={`event-image-upload event-image-upload--${imageState.status}`}>
                 <div className="event-image-upload__preview">{imagePreviewUrl ? <Image src={imagePreviewUrl} alt={t("Предпросмотр обложки события")} width={240} height={120} unoptimized /> : <Icon name="archive" width={24} height={24} />}</div>
                 <div className="event-image-upload__copy">
@@ -442,8 +460,8 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
 
         <aside className="wizard-preview">
           <span className="wizard-preview__label"><Icon name="eye" width={15} height={15} /> {t("Предпросмотр")}</span>
-          <div className={`preview-cover ${imagePreviewUrl ? "preview-cover--image" : ""}`}>{imagePreviewUrl ? <Image src={imagePreviewUrl} alt="" width={640} height={320} unoptimized /> : <><span>{category.slice(0, 1)}</span><i /><i /></>}</div>
-          <Badge tone="info">{category}</Badge>
+          <div className={`preview-cover ${imagePreviewUrl ? "preview-cover--image" : ""}`}>{imagePreviewUrl ? <Image src={imagePreviewUrl} alt="" width={640} height={320} unoptimized /> : <><span>{catalogLabel.slice(0, 1)}</span><i /><i /></>}</div>
+          <Badge tone="info">{catalogLabel}</Badge>
           <h3>{title || t("Название события")}</h3>
           <p>{description || t("Краткое описание")}</p>
           <div className="preview-market">
