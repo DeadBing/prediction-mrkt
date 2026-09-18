@@ -34,6 +34,13 @@ export interface Category {
   slug: string;
   label: string;
   count: number;
+  subcategories?: Subcategory[];
+}
+
+export interface Subcategory {
+  id: string;
+  slug: string;
+  label: string;
 }
 
 export interface Outcome {

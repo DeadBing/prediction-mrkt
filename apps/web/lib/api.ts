@@ -5,7 +5,7 @@ import { activeSeason, homeSnapshot, leaderboardEntries, marketDetails, portfoli
 import { localeTag, parseLocale, pick, type Locale } from "./locale";
 import type { WhiteLabelPalette } from "./white-label";
 import { getServerLocale } from "./server-locale";
-import { localizedCategoryLabel } from "./category-copy";
+import { localizedCategoryLabel, localizedSubcategoryLabel, mapCatalogSubcategories } from "./category-copy";
 import { displayOutcomeTitle } from "./outcome-copy";
 import {
   displaySourceSymbol,
@@ -810,7 +810,8 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
     const mappedCategories: Category[] = categories
       .slice()
       .sort((left, right) => (homeCategoryOrder.get(left.id) ?? 999) - (homeCategoryOrder.get(right.id) ?? 999))
-      .map((category) => ({ id: category.id, slug: category.slug, label: localizedCategoryTitle(category, locale) ?? category.title, count: countByCategory.get(category.id) ?? 0 }));
+      .map((category) => ({ id: category.id, slug: category.slug, label: localizedCategoryTitle(category, locale) ?? category.title, count: countByCategory.get(category.id) ?? 0,
+        subcategories: mapCatalogSubcategories(category.subcategories, locale) }));
 
     return {
       categories: [{ id: "all", slug: "all", label: pick(locale, "Все рынки", "All markets"), count: mappedMarkets.length }, ...mappedCategories],
@@ -1255,6 +1256,9 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
       ...homeSnapshot,
       categories: homeSnapshot.categories.map((category) => ({
         ...category,
+        subcategories: (category.subcategories ?? []).map((child) => ({
+          ...child, label: localizedSubcategoryLabel(child.slug, locale, child.label),
+        })),
         // Mirrors localizedCategoryTitle so the mock category bar reads the same as the live one.
         label: locale === "en"
           ? category.slug === "all"

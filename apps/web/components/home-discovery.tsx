@@ -4,14 +4,14 @@ import { Activity, ArrowDownUp, Bitcoin, ChartNoAxesCombined, ChevronDown, Cloud
 import { useMemo, useState, type ReactNode } from "react";
 import { buildDiscoveryCards } from "@/lib/discovery-grouping";
 import { localizedCategoryLabel } from "@/lib/category-copy";
-import { discoveryLocation, selectFilteredDiscoveryCards, type DiscoveryFilters } from "@/lib/home-discovery";
+import { changeDiscoverySection, discoveryLocation, discoverySubcategories, selectCatalogMarkets, selectFilteredDiscoveryCards, type DiscoveryFilters } from "@/lib/home-discovery";
 import { homeDiscoveryCopy } from "@/lib/home-discovery-copy";
 import type { Category, DiscoveryEvent, MarketSummary } from "@/lib/types";
 import { useI18n } from "./i18n-provider";
 import { EventCard } from "./event-card";
 import { MarketCard } from "./market-card";
 
-const initialFilters: DiscoveryFilters = { category: "all", family: "all", location: "all", query: "", sort: "recommended" };
+const initialFilters: DiscoveryFilters = { category: "all", subcategory: "all", location: "all", query: "", sort: "recommended" };
 const categoryIcons = { all: LayoutGrid, crypto: Bitcoin, forex: ArrowDownUp, economy: ChartNoAxesCombined, natural: Leaf, sports: Trophy };
 
 export function HomeDiscovery({ categories, markets, events, children }: {
@@ -24,27 +24,26 @@ export function HomeDiscovery({ categories, markets, events, children }: {
   const heading = homeDiscoveryCopy(locale);
   const [filters, setFilters] = useState(initialFilters);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const { category, family, location, query, sort } = filters;
-  const changeSection = (nextCategory: string, nextFamily: DiscoveryFilters["family"] = "all") =>
-    setFilters((current) => ({ ...current, category: nextCategory, family: nextFamily, location: "all" }));
+  const { category, subcategory, location, query, sort } = filters;
+  const changeSection = (nextCategory: string, nextSubcategory = "all") =>
+    setFilters((current) => changeDiscoverySection(current, nextCategory, nextSubcategory));
   const reset = () => setFilters(initialFilters);
-  const cards = useMemo(() => selectFilteredDiscoveryCards(markets, events, filters, locale), [events, filters, locale, markets]);
+  const cards = useMemo(() => selectFilteredDiscoveryCards(markets, events, filters, locale, categories), [categories, events, filters, locale, markets]);
   const countCards = (items: MarketSummary[]) => buildDiscoveryCards(items, events).length.toLocaleString(localeTag);
   const sections = categories.some((item) => item.slug === "all") ? categories : [{ id: "all", slug: "all", label: t("Все рынки", "All markets"), count: 0 }, ...categories];
-  const families = [
-    { value: "natural_weather" as const, label: t("Погода", "Weather"), icon: CloudSun },
-    { value: "natural_earthquake" as const, label: t("Землетрясения", "Earthquakes"), icon: Activity },
-  ];
+  const selectedSubcategory = discoverySubcategories(categories.find((item) => item.slug === category), locale)
+    .find((item) => item.id === subcategory);
+  const family = selectedSubcategory?.legacyKind ?? "all";
   const locations = useMemo(() => {
-    const values = markets
-      .filter((market) => market.category === category && (family === "all" || market.kind === family))
+    if (category === "all") return [];
+    const values = selectCatalogMarkets(markets, events, categories, category, subcategory)
       .map((market) => discoveryLocation(market, locale))
       .filter((value) => value !== null);
     return [...new Map(values.map((value) => [value.value, value])).values()].sort((a, b) => a.label.localeCompare(b.label, locale));
-  }, [category, family, locale, markets]);
+  }, [categories, category, events, locale, markets, subcategory]);
   const categoryLabel = category === "all" ? t("Все рынки", "All markets") : localizedCategoryLabel(category, locale, categories.find((item) => item.slug === category)?.label);
-  const familyLabel = families.find((item) => item.value === family)?.label;
-  const title = familyLabel ?? (category === "all" ? heading.title : categoryLabel);
+  const subcategoryLabel = selectedSubcategory?.label;
+  const title = subcategoryLabel ?? (category === "all" ? heading.title : categoryLabel);
   const descriptions: Record<string, string> = {
     all: t("Выберите событие. Оцените вероятность. Найдите свой рынок.", "Choose an event. Weigh the odds. Find your market."),
     crypto: t("Движение криптовалют — один час, два исхода.", "Crypto price moves. One hour, two outcomes."),
@@ -61,7 +60,7 @@ export function HomeDiscovery({ categories, markets, events, children }: {
     <section className="discovery-section" aria-labelledby="discovery-title">
       <button type="button" className="discovery-mobile-toggle" aria-expanded={filtersOpen} aria-controls="discovery-filters" onClick={() => setFiltersOpen(!filtersOpen)}>
         <SlidersHorizontal size={17} /> {t("Разделы и фильтры", "Categories & filters")}
-        <span>{familyLabel ?? categoryLabel}</span><ChevronDown size={16} />
+        <span>{subcategoryLabel ?? categoryLabel}</span><ChevronDown size={16} />
       </button>
 
       <aside id="discovery-filters" className={`discovery-filters ${filtersOpen ? "is-open" : ""}`} aria-label={t("Разделы и фильтры", "Categories and filters")}>
@@ -76,6 +75,7 @@ export function HomeDiscovery({ categories, markets, events, children }: {
           {sections.map((item) => {
             const Icon = categoryIcons[item.slug as keyof typeof categoryIcons] ?? Globe2;
             const selected = category === item.slug;
+            const children = discoverySubcategories(item, locale);
             return (
               <div key={item.id}>
                 <button type="button" className={`discovery-nav-item ${selected ? "active" : ""}`} aria-pressed={selected} onClick={() => changeSection(item.slug)}>
@@ -83,14 +83,15 @@ export function HomeDiscovery({ categories, markets, events, children }: {
                   <span>{item.slug === "all" ? t("Все рынки", "All markets") : localizedCategoryLabel(item.slug, locale, item.label)}</span>
                   <small>{countCards(markets.filter((market) => item.slug === "all" || market.category === item.slug))}</small>
                 </button>
-                {item.slug === "natural" && selected && (
-                  <div className="discovery-subnav" role="group" aria-label={t("Подразделы природы", "Nature subcategories")}>
-                    {families.map((item) => (
-                      <button type="button" key={item.value} className={family === item.value ? "active" : undefined} aria-pressed={family === item.value} onClick={() => changeSection("natural", item.value)}>
-                        <item.icon size={15} aria-hidden="true" /><span>{item.label}</span>
-                        <small>{countCards(markets.filter((market) => market.category === "natural" && market.kind === item.value))}</small>
-                      </button>
-                    ))}
+                {selected && children.length > 0 && (
+                  <div className="discovery-subnav" role="group" aria-label={t("Подкатегории", "Subcategories")}>
+                    {children.map((child) => {
+                      const ChildIcon = child.legacyKind === "natural_weather" ? CloudSun : child.legacyKind === "natural_earthquake" ? Activity : Globe2;
+                      return <button type="button" key={child.id} className={subcategory === child.id ? "active" : undefined} aria-pressed={subcategory === child.id} onClick={() => changeSection(item.slug, child.id)}>
+                        <ChildIcon size={15} aria-hidden="true" /><span>{child.label}</span>
+                        <small>{countCards(selectCatalogMarkets(markets, events, categories, item.slug, child.id))}</small>
+                      </button>;
+                    })}
                   </div>
                 )}
               </div>
@@ -123,9 +124,9 @@ export function HomeDiscovery({ categories, markets, events, children }: {
 
       <div className="discovery-results">
         <div className="discovery-heading">
-          <div className="discovery-breadcrumb"><span>{heading.kicker}</span>{category !== "all" && <><span>/</span><span>{categoryLabel}</span></>}{familyLabel && <><span>/</span><span>{familyLabel}</span></>}</div>
+          <div className="discovery-breadcrumb"><span>{heading.kicker}</span>{category !== "all" && <><span>/</span><span>{categoryLabel}</span></>}{subcategoryLabel && <><span>/</span><span>{subcategoryLabel}</span></>}</div>
           <div className="discovery-title-row"><h2 id="discovery-title">{title}</h2><span className="discovery-result-count" role="status">{t("Найдено", "Found")}: {cards.length.toLocaleString(localeTag)}</span></div>
-          <p>{descriptions[family !== "all" ? family : category]}</p>
+          <p>{descriptions[family !== "all" ? family : category] ?? descriptions.all}</p>
           {(query || location !== "all") && <div className="discovery-active-filters">
             {query && <button type="button" onClick={() => setFilters({ ...filters, query: "" })}>{query}<X size={13} /><span className="sr-only">{t("Убрать поиск", "Clear search")}</span></button>}
             {location !== "all" && <button type="button" onClick={() => setFilters({ ...filters, location: "all" })}>{locations.find((item) => item.value === location)?.label}<X size={13} /><span className="sr-only">{t("Убрать место", "Clear location")}</span></button>}

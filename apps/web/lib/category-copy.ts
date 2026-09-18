@@ -16,3 +16,18 @@ export function localizedCategoryLabel(
   if (slug === "sports") return pick(locale, "Спорт", "Sports");
   return fallback;
 }
+
+export function localizedSubcategoryLabel(slug: string, locale: Locale, fallback: string): string {
+  if (slug === "weather") return pick(locale, "Погода", "Weather");
+  if (slug === "earthquakes") return pick(locale, "Землетрясения", "Earthquakes");
+  return fallback;
+}
+
+export function mapCatalogSubcategories(
+  children: readonly { id: string; slug: string; title: string }[] | undefined,
+  locale: Locale,
+) {
+  return (children ?? []).map((child) => ({
+    id: child.id, slug: child.slug, label: localizedSubcategoryLabel(child.slug, locale, child.title),
+  }));
+}

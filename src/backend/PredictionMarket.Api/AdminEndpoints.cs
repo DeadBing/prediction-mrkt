@@ -405,11 +405,13 @@ public static class AdminEndpoints
     {
         var category = await db.Categories.AsNoTracking().SingleOrDefaultAsync(row => row.Id == categoryId, cancellationToken);
         if (category is null) return (Results.BadRequest(new { error = "category_not_found" }), null, null);
+        if (!category.IsActive) return (Results.BadRequest(new { error = "category_inactive" }), category, null);
         if (subcategoryId is null) return (null, category, null);
         var subcategory = await db.Subcategories.AsNoTracking()
             .SingleOrDefaultAsync(row => row.Id == subcategoryId.Value, cancellationToken);
         if (subcategory is null) return (Results.BadRequest(new { error = "subcategory_not_found" }), category, null);
         if (subcategory.CategoryId != categoryId) return (Results.BadRequest(new { error = "subcategory_category_mismatch" }), category, subcategory);
+        if (!subcategory.IsActive) return (Results.BadRequest(new { error = "subcategory_inactive" }), category, subcategory);
         return (null, category, subcategory);
     }
 

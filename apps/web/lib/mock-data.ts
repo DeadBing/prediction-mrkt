@@ -51,7 +51,10 @@ const categories: Category[] = [
   { id: "all", slug: "all", label: "Все рынки", count: 15 },
   { id: "crypto", slug: "crypto", label: "Крипто · 1 час", count: 2 },
   { id: "economy", slug: "economy", label: "Экономика", count: 3 },
-  { id: "natural", slug: "natural", label: "Природа", count: 4 },
+  { id: "natural", slug: "natural", label: "Природа", count: 4, subcategories: [
+    { id: "mock-weather", slug: "weather", label: "Погода" },
+    { id: "mock-earthquakes", slug: "earthquakes", label: "Землетрясения" },
+  ] },
   { id: "sports", slug: "sports", label: "Спорт", count: 6 },
 ];
 
@@ -708,6 +711,7 @@ const discoveryEvents: DiscoveryEvent[] = [
     grouping: "independent" as const,
     seriesKey: `natural-earthquake:JP:${earthquakeFactsBase.periodStart.slice(0, 7)}`,
     marketCount: earthquakeSummaries.length,
+    subcategoryId: "mock-earthquakes",
   },
   {
     id: weatherEventId,
@@ -715,6 +719,7 @@ const discoveryEvents: DiscoveryEvent[] = [
     grouping: "independent" as const,
     seriesKey: `natural-weather:tokyo:${weatherTargetDate}`,
     marketCount: weatherSummaries.length,
+    subcategoryId: "mock-weather",
   },
   ...footballFixtureSeed.map((fixture) => ({
     id: fixture.eventId,

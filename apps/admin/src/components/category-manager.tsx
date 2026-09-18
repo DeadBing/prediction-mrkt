@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AdminClientApiError, createCategory, createSubcategory, getCategories } from "@/lib/admin-client-api";
+import { createMockCategory, createMockSubcategory, getMockCategories } from "@/lib/mock-catalog";
 import type { CategoryOption } from "@/lib/admin-types";
 import { localizedCategoryTitle, localizedSubcategoryTitle } from "@/lib/catalog-localization";
 import { useAdminI18n } from "@/i18n/provider";
@@ -28,6 +29,17 @@ export function CategoryManager({
   const [extraTitles, setExtraTitles] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<Feedback>({ status: "idle" });
 
+  useEffect(() => {
+    if (!mockMode) return;
+    let cancelled = false;
+    getMockCategories().then((items) => {
+      if (!cancelled) setCategories(items.map(normalizeCategory));
+    }).catch(() => {
+      if (!cancelled) setFeedback({ status: "error", message: t("Не удалось загрузить категории") });
+    });
+    return () => { cancelled = true; };
+  }, [mockMode, t]);
+
   const counts = useMemo(() => {
     const withChildren = categories.filter((category) => category.subcategories.length > 0).length;
     return { total: categories.length, withChildren, children: categories.reduce((sum, category) => sum + category.subcategories.length, 0) };
@@ -41,32 +53,13 @@ export function CategoryManager({
       return;
     }
     setFeedback({ status: "pending" });
-    if (mockMode) {
-      const slug = slugFromTitle(title);
-      if (categories.some((category) => category.slug === slug)) {
-        setFeedback({ status: "error", message: t("Категория с таким названием уже есть") });
-        return;
-      }
-      const id = `mock-${slug}`;
-      const created: CategoryOption = {
-        id,
-        slug,
-        title,
-        isActive: true,
-        sortOrder: categories.length,
-        subcategories: child
-          ? [{ id: `${id}-${slugFromTitle(child)}`, slug: slugFromTitle(child), title: child, isActive: true, sortOrder: 0 }]
-          : [],
-      };
-      setCategories((current) => [...current, created]);
-      setCategoryTitle("");
-      setSubcategoryTitle("");
-      setFeedback({ status: "success", message: t(child ? "Категория и подкатегория созданы." : "Категория создана.") });
-      return;
-    }
     try {
-      await createCategory({ title, subcategoryTitle: child || null });
-      setCategories((await getCategories()).map(normalizeCategory));
+      if (mockMode) {
+        setCategories(await createMockCategory({ title, subcategoryTitle: child || null }));
+      } else {
+        await createCategory({ title, subcategoryTitle: child || null });
+        setCategories((await getCategories()).map(normalizeCategory));
+      }
       setCategoryTitle("");
       setSubcategoryTitle("");
       setFeedback({ status: "success", message: t(child ? "Категория и подкатегория созданы." : "Категория создана.") });
@@ -84,22 +77,13 @@ export function CategoryManager({
     const parent = categories.find((category) => category.id === categoryId);
     if (!parent) return;
     setFeedback({ status: "pending" });
-    if (mockMode) {
-      const slug = slugFromTitle(title);
-      if (parent.subcategories.some((item) => item.slug === slug)) {
-        setFeedback({ status: "error", message: t("Подкатегория с таким названием уже есть в этой категории") });
-        return;
-      }
-      setCategories((current) => current.map((category) => category.id === categoryId
-        ? { ...category, subcategories: [...category.subcategories, { id: `${categoryId}-${slug}`, slug, title, isActive: true, sortOrder: category.subcategories.length }] }
-        : category));
-      setExtraTitles((current) => ({ ...current, [categoryId]: "" }));
-      setFeedback({ status: "success", message: t("Подкатегория добавлена.") });
-      return;
-    }
     try {
-      await createSubcategory(categoryId, { title });
-      setCategories((await getCategories()).map(normalizeCategory));
+      if (mockMode) {
+        setCategories(await createMockSubcategory(categoryId, { title }));
+      } else {
+        await createSubcategory(categoryId, { title });
+        setCategories((await getCategories()).map(normalizeCategory));
+      }
       setExtraTitles((current) => ({ ...current, [categoryId]: "" }));
       setFeedback({ status: "success", message: t("Подкатегория добавлена.") });
     } catch (error) {
@@ -182,8 +166,4 @@ export function CategoryManager({
 
 function normalizeCategory(category: CategoryOption): CategoryOption {
   return { ...category, subcategories: category.subcategories ?? [] };
-}
-
-function slugFromTitle(title: string): string {
-  return title.trim().toLocaleLowerCase("en").replaceAll(/\s+/g, "-").replaceAll(/[^a-z0-9-]/g, "").replaceAll(/-+/g, "-").replaceAll(/^-|-$/g, "") || "category";
 }

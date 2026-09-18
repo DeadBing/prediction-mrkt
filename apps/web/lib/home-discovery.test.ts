@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { discoveryLocation, listedVolumeInLastDay, selectFilteredDiscoveryCards, selectHomeDiscoveryMarkets, type DiscoveryFilters } from "./home-discovery";
+import { changeDiscoverySection, discoverySubcategories, selectCatalogMarkets, discoveryLocation, listedVolumeInLastDay, selectFilteredDiscoveryCards, selectHomeDiscoveryMarkets, type DiscoveryFilters } from "./home-discovery";
 import { homeSnapshot } from "./mock-data";
 import type { MarketSummary } from "./types";
 
@@ -55,20 +55,20 @@ assert.equal(
   11,
 );
 
-const filters: DiscoveryFilters = { category: "all", family: "all", location: "all", query: "", sort: "recommended" };
+const filters: DiscoveryFilters = { category: "all", subcategory: "all", location: "all", query: "", sort: "recommended" };
 const catalog = (overrides: Partial<DiscoveryFilters>, locale: "ru" | "en" = "ru") =>
-  selectFilteredDiscoveryCards(homeSnapshot.markets, homeSnapshot.events, { ...filters, ...overrides }, locale);
+  selectFilteredDiscoveryCards(homeSnapshot.markets, homeSnapshot.events, { ...filters, ...overrides }, locale, homeSnapshot.categories);
 
 // Families and locations come from the same structured facts in live and mock models, never from title parsing.
 for (const locale of ["ru", "en"] as const) {
-  const weather = catalog({ category: "natural", family: "natural_weather", location: "tokyo" }, locale);
+  const weather = catalog({ category: "natural", subcategory: "mock-weather", location: "tokyo" }, locale);
   assert.equal(weather.length, 1);
   assert.equal(weather[0].kind, "event");
   assert.ok(weather[0].kind === "event" && weather[0].markets.every((item) => item.kind === "natural_weather"));
-  assert.equal(catalog({ category: "natural", family: "natural_weather", location: "JP" }, locale).length, 0);
-  assert.equal(catalog({ category: "natural", family: "natural_earthquake", location: "JP" }, locale).length, 1);
+  assert.equal(catalog({ category: "natural", subcategory: "mock-weather", location: "JP" }, locale).length, 0);
+  assert.equal(catalog({ category: "natural", subcategory: "mock-earthquakes", location: "JP" }, locale).length, 1);
   assert.equal(catalog({ category: "economy", location: "US" }, locale).length, 1);
-  assert.equal(catalog({ category: "crypto", family: "natural_weather" }, locale).length, 0);
+  assert.equal(catalog({ category: "crypto", subcategory: "mock-weather" }, locale).length, 0);
 }
 const weatherMarket = homeSnapshot.markets.find((item) => item.naturalWeather)!;
 assert.equal(discoveryLocation(weatherMarket, "ru")?.label, "Токио");
@@ -91,6 +91,38 @@ assert.equal(catalog({ query: "no-such-market-12345" }).length, 0);
   assert.equal(searched.length, 1);
   assert.equal(searched[0].kind, "market");
   assert.equal(searched[0].key, "one");
+}
+
+// Manual and grouped markets follow their event's catalog assignment, irrespective of template.
+{
+  const categories = homeSnapshot.categories;
+  const manual = { ...market("london", "open", "2026-09-20T23:00:00Z"), category: "natural", kind: "manual" as const };
+  const sibling = { ...manual, id: "london-low" };
+  const event = { id: manual.eventId, title: "London", grouping: "independent" as const, marketCount: 2, seriesKey: null, subcategoryId: "mock-weather" };
+  const selected = { ...filters, category: "natural", subcategory: "mock-weather" };
+  const cards = selectFilteredDiscoveryCards([manual, sibling], [event], selected, "en", categories);
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].kind, "event");
+  assert.equal(selectFilteredDiscoveryCards([manual], [event], { ...selected, subcategory: "mock-earthquakes" }, "en", categories).length, 0);
+  assert.equal(selectFilteredDiscoveryCards([manual], [{ ...event, subcategoryId: null }], selected, "en", categories).length, 0);
+  assert.equal(selectFilteredDiscoveryCards([manual], [{ ...event, subcategoryId: null }], { ...selected, subcategory: "all" }, "en", categories).length, 1);
+
+  const legacy = { ...weatherMarket, eventId: "legacy" };
+  const legacyEvent = { ...event, id: "legacy", subcategoryId: null };
+  assert.equal(selectCatalogMarkets([manual, legacy], [event, legacyEvent], categories, "natural", "mock-weather").length, 2);
+  assert.equal(selectCatalogMarkets([legacy], [{ ...legacyEvent, subcategoryId: "mock-earthquakes" }], categories, "natural", "mock-weather").length, 0);
+  const oldCatalog = categories.map((item) => ({ ...item, subcategories: [] }));
+  const oldWeather = discoverySubcategories(oldCatalog.find((item) => item.slug === "natural"), "en").find((item) => item.slug === "weather")!;
+  assert.equal(selectCatalogMarkets([legacy], [legacyEvent], oldCatalog, "natural", oldWeather.id).length, 1);
+  assert.equal(discoverySubcategories(categories.find((item) => item.slug === "natural"), "en").length, 2, "No duplicate legacy/catalog filters");
+
+  const sports = { id: "sports", slug: "sports", label: "Sports", count: 1, subcategories: [{ id: "tennis", slug: "tennis", label: "Tennis" }] };
+  const tennis = { ...manual, category: "sports" };
+  assert.equal(selectCatalogMarkets([tennis], [{ ...event, subcategoryId: "tennis" }], [sports], "sports", "tennis").length, 1);
+  assert.equal(selectCatalogMarkets([tennis], [{ ...event, subcategoryId: "tennis" }], [sports], "sports", "missing").length, 0);
+  assert.equal(selectCatalogMarkets([tennis], [{ ...event, subcategoryId: "tennis" }], [...categories, sports], "natural", "tennis").length, 0);
+  assert.deepEqual(changeDiscoverySection({ ...selected, location: "tokyo", query: "London" }, "sports"), { ...filters, category: "sports", query: "London" });
+  assert.equal(changeDiscoverySection({ ...selected, location: "tokyo" }, "natural", "mock-earthquakes").location, "all");
 }
 
 console.log("home-discovery tests passed");

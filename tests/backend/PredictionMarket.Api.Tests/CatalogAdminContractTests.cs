@@ -104,6 +104,45 @@ public sealed class CatalogAdminContractTests
         Assert.Equal("csrf_validation_failed", (await rejected.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
     }
 
+    [Theory]
+    [InlineData(false, true, true, "category_inactive")]
+    [InlineData(false, true, false, "category_inactive")]
+    [InlineData(true, false, true, "subcategory_inactive")]
+    [InlineData(true, false, false, null)]
+    [InlineData(true, true, true, null)]
+    public async Task Event_creation_rechecks_active_catalog_membership(
+        bool categoryActive, bool childActive, bool assignChild, string? error)
+    {
+        await using var host = await Host.CreateAsync();
+        using var client = host.Client();
+        await LoginAsync(client, (await host.SeedAdminAsync()).Email);
+        var created = await client.PostAsJsonAsync("/api/admin/categories", new { title = "Natural", subcategoryTitle = "Weather" });
+        var body = await created.Content.ReadFromJsonAsync<JsonElement>();
+        var categoryId = body.GetProperty("id").GetGuid();
+        var childId = body.GetProperty("subcategoryId").GetGuid();
+        // An operator can deactivate a row after another admin has loaded the wizard.
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PutAsJsonAsync($"/api/admin/categories/{categoryId}",
+            new { title = "Natural", isActive = categoryActive })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PutAsJsonAsync($"/api/admin/categories/{categoryId}/subcategories/{childId}",
+            new { title = "Weather", isActive = childActive })).StatusCode);
+        var adminCategories = await client.GetFromJsonAsync<JsonElement>("/api/admin/categories");
+        var category = Assert.Single(adminCategories.EnumerateArray());
+        Assert.Equal(categoryActive, category.GetProperty("isActive").GetBoolean());
+        Assert.Equal(childActive, category.GetProperty("subcategories")[0].GetProperty("isActive").GetBoolean());
+        var response = await client.PostAsJsonAsync("/api/admin/events", new
+        {
+            categoryId, subcategoryId = assignChild ? childId : (Guid?)null,
+            slug = "london", title = "London temperature", description = (string?)null,
+            imageUrl = (string?)null, startsAt = (DateTimeOffset?)null
+        });
+        Assert.Equal(error is null ? HttpStatusCode.Created : HttpStatusCode.BadRequest, response.StatusCode);
+        if (error is not null)
+        {
+            Assert.Equal(error, (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+            Assert.Equal(0, (await client.GetFromJsonAsync<JsonElement>("/api/admin/events")).GetArrayLength());
+        }
+    }
+
     private static async Task LoginAsync(HttpClient client, string email)
     {
         await CsrfAsync(client);

@@ -47,6 +47,8 @@ const adminErrorMessages: Record<string, string> = {
   user_blocked: "Перед назначением администратора разблокируйте пользователя",
   admin_password_login_required: "Для назначения нужен аккаунт с email и паролем. Вход администраторов через Google недоступен.",
   category_not_found: "Категория не найдена",
+  category_inactive: "Категория неактивна",
+  subcategory_inactive: "Подкатегория неактивна",
   category_slug_taken: "Категория с таким названием уже есть",
   subcategory_not_found: "Подкатегория не найдена",
   subcategory_slug_taken: "Подкатегория с таким названием уже есть в этой категории",

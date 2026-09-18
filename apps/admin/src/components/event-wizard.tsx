@@ -4,6 +4,9 @@ import Link from "next/link";
 import Image from "next/image";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AdminClientApiError, changeMarketLifecycle, createEvent, createMarket, getCategories, uploadEventImage } from "@/lib/admin-client-api";
+import { activeEventCategories, eventCatalogError } from "@/lib/catalog";
+import { getMockCategories } from "@/lib/mock-catalog";
+import { mockCategoryRows } from "@/lib/mock-catalog-data";
 import type { CategoryOption } from "@/lib/admin-types";
 import { localeTag } from "@/i18n/core";
 import type { AdminLocale } from "@/i18n/core";
@@ -28,23 +31,6 @@ const steps = [
   { label: "Рынки", hint: "Вопросы и исходы" },
   { label: "Правила", hint: "Сроки и источники" },
   { label: "Проверка", hint: "Фиксация условий" },
-];
-
-const mockCategories: CategoryOption[] = [
-  { id: "mock-economy", slug: "economy", title: "Экономика", subcategories: [] },
-  { id: "mock-politics", slug: "politics", title: "Политика", subcategories: [] },
-  { id: "mock-crypto", slug: "crypto", title: "Крипто", subcategories: [] },
-  { id: "mock-sport", slug: "sports", title: "Спорт", subcategories: [] },
-  { id: "mock-science", slug: "science", title: "Наука", subcategories: [] },
-  {
-    id: "mock-natural",
-    slug: "natural",
-    title: "Природа",
-    subcategories: [
-      { id: "mock-weather", slug: "weather", title: "Погода" },
-      { id: "mock-earthquakes", slug: "earthquakes", title: "Землетрясения" },
-    ],
-  },
 ];
 
 type PublishState =
@@ -113,8 +99,8 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
   const [sourceName, setSourceName] = useState("European Central Bank");
   const [sourceUrl, setSourceUrl] = useState("https://www.ecb.europa.eu/press/pr/date/2026/");
   const [publishReason, setPublishReason] = useState("");
-  const [categories, setCategories] = useState<CategoryOption[]>(mockMode ? mockCategories : []);
-  const [categoryId, setCategoryId] = useState(mockMode ? mockCategories[0].id : "");
+  const [categories, setCategories] = useState<CategoryOption[]>(mockMode ? activeEventCategories(mockCategoryRows) : []);
+  const [categoryId, setCategoryId] = useState(mockMode ? activeEventCategories(mockCategoryRows)[0]?.id ?? "" : "");
   const [subcategoryId, setSubcategoryId] = useState("");
   const [categoryError, setCategoryError] = useState<string | null>(null);
   const [publish, setPublish] = useState<PublishState>({ status: "idle" });
@@ -152,14 +138,14 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
   const readiness = Math.round(reviewChecks.filter((check) => check.passed).length / reviewChecks.length * 100);
 
   useEffect(() => {
-    if (mockMode) return;
     let cancelled = false;
-    getCategories()
+    (mockMode ? getMockCategories() : getCategories())
       .then((items) => {
         if (cancelled) return;
-        const normalized = items.map((item) => ({ ...item, subcategories: item.subcategories ?? [] }));
+        const normalized = activeEventCategories(items);
         setCategories(normalized);
-        setCategoryId((current) => current || normalized[0]?.id || "");
+        setCategoryId((current) => normalized.some((item) => item.id === current) ? current : normalized[0]?.id ?? "");
+        setCategoryError(normalized.length ? null : t("Нет активных категорий"));
       })
       .catch((error) => {
         if (!cancelled) setCategoryError(t(error instanceof AdminClientApiError ? error.message : "Не удалось загрузить категории"));
@@ -252,6 +238,8 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
     let marketsCreated = marketsCreatedCheckpoint;
     const marketIds = [...createdMarketIds];
     try {
+      const catalogError = eventCatalogError(mockMode ? await getMockCategories() : categories, categoryId, subcategoryId || null);
+      if (catalogError) throw new Error(t(catalogError));
       const opensAtIso = new Date(opensAt).toISOString();
       const closesAtIso = new Date(closesAt).toISOString();
       if (new Date(opensAtIso) >= new Date(closesAtIso)) throw new Error(t("Время закрытия должно быть позже открытия."));
@@ -373,7 +361,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
               <div className="form-section__heading"><span>01</span><div><h2>{t("Контекст события")}</h2><p>{t("Объедините связанные рынки в одну понятную историю.")}</p></div></div>
               <label className="field field--wide"><span>{t("Название события")}</span><input value={title} maxLength={200} onChange={(event) => setTitle(event.target.value)} /><small>{title.length}/200</small></label>
               <div className="field-grid">
-                <label className="field"><span>{t("Категория")}</span><select value={categoryId} onChange={(event) => { setCategoryId(event.target.value); setSubcategoryId(""); }} disabled={!categories.length}>{categories.length ? categories.map((item) => <option value={item.id} key={item.id}>{t(item.title)}</option>) : <option>{t("Загрузка…")}</option>}</select>{categoryError ? <small className="field-error">{categoryError}</small> : null}</label>
+                <label className="field"><span>{t("Категория")}</span><select value={categoryId} onChange={(event) => { setCategoryId(event.target.value); setSubcategoryId(""); }} disabled={!categories.length}>{categories.length ? categories.map((item) => <option value={item.id} key={item.id}>{t(item.title)}</option>) : <option>{categoryError ?? t("Загрузка…")}</option>}</select>{categoryError ? <small className="field-error">{categoryError}</small> : null}</label>
                 <label className="field"><span>Slug</span><div className="input-prefix"><span>/event/</span><input value={slug} onChange={(event) => setSlug(event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))} /></div></label>
               </div>
               {selectedSubcategories.length ? <label className="field field--wide"><span>{t("Подкатегория")}</span><select value={subcategoryId} onChange={(event) => setSubcategoryId(event.target.value)}><option value="">{t("Без подкатегории")}</option>{selectedSubcategories.map((item) => <option value={item.id} key={item.id}>{t(item.title)}</option>)}</select><small>{t("Необязательно · только для выбранной категории.")}</small></label> : null}
