@@ -252,7 +252,7 @@ export async function uploadAccountAvatar(file: File): Promise<UploadAvatarRespo
   return payload;
 }
 
-/** Uploads one image belonging to an editable brand draft; the draft id keeps the object private to its author. */
+/** Uploads an immutable image version for an editable draft. Treat the returned public media URL as opaque. */
 export async function uploadWhiteLabelDraftMedia(
   draftId: string,
   asset: "logo" | "favicon",

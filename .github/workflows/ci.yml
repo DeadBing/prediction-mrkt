@@ -171,6 +171,8 @@ jobs:
       - run: npm test --workspace @prediction-market/web
       - run: npm test --workspace @prediction-market/admin
       - run: npm run build:frontends
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e --workspace @prediction-market/web
 
   compose-contract:
     runs-on: ubuntu-latest

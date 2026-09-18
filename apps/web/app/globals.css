@@ -97,6 +97,14 @@ html[data-theme="light"] {
 html { color-scheme: dark; scroll-behavior: smooth; }
 html[data-theme="light"] { color-scheme: light; }
 
+.site-document {
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at 15% -10%, rgb(201 255 101 / 8%), transparent 32rem),
+    var(--bg);
+  color: var(--text);
+}
+
 body {
   margin: 0;
   min-width: 320px;

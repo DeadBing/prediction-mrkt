@@ -1,3 +1,4 @@
+using System.Data;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
@@ -144,6 +145,14 @@ public static class WhiteLabelEndpoints
         var rejection = ValidateSchemes(request.ColorSchemes);
         if (rejection is not null) return rejection;
 
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct) : null;
+        // Serialize the count and insert for this author using the existing user row, not a new advisory namespace.
+        // No existing brand row is locked on this path, so this cannot reverse the trading/user lock order.
+        if (db.Database.IsRelational())
+            await db.Users.FromSqlRaw("SELECT * FROM users WHERE \"Id\" = {0} FOR UPDATE", ownerUserId)
+                .AsNoTracking().SingleAsync(ct);
+
         var kept = await db.WhiteLabels
             .CountAsync(x => x.OwnerUserId == ownerUserId && x.Status == WhiteLabelStatus.Draft, ct);
         if (kept >= MaximumDraftsPerUser)
@@ -159,6 +168,7 @@ public static class WhiteLabelEndpoints
         ApplySchemes(db, whiteLabel, request.ColorSchemes, now);
 
         var conflict = await TrySaveAsync(db, ct);
+        if (conflict is null && transaction is not null) await transaction.CommitAsync(ct);
         return conflict ?? Results.Created($"/api/whitelabels/preview/{whiteLabel.Id}", DraftResponse(whiteLabel));
     }
 
@@ -174,6 +184,9 @@ public static class WhiteLabelEndpoints
         var rejection = ValidateSchemes(request.ColorSchemes);
         if (rejection is not null) return rejection;
 
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct) : null;
+        await LockWhiteLabelAsync(db, id, ct);
         var whiteLabel = await db.WhiteLabels.Include(x => x.ColorSchemes).SingleOrDefaultAsync(x => x.Id == id, ct);
         if (whiteLabel is null || !whiteLabel.IsEditableBy(ownerUserId)) return Results.NotFound();
 
@@ -184,6 +197,7 @@ public static class WhiteLabelEndpoints
         ApplySchemes(db, whiteLabel, request.ColorSchemes, now);
 
         var conflict = await TrySaveAsync(db, ct);
+        if (conflict is null && transaction is not null) await transaction.CommitAsync(ct);
         return conflict ?? Results.Ok(DraftResponse(whiteLabel));
     }
 
@@ -358,6 +372,9 @@ public static class WhiteLabelEndpoints
     internal static async Task<IResult> UpdateWhiteLabelAsync(Guid id, WhiteLabelUpdateRequest request,
         PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct) : null;
+        await LockWhiteLabelAsync(db, id, ct);
         var whiteLabel = await db.WhiteLabels.SingleOrDefaultAsync(x => x.Id == id, ct);
         if (whiteLabel is null) return Results.NotFound();
         if (!Enum.IsDefined(request.Status))
@@ -380,6 +397,7 @@ public static class WhiteLabelEndpoints
         else if (request.Status == WhiteLabelStatus.Suspended) whiteLabel.Suspend(now);
 
         var conflict = await TrySaveAsync(db, ct);
+        if (conflict is null && transaction is not null) await transaction.CommitAsync(ct);
         return conflict ?? Results.NoContent();
     }
 
@@ -390,6 +408,9 @@ public static class WhiteLabelEndpoints
     internal static async Task<IResult> SaveColorSchemeAsync(Guid id, ColorSchemeRequest request,
         PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct) : null;
+        await LockWhiteLabelAsync(db, id, ct);
         var whiteLabel = await db.WhiteLabels.Include(x => x.ColorSchemes).SingleOrDefaultAsync(x => x.Id == id, ct);
         if (whiteLabel is null) return Results.NotFound();
         if (!Enum.IsDefined(request.Mode))
@@ -410,6 +431,7 @@ public static class WhiteLabelEndpoints
         if (created) db.ColorSchemes.Add(saved);
 
         var conflict = await TrySaveAsync(db, ct);
+        if (conflict is null && transaction is not null) await transaction.CommitAsync(ct);
         return conflict ?? Results.Ok(new ColorSchemeSavedResponse(
             saved.Id, saved.WhiteLabelId, saved.Mode, saved.Name, created, CssUrl(whiteLabel.Slug, saved.Mode)));
     }
@@ -517,6 +539,15 @@ public static class WhiteLabelEndpoints
     private static bool IsHexDigit(char character) => character is >= '0' and <= '9' or >= 'a' and <= 'f';
 
     // ---------------------------------------------------------------- helpers
+
+    private static async Task LockWhiteLabelAsync(PredictionMarketDbContext db, Guid id, CancellationToken ct)
+    {
+        if (!db.Database.IsRelational()) return;
+        // Lock before materializing the aggregate. The normal UPDATE lock also interoperates with older admin
+        // binaries and the operator's table-locked fallback handover. A palette always follows its parent row.
+        await db.WhiteLabels.FromSqlRaw("SELECT * FROM whitelabels WHERE \"Id\" = {0} FOR UPDATE", id)
+            .AsNoTracking().SingleOrDefaultAsync(ct);
+    }
 
     internal static string CssUrl(string slug, ColorSchemeMode mode) =>
         $"/api/whitelabels/{slug}/theme.css?mode={(mode == ColorSchemeMode.Light ? "light" : "dark")}";

@@ -8,7 +8,7 @@ import { localeTag, pick, type Locale } from "@/lib/locale";
 import type { HomeSnapshot } from "@/lib/types";
 
 /**
- * The whole body of the home page. It lives here, and not in `app/page.tsx`, because a white-label brand page must
+ * The whole body of the home page. It lives here, and not in `app/(platform)/page.tsx`, because a white-label brand page must
  * render the platform's home page rather than an imitation of it: the pulse strip, the onboarding steps, the
  * discovery filters and search, the sidebar, every card and every button. One component means the brand copy cannot
  * drift from the original — a block added here appears on both, and there is no second version to forget.

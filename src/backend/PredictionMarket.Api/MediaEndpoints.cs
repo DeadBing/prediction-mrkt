@@ -1,8 +1,10 @@
 using System.Security.Claims;
+using System.Security.Cryptography;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Application.Media;
+using PredictionMarket.Domain.Common;
 using PredictionMarket.Infrastructure.Persistence;
 
 namespace PredictionMarket.Api;
@@ -102,8 +104,8 @@ public static class MediaEndpoints
     }
 
     /// <summary>
-    /// Stores a brand asset only after a draft exists, tying the stable object name to that draft. This avoids a
-    /// free-form upload bucket and means a participant cannot replace another participant's visual identity.
+    /// Stores an immutable version of an owned draft's asset. Uploading never changes a published URL's bytes;
+    /// attaching the returned URL is a separate draft update protected by the brand row lock.
     /// </summary>
     internal static async Task<IResult> UploadWhiteLabelDraftMediaAsync(
         Guid id,
@@ -122,10 +124,29 @@ public static class MediaEndpoints
         var (upload, error) = await ReadImageAsync(file, cancellationToken);
         if (error is not null) return error;
 
-        var objectName = $"white-labels/{id:D}/{assetName}.{upload!.Format.Extension}";
-        var mediaUrl = $"/api/media/{objectName}?v={Guid.NewGuid():N}";
+        // Keep the legacy three-segment path readable by old API instances during rollout. The GUID now identifies
+        // a content version, not the draft. Identical retries reuse the same key; different bytes never overwrite it.
+        var objectName = WhiteLabelMediaObjectName(id, assetName, upload!.Content, upload.Format.Extension);
+        var mediaUrl = $"/api/media/{objectName}";
         await mediaStorage.PutAsync(objectName, upload.Content, upload.Format.ContentType, cancellationToken);
+        // I/O happens without database locks. Read fresh state afterwards, not the entity tracked before the upload.
+        var ownerUserId = principal.GetUserId();
+        if (!await db.WhiteLabels.AsNoTracking().AnyAsync(x => x.Id == id && x.OwnerUserId == ownerUserId
+                && x.Status == WhiteLabelStatus.Draft, cancellationToken))
+            return Results.NotFound();
         return Results.Ok(new { mediaUrl });
+    }
+
+    internal static string WhiteLabelMediaObjectName(Guid draftId, string asset, byte[] content, string extension)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(draftId.ToByteArray());
+        hash.AppendData(content);
+        var digest = hash.GetHashAndReset();
+        // UUID version 8 distinguishes this version identity from the random v4 IDs used by legacy draft paths.
+        digest[7] = (byte)((digest[7] & 0x0f) | 0x80);
+        digest[8] = (byte)((digest[8] & 0x3f) | 0x80);
+        return $"white-labels/{new Guid(digest.AsSpan(0, 16)):D}/{asset}.{extension}";
     }
 
     private static async Task<IResult> GetMediaAsync(

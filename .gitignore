@@ -23,6 +23,8 @@ npm-debug.log*
 *.log
 .eslintcache
 .vercel/
+**/test-results/
+**/playwright-report/
 
 # Editors and operating systems
 .DS_Store

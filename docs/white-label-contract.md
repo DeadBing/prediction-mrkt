@@ -133,11 +133,23 @@ A participant may build and preview a brand; only an operator may publish one. T
 - A constructor save requires a signed-in participant (`AuthPolicies.User`), CSRF, and passes a dedicated rate-limit policy. The page is public and writes rows, so it must not be an anonymous, unbounded growth path.
 - `WhiteLabel.CreateDraft` takes no host and cannot leave `Draft`. There is no request field for status, host or `IsDefault`; a self-service creation can never begin serving a domain.
 - The brand and every palette travel in **one** request, so a click stores the whole brand or none of it. An empty palette list is `400 colorscheme_palette_required`, an undefined mode is `400 unknown_colorscheme_mode`, and a repeated mode is `400 colorscheme_duplicate_mode`; all are checked before the first palette is applied.
-- One author may keep at most `MaximumDraftsPerUser` (20) drafts, then `409 whitelabel_draft_limit_reached`. The bound is per author, so a neighbour who filled theirs does not block anyone else.
+- One author may keep at most `MaximumDraftsPerUser` (20) drafts, then `409 whitelabel_draft_limit_reached`. Creation takes a `ReadCommitted` transaction and locks the author's `users` row with `FOR UPDATE` **before** counting, keeping that lock through insertion and commit. Two simultaneous saves cannot both claim the last slot; another author's saves remain independent.
 - Slugs: an explicit `slug` is taken at face value and conflicts with `409 whitelabel_slug_taken`; a derived one is transliterated from the brand name and disambiguated with a short suffix, because a key the participant did not choose should not block the save. Cyrillic is transliterated rather than stripped — the platform's copy is Russian, so «Мой Бренд» must not collapse to an empty key.
-- A draft the caller does not own, and one an operator has already published, are both reported as `404`. The identifier is the only capability, and a distinct "not yours" would confirm that somebody else's brand lives at this address. Publication therefore ends the author's edit rights, by design.
+- A draft the caller does not own, and one an operator has already published, are both reported as `404`. The identifier is the only capability, and a distinct "not yours" would confirm that somebody else's brand lives at this address. Publication therefore ends the author's edit rights, by design. Draft updates, operator updates/publication and palette upserts take a `ReadCommitted` transaction and lock the `whitelabels` row with `FOR UPDATE` **before** loading and validating the aggregate. The parent lock remains held through all palette writes and commit. Publication either waits for the complete draft update, or commits first and the waiting author gets `404` without changing any palette.
 - Re-saving replaces the linked draft rather than accumulating near-identical brands. Designing a second theme **adds** a palette instead of replacing the first, so a brand can end up with both a dark and a light scheme without its author filling in a theme they never asked for.
 - The constructor accepts the logo and favicon as files only; it exposes no URL fields. On save it creates or updates the draft, uploads the selected JPEG, PNG, WebP or GIF file (up to 5 MiB) to that owned editable draft, then writes the returned public media URL back to the branding. The upload route reports a stranger's, missing or published draft as `404`, matching the draft update capability boundary.
+
+### Image versions and concurrent publication
+
+Uploads write `white-labels/{versionId}/{logo|favicon}.{extension}`. The version ID is a UUIDv8 derived from SHA-256 over the draft ID and file bytes; the asset name and extension remain in the object key. Equal retries reuse a key, while changed content receives a different key and cannot overwrite bytes already referenced by a published brand. UUIDv8 also separates these keys from the legacy UUIDv4 draft IDs. A media URL is opaque to clients; the response remains `{ mediaUrl }`.
+
+The upload validates ownership before I/O, holds no database locks while reading or storing the file, and queries fresh ownership/status after I/O. Publication during upload returns `404`; the uploaded but unattached version may remain in storage and can be collected by a future orphan-retention job. Only the locked draft update attaches a returned URL, so publication between upload and attachment also refuses the late save. Old URLs, including `?v=` cache tokens, stay readable and their objects are never rewritten by the new uploader.
+
+### Lock order and rollout
+
+Branding has no economic mutations and uses no market/advisory locks. Creation locks only the owner and then inserts a new aggregate; existing-brand commands lock the brand then its palettes, and never request a user lock afterwards. The SQL fallback handover already takes a table lock before its row updates; it acquires no user locks. These paths introduce no reversed acquisition with the trading or user-administration protocols.
+
+No schema migration or response-field change is needed. Old readers accept the same three-segment media paths and existing rows need no backfill. Old writers still contain the original races: drain old constructor writes/uploads before allowing publication during cutover, and complete the API rollout before treating the draft bound and publication boundary as protected. Rolling back the API also restores those old writer defects, although stored image versions remain readable.
 
 ## The preview read
 
@@ -147,7 +159,7 @@ A participant may build and preview a brand; only an operator may publish one. T
 
 | Surface | Path | Notes |
 | --- | --- | --- |
-| Constructor | `apps/web/app/white-labels/constructor` | Six colour choices, brand fields, live preview, one save button. |
+| Constructor | `apps/web/app/(platform)/white-labels/constructor` | Six colour choices, brand fields, live preview, one save button. |
 | Brand home | `apps/web/app/white-labels/[id]` | **The platform's own home page**, repainted. |
 | Operator catalog | `apps/admin/src/app/white-labels` | Every brand with status, domain, author and palette swatches. |
 
@@ -155,9 +167,9 @@ A participant may build and preview a brand; only an operator may publish one. T
 
 A brand page must be the real product with different paint — every block, filter, search field and trading control — not a landing page that resembles it. Three things make that structural rather than a promise:
 
-- **`components/home-content.tsx`** holds the entire body of the home page. `app/page.tsx` and the brand route both render it, so a block added to the home page appears on every brand without a second edit, and there is no second version to forget. Writing brand-specific markup that duplicates a home block is a defect.
-- **`proxy.ts`** forwards the request path in `x-premarex-path`. The header and footer are rendered by the root layout, above the page, and a layout cannot read the params of a segment below it; this is how the layout learns which brand it is rendering. The matcher is limited to `/white-labels/:path*`, so no other route pays for it.
-- **The root layout** resolves the brand once per request (`resolveRequestBrand`, wrapped in React `cache`), puts `paletteStyle` on `<body>` — not on the frame, so the ground behind it is repainted too — and passes a `BrandChrome` to `SiteHeader` and `SiteFooter`.
+- **`components/home-content.tsx`** holds the entire body of the home page. `app/(platform)/page.tsx` and the brand route both render it, so a block added to the home page appears on every brand without a second edit, and there is no second version to forget. Writing brand-specific markup that duplicates a home block is a defect.
+- **The route layouts** own the identity: `app/(platform)/layout.tsx` always renders the platform; `app/white-labels/[id]/layout.tsx` explicitly reads its route ID. `getWhiteLabelPreview`, wrapped in React `cache`, shares that read with the page and its metadata. No path-forwarding proxy or user-supplied request header is needed. The route group changes no public URL.
+- **`components/site-frame.tsx`** renders the shared header, page content and footer and puts `paletteStyle` on a full-viewport `.site-document` wrapper. Navigating between the platform and a brand switches layouts; navigating between brands changes the dynamic layout's ID. Route-dependent identity must not live in the persistent root layout or its server template, whose data can survive a client navigation. The root layout keeps the document, language provider, theme initialization and platform metadata; the brand page supplies its own metadata. The wrapper paints the ground around the frame as well as the header, body and footer.
 
 `BrandChrome` swaps exactly three things: the mark, the name and the home link. Navigation, language, wallet and session controls are the same components in the same places. The **theme switch is hidden** on a brand route: a brand ships the palette it designed, so there is nothing for a visitor to switch between. There is likewise **no preview banner** on a brand page — it is the product as its visitors will see it, and an unpublished draft is told apart by its status in the operator catalog. The platform name is also replaced in the copy that names the site (`Now on …`, `Today on …`, the footer copyright) and in the metadata (`og:site_name`, `application-name`, title template) — an `og:site_name` of "Premarex" would advertise the platform on a client's own link.
 
@@ -166,7 +178,7 @@ Nothing else about the brand route is special: an unknown identifier is `notFoun
 Both web surfaces render the palette as **inline CSS custom properties on a wrapper**, through `paletteStyle` in `apps/web/lib/white-label.ts`. That is deliberate and different from the stylesheet route:
 
 - the constructor preview must repaint on every keystroke, so it cannot wait for a request per change;
-- a wrapper scopes the brand palette to the brand content, leaving the platform's own header and footer in the platform's colours — a `:root` rule would repaint the surrounding chrome too;
+- a wrapper scopes the constructor preview, leaving its surrounding platform chrome unchanged; on the brand route the wrapper includes the real header and footer as well as the home content;
 - both surfaces go through the same function, so what a person designs in the constructor is exactly what the brand page renders.
 
 Two variables exist only because the platform hardcoded those colours before white label did: `--pulse-accent` (the pulse strip label, painted warning-orange, which is a semantic colour the constructor does not expose) and the `--avatar-from` / `--avatar-to` / `--avatar-ink` trio (the avatar tile is a gradient, not a single token). Both are declared in `globals.css` with the platform's original values, so the platform renders byte-identically, and both are derived from the brand accent for a brand. The gradient ends are fixed light-to-dark rather than theme-relative — deriving the light end from a theme-relative ink inverted it for a light brand.
@@ -211,13 +223,15 @@ The constructor groups its palette controls by the part of the site they paint: 
 - `tests/backend/PredictionMarket.Infrastructure.Tests/PostgresWhiteLabelSchemaTests.cs` — real PostgreSQL: upgrade from `20260814101051_NaturalMarkets` with existing catalog rows, uniqueness, check constraints, fallback handover, cascade delete, and the insert/replace behavior of a palette written to an already-saved tenant. Every test returns without asserting when `ConnectionStrings__Postgres` is absent, so this file is not uniqueness or migration coverage unless a real connection was supplied.
 - `tests/backend/PredictionMarket.Api.Tests/WhiteLabelContractTests.cs` — endpoint contract: identity normalisation, conflict codes, status transitions, palette upsert, override rejection at the boundary and at render time, stylesheet content, `ETag`/`304`, and the bounded admin catalog.
 - `tests/backend/PredictionMarket.Api.Tests/WhiteLabelConstructorContractTests.cs` — the self-service surface: ownership, the per-author draft bound, slug transliteration, replace-in-place, the second theme, and the preview read.
+- `tests/backend/PredictionMarket.Api.Tests/WhiteLabelConcurrencyTests.cs` — real PostgreSQL: publication versus author update in both orders, concurrent draft-limit enforcement and independent owners, concurrent palette insertion, publication during storage I/O, and preservation of legacy/current published image versions. Without `ConnectionStrings__Postgres`, these scenarios are not exercised.
 - `tests/backend/PredictionMarket.Api.Tests/AuthenticationBoundaryTests.cs` — every white-label write is refused for an anonymous caller.
 - `apps/web/lib/white-label.test.ts` — palette derivation, hex parsing and normalisation, luminance-driven mode and ink, and the full set of emitted CSS variables. It runs only because it is listed in the `test` chain in `apps/web/package.json`; adding a file there is not automatic.
+- `apps/web/e2e/white-label.spec.ts` — production Next navigation from brand to platform, back/reload, and the constructor's saved-preview Link to a light brand. Run `npm run build:web`, `npx playwright install chromium`, then `npm run test:e2e --workspace @prediction-market/web`; CI runs this gate after building the frontends.
 
 ## Not built yet
 
 - Host-resolver middleware. A brand is reached by identifier, never by the request host, so `Host` is stored and validated but nothing routes on it.
 - Publishing from the operator catalog. The list is read-only; activation still goes through `PUT /api/admin/whitelabels/{id}`.
 - `IsDefault` over HTTP, for the per-row index reason above.
-- Logo and favicon uploads. Both are URLs an operator or participant supplies; the platform's own media pipeline is not wired to brands.
+- Retention/collection of unreferenced image versions after abandoned uploads.
 - A link to the constructor from the site header. It is reachable by address and from a brand page.

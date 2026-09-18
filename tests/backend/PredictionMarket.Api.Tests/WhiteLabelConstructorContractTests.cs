@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using PredictionMarket.Api;
 using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Application.Media;
 using PredictionMarket.Domain.Branding;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Identity;
@@ -193,10 +194,27 @@ public sealed class WhiteLabelConstructorContractTests
         var stranger = await MediaEndpoints.UploadWhiteLabelDraftMediaAsync(id, "favicon", file, Principal(Guid.NewGuid()), db, storage, CancellationToken.None);
 
         Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(uploaded).StatusCode);
-        Assert.StartsWith($"/api/media/white-labels/{id:D}/logo.png?v=", Body(uploaded).GetProperty("mediaUrl").GetString());
-        Assert.Equal($"white-labels/{id:D}/logo.png", storage.ObjectName);
+        Assert.Equal($"/api/media/{storage.ObjectName}", Body(uploaded).GetProperty("mediaUrl").GetString());
+        Assert.NotEqual($"white-labels/{id:D}/logo.png", storage.ObjectName);
+        Assert.True(MediaObjectNameValidator.TryValidate(storage.ObjectName, out _));
         Assert.Equal("image/png", storage.ContentType);
         Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(stranger).StatusCode);
+    }
+
+    [Fact]
+    public void Media_versions_preserve_old_URLs_and_deduplicate_identical_retries()
+    {
+        var id = Guid.NewGuid();
+        byte[] original = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1];
+        byte[] replacement = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 2];
+        var first = MediaEndpoints.WhiteLabelMediaObjectName(id, "logo", original, "png");
+        Assert.Equal(first, MediaEndpoints.WhiteLabelMediaObjectName(id, "logo", original, "png"));
+        Assert.NotEqual(first, MediaEndpoints.WhiteLabelMediaObjectName(id, "logo", replacement, "png"));
+        Assert.NotEqual(first, MediaEndpoints.WhiteLabelMediaObjectName(Guid.NewGuid(), "logo", original, "png"));
+        Assert.NotEqual(first, MediaEndpoints.WhiteLabelMediaObjectName(id, "favicon", original, "png"));
+        Assert.NotEqual($"white-labels/{id:D}/logo.png", first);
+        Assert.True(MediaObjectNameValidator.TryValidate(first, out _));
+        Assert.True(MediaObjectNameValidator.TryValidate($"white-labels/{id:D}/logo.png", out _));
     }
 
     [Fact]
