@@ -427,6 +427,33 @@ export function catalogPathLabel(
   return `${category} · ${localizedSubcategoryTitle(subcategoryTitle ?? "", subcategorySlug, locale)}`;
 }
 
+type EventSearchSource = EventLabelSource & {
+  id: string;
+  category: string;
+  categorySlug?: string | null;
+  subcategory?: string | null;
+  subcategorySlug?: string | null;
+};
+
+/** Matches the events table haystack: stored titles/slugs plus the localized catalog path. */
+export function eventMatchesCatalogSearch(event: EventSearchSource, query: string, locale: AdminLocale): boolean {
+  const tag = locale === "en" ? "en-US" : "ru-RU";
+  const needle = query.trim().toLocaleLowerCase(tag);
+  if (!needle) return true;
+  return [
+    event.title,
+    localizedEventTitle(event, locale),
+    event.id,
+    event.category,
+    event.categorySlug ?? "",
+    event.subcategory ?? "",
+    event.subcategorySlug ?? "",
+    localizedCategoryTitle(event.category, event.categorySlug, locale),
+    localizedSubcategoryTitle(event.subcategory ?? "", event.subcategorySlug, locale),
+    catalogPathLabel(event.category, event.categorySlug, event.subcategory, event.subcategorySlug, locale),
+  ].join(" ").toLocaleLowerCase(tag).includes(needle);
+}
+
 function localizeStoredTwelveDataTitle(title: string, locale: AdminLocale): string | null {
   const ruPeriod = /^Вырастет ли (.+) в течение следующего (часа|дня|месяца)\?$/i.exec(title);
   if (ruPeriod) {

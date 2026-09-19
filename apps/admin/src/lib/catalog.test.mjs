@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { activeEventCategories, createMockCatalog, eventCatalogError } from "./catalog.ts";
+import { eventMatchesCatalogSearch } from "./catalog-localization.ts";
 import { mockCategoryRows } from "./mock-catalog-data.ts";
 
 const entries = new Map();
@@ -42,4 +43,20 @@ assert.equal(eventCatalogError(catalog, "active", null), null);
 assert.equal(eventCatalogError(catalog, "active", "on"), null);
 assert.equal(eventCatalogError(catalog, "missing", null), "Категория не найдена");
 assert.equal(eventCatalogError(catalog, "active", "missing"), "Подкатегория не найдена");
+
+const london = {
+  id: "london-temp",
+  title: "Температура в Лондоне — 20 сентября 2026",
+  category: "Природа",
+  categorySlug: "natural",
+  subcategory: "Погода",
+  subcategorySlug: "weather",
+};
+assert.equal(eventMatchesCatalogSearch(london, "", "en"), true);
+assert.equal(eventMatchesCatalogSearch(london, "Weather", "en"), true);
+assert.equal(eventMatchesCatalogSearch(london, "weather", "en"), true);
+assert.equal(eventMatchesCatalogSearch(london, "Natural", "en"), true);
+assert.equal(eventMatchesCatalogSearch(london, "Earthquakes", "en"), false);
+assert.equal(eventMatchesCatalogSearch(london, "Погода", "ru"), true);
+assert.equal(eventMatchesCatalogSearch(london, "природа", "ru"), true);
 console.log("catalog tests passed");

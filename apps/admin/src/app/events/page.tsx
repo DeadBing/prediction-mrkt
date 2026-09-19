@@ -7,13 +7,12 @@ import { Badge, ButtonLink, PageHeader, Stat } from "@/components/ui";
 import { getAdminApi, isAdminMockMode } from "@/lib/admin-api";
 import { formatNumber, formatVusdFromAtoms, translatedEventStatus } from "@/lib/format";
 import { getAdminI18n } from "@/i18n/server";
-import { localeTag } from "@/i18n/core";
 import {
   ADMIN_EVENT_TYPES,
   adminEventTypeLabel,
   isAdminEventType,
   catalogPathLabel,
-  localizedCategoryTitle,
+  eventMatchesCatalogSearch,
   localizedEventTitle,
 } from "@/lib/catalog-localization";
 
@@ -49,12 +48,11 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
   const events = await adminApi.getEvents({ type: activeType });
   const categories = await adminApi.getCategories().catch(() => []);
   const search = query.q?.trim() ?? "";
-  const searchNeedle = search.toLocaleLowerCase(localeTag(locale));
   const live = events.filter((event) => event.status === "live");
   const drafts = events.filter((event) => event.status === "draft");
   const visibleEvents = events.filter((event) =>
     (activeStatus === "all" || event.status === activeStatus) &&
-    (!searchNeedle || `${event.title} ${localizedEventTitle(event, locale)} ${event.id} ${event.category} ${event.subcategory ?? ""} ${localizedCategoryTitle(event.category, event.categorySlug, locale)}`.toLocaleLowerCase(localeTag(locale)).includes(searchNeedle)));
+    eventMatchesCatalogSearch(event, search, locale));
 
   return (
     <div className="page-stack">
