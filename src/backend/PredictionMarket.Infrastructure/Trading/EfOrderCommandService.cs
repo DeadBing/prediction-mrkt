@@ -202,12 +202,12 @@ internal sealed class EfOrderCommandService(
             if (improvement > 0) buyerWallet.Credit(improvement, now);
 
             var sellerPosition = positions[(sellerAccountId, fill.OutcomeId)];
-            sellerPosition.SettleSale(fill.Quantity, fill.GrossAtoms);
+            var releasedBasis = sellerPosition.SettleSale(fill.Quantity, fill.GrossAtoms);
             var buyerPosition = GetOrCreatePosition(positions, fill.BuyerAccountId, fill.OutcomeId);
             buyerPosition.Acquire(fill.Quantity, fill.GrossAtoms);
             db.Fills.Add(fill);
             db.PositionMovements.Add(PositionMovement.Create(fill.OutcomeId, sellerAccountId, fill.BuyerAccountId,
-                PositionMovementType.Trade, fill.Quantity, $"fill:{fill.Id}", now));
+                PositionMovementType.Trade, fill.Quantity, $"fill:{fill.Id}", now, fill.GrossAtoms - releasedBasis));
 
             var entries = new List<(Guid, LedgerBucket, long)>
             {

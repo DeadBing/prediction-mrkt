@@ -173,6 +173,7 @@ jobs:
       - run: npm run build:frontends
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e --workspace @prediction-market/web
+      - run: npm run test:e2e --workspace @prediction-market/admin
 
   compose-contract:
     runs-on: ubuntu-latest

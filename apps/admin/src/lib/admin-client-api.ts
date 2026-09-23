@@ -38,6 +38,18 @@ export class AdminClientApiError extends Error {
 }
 
 const adminErrorMessages: Record<string, string> = {
+  operations_invalid_input: "Проверьте заполнение полей",
+  operations_invalid_filter: "Проверьте фильтры и диапазон дат",
+  operations_invalid_country: "Укажите двухбуквенный код страны",
+  operations_invalid_phone: "Телефон должен быть в международном формате",
+  operations_invalid_document: "Нужен PDF, PNG или JPEG до 5 МБ с действующим сроком",
+  operations_invalid_transition: "Статус изменился или действие недоступно. Обновите данные.",
+  operations_self_review_forbidden: "Нельзя проверять собственный документ",
+  operations_revision_conflict: "Данные изменены другим оператором. Обновите страницу.",
+  operations_duplicate_request: "Идентификатор запроса уже использован. Обновите данные.",
+  operations_invalid_amount: "Укажите положительную сумму с точностью до четырёх знаков",
+  operations_invalid_threshold: "Порог должен быть положительным целым числом",
+  payment_provider_not_configured: "Платёжный провайдер не подключён. Исполнение недоступно.",
   admin_reason_required: "Укажите содержательную причину",
   csrf_validation_failed: "Сессия формы устарела. Обновите страницу и повторите действие.",
   admin_cannot_be_blocked: "Учётную запись администратора нельзя заблокировать",
@@ -193,6 +205,9 @@ async function csrfRequest<T>(path: string, init: RequestInit): Promise<T> {
 }
 
 export const getCategories = () => request<CategoryOption[]>("/api/catalog/categories");
+export const clientOperation = <T,>(resource: string, body: object | FormData, method = "POST") =>
+  csrfRequest<T>(`/api/admin/clients/${resource}`, { method, body: body instanceof FormData ? body : JSON.stringify(body) });
+export const readClientOperation = <T,>(resource: string) => request<T>(`/api/admin/clients/${resource}`);
 
 export const getMarketOutcomes = (marketId: string) =>
   request<{ outcomes: Array<{ outcomeId: string; title: string; initialProbabilityBps: number }> }>(`/api/markets/${encodeURIComponent(marketId)}`);

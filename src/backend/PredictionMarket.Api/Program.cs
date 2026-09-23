@@ -189,6 +189,7 @@ builder.Services.AddRateLimiter(options =>
 });
 builder.Services.AddScoped<DemoDataSeeder>();
 builder.Services.AddHostedService<RealtimeOutboxPublisher>();
+builder.Services.AddHostedService<ClientRiskBackgroundService>();
 builder.Services.AddSingleton<ILiveReferenceQuoteSink, SignalRLiveReferenceQuoteSink>();
 builder.Services.AddHostedService<PostgresLiveReferenceQuoteListener>();
 
@@ -229,6 +230,7 @@ app.MapPredictionMarketEndpoints();
 app.MapDisputeEndpoints();
 app.MapAdminEndpoints();
 app.MapAdminReadEndpoints();
+app.MapClientOperationsEndpoints();
 app.MapResolutionCorrectionEndpoints();
 app.MapHub<MarketHub>("/hubs/market");
 app.MapGet("/health/live", () => Results.Ok(new { status = "healthy" })).ExcludeFromDescription();

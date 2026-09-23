@@ -1,0 +1,39 @@
+import { userRows } from "./mock-data";
+import { metricNames, type ClientMetric, type ClientUser } from "./client-operations";
+
+// New workflows start empty in demo mode. No invented KYC, bank transactions or login evidence.
+export function mockClientData(resource: string, rawQuery: string): unknown {
+  const query = new URLSearchParams(rawQuery); const now = new Date().toISOString();
+  let users: ClientUser[] = userRows.map(u => ({ id: u.id, accountId: `wallet-${u.id}`, displayName: u.displayName,
+    email: u.email, role: u.role, passwordLoginEnabled: u.passwordLoginEnabled, status: u.status === "blocked" ? "blocked" : "active",
+    country: null, phone: null, isPartner: false, partnerSince: null, note: null, revision: 0, joinedAt: u.joinedAt,
+    lastVisit: null, lastTrade: null, verificationStatus: "Unverified", balanceAtoms: u.balanceAtoms + u.reservedAtoms,
+    reservedAtoms: u.reservedAtoms, equityAtoms: u.balanceAtoms + u.reservedAtoms, floatingPnlAtoms: 0, realizedPnlAtoms: 0,
+    openPositions: 0, openOrders: u.openOrders, markets: u.markets, totalDepositsAtoms: 0, totalWithdrawalsAtoms: 0,
+    lastDepositAtoms: null, lastDepositAt: null, lastWithdrawalAtoms: null, lastWithdrawalAt: null }));
+  for (const [key, value] of query) {
+    if (key === "userId") users = users.filter(u => u.id === value);
+    if (key === "email" || key === "name") users = users.filter(u => (key === "email" ? u.email : u.displayName).toLowerCase().includes(value.toLowerCase()));
+    if (key === "status" || key === "verificationStatus") users = users.filter(u => u[key] === value);
+    if (["country", "phone"].includes(key)) users = [];
+    if (["hasDeposit", "hasWithdrawal", "hasOpenPositions", "hasTradingActivity", "partner"].includes(key) && value === "true") users = [];
+    if (key === "registeredFrom") users = users.filter(u => u.joinedAt >= value);
+    if (key === "registeredTo") users = users.filter(u => u.joinedAt < value);
+  }
+  users.sort((a, b) => b.joinedAt.localeCompare(a.joinedAt) || a.id.localeCompare(b.id));
+  const clients = users.filter(u => u.role === "User");
+  const moneyIds = new Set(["deposits", "withdrawals", "netCashFlow", "tradingVolume", "tradingVolumeToday", "totalBalance", "totalEquity", "floatingPnl", "grossProfit", "grossLoss", "netPnl", "clientPnl", "companyPnl", "averagePnl", "averageDeposit", "averageWithdrawal"]);
+  const metric = (id: string, value = 0): ClientMetric => ({ id, value, unit: moneyIds.has(id) || /^(deposits|withdrawals|netCashFlow)/.test(id) ? "atoms" : "count", href: id.includes("eposit") ? "/payments/deposits" : id.includes("ithdraw") ? "/payments/withdrawals" : "/users" });
+  const total = clients.reduce((sum, u) => sum + u.balanceAtoms, 0);
+  if (resource === "dashboard") return { observedAt: now, paymentsExecutionAvailable: false, groups: [
+    { id: "users", metrics: [metric("totalUsers", clients.length), metric("activeUsers"), metric("activePartners"), ...["Today", "7d", "30d"].flatMap(s => [metric(`newUsers${s}`), metric(`newPartners${s}`)])] },
+    { id: "finance", metrics: ["Today", "7d", "30d"].flatMap(s => [metric(`deposits${s}`), metric(`withdrawals${s}`), metric(`netCashFlow${s}`)]) },
+    { id: "trading", metrics: [metric("tradingVolumeToday"), metric("openPositions"), metric("totalEquity", total), metric("floatingPnl")] },
+    { id: "operations", metrics: [metric("pendingVerifications"), metric("pendingWithdrawals"), metric("activeChats"), metric("riskAlerts")] }] };
+  if (resource === "statistics") return { observedAt: now, from: query.get("from") ?? new Date(Date.now() - 30 * 86400000).toISOString(), to: query.get("to") ?? now,
+    metrics: Object.keys(metricNames).map(id => metric(id, ["totalBalance", "totalEquity"].includes(id) ? total : id === "usersWithoutDeposit" ? clients.length : 0)),
+    methods: [], countries: [], pnlHistoryComplete: true, unrecordedPnlMovements: 0, paymentsExecutionAvailable: false };
+  if (resource === "risk/rules") return [];
+  const page = Math.max(1, Number(query.get("page")) || 1); const pageSize = Math.min(100, Math.max(1, Number(query.get("pageSize")) || 50));
+  return { items: resource === "users" ? users.slice((page - 1) * pageSize, page * pageSize) : [], total: resource === "users" ? users.length : 0, page, pageSize, observedAt: now };
+}

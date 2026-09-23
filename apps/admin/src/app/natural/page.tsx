@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Icon } from "@/components/icon";
+import { RefreshButton } from "@/components/refresh-button";
 import { LocalDateTime } from "@/components/local-date-time";
 import { NaturalActivationTable } from "@/components/natural-activation-table";
 import { Badge, PageHeader, Stat } from "@/components/ui";
@@ -179,7 +180,7 @@ export default async function NaturalPage() {
         eyebrow={t("Автоматика")}
         title={t("Природа")}
         description={t("Землетрясения и суточная температура: пороги и вероятности фиксируются при публикации, а расчёт выполняется только по подтверждённым данным источника.")}
-        actions={<a className="button button--secondary" href="/admin/natural"><Icon name="refresh" width={16} height={16} /> {t("Обновить")}</a>}
+        actions={<RefreshButton />}
       />
       <div className="summary-row">
         <Stat label={t("Активные страны")} value={formatNumber(activeCountries, locale)} hint={t("из {total}", { total: formatNumber(config.countries.length, locale) })} tone={activeCountries ? "positive" : "warning"} />

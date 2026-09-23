@@ -91,10 +91,10 @@ internal sealed class EfMarketSettlementService(
         {
             var payout = checked(position.Quantity * payoutVector[position.OutcomeId]);
             var quantity = position.Quantity;
-            position.Settle(payout);
+            var settledPosition = position.Settle(payout);
             db.PositionMovements.Add(PositionMovement.Create(position.OutcomeId, position.AccountId, null,
                 resolution.Method == ResolutionMethod.Void ? PositionMovementType.Void : PositionMovementType.Settlement,
-                quantity, $"settlement:{marketId}", now));
+                quantity, $"settlement:{marketId}", now, settledPosition.RealizedPnlAtoms));
         }
 
         foreach (var payout in plan.AccountPayouts.Where(x => x.Value > 0)) wallets[payout.Key].Credit(payout.Value, now);

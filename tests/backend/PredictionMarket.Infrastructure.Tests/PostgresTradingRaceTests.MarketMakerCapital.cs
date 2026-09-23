@@ -50,7 +50,7 @@ public sealed partial class PostgresTradingRaceTests
         var clock = new MutableTimeProvider(Now);
         await using var db = database.CreateDbContext();
         await db.Database.MigrateAsync("20260908141357_WhiteLabelOwner");
-        var seed = await SeedMakerAsync(database, clock, approveCapital: false);
+        var seed = await SeedMakerAsync(database, clock, approveCapital: false, legacySchema: true);
         var position = await db.Positions.SingleAsync(x => x.AccountId == seed.AccountId && x.OutcomeId == seed.YesId);
         position.Reserve(2);
         var legacy = Order.Create(seed.AccountId, seed.MarketId, seed.YesId, OrderSide.Sell,

@@ -8,29 +8,158 @@ import { AuthRequestError, getCurrentAdmin, logoutAdmin, type AdminSession } fro
 import { BrandMark, BrandWord } from "./brand-logo";
 import { Icon, type IconName } from "./icon";
 import { LocaleSwitch } from "./locale-switch";
+import { operationModules, statisticViews } from "@/lib/client-operations";
 
 const navigation: Array<{ label?: string; items: Array<{ href: string; label: string; icon: IconName }> }> = [
   {
-    items: [{ href: "/", label: "Обзор", icon: "home" }],
+    "items": [
+      {
+        "href": "/",
+        "label": "Панель управления",
+        "icon": "home"
+      }
+    ]
   },
   {
-    label: "Управление рынком",
-    items: [
-      { href: "/events", label: "События и рынки", icon: "layers" },
-      { href: "/resolution", label: "Решения", icon: "flag" },
-      { href: "/disputes", label: "Споры", icon: "shield" },
-      { href: "/users", label: "Пользователи", icon: "users" },
-      { href: "/white-labels", label: "White label", icon: "layers" },
-    ],
+    "label": "Пользователи",
+    "items": [
+      {
+        "href": "/users",
+        "label": "Пользователи",
+        "icon": "users"
+      },
+      {
+        "href": "/users/documents",
+        "label": "Документы",
+        "icon": "document"
+      },
+      {
+        "href": "/users/support/active",
+        "label": "Активные чаты",
+        "icon": "help"
+      },
+      {
+        "href": "/users/support/history",
+        "label": "История чатов",
+        "icon": "archive"
+      },
+      {
+        "href": "/users/online",
+        "label": "Пользователи онлайн",
+        "icon": "activity"
+      },
+      {
+        "href": "/users/sessions",
+        "label": "Сессии пользователей",
+        "icon": "clock"
+      },
+      {
+        "href": "/users/logins",
+        "label": "История входов",
+        "icon": "lock"
+      },
+      {
+        "href": "/users/crosses",
+        "label": "Пересечения аккаунтов",
+        "icon": "layers"
+      }
+    ]
   },
   {
-    label: "Операции",
-    items: [
-      { href: "/natural", label: "Природа", icon: "zap" },
-      { href: "/jobs", label: "Фоновые задачи", icon: "terminal" },
-      { href: "/audit", label: "Системный журнал", icon: "shield" },
-    ],
+    "label": "Платежи",
+    "items": [
+      {
+        "href": "/payments/deposits",
+        "label": "Депозиты",
+        "icon": "arrow-down"
+      },
+      {
+        "href": "/payments/withdrawals",
+        "label": "Выводы",
+        "icon": "arrow-up"
+      }
+    ]
   },
+  {
+    "label": "Риски",
+    "items": [
+      {
+        "href": "/risk",
+        "label": "Мониторинг рисков",
+        "icon": "shield"
+      }
+    ]
+  },
+  {
+    "label": "Статистика",
+    "items": [
+      {
+        "href": "/statistics/general",
+        "label": "Общая статистика",
+        "icon": "activity"
+      },
+      {
+        "href": "/statistics/pnl",
+        "label": "Прибыль и убытки",
+        "icon": "activity"
+      },
+      {
+        "href": "/statistics/payments",
+        "label": "Депозиты и выводы",
+        "icon": "activity"
+      },
+      {
+        "href": "/statistics/users",
+        "label": "Статистика пользователей",
+        "icon": "activity"
+      }
+    ]
+  },
+  {
+    "label": "Операции",
+    "items": [
+      {
+        "href": "/natural",
+        "label": "Природа",
+        "icon": "zap"
+      },
+      {
+        "href": "/jobs",
+        "label": "Фоновые задачи",
+        "icon": "terminal"
+      },
+      {
+        "href": "/audit",
+        "label": "Системный журнал",
+        "icon": "shield"
+      }
+    ]
+  },
+  {
+    "label": "Управление рынком",
+    "items": [
+      {
+        "href": "/events",
+        "label": "События и рынки",
+        "icon": "layers"
+      },
+      {
+        "href": "/resolution",
+        "label": "Решения",
+        "icon": "flag"
+      },
+      {
+        "href": "/disputes",
+        "label": "Споры",
+        "icon": "shield"
+      },
+      {
+        "href": "/white-labels",
+        "label": "White label",
+        "icon": "layers"
+      }
+    ]
+  }
 ];
 
 const titles: Record<string, string> = {
@@ -152,9 +281,9 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
             <div className="nav-group" key={group.label ?? index}>
               {group.label ? <div className="nav-group__label">{t(group.label)}</div> : null}
               {group.items.map((item) => {
-                const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+                const active = item.href === "/" ? pathname === "/" : (pathname === item.href || (item.href !== "/users" && pathname.startsWith(item.href + "/")));
                 return (
-                  <Link href={item.href} className={`nav-item ${active ? "nav-item--active" : ""}`} key={item.href} onClick={() => setMobileOpen(false)}>
+                  <Link href={item.href} aria-current={active ? "page" : undefined} className={`nav-item ${active ? "nav-item--active" : ""}`} key={item.href} onClick={() => setMobileOpen(false)}>
                     <Icon name={item.icon} width={19} height={19} />
                     <span>{t(item.label)}</span>
                   </Link>
@@ -190,7 +319,7 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
             <button className="mobile-menu" type="button" onClick={() => setMobileOpen(true)} aria-label={t("Открыть меню")} aria-expanded={mobileOpen} aria-controls="admin-navigation">
               <Icon name="menu" width={21} height={21} />
             </button>
-            <span className="topbar__section">{t(segment ? titles[segment] ?? "Администрирование" : "Операционный обзор")}</span>
+            <span className="topbar__section">{t(operationModules[pathname.slice(1)]?.title ?? (segment === "statistics" ? statisticViews[pathname.split("/")[2]]?.title : titles[segment]) ?? "Панель управления")}</span>
           </div>
 
           <div className="topbar__actions">

@@ -1,5 +1,11 @@
 # HTTP and realtime contract (MVP)
 
+## Client operations admin
+
+The broker-style admin surface, `/api/admin/clients/*` DTOs, filters, pagination, KYC, support, sessions, risk rules and reporting definitions are specified in [Admin Panel contract](admin-panel-contract.md). Existing `/api/admin/users` remains backward compatible. All new administrative reads require Admin and are `no-store`; mutations also require CSRF. Payment records are requests only: provider execution and ledger mutations remain unavailable pending separately agreed financial rules. User-owned document/support APIs use `/api/account/verification` and `/api/account/support` with ownership checks.
+
+`position_movements.RealizedPnlAtoms` is nullable for old history and populated atomically by new sell/settlement paths. Reports never present incomplete historical P/L as a complete total. Authentication now persists session/login observations; old cookies are adopted on first validation without fabricating previous activity.
+
 The running API is rooted at `/api`. JSON uses camelCase, timestamps are ISO-8601 UTC, enums are serialized as strings, identifiers are GUIDs, and canonical economic values are integer atoms. `10_000` atoms equals `1 VUSD` and is the payout of one winning token. Derived `...Vusd` fields use this exact conversion and are never a separate balance.
 
 VUSD is a virtual balance with no cash value: it cannot be purchased, withdrawn, exchanged, or automatically converted to money or cryptocurrency. Cookie-authenticated mutations require the antiforgery token returned by `GET /api/auth/csrf` in the `X-CSRF-TOKEN` header.

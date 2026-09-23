@@ -555,6 +555,17 @@ public sealed partial class PostgresTradingRaceTests
         Assert.All(journals, journal => Assert.Equal(0, journal.Entries.Sum(entry => entry.AmountAtoms)));
     }
 
+    // The pre-upgrade fixture must write the old column shape, like the old binary.
+    private sealed class LegacyMovementModelCustomizer(Microsoft.EntityFrameworkCore.Infrastructure.ModelCustomizerDependencies dependencies)
+        : Microsoft.EntityFrameworkCore.Infrastructure.ModelCustomizer(dependencies)
+    {
+        public override void Customize(ModelBuilder modelBuilder, DbContext context)
+        {
+            base.Customize(modelBuilder, context);
+            modelBuilder.Entity<PositionMovement>().Ignore(x => x.RealizedPnlAtoms);
+        }
+    }
+
     private sealed class RaceDatabase : IAsyncDisposable
     {
         private readonly string _adminConnectionString;
@@ -594,7 +605,7 @@ public sealed partial class PostgresTradingRaceTests
             return result;
         }
 
-        public PredictionMarketDbContext CreateDbContext(string? applicationName = null)
+        public PredictionMarketDbContext CreateDbContext(string? applicationName = null, bool legacySchema = false)
         {
             var connectionString = ConnectionString;
             if (!string.IsNullOrWhiteSpace(applicationName))
@@ -602,8 +613,9 @@ public sealed partial class PostgresTradingRaceTests
                 {
                     ApplicationName = applicationName
                 }.ConnectionString;
-            return new PredictionMarketDbContext(
-                new DbContextOptionsBuilder<PredictionMarketDbContext>().UseNpgsql(connectionString).Options);
+            var options = new DbContextOptionsBuilder<PredictionMarketDbContext>().UseNpgsql(connectionString);
+            if (legacySchema) options.ReplaceService<Microsoft.EntityFrameworkCore.Infrastructure.IModelCustomizer, LegacyMovementModelCustomizer>();
+            return new PredictionMarketDbContext(options.Options);
         }
 
         public async Task<SeededMarket> SeedMarketAsync(DateTimeOffset? tradingClosesAt = null)

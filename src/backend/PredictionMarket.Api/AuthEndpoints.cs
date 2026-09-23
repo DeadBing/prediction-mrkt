@@ -62,6 +62,7 @@ public static class AuthEndpoints
         auth.MapGet("/google/complete", CompleteGoogleAsync).RequireRateLimiting(AuthPolicies.AuthRateLimit);
         auth.MapPost("/logout", async (HttpContext context) =>
         {
+            await ClientSessionTracking.EndAsync(context);
             await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
             await context.SignOutAsync(ExternalCookieScheme);
             return Results.NoContent();
@@ -122,11 +123,11 @@ public static class AuthEndpoints
         var normalized = request.Email.Trim().ToUpperInvariant();
         var user = await db.Users.Include(x => x.Profile).SingleOrDefaultAsync(
             x => x.NormalizedEmail == normalized && x.PasswordLoginEnabled, cancellationToken);
-        if (user is null || user.IsBlocked) return Results.Unauthorized();
+        if (user is null || user.IsBlocked) { await ClientSessionTracking.FailedAsync(context, user?.Id); return Results.Unauthorized(); }
         var passwordHash = user.PasswordHash;
-        if (string.IsNullOrEmpty(passwordHash)) return Results.Unauthorized();
+        if (string.IsNullOrEmpty(passwordHash)) { await ClientSessionTracking.FailedAsync(context, user.Id); return Results.Unauthorized(); }
         var result = hasher.VerifyHashedPassword(user, passwordHash, request.Password);
-        if (result == PasswordVerificationResult.Failed) return Results.Unauthorized();
+        if (result == PasswordVerificationResult.Failed) { await ClientSessionTracking.FailedAsync(context, user.Id); return Results.Unauthorized(); }
         if (result == PasswordVerificationResult.SuccessRehashNeeded)
         {
             user.SetPasswordHash(hasher.HashPassword(user, request.Password), clock.GetUtcNow());
@@ -379,16 +380,18 @@ public static class AuthEndpoints
     internal static string? GetAuthenticationProperty(AuthenticationProperties? properties, string key) =>
         properties is not null && properties.Items.TryGetValue(key, out var value) ? value : null;
 
-    private static Task SignInAsync(HttpContext context, User user)
+    private static async Task SignInAsync(HttpContext context, User user)
     {
+        var sessionId = await ClientSessionTracking.StartAsync(context, user);
         var claims = new[]
         {
             new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()), new Claim(ClaimTypes.Email, user.Email),
             new Claim(ClaimTypes.Name, user.Profile.DisplayName), new Claim(ClaimTypes.Role, user.Role.ToString()),
-            new Claim(CredentialVersionClaim, CredentialVersion(user))
+            new Claim(CredentialVersionClaim, CredentialVersion(user)),
+            new Claim(ClientSessionTracking.SessionClaim, sessionId.ToString())
         };
         var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
-        return context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal, new AuthenticationProperties
+        await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal, new AuthenticationProperties
         { IsPersistent = true, AllowRefresh = true, ExpiresUtc = DateTimeOffset.UtcNow.AddHours(8) });
     }
 
@@ -409,6 +412,11 @@ public static class AuthEndpoints
         {
             context.ReplacePrincipal(adopted);
             context.ShouldRenew = true;
+        }
+        if (!await ClientSessionTracking.ValidateAsync(context, user))
+        {
+            context.RejectPrincipal();
+            await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
         }
     }
 

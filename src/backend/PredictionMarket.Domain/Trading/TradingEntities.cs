@@ -245,9 +245,11 @@ public sealed class PositionMovement
     public long Quantity { get; private set; }
     public string Reference { get; private set; } = string.Empty;
     public DateTimeOffset CreatedAt { get; private set; }
-    public static PositionMovement Create(Guid outcomeId, Guid? from, Guid? to, PositionMovementType type, long quantity, string reference, DateTimeOffset now)
+    // Null identifies history written before period P/L reporting was introduced.
+    public long? RealizedPnlAtoms { get; private set; }
+    public static PositionMovement Create(Guid outcomeId, Guid? from, Guid? to, PositionMovementType type, long quantity, string reference, DateTimeOffset now, long realizedPnlAtoms = 0)
     {
         if (quantity <= 0 || from == to || (from is null && to is null)) throw new DomainException("Invalid position movement.");
-        return new(outcomeId, from, to, type, quantity, reference, now);
+        return new(outcomeId, from, to, type, quantity, reference, now) { RealizedPnlAtoms = realizedPnlAtoms };
     }
 }

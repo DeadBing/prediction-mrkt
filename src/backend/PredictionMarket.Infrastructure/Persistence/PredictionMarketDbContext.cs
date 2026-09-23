@@ -3,6 +3,7 @@ using PredictionMarket.Domain.Branding;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Identity;
+using PredictionMarket.Domain.Operations;
 using PredictionMarket.Domain.Integration;
 using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Domain.Safety;
@@ -14,6 +15,15 @@ namespace PredictionMarket.Infrastructure.Persistence;
 public sealed class PredictionMarketDbContext(DbContextOptions<PredictionMarketDbContext> options) : DbContext(options)
 {
     public DbSet<User> Users => Set<User>();
+    public DbSet<ClientDetails> ClientDetails => Set<ClientDetails>();
+    public DbSet<VerificationDocument> VerificationDocuments => Set<VerificationDocument>();
+    public DbSet<ClientPayment> ClientPayments => Set<ClientPayment>();
+    public DbSet<SupportConversation> SupportConversations => Set<SupportConversation>();
+    public DbSet<SupportMessage> SupportMessages => Set<SupportMessage>();
+    public DbSet<ClientSession> ClientSessions => Set<ClientSession>();
+    public DbSet<ClientLogin> ClientLogins => Set<ClientLogin>();
+    public DbSet<ClientRiskRule> ClientRiskRules => Set<ClientRiskRule>();
+    public DbSet<ClientRiskAlert> ClientRiskAlerts => Set<ClientRiskAlert>();
     public DbSet<UserExternalLogin> UserExternalLogins => Set<UserExternalLogin>();
     public DbSet<UserProfile> UserProfiles => Set<UserProfile>();
     public DbSet<WhiteLabel> WhiteLabels => Set<WhiteLabel>();

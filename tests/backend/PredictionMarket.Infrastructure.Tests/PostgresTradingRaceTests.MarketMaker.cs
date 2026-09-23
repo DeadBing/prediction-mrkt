@@ -282,9 +282,9 @@ public sealed partial class PostgresTradingRaceTests
             MakerRuntime, clock, NullLogger<EfMarketMakerService>.Instance,
             new EfMarketMakerCapitalService(db, new EfOrderCommandService(db, new OrderMatchingEngine(), clock, MakerRuntime), MakerRuntime, clock));
 
-    private static async Task<MakerMarket> SeedMakerAsync(RaceDatabase database, MutableTimeProvider clock, bool approveCapital = true)
+    private static async Task<MakerMarket> SeedMakerAsync(RaceDatabase database, MutableTimeProvider clock, bool approveCapital = true, bool legacySchema = false)
     {
-        await using var db = database.CreateDbContext();
+        await using var db = database.CreateDbContext(legacySchema: legacySchema);
         var category = Category.Create($"mm-{Guid.NewGuid():N}", "MM test");
         var predictionEvent = PredictionEvent.Create(category.Id, $"mm-{Guid.NewGuid():N}", "MM event", null, Now);
         var market = Market.Create(predictionEvent.Id, $"mm-{Guid.NewGuid():N}", "MM test market", "Immutable MM test rules",

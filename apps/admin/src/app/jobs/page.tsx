@@ -1,4 +1,5 @@
 import { Icon } from "@/components/icon";
+import { RefreshButton } from "@/components/refresh-button";
 import { LocalDateTime } from "@/components/local-date-time";
 import { Badge, PageHeader } from "@/components/ui";
 import { getAdminApi } from "@/lib/admin-api";
@@ -33,7 +34,7 @@ export default async function JobsPage() {
 
   return (
     <div className="page-stack">
-      <PageHeader eyebrow={t("Операции")} title={t("Фоновые задачи")} description={t("Наблюдение за доставкой событий, lifecycle, settlement и сверкой данных.")} actions={<a className="button button--secondary" href="/admin/jobs"><Icon name="refresh" width={16} height={16} /> {t("Обновить")}</a>} />
+      <PageHeader eyebrow={t("Операции")} title={t("Фоновые задачи")} description={t("Наблюдение за доставкой событий, lifecycle, settlement и сверкой данных.")} actions={<RefreshButton />} />
       <section className="jobs-health-hero">
         <div className="jobs-health-score"><span><Icon name="activity" width={24} height={24} /></span><div><small>{t("Общее состояние")}</small><strong>{t(overall)}</strong><p>{t("Процессы без предупреждений · {healthy}/{total}", { healthy: formatNumber(healthy, locale), total: formatNumber(jobs.length, locale) })}</p></div></div>
         <div><span>{t("Очередь outbox")}</span><strong>{formatNumber(outbox?.processed ?? 0, locale)}</strong><small>{outbox ? <>{t("снимок {date}", { date: "" })}<LocalDateTime value={outbox.lastRunAt} /></> : t("метрика недоступна")}</small></div>

@@ -37,6 +37,7 @@ import {
   whiteLabelCatalog,
 } from "./mock-data";
 import { eventTypeOf } from "./catalog-localization";
+import { mockClientData } from "./client-operations-mock";
 
 class MockAdminApi implements AdminApi {
   async getDashboard(): Promise<DashboardData> {
@@ -198,6 +199,10 @@ const listQuery = (options?: { status?: string; limit?: number }) => {
 class HttpAdminApi implements AdminApi {
   constructor(private readonly baseUrl: string) {}
 
+  clientData<T>(resource: string, query: string) {
+    return this.request<T>(`/admin/clients/${resource}${query ? `?${query}` : ""}`);
+  }
+
   private async fetchResponse(path: string): Promise<Response> {
     const incomingHeaders = await headers();
     const cookie = incomingHeaders.get("cookie");
@@ -314,6 +319,12 @@ export const getAdminApi = (): AdminApi => {
 };
 
 export const isAdminApiConfigured = () => Boolean(process.env.ADMIN_API_URL);
+export const getClientData = async <T,>(resource: string, query = ""): Promise<T> => {
+  if (isAdminMockMode()) return mockClientData(resource, query) as T;
+  const baseUrl = process.env.ADMIN_API_URL;
+  if (!baseUrl) throw new Error("ADMIN_API_URL is required when admin mock mode is disabled.");
+  return new HttpAdminApi(baseUrl.replace(/\/$/, "")).clientData<T>(resource, query);
+};
 export const isAdminMockMode = () => !isAdminApiConfigured() && (
   process.env.ADMIN_MOCK_MODE?.trim().toLocaleLowerCase("en") === "true" ||
   process.env.NODE_ENV !== "production"
