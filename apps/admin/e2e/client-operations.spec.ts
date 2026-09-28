@@ -8,11 +8,66 @@ test("every client operations route renders with its own title and active naviga
   for (const [route, config] of Object.entries(operationModules)) {
     await page.goto(`/admin/${route}`); await expect(page.getByRole("heading", { level: 1, name: config.title, exact: true })).toBeVisible();
     await expect(page.locator(".sidebar__nav [aria-current=page]")).toHaveCount(1);
+    await expect(page.locator(".sidebar__nav [aria-current=page]")).toBeVisible();
+    await expect(page.locator(".sidebar__nav details[open]")).toHaveCount(1);
   }
   for (const [route, config] of Object.entries(statisticViews)) {
     await page.goto(`/admin/statistics/${route}`); await expect(page.getByRole("heading", { level: 1, name: config.title })).toBeVisible();
+    await expect(page.locator(".sidebar__nav details[open] [aria-current=page]")).toBeVisible();
   }
   expect(errors).toEqual([]);
+});
+
+test("navigation groups toggle exclusively with mouse and keyboard", async ({ page }) => {
+  await page.goto("/admin");
+  const nav = page.getByRole("navigation", { name: "Основная навигация" });
+  const groups = nav.locator("details");
+  await expect(groups.locator("summary")).toHaveCount(6);
+  await expect(nav.locator("details[open]")).toHaveCount(1);
+  await expect(groups.first()).toHaveJSProperty("open", true);
+  await expect(nav.getByRole("link", { name: "Панель управления", exact: true })).toHaveAttribute("aria-current", "page");
+  for (const group of await groups.all()) {
+    const summary = group.locator("summary");
+    // Close the default group before opening it again.
+    if (await group.evaluate((element: HTMLDetailsElement) => element.open)) await summary.click();
+    await summary.click();
+    await expect(group).toHaveJSProperty("open", true);
+    await expect(nav.locator("details[open]")).toHaveCount(1);
+    await expect(group.getByRole("link").first()).toBeVisible();
+  }
+  const users = groups.first().locator("summary");
+  await users.focus(); await page.keyboard.press("Enter");
+  await expect(groups.first()).toHaveJSProperty("open", true);
+  await expect(nav.locator("details[open]")).toHaveCount(1);
+  await page.keyboard.press("Space");
+  await expect(nav.locator("details[open]")).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Документы", exact: true })).toBeHidden();
+  await page.keyboard.press("Tab");
+  await expect(groups.nth(1).locator("summary")).toBeFocused();
+});
+
+test("navigation restores the active group on links, reload and browser history", async ({ page }) => {
+  await page.goto("/admin/users/documents");
+  const nav = page.getByRole("navigation", { name: "Основная навигация" });
+  await expect(nav.locator("details[open] summary")).toHaveText("Пользователи");
+  await expect(nav.locator("[aria-current=page]")).toHaveText("Документы");
+  await nav.locator("summary", { hasText: "Платежи" }).click();
+  await nav.getByRole("link", { name: "Депозиты", exact: true }).click();
+  await expect(page).toHaveURL(/\/admin\/payments\/deposits$/);
+  await expect(nav.locator("details[open] [aria-current=page]")).toHaveText("Депозиты");
+  await nav.locator("summary", { hasText: "Операции" }).click();
+  await page.reload();
+  await expect(nav.locator("details[open] summary")).toHaveText("Платежи");
+  await page.goBack();
+  await expect(nav.locator("details[open] [aria-current=page]")).toHaveText("Документы");
+  await page.goForward();
+  await expect(nav.locator("details[open] [aria-current=page]")).toHaveText("Депозиты");
+  await page.goto("/admin/events/new");
+  await expect(nav.locator("details[open] summary")).toHaveText("Управление рынком");
+  await expect(nav.locator("[aria-current=page]")).toHaveCount(1);
+  await expect(nav.locator("[aria-current=page]")).toHaveText("События и рынки");
+  await page.goto("/admin/markets/btc-hourly-current");
+  await expect(nav.locator("details[open] [aria-current=page]")).toHaveText("События и рынки");
 });
 
 test("Apply uses UTC inclusive calendar dates and reset clears filters", async ({ page }) => {
@@ -39,6 +94,18 @@ test("English labels and mobile layout remain usable", async ({ page, context })
   await page.goto("/admin/users/documents");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await expect(page.getByRole("button", { name: "Apply", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Open menu", exact: true }).click();
+  const nav = page.getByRole("navigation", { name: "Primary navigation" });
+  await expect(nav.locator("details[open] summary")).toHaveText("Users");
+  await expect(nav.locator("[aria-current=page]")).toHaveText("Documents");
+  await nav.locator("summary", { hasText: "Payments" }).click();
+  await expect(nav.locator("details[open]")).toHaveCount(1);
+  await nav.getByRole("link", { name: "Withdrawals", exact: true }).click();
+  await expect(page).toHaveURL(/\/admin\/payments\/withdrawals$/);
+  await expect(page.locator(".sidebar")).not.toHaveClass(/sidebar--open/);
+  await page.getByRole("button", { name: "Open menu", exact: true }).click();
+  await expect(nav.locator("details[open] [aria-current=page]")).toHaveText("Withdrawals");
+  await page.getByRole("button", { name: "Close menu", exact: true }).first().click();
   await page.setViewportSize({ width: 1440, height: 1000 }); await page.goto("/admin");
   await page.screenshot({ path: "test-results/admin-dashboard-desktop.png", fullPage: true });
 });

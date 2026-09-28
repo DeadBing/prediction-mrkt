@@ -198,6 +198,12 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
   >(mockMode ? { state: "authenticated", session: mockSession } : { state: "checking" });
   const isLoginPage = pathname === "/login" || pathname === "/admin/login" || pathname.endsWith("/login");
   const segment = pathname.split("/").filter(Boolean)[0];
+  const navigationPath = pathname.startsWith("/markets/") ? "/events" : pathname;
+  const activeHref = navigation.flatMap((group) => group.items)
+    .filter((item) => navigationPath === item.href || navigationPath.startsWith(item.href + "/"))
+    .sort((left, right) => right.href.length - left.href.length)[0]?.href;
+  const openGroup = navigation.find((group) => group.label && group.items.some((item) => item.href === activeHref))
+    ?? navigation.find((group) => group.label);
 
   const signOut = async () => {
     if (logoutPending) return;
@@ -276,21 +282,28 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
           </span>
         </div>
 
-        <nav className="sidebar__nav" aria-label={t("Основная навигация")}>
-          {navigation.map((group, index) => (
-            <div className="nav-group" key={group.label ?? index}>
-              {group.label ? <div className="nav-group__label">{t(group.label)}</div> : null}
-              {group.items.map((item) => {
-                const active = item.href === "/" ? pathname === "/" : (pathname === item.href || (item.href !== "/users" && pathname.startsWith(item.href + "/")));
-                return (
-                  <Link href={item.href} aria-current={active ? "page" : undefined} className={`nav-item ${active ? "nav-item--active" : ""}`} key={item.href} onClick={() => setMobileOpen(false)}>
-                    <Icon name={item.icon} width={19} height={19} />
-                    <span>{t(item.label)}</span>
-                  </Link>
-                );
-              })}
-            </div>
-          ))}
+        {/* Remount native disclosures on navigation, including browser back/forward. */}
+        <nav className="sidebar__nav" aria-label={t("Основная навигация")} key={pathname}>
+          {navigation.map((group, index) => {
+            const items = group.items.map((item) => {
+              const active = item.href === activeHref;
+              return (
+                <Link href={item.href} aria-current={active ? "page" : undefined} className={`nav-item ${active ? "nav-item--active" : ""}`} key={item.href} onClick={() => setMobileOpen(false)}>
+                  <Icon name={item.icon} width={19} height={19} />
+                  <span>{t(item.label)}</span>
+                </Link>
+              );
+            });
+            return group.label ? (
+              <details className="nav-group" name="admin-navigation-groups" open={group === openGroup} key={group.label}>
+                <summary className={`nav-group__label ${group.items.some((item) => item.href === activeHref) ? "nav-group__label--active" : ""}`}>
+                  <span>{t(group.label)}</span>
+                  <Icon name="chevron-down" width={16} height={16} />
+                </summary>
+                {items}
+              </details>
+            ) : <div className="nav-group" key={index}>{items}</div>;
+          })}
         </nav>
 
         <div className="sidebar__integrity">

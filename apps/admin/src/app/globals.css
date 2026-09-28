@@ -187,8 +187,14 @@ svg { display: block; }
 
 .sidebar__nav { overflow: auto; scrollbar-width: none; }
 .sidebar__nav::-webkit-scrollbar { display: none; }
-.nav-group { margin-bottom: 22px; }
-.nav-group__label { margin: 0 10px 8px; color: #67728c; font-size: 9px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+.nav-group { margin-bottom: 6px; }
+.nav-group__label { display: flex; min-height: 38px; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; color: #a9b2c7; border-radius: 9px; font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; list-style: none; cursor: pointer; }
+.nav-group__label::-webkit-details-marker { display: none; }
+.nav-group__label:hover { color: #fff; background: rgba(255,255,255,.045); }
+.nav-group__label:focus-visible { outline: 2px solid var(--lime); outline-offset: -2px; }
+.nav-group__label--active { color: var(--lime); }
+.nav-group__label svg { flex: none; transform: rotate(-90deg); }
+.nav-group[open] > .nav-group__label svg { transform: rotate(0); }
 .nav-item {
   position: relative;
   display: flex;
