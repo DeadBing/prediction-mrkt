@@ -171,7 +171,7 @@ export default async function MarketMonitorPage({ params, searchParams }: { para
         </div>
 
         <aside className="monitor-side">
-          <MmControl marketId={market.id} template={market.template} initial={data.mm} mockMode={mockMode} />
+          <MmControl marketId={market.id} initial={data.mm} mockMode={mockMode} />
           <section className="panel invariant-panel">
             <SectionHeading title={t("Снимок контура")} description={t("Не заменяет транзакционный reconciliation")} />
             <div className="invariant-list">

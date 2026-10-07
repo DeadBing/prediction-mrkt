@@ -39,8 +39,15 @@ public sealed partial class UserAdministrationTests
         Assert.Equal(HttpStatusCode.Forbidden, (await participant.GetAsync(route)).StatusCode);
     }
 
-    [Fact]
-    public async Task Mm_capital_http_contract_preserves_atoms_and_independent_administrator_approval()
+    [Theory]
+    [InlineData(MarketTemplate.ManualBinary)]
+    [InlineData(MarketTemplate.PriceDirection)]
+    [InlineData(MarketTemplate.MutuallyExclusive)]
+    [InlineData(MarketTemplate.EconomicRelease)]
+    [InlineData(MarketTemplate.NaturalEarthquake)]
+    [InlineData(MarketTemplate.NaturalWeather)]
+    [InlineData(MarketTemplate.FootballMatch)]
+    public async Task Mm_capital_http_contract_preserves_atoms_and_independent_administrator_approval(MarketTemplate template)
     {
         await using var host = await Host.CreateAsync(postgres: true, mmPilot: true);
         if (host is null) return;
@@ -63,6 +70,8 @@ public sealed partial class UserAdministrationTests
             db.AddRange(category, ev, market, legacy, treasury, MarketMakerConfig.Create(market.Id, legacy.Id, now));
             await db.SaveChangesAsync();
             await scope.ServiceProvider.GetRequiredService<IMarketProvisioningService>().OpenAsync(market.Id);
+            db.Entry(market).Property(x => x.Template).CurrentValue = template;
+            await db.SaveChangesAsync();
             marketId = market.Id;
         }
         using var first = host.Client(); using var second = host.Client();
@@ -99,6 +108,7 @@ public sealed partial class UserAdministrationTests
         Assert.True(snapshot.GetProperty("runtimeEnabled").GetBoolean());
         var monitor = await first.GetFromJsonAsync<JsonElement>($"/api/admin/markets/{marketId}/market-maker");
         Assert.False(monitor.GetProperty("config").GetProperty("enabled").GetBoolean());
+        Assert.Equal(request.FairValue!.ValidUntil, monitor.GetProperty("fairValueValidUntil").GetDateTimeOffset());
         Assert.Equal(capital.GetProperty("accountId").GetGuid(), monitor.GetProperty("config").GetProperty("systemAccountId").GetGuid());
         Assert.Equal(HttpStatusCode.OK, (await second.PostAsJsonAsync(confirm, new { })).StatusCode);
         Assert.Equal(request.FairValue!.ValidUntil, capital.GetProperty("fairValue").GetProperty("validUntil").GetDateTimeOffset());

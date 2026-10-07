@@ -125,7 +125,7 @@ public sealed partial class PostgresTradingRaceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Mm_legacy_approval_without_evidence_or_automated_family_cannot_quote(bool automated)
+    public async Task Mm_legacy_approval_without_evidence_cannot_quote_any_family(bool automated)
     {
         await using var database = await RaceDatabase.TryCreateAsync();
         if (database is null) return;
@@ -144,8 +144,48 @@ public sealed partial class PostgresTradingRaceTests
         }
         var result = await Maker(db, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(capital.AccountId), seed.AdminId);
         Assert.True(result.Halted);
-        Assert.Equal(automated ? "mm_family_not_allowed" : "mm_fair_value_required", result.Error);
+        Assert.Equal("mm_fair_value_required", result.Error);
         Assert.False(await db.Orders.AnyAsync(x => x.Source == OrderSource.MarketMaker));
+    }
+
+    [Theory]
+    [InlineData(MarketTemplate.ManualBinary, 2)]
+    [InlineData(MarketTemplate.PriceDirection, 2)]
+    [InlineData(MarketTemplate.MutuallyExclusive, 3)]
+    [InlineData(MarketTemplate.MutuallyExclusive, 10)]
+    [InlineData(MarketTemplate.EconomicRelease, 2)]
+    [InlineData(MarketTemplate.NaturalEarthquake, 2)]
+    [InlineData(MarketTemplate.NaturalWeather, 2)]
+    [InlineData(MarketTemplate.FootballMatch, 2)]
+    public async Task Mm_each_family_requires_approval_and_can_quote_trade_and_stop(MarketTemplate template, int outcomeCount)
+    {
+        await using var database = await RaceDatabase.TryCreateAsync();
+        if (database is null) return;
+        var clock = new MutableTimeProvider(Now);
+        var seed = await SeedMakerAsync(database, clock, approveCapital: false, outcomeCount: outcomeCount);
+        await using var db = database.CreateDbContext();
+        var market = await db.Markets.SingleAsync(x => x.Id == seed.MarketId);
+        db.Entry(market).Property(x => x.Template).CurrentValue = template;
+        await db.SaveChangesAsync();
+        var service = CapitalService(db, clock);
+        var outcomes = await db.Outcomes.Where(x => x.MarketId == seed.MarketId).OrderBy(x => x.SortOrder).ToArrayAsync();
+        var probabilities = outcomes.ToDictionary(x => x.Id, _ => 10_000 / outcomeCount);
+        probabilities[seed.YesId] += 10_000 % outcomeCount;
+        var request = CapitalRequest() with { FairValue = new("Independent test evidence", Now, Now.AddMinutes(15), probabilities) };
+        var proposal = await service.ProposeAsync(seed.MarketId, seed.AdminId, request);
+        Assert.Equal("mm_capital_second_admin_required", (await Assert.ThrowsAsync<DomainException>(() =>
+            service.ConfirmAsync(seed.MarketId, proposal.Id, seed.AdminId))).Message);
+        await service.ConfirmAsync(seed.MarketId, proposal.Id, seed.ApproverId);
+        var capital = (await service.GetAsync(seed.MarketId)).Capital!;
+        var maker = Maker(db, clock);
+        var settings = MakerSettings(capital.AccountId);
+        Assert.True((await maker.ConfigureMarketAsync(seed.MarketId, settings, seed.AdminId)).Refreshed);
+        Assert.Equal(1, (await new EfOrderCommandService(db, new OrderMatchingEngine(), clock, MakerRuntime)
+            .PlaceAsync(MakerTaker(seed) with { LimitPriceAtoms = probabilities[seed.YesId] + 100 })).FilledQuantity);
+        await maker.ConfigureMarketAsync(seed.MarketId, settings with { Enabled = false }, seed.AdminId);
+        Assert.False(await db.Orders.AnyAsync(x => x.Source == OrderSource.MarketMaker &&
+            (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled)));
+        await AssertBalancedJournalsAsync(db);
     }
 
     private static PlaceOrderCommand MakerTaker(MakerMarket seed) => new(seed.ParticipantAccountId, seed.MarketId, seed.YesId,

@@ -282,15 +282,17 @@ public sealed partial class PostgresTradingRaceTests
             MakerRuntime, clock, NullLogger<EfMarketMakerService>.Instance,
             new EfMarketMakerCapitalService(db, new EfOrderCommandService(db, new OrderMatchingEngine(), clock, MakerRuntime), MakerRuntime, clock));
 
-    private static async Task<MakerMarket> SeedMakerAsync(RaceDatabase database, MutableTimeProvider clock, bool approveCapital = true, bool legacySchema = false)
+    private static async Task<MakerMarket> SeedMakerAsync(RaceDatabase database, MutableTimeProvider clock, bool approveCapital = true, bool legacySchema = false, int outcomeCount = 2)
     {
         await using var db = database.CreateDbContext(legacySchema: legacySchema);
         var category = Category.Create($"mm-{Guid.NewGuid():N}", "MM test");
         var predictionEvent = PredictionEvent.Create(category.Id, $"mm-{Guid.NewGuid():N}", "MM event", null, Now);
         var market = Market.Create(predictionEvent.Id, $"mm-{Guid.NewGuid():N}", "MM test market", "Immutable MM test rules",
-            MarketTemplate.ManualBinary, Now.AddHours(-1), Now.AddHours(1), Now.AddHours(-2));
-        var yes = market.AddOutcome("yes", "Yes", 5_000, 0);
-        var no = market.AddOutcome("no", "No", 5_000, 1);
+            outcomeCount == 2 ? MarketTemplate.ManualBinary : MarketTemplate.MutuallyExclusive, Now.AddHours(-1), Now.AddHours(1), Now.AddHours(-2));
+        var probability = 10_000 / outcomeCount;
+        var yes = market.AddOutcome("yes", "Yes", probability + 10_000 % outcomeCount, 0);
+        var no = market.AddOutcome("no", "No", probability, 1);
+        for (var index = 2; index < outcomeCount; index++) market.AddOutcome($"other-{index}", $"Other {index}", probability, index);
         var mm = WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "MM risk fixture", Now);
         mm.Credit(500_000, Now);
         var treasury = await db.WalletAccounts.SingleOrDefaultAsync(x => x.Kind == WalletAccountKind.Treasury)
@@ -314,7 +316,9 @@ public sealed partial class PostgresTradingRaceTests
         var capitalService = new EfMarketMakerCapitalService(db,
             new EfOrderCommandService(db, new OrderMatchingEngine(), clock, MakerRuntime), MakerRuntime, clock);
         var proposal = await capitalService.ProposeAsync(market.Id, admin.Id,
-            new MarketMakerCapitalRequest(Guid.NewGuid(), 1_500_000, 600_000, 50, 200, 3, 100, 10, 400_000, 100, "Fund isolated MM fixture", FixtureFairValue(yes.Id, no.Id, clock.GetUtcNow())));
+            new MarketMakerCapitalRequest(Guid.NewGuid(), 1_500_000, 600_000, 50, 200, 3, 100, 10, 400_000, 100, "Fund isolated MM fixture",
+                new MarketMakerFairValue("Independent test evidence", clock.GetUtcNow(), clock.GetUtcNow().AddMinutes(15),
+                    market.Outcomes.ToDictionary(x => x.Id, x => x.InitialProbabilityBps))));
         await capitalService.ConfirmAsync(market.Id, proposal.Id, approver.Id);
         var accountId = (await capitalService.GetAsync(market.Id)).Capital!.AccountId;
         return new MakerMarket(market.Id, yes.Id, no.Id, accountId, participant.Id, admin.Id, approver.Id);

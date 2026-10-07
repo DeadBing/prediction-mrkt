@@ -1,4 +1,28 @@
 import { expect, test } from "@playwright/test";
+
+test("MM accepts an individually reviewed proposal for a PriceDirection market", async ({ page }) => {
+  await page.goto("/admin/markets/btc-hourly-current");
+  const panel = page.locator(".mm-panel");
+  await expect(panel.getByText("MM доступен для всех типов рынков", { exact: false })).toBeVisible();
+  await panel.getByRole("button", { name: "Предложить капитал и параметры", exact: true }).click();
+  for (const [label, value] of [
+    ["Капитал, атомы", "100000"], ["Лимит потерь, атомы", "50000"], ["Добавить полных наборов", "1"],
+    ["Спред, атомы", "200"], ["Уровни котирования", "3"], ["Шаг уровней", "100"], ["Размер котировки", "1"],
+    ["Бюджет заявок BUY, атомы", "50000"], ["Максимальный инвентарь", "100"],
+  ]) await panel.getByLabel(label, { exact: true }).fill(value);
+  await panel.getByLabel("Источник оценки", { exact: true }).fill("Independent occurrence evidence");
+  const [observedAt, validUntil] = await page.evaluate(() => [-60_000, 300_000].map((offset) =>
+    new Date(Date.now() + offset - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16)));
+  await panel.getByLabel("Время оценки", { exact: true }).fill(observedAt);
+  await panel.getByLabel("Оценка действует до", { exact: true }).fill(validUntil);
+  const probabilities = panel.getByRole("spinbutton", { name: /Вероятность, bps/ });
+  await expect(probabilities).toHaveCount(2);
+  for (const field of await probabilities.all()) await field.fill("5000");
+  await panel.getByLabel("Причина", { exact: true }).fill("Review individual test market");
+  await panel.getByRole("button", { name: "Отправить на согласование", exact: true }).click();
+  await expect(panel.getByRole("status")).toHaveText("Предложение сохранено. Требуется другой администратор.");
+  await expect(panel.getByRole("heading", { name: "Ожидает второго администратора", exact: true })).toBeVisible();
+});
 import { operationModules, statisticViews } from "../src/lib/client-operations";
 
 test("every client operations route renders with its own title and active navigation", async ({ page }) => {

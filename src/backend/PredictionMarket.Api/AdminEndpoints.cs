@@ -47,7 +47,7 @@ public static class AdminEndpoints
             Config = config, State = state, RuntimeEnabled = runtime.Enabled, runtime.RefreshSeconds,
             ActiveQuotes = activeQuotes, ReservedQuoteAtoms = reservedQuoteAtoms, Inventories = inventories,
             AcceptsOrders = market.AcceptsOrdersAt(now), ObservedAt = now,
-            FairValueValidUntil = market.Template == MarketTemplate.ManualBinary ? fairValue?.ValidUntil : null
+            FairValueValidUntil = fairValue?.ValidUntil
         });
     }
 

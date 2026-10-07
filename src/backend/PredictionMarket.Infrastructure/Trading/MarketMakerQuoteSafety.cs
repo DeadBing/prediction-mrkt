@@ -15,9 +15,9 @@ public static class MarketMakerQuoteSafety
     public static void ValidateFairValue(Market market, IReadOnlyCollection<Guid> outcomeIds,
         MarketMakerFairValue? value, DateTimeOffset now)
     {
-        if (market.Template != MarketTemplate.ManualBinary) throw new DomainException("mm_family_not_allowed");
         if (value is null || string.IsNullOrWhiteSpace(value.Source) || value.Source.Trim().Length is < 5 or > 1000 ||
-            value.ProbabilitiesBps is null || outcomeIds.Count != 2 || value.ProbabilitiesBps.Count != outcomeIds.Count ||
+            value.ProbabilitiesBps is null || outcomeIds.Count is < MarketConstants.MinOutcomes or > MarketConstants.MaxOutcomes ||
+            value.ProbabilitiesBps.Count != outcomeIds.Count ||
             outcomeIds.Any(id => !value.ProbabilitiesBps.TryGetValue(id, out var probability) || probability is < 100 or > 9900) ||
             value.ProbabilitiesBps.Values.Sum(x => (long)x) != 10_000 || value.ObservedAt > now ||
             value.ValidUntil <= value.ObservedAt || value.ValidUntil - value.ObservedAt > TimeSpan.FromMinutes(15) ||

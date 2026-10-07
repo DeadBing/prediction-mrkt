@@ -26,8 +26,8 @@ const configFromInitial = (initial: MarketMonitor["mm"]): MarketMakerConfigInput
 });
 
 type Action = "start" | "stop" | "kill" | "propose" | "confirm";
-export function MmControl({ marketId, template, initial, mockMode }: {
-  marketId: string; template: string | undefined; initial: MarketMonitor["mm"]; mockMode: boolean;
+export function MmControl({ marketId, initial, mockMode }: {
+  marketId: string; initial: MarketMonitor["mm"]; mockMode: boolean;
 }) {
   const { locale, t } = useAdminI18n();
   const [config, setConfig] = useState(() => configFromInitial(initial));
@@ -96,9 +96,6 @@ export function MmControl({ marketId, template, initial, mockMode }: {
 
   const mutate = async (requested: Action) => {
     if (busy.current) return;
-    if ((requested === "propose" || requested === "start" || requested === "confirm") && template !== "ManualBinary") {
-      setFeedback({ error: true, text: "MM доступен только для ManualBinary" }); return;
-    }
     if ((requested === "start" || (requested === "kill" && killSwitch)) && switchReason.trim().length < 5) {
       setFeedback({ error: true, text: "Укажите причину переключения MM: от 5 до 1000 символов" }); return;
     }
@@ -108,8 +105,8 @@ export function MmControl({ marketId, template, initial, mockMode }: {
       const probabilities = Object.values(fairDraft.probabilitiesBps);
       if (fairDraft.source.trim().length < 5 || !Number.isFinite(observedAt) || !Number.isFinite(validUntil) ||
           observedAt > Date.now() || validUntil <= Date.now() || validUntil - observedAt > 900_000 ||
-          inventories.length !== 2 || inventories.some((x) => !Number.isInteger(fairDraft.probabilitiesBps[x.outcomeId])) ||
-          probabilities.length !== 2 || probabilities.some((x) => x < 100 || x > 9900) || probabilities.reduce((a, b) => a + b, 0) !== 10_000) {
+          inventories.length < 2 || inventories.length > 10 || inventories.some((x) => !Number.isInteger(fairDraft.probabilitiesBps[x.outcomeId])) ||
+          probabilities.length !== inventories.length || probabilities.some((x) => x < 100 || x > 9900) || probabilities.reduce((a, b) => a + b, 0) !== 10_000) {
         setFeedback({ error: true, text: "Укажите источник, вероятности и срок оценки до 15 минут" }); return;
       }
       const values = [...quoteFields.map(([key]) => config[key]), draft.capitalAtoms, draft.maxLossAtoms, draft.completeSets];
@@ -162,7 +159,7 @@ export function MmControl({ marketId, template, initial, mockMode }: {
   };
 
   const status = loading ? "загрузка конфигурации…" : marketMakerStatus(snapshot, now);
-  const canStart = template === "ManualBinary" && fresh && runtime && capital && !capital.returnedAt && !killSwitch && snapshot?.acceptsOrders &&
+  const canStart = fresh && runtime && capital && !capital.returnedAt && !killSwitch && snapshot?.acceptsOrders &&
     Date.parse(snapshot.fairValueValidUntil ?? "") > now &&
     capital.risk.worstLossAtoms <= capital.maxLossAtoms && budget.pilotMaxLossAtoms > 0 && budget.pilotUsedRiskAtoms <= budget.pilotMaxLossAtoms;
   const stopped = !snapshot?.config.enabled;
@@ -198,7 +195,7 @@ export function MmControl({ marketId, template, initial, mockMode }: {
         <small>{formatNumber(inventory.reservedQuantity, locale)} {t("в резерве")}</small>
         {risk ? <><small>{t("Остаток при победе: {value}", { value: amount(risk.terminalAtoms) })}</small><small>{t("Результат: {value}", { value: amount(risk.profitLossAtoms) })}</small></> : null}</span>;
     })}</div>}
-    <p className="inline-feedback">{t("MM доступен только для ManualBinary")}. {t("Оценка действует до")} · <LocalDateTime value={capital?.fairValue?.validUntil ?? null} /></p>
+    <p className="inline-feedback">{t("MM доступен для всех типов рынков")}. {t("Оценка действует до")} · <LocalDateTime value={capital?.fairValue?.validUntil ?? null} /></p>
     {capital?.fairValue ? <p className="inline-feedback">{capital.fairValue.source}</p> : null}
     <label className="mm-capital-reason">{t("Причина переключения MM")}<textarea maxLength={1000} value={switchReason}
       onChange={(event) => setSwitchReason(event.target.value)} /></label>
@@ -237,7 +234,7 @@ export function MmControl({ marketId, template, initial, mockMode }: {
           {quoteFields.map(([key, label]) => <label key={key}>{t(label)}<div><input type="number" min="1" step="1" value={config[key]}
             onChange={(event) => setConfig((previous) => ({ ...previous, [key]: Number(event.target.value) }))} /></div></label>)}
         </div>
-        <p>{t("Оценка ManualBinary: независимый источник, два исхода с суммой 10 000 bps, срок до 15 минут. При известном результате остановите MM.")}</p>
+        <p>{t("Оценка рынка: независимый источник, все исходы с суммой 10 000 bps, срок до 15 минут. При известном результате остановите MM.")}</p>
         <label className="mm-capital-reason">{t("Источник оценки")}<textarea maxLength={1000} value={fairDraft.source}
           onChange={(event) => setFairDraft((previous) => ({ ...previous, source: event.target.value }))} /></label>
         <div className="mm-settings">

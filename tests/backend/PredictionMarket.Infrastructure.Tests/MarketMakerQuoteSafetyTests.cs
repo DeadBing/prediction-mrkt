@@ -41,17 +41,40 @@ public sealed class MarketMakerQuoteSafetyTests
     }
 
     [Theory]
-    [InlineData(MarketTemplate.PriceDirection)]
-    [InlineData(MarketTemplate.MutuallyExclusive)]
-    [InlineData(MarketTemplate.EconomicRelease)]
-    [InlineData(MarketTemplate.NaturalEarthquake)]
-    [InlineData(MarketTemplate.NaturalWeather)]
-    [InlineData(MarketTemplate.FootballMatch)]
-    public void Only_manual_binary_has_a_pilot_price_policy(MarketTemplate template)
+    [InlineData(MarketTemplate.ManualBinary, 2)]
+    [InlineData(MarketTemplate.PriceDirection, 2)]
+    [InlineData(MarketTemplate.MutuallyExclusive, 2)]
+    [InlineData(MarketTemplate.MutuallyExclusive, 3)]
+    [InlineData(MarketTemplate.MutuallyExclusive, 10)]
+    [InlineData(MarketTemplate.EconomicRelease, 2)]
+    [InlineData(MarketTemplate.NaturalEarthquake, 2)]
+    [InlineData(MarketTemplate.NaturalWeather, 2)]
+    [InlineData(MarketTemplate.FootballMatch, 2)]
+    public void Every_market_template_accepts_independently_sourced_exact_outcomes(MarketTemplate template, int count)
     {
         var now = DateTimeOffset.UtcNow;
         var market = Market.Create(Guid.NewGuid(), "mm", "MM", "Rules", template, now, now.AddHours(1), now);
-        Assert.Equal("mm_family_not_allowed", Assert.Throws<DomainException>(() =>
-            MarketMakerQuoteSafety.ValidateFairValue(market, [], null, now)).Message);
+        var probabilities = Enumerable.Range(0, count).ToDictionary(_ => Guid.NewGuid(), _ => 10_000 / count);
+        probabilities[probabilities.Keys.First()] += 10_000 - probabilities.Values.Sum();
+        var value = new MarketMakerFairValue("Independent evidence", now, now.AddMinutes(5), probabilities);
+        MarketMakerQuoteSafety.ValidateFairValue(market, probabilities.Keys.ToArray(), value, now);
+        Assert.Equal("mm_fair_value_required", Assert.Throws<DomainException>(() =>
+            MarketMakerQuoteSafety.ValidateFairValue(market, probabilities.Keys.ToArray(), null, now)).Message);
+        Assert.Equal("mm_fair_value_expired", Assert.Throws<DomainException>(() =>
+            MarketMakerQuoteSafety.ValidateFairValue(market, probabilities.Keys.ToArray(), value, value.ValidUntil)).Message);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(11)]
+    public void Valuation_rejects_outcome_counts_outside_the_market_contract(int count)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var market = Market.Create(Guid.NewGuid(), "mm", "MM", "Rules", MarketTemplate.MutuallyExclusive, now, now.AddHours(1), now);
+        var probabilities = Enumerable.Range(0, count).ToDictionary(_ => Guid.NewGuid(), _ => 10_000 / count);
+        probabilities[probabilities.Keys.First()] += 10_000 - probabilities.Values.Sum();
+        var value = new MarketMakerFairValue("Independent evidence", now, now.AddMinutes(5), probabilities);
+        Assert.Equal("mm_fair_value_required", Assert.Throws<DomainException>(() =>
+            MarketMakerQuoteSafety.ValidateFairValue(market, probabilities.Keys.ToArray(), value, now)).Message);
     }
 }
