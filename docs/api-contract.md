@@ -176,7 +176,7 @@ Public profiles never expose email, wallet balance, orders, fills, ledger entrie
 
 The first successful registration receives exactly one welcome grant of `10_000 VUSD` (`100_000_000` atoms). Its ledger journal has a stable per-user idempotency key, so retries cannot create a second grant. Wallet and authenticated-user responses expose canonical atom balances plus derived `availableVusd` and `reservedVusd` values.
 
-The current list contract is intentionally bounded, not paginated: orders, fills and ledger accept `take` up to 200. Portfolio returns only positions with positive current quantity; a separate completed-position and fee-history contract remains future work.
+The current list contract is intentionally bounded, not paginated: orders, fills and ledger accept `take` up to 200. Portfolio returns only positions with positive current quantity; a separate completed-position and paginated-history contract remains future work. Own fills include `feeAtoms`, `appliedFeeRate`, nullable `feeProfileId` and `feeProfileRevision`; these are the owner's actual fee and immutable applied profile. Own orders include `totalFeeAtoms`, `fillCount` and a bounded latest-200 `fills` detail list with the same fee provenance. The total/count cover all of that order's executions even when the inline detail list is truncated. Legacy fills expose their actual zero fee and absent profile.
 
 ## Trading commands
 
@@ -198,7 +198,7 @@ The current list contract is intentionally bounded, not paginated: orders, fills
 - Time in force is `GoodTillCancelled` or `ImmediateOrCancel`.
 - Price is constrained to the inclusive range `100..9900` atoms (`0.01..0.99 VUSD`). The same bounds are enforced by the domain boundary and PostgreSQL constraints for orders and fills.
 - `(accountId, clientOrderId)` is idempotent. A replay must have the same market, outcome, side, TIF, source, price and quantity; otherwise it is rejected.
-- BUY reserves available VUSD atoms; SELL reserves owned free position quantity. Naked shorting is rejected.
+- BUY reserves available VUSD atoms for limit notional plus a conservative fee bound; SELL reserves owned free position quantity and receives net proceeds after its actual fee. Naked shorting is rejected. Partial execution and cancellation return unused fee holds using the persisted order reserve; legacy notional-only holds stay compatible.
 - New orders recheck the domain trading predicate with the current time after account/position locks and before reservation or matching. Waiting past the betting cutoff rejects the command without creating orders, fills, holds or outbox messages.
 - A non-MarketMaker order may have at most `25 VUSD` (`250_000` atoms) of limit-price notional. Validation happens before funds or positions are reserved.
 - Direct BUY/SELL matching uses price-time priority and executes at the resting order's price.
@@ -207,6 +207,18 @@ The current list contract is intentionally bounded, not paginated: orders, fills
 For binary `ManualBinary`, `PriceDirection`, `EconomicRelease`, `NaturalEarthquake`, `NaturalWeather` and `FootballMatch` markets, a participant BUY can match either a direct SELL on the same outcome or a participant BUY on the opposite outcome. A complementary match is eligible when both BUY limits sum to at least `10_000` atoms. The resting buyer pays its authored price, the later taker pays the complement, and any excess in the submitted limit is released to the taker. Both positions, collateral, supply, balanced journals and linked fill legs are committed together.
 
 `DELETE /api/orders/{orderId}` cancels an owned open/partially-filled order and releases only its remaining hold. Market-close automation and admin close use the same hold-release accounting path but record the terminal status as `Expired`; explicit user cancellation remains `Cancelled`.
+
+## Trading fees
+
+[Trading Fees contract](trading-fees-contract.md) supersedes the historical zero-fee launch policy for future fills. Each market exposes `tradingFees: { profileId, revision, takerFeeRate, makerFeeRate }` for its effective global/category profile. Default formula coefficients are taker `0.04`, maker `0`; rates are decimal `0..1`, up to six fractional digits. Actual fee atoms are `ceil(quantity × rate × priceAtoms × (10_000 − priceAtoms) / 10_000)` per executed side/fill. BUY and SELL, direct resale and complementary mint use the same maker/taker rules independently of MM. Unfilled orders and final settlement add no trading fee.
+
+An order may add `expectedFeeProfileId` and `expectedFeeProfileRevision` from its expense preview. A stale preview rejects a new command before mutation with `409 trading_fee_profile_changed`; replay returns the original immutable execution. Other localized errors are `trading_fee_rate_invalid`, `trading_fee_category_invalid`, `trading_fee_settings_revision_conflict` and `trading_fee_super_admin_required`.
+
+`GET /api/admin/trading-fees` requires Admin and `no-store`, returning `{ settings, revenue }`. `PUT` requires an active SUPER_ADMIN and CSRF, without another administrator or extra 2FA. Its body is `{ expectedRevision, takerFeeRate, makerFeeRate, categories: [{ categoryId, takerFeeRate, makerFeeRate }] }`; nullable overrides inherit globally and explicit zero means zero. The same response contains saved settings and revenue. Historical profiles, fill amounts/rates and separate `TradingFee` journals are immutable. `TradingFeeRevenue` is a dedicated system wallet kind, separate from Treasury and MM risk wallets.
+
+Settings return `{ revision, takerFeeRate, makerFeeRate, canEdit, observedAt, categories }`, each category with ID/slug/title, nullable overrides and `effectiveTakerFeeRate`/`effectiveMakerFeeRate`. Revenue returns `{ todayRevenueAtoms, monthRevenueAtoms, totalRevenueAtoms, totalTradingVolumeAtoms, effectiveFeeRate, observedAt, todayStart, monthStart, categories }`; category rows include ID/title, revenue, volume and effective fee rate. Day/month boundaries are UTC, volume is gross executed fill notional without double-counting direct trade sides, and effective rate is actual revenue divided by volume (zero for empty volume). Fee income is distinct from MM P&L; opening fees enter position basis and sale fees reduce net proceeds.
+
+The web ticket shows price, quantity, gross value, estimated fee and hint, total/net, payout and profit before submission. LIMIT displays a conservative maximum and explains execution/profile uncertainty. Own execution details show actual fee/rate/profile; adapters and mocks share the same frontend model and atom precision.
 
 ## Automation, resolution and settlement
 

@@ -93,7 +93,7 @@ export const metricNames: Record<string, string> = {
   tradingVolume: "Торговый объём", tradingVolumeToday: "Торговый объём сегодня", openPositions: "Открытые позиции", totalEquity: "Общий Equity", floatingPnl: "Плавающий P/L",
   pendingVerifications: "Ожидают верификации", pendingWithdrawals: "Ожидают вывода", activeChats: "Активные чаты", riskAlerts: "Риск-сигналы",
   numberOfTrades: "Количество сделок", totalBalance: "Общий баланс", grossProfit: "Валовая прибыль", grossLoss: "Валовый убыток", netPnl: "Чистый P/L",
-  clientPnl: "P/L клиентов", companyPnl: "P/L компании", averagePnl: "Средний P/L", profitableTrades: "Прибыльные продажи", losingTrades: "Убыточные продажи",
+  clientPnl: "P/L клиентов", companyPnl: "Комиссионный доход", averagePnl: "Средний P/L", profitableTrades: "Прибыльные продажи", losingTrades: "Убыточные продажи",
   averageDeposit: "Средний депозит", averageWithdrawal: "Средний вывод", transactions: "Количество транзакций", verifiedUsers: "Верифицированные пользователи",
   usersWithDeposit: "С депозитом", usersWithoutDeposit: "Без депозита", usersWithTrading: "Со сделками", usersWithPositions: "С открытыми позициями",
 };

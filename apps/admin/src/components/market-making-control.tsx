@@ -13,8 +13,9 @@ export function MmInfo({ label, tip }: { label: string; tip: string }) {
   const { t } = useAdminI18n();
   const id = useId();
   const [open, setOpen] = useState(false);
-  return <span className={`mm-info ${open ? "mm-info--open" : ""}`} onMouseLeave={() => setOpen(false)}>
-    <button type="button" aria-label={t("Информация: {label}", { label })} aria-describedby={id} aria-expanded={open} onClick={() => setOpen((current) => !current)} onBlur={() => setOpen(false)} onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false); event.currentTarget.blur(); } }}>ⓘ</button>
+  const [dismissed, setDismissed] = useState(false);
+  return <span className={`mm-info ${open ? "mm-info--open" : ""} ${dismissed ? "mm-info--dismissed" : ""}`} onMouseLeave={() => { setOpen(false); setDismissed(false); }}>
+    <button type="button" aria-label={t("Информация: {label}", { label })} aria-describedby={id} aria-expanded={open} onFocus={() => setDismissed(false)} onClick={() => { setDismissed(false); setOpen((current) => !current); }} onBlur={() => setOpen(false)} onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false); setDismissed(true); event.currentTarget.blur(); } }}>ⓘ</button>
     <span id={id} role="tooltip">{t(tip)}</span>
   </span>;
 }

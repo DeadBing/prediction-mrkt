@@ -1,8 +1,9 @@
 using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Trading;
 
 namespace PredictionMarket.Application.Trading;
 
-public sealed record MarketMakerRiskOrder(Guid OutcomeId, OrderSide Side, int PriceAtoms, long Quantity);
+public sealed record MarketMakerRiskOrder(Guid OutcomeId, OrderSide Side, int PriceAtoms, long Quantity, decimal FeeRate = 0m);
 public sealed record MarketMakerOutcomeRisk(Guid OutcomeId, long TerminalAtoms, long ProfitLossAtoms);
 public sealed record MarketMakerRisk(long WorstLossAtoms, IReadOnlyList<MarketMakerOutcomeRisk> Outcomes);
 
@@ -42,7 +43,8 @@ public static class MarketMakerRiskCalculator
     {
         var outcomes = risk.Outcomes.Select(outcome =>
         {
-            var change = checked(UnitChange(outcome.OutcomeId, execution) * execution.Quantity);
+            var change = checked(GrossUnitChange(outcome.OutcomeId, execution) * execution.Quantity -
+                TradingFeeCalculator.Calculate(execution.PriceAtoms, execution.Quantity, execution.FeeRate));
             return outcome with { TerminalAtoms = checked(outcome.TerminalAtoms + change),
                 ProfitLossAtoms = checked(outcome.ProfitLossAtoms + change) };
         }).ToArray();
@@ -50,6 +52,9 @@ public static class MarketMakerRiskCalculator
     }
 
     private static long UnitChange(Guid winner, MarketMakerRiskOrder order)
+        => checked(GrossUnitChange(winner, order) - TradingFeeCalculator.Calculate(order.PriceAtoms, 1, order.FeeRate));
+
+    private static long GrossUnitChange(Guid winner, MarketMakerRiskOrder order)
     {
         long payout = winner == order.OutcomeId ? MarketConstants.PayoutAtoms : 0;
         return order.Side == OrderSide.Buy ? payout - order.PriceAtoms : order.PriceAtoms - payout;

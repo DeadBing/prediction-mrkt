@@ -97,6 +97,7 @@ public sealed class MarketMakingMigrationTests
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.ApplyConfigurationsFromAssembly(typeof(PredictionMarketDbContext).Assembly);
+            TradingFeeTestModel.IgnoreFees(modelBuilder);
             modelBuilder.Ignore<SystemTradingSettings>(); modelBuilder.Ignore<RiskProfile>();
             modelBuilder.Ignore<MarketMakingCategorySettings>(); modelBuilder.Ignore<MarketMakingSettingsHistory>();
             modelBuilder.Entity<User>().Ignore(x => x.IsSuperAdmin);

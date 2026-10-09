@@ -49,7 +49,7 @@ export function HomeContent({
           <li><span>02</span><div><strong>{pick(locale, "Подтвердите цену", "Confirm the price")}</strong><p>{pick(locale, "Покупка идёт от лучшей заявки. Защита цены ограничивает максимальное списание.", "A purchase uses the best available order. Price protection caps the maximum debit.")}</p></div></li>
           <li><span>03</span><div><strong>{pick(locale, "Дождитесь исполнения", "Wait for execution")}</strong><p>{pick(locale, "Заявка может исполниться полностью, частично или не исполниться. Позиция появляется только после сделки.", "An order may fill fully, partially, or not at all. A position appears only after a trade.")}</p></div></li>
         </ol>
-        <div className="onboarding-payout"><Clock3 size={18} /><span><strong>{pick(locale, "1 контракт → 1 VUSD при победе", "1 winning contract → 1 VUSD")}</strong><small>{pick(locale, "Комиссия пилота: 0 VUSD", "Pilot fee: 0 VUSD")}</small></span></div>
+        <div className="onboarding-payout"><Clock3 size={18} /><span><strong>{pick(locale, "1 контракт → 1 VUSD при победе", "1 winning contract → 1 VUSD")}</strong><small>{pick(locale, "Торговая комиссия видна до подтверждения", "Trading fees are shown before confirmation")}</small></span></div>
       </section>
 
       <div className="shell home-layout">

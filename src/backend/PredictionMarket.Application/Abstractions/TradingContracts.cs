@@ -12,9 +12,13 @@ public sealed record PlaceOrderCommand(
     OrderSource Source,
     int LimitPriceAtoms,
     long Quantity,
-    Guid ClientOrderId);
+    Guid ClientOrderId,
+    Guid? ExpectedFeeProfileId = null,
+    long? ExpectedFeeProfileRevision = null);
 
-public sealed record FillResult(Guid FillId, int PriceAtoms, long Quantity, long GrossAtoms);
+public sealed record FillResult(Guid FillId, int PriceAtoms, long Quantity, long GrossAtoms, long FeeAtoms = 0,
+    decimal AppliedFeeRate = 0, Guid? FeeProfileId = null, long FeeProfileRevision = 0,
+    decimal MakerFeeRate = 0, decimal TakerFeeRate = 0);
 
 public sealed record PlaceOrderResult(
     Guid OrderId,
@@ -170,7 +174,8 @@ public sealed record MarketSummaryDto(
     EconomicReleaseMarketDto? EconomicRelease = null,
     NaturalEarthquakeMarketDto? NaturalEarthquake = null,
     NaturalWeatherMarketDto? NaturalWeather = null,
-    FootballMatchMarketDto? FootballMatch = null);
+    FootballMatchMarketDto? FootballMatch = null,
+    TradingFeeProfileDto? TradingFees = null);
 
 public interface IMarketQueryService
 {

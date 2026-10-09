@@ -1500,26 +1500,31 @@ export const marketMonitor: MarketMonitor = {
   fills: [
     {
       id: "fil_8d1", time: "2026-08-10T22:41:52Z", outcomeId: "out_btc_up", outcomeTitle: "UP", outcome: "UP",
+      buyerFeeAtoms: 0, sellerFeeAtoms: 0, makerFeeAtoms: 0, takerFeeAtoms: 0, makerFeeRate: 0, takerFeeRate: 0, feeProfileId: null, feeProfileRevision: 0,
       priceAtoms: 5_700, price: 57, quantity: 120, kind: "Trade", executionGroupId: "exec_8d1", matchSequence: 18_241, executionIndex: 0,
       maker: mockSystemActor.accountName, taker: mockAlexeyActor.user!.displayName, makerActor: mockSystemActor, takerActor: mockAlexeyActor,
     },
     {
       id: "fil_8ce", time: "2026-08-10T22:41:45Z", outcomeId: "out_btc_not_up", outcomeTitle: "NOT_UP", outcome: "NOT_UP",
+      buyerFeeAtoms: 0, sellerFeeAtoms: 0, makerFeeAtoms: 0, takerFeeAtoms: 0, makerFeeRate: 0, takerFeeRate: 0, feeProfileId: null, feeProfileRevision: 0,
       priceAtoms: 4_300, price: 43, quantity: 80, kind: "Trade", executionGroupId: "exec_8ce", matchSequence: 18_240, executionIndex: 0,
       maker: mockSofiaActor.user!.displayName, taker: mockAlexeyActor.user!.displayName, makerActor: mockSofiaActor, takerActor: mockAlexeyActor,
     },
     {
       id: "fil_8ba", time: "2026-08-10T22:41:31Z", outcomeId: "out_btc_up", outcomeTitle: "UP", outcome: "UP",
+      buyerFeeAtoms: 0, sellerFeeAtoms: 0, makerFeeAtoms: 0, takerFeeAtoms: 0, makerFeeRate: 0, takerFeeRate: 0, feeProfileId: null, feeProfileRevision: 0,
       priceAtoms: 5_600, price: 56, quantity: 240, kind: "Trade", executionGroupId: "exec_8ba", matchSequence: 18_239, executionIndex: 0,
       maker: mockAlexeyActor.user!.displayName, taker: mockSofiaActor.user!.displayName, makerActor: mockAlexeyActor, takerActor: mockSofiaActor,
     },
     {
       id: "fil_897", time: "2026-08-10T22:41:08Z", outcomeId: "out_btc_up", outcomeTitle: "UP", outcome: "UP",
+      buyerFeeAtoms: 0, sellerFeeAtoms: 0, makerFeeAtoms: 0, takerFeeAtoms: 0, makerFeeRate: 0, takerFeeRate: 0, feeProfileId: null, feeProfileRevision: 0,
       priceAtoms: 5_700, price: 57, quantity: 60, kind: "Trade", executionGroupId: "exec_897", matchSequence: 18_238, executionIndex: 0,
       maker: mockSystemActor.accountName, taker: mockSofiaActor.user!.displayName, makerActor: mockSystemActor, takerActor: mockSofiaActor,
     },
     {
       id: "fil_86c", time: "2026-08-10T22:40:54Z", outcomeId: "out_btc_not_up", outcomeTitle: "NOT_UP", outcome: "NOT_UP",
+      buyerFeeAtoms: 0, sellerFeeAtoms: 0, makerFeeAtoms: 0, takerFeeAtoms: 0, makerFeeRate: 0, takerFeeRate: 0, feeProfileId: null, feeProfileRevision: 0,
       priceAtoms: 4_400, price: 44, quantity: 150, kind: "Trade", executionGroupId: "exec_86c", matchSequence: 18_237, executionIndex: 0,
       maker: mockAlexeyActor.user!.displayName, taker: mockSystemActor.accountName, makerActor: mockAlexeyActor, takerActor: mockSystemActor,
     },

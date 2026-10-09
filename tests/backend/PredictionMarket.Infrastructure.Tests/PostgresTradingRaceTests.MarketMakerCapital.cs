@@ -51,27 +51,32 @@ public sealed partial class PostgresTradingRaceTests
         await using var db = database.CreateDbContext();
         await db.Database.MigrateAsync("20260908141357_WhiteLabelOwner");
         var seed = await SeedMakerAsync(database, clock, approveCapital: false, legacySchema: true);
-        var position = await db.Positions.SingleAsync(x => x.AccountId == seed.AccountId && x.OutcomeId == seed.YesId);
-        position.Reserve(2);
-        var legacy = Order.Create(seed.AccountId, seed.MarketId, seed.YesId, OrderSide.Sell,
-            OrderTimeInForce.GoodTillCancelled, OrderSource.MarketMaker, 5_100, 2, Guid.NewGuid(), 1, Now);
-        db.Orders.Add(legacy); await db.SaveChangesAsync();
-        var journals = await db.LedgerJournals.Select(x => x.Id).ToArrayAsync();
+        Guid positionId;
+        Guid[] journals;
+        await using (var old = database.CreateDbContext(legacySchema: true))
+        {
+            var position = await old.Positions.SingleAsync(x => x.AccountId == seed.AccountId && x.OutcomeId == seed.YesId);
+            position.Reserve(2); positionId = position.Id;
+            var legacy = Order.Create(seed.AccountId, seed.MarketId, seed.YesId, OrderSide.Sell,
+                OrderTimeInForce.GoodTillCancelled, OrderSource.MarketMaker, 5_100, 2, Guid.NewGuid(), 1, Now);
+            old.Orders.Add(legacy); await old.SaveChangesAsync();
+            journals = await old.LedgerJournals.Select(x => x.Id).ToArrayAsync();
+        }
         await db.Database.MigrateAsync();
         (await db.Users.SingleAsync(x => x.Id == seed.AdminId)).PromoteToSuperAdmin(Now);
         (await db.Users.SingleAsync(x => x.Id == seed.ApproverId)).PromoteToSuperAdmin(Now);
         await db.SaveChangesAsync();
         Assert.Empty(await db.MarketMakerCapitals.ToListAsync());
         Assert.Equal(OrderStatus.Open, (await db.Orders.AsNoTracking().SingleAsync()).Status);
-        Assert.Equal(50, (await db.Positions.AsNoTracking().SingleAsync(x => x.Id == position.Id)).Quantity);
+        Assert.Equal(50, (await db.Positions.AsNoTracking().SingleAsync(x => x.Id == positionId)).Quantity);
         var service = CapitalService(db, clock);
         var proposal = await service.ProposeAsync(seed.MarketId, seed.AdminId, CapitalRequest() with
             { FairValue = FixtureFairValue(seed.YesId, seed.NoId, clock.GetUtcNow()) });
         await service.ConfirmAsync(seed.MarketId, proposal.Id, seed.ApproverId);
         db.ChangeTracker.Clear();
         Assert.Equal(OrderStatus.Cancelled, (await db.Orders.SingleAsync()).Status);
-        Assert.Equal(50, (await db.Positions.SingleAsync(x => x.Id == position.Id)).Quantity);
-        Assert.Equal(0, (await db.Positions.SingleAsync(x => x.Id == position.Id)).ReservedQuantity);
+        Assert.Equal(50, (await db.Positions.SingleAsync(x => x.Id == positionId)).Quantity);
+        Assert.Equal(0, (await db.Positions.SingleAsync(x => x.Id == positionId)).ReservedQuantity);
         Assert.Equal(journals.Length, await db.LedgerJournals.CountAsync(x => journals.Contains(x.Id)));
         Assert.NotEqual(seed.AccountId, (await db.MarketMakerCapitals.SingleAsync()).AccountId);
         Assert.Equal(100, (await db.MarketCollaterals.SingleAsync()).OutstandingSets);

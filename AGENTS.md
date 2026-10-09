@@ -7,6 +7,7 @@ These instructions apply to the entire repository. Keep this file concise and en
 1. Inspect `git status`, the relevant implementation, its callers, migrations, tests, and public consumers. Preserve unrelated worktree changes.
 2. Read the source of truth for the area being changed:
    - economics and collateral: `docs/adr/0001-trading-and-collateral.md`;
+   - trading fees, fee reserves and revenue: `docs/trading-fees-contract.md`;
    - application and persistence shape: `docs/adr/0002-application-shape.md`;
    - HTTP, lifecycle, resolution, settlement, and realtime: `docs/api-contract.md`;
    - automated hourly and Forex/CFD markets: `docs/hourly-market-contract.md`, `docs/forex-cfd-market-contract.md`, and `src/backend/README.md`;

@@ -4,6 +4,7 @@ namespace PredictionMarket.Domain.Wallet;
 
 public sealed class WalletAccount
 {
+    public static readonly Guid TradingFeeRevenueId = Guid.Parse("df66000d-7404-4b4f-a000-000000000002");
     private WalletAccount() { }
     private WalletAccount(Guid id, Guid? ownerUserId, WalletAccountKind kind, string name, DateTimeOffset now)
     {
@@ -25,6 +26,9 @@ public sealed class WalletAccount
         if (kind == WalletAccountKind.User) throw new DomainException("Use CreateUser for user accounts.");
         return new(Guid.NewGuid(), null, kind, name.Trim(), now);
     }
+
+    public static WalletAccount CreateTradingFeeRevenue() =>
+        new(TradingFeeRevenueId, null, WalletAccountKind.TradingFeeRevenue, "Trading fee revenue", DateTimeOffset.UnixEpoch);
 
     public void Credit(long atoms, DateTimeOffset now)
     {

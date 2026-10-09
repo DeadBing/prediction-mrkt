@@ -144,6 +144,11 @@ const navigation: Array<{ label?: string; items: Array<{ href: string; label: st
         "icon": "activity"
       },
       {
+        "href": "/trading-fees",
+        "label": "Trading Fees",
+        "icon": "wallet"
+      },
+      {
         "href": "/events",
         "label": "События и рынки",
         "icon": "layers"

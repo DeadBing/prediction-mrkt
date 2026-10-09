@@ -11,6 +11,7 @@ import { getAdminI18n } from "@/i18n/server";
 import type { AdminLocale, TranslationValues } from "@/i18n/core";
 import { localizedCategoryTitle, localizedEventTitle, localizedMarketTitle } from "@/lib/catalog-localization";
 import type { AdminMarketActor } from "@/lib/admin-types";
+import { formatTradingFeeAtoms, formatTradingFeeRate } from "@/lib/trading-fees";
 
 export async function generateMetadata(): Promise<Metadata> {
   const { t } = await getAdminI18n();
@@ -166,7 +167,7 @@ export default async function MarketMonitorPage({ params, searchParams }: { para
 
           <section className="panel panel--flush fills-panel">
             <div className="panel__header"><div><h2>{t("Последние сделки")}</h2><p>{t("После sequence {sequence}", { sequence: formatNumber(data.sequence - 5, locale) })}</p></div></div>
-            <div className="table-scroll"><table className="data-table fills-details-table"><thead><tr><th>{t("Время")}</th><th>{t("Исход")}</th><th>{t("Цена")}</th><th>{t("Количество")}</th><th>{t("Мейкер")}</th><th>{t("Тейкер")}</th><th>{t("Тип / группа")}</th><th>ID</th></tr></thead><tbody>{data.fills.map((fill) => <tr key={fill.id}><td><LocalDateTime value={fill.time} /></td><td><Badge tone="info">{t(fill.outcomeTitle ?? fill.outcome)}</Badge></td><td><strong>{formatContractPrice(fill.price, locale)}</strong></td><td>{formatNumber(fill.quantity, locale)}</td><td><ActorIdentity actor={fill.makerActor} fallback={fill.maker} t={t} /></td><td><ActorIdentity actor={fill.takerActor} fallback={fill.taker} t={t} /></td><td><span className="order-source"><strong>{t(fill.kind === "Trade" ? "Сделка" : fill.kind === "CompleteSetMint" ? "Mint полного комплекта" : fill.kind)}</strong><small><code title={fill.executionGroupId}>{fill.executionGroupId}</code> · #{formatNumber(fill.executionIndex, locale)}</small></span></td><td><code className="entity-id" title={fill.id}>{fill.id}</code></td></tr>)}{!data.fills.length ? <tr><td colSpan={8}><div className="table-empty"><strong>{t("Сделок пока нет")}</strong><span>{t("Совершённые сделки появятся после исполнения заявок.")}</span></div></td></tr> : null}</tbody></table></div>
+            <div className="table-scroll"><table className="data-table fills-details-table"><thead><tr><th>{t("Время")}</th><th>{t("Исход")}</th><th>{t("Цена")}</th><th>{t("Количество")}</th><th>{t("Мейкер")}</th><th>{t("Тейкер")}</th><th>{t("Комиссия Maker")}</th><th>{t("Комиссия Taker")}</th><th>{t("Профиль комиссии")}</th><th>{t("Тип / группа")}</th><th>ID</th></tr></thead><tbody>{data.fills.map((fill) => <tr key={fill.id}><td><LocalDateTime value={fill.time} /></td><td><Badge tone="info">{t(fill.outcomeTitle ?? fill.outcome)}</Badge></td><td><strong>{formatContractPrice(fill.price, locale)}</strong></td><td>{formatNumber(fill.quantity, locale)}</td><td><ActorIdentity actor={fill.makerActor} fallback={fill.maker} t={t} /></td><td><ActorIdentity actor={fill.takerActor} fallback={fill.taker} t={t} /></td><td>{formatTradingFeeAtoms(fill.makerFeeAtoms, locale)}<small>{formatTradingFeeRate(fill.makerFeeRate, locale)}</small></td><td>{formatTradingFeeAtoms(fill.takerFeeAtoms, locale)}<small>{formatTradingFeeRate(fill.takerFeeRate, locale)}</small></td><td><code title={fill.feeProfileId ?? undefined}>{fill.feeProfileId ?? "—"}</code><small>#{fill.feeProfileRevision}</small></td><td><span className="order-source"><strong>{t(fill.kind === "Trade" ? "Сделка" : fill.kind === "CompleteSetMint" ? "Mint полного комплекта" : fill.kind)}</strong><small><code title={fill.executionGroupId}>{fill.executionGroupId}</code> · #{formatNumber(fill.executionIndex, locale)}</small></span></td><td><code className="entity-id" title={fill.id}>{fill.id}</code></td></tr>)}{!data.fills.length ? <tr><td colSpan={11}><div className="table-empty"><strong>{t("Сделок пока нет")}</strong><span>{t("Совершённые сделки появятся после исполнения заявок.")}</span></div></td></tr> : null}</tbody></table></div>
           </section>
         </div>
 
@@ -226,6 +227,7 @@ function timeInForceLabel(value: string) {
 }
 
 function accountKindLabel(value: string | undefined, t: (message: string) => string) {
+  if (value === "TradingFeeRevenue") return t("Доход от торговых комиссий");
   if (value === "SystemMarketMaker" || value === "MarketMakerRisk") return t("Системный маркет-мейкер");
   if (value === "User") return t("Пользовательский кошелёк");
   return value ?? "—";

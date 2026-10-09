@@ -478,6 +478,7 @@ export function usePrivateRealtime(enabled: boolean, refresh: () => void): Realt
         }
         retryIndex = 0;
         setConnectionState("connected");
+        scheduleRefresh();
       } catch {
         if (connection.state !== HubConnectionState.Disconnected) await connection.stop();
         if (!disposed) {

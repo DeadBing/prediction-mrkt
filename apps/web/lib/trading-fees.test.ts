@@ -1,0 +1,32 @@
+import assert from "node:assert/strict";
+import { buyReserveAtoms, currentPositionCostAtoms, estimateFeeExecution, maximumTradingFeeAtoms, positionCostAtoms, quantityWithinBuyBudget, tradingFeeAtoms } from "./trading-fees";
+
+const fees = { profileId: null, revision: 1, takerFeeRate: 0.04, makerFeeRate: 0 };
+assert.equal(tradingFeeAtoms(100, 5_000, 0.04), 10_000);
+assert.equal(tradingFeeAtoms(1, 100, 0.04), 4);
+assert.equal(tradingFeeAtoms(1, 9_900, 0.04), 4);
+assert.equal(tradingFeeAtoms(10, 3_000, 0), 0);
+assert.equal(tradingFeeAtoms(7, 7_321, 0.000001), 1);
+assert.equal(maximumTradingFeeAtoms(10, 3_000, "buy", fees), 840);
+assert.equal(maximumTradingFeeAtoms(10, 7_000, "buy", fees), 1_000);
+assert.equal(maximumTradingFeeAtoms(10, 3_000, "sell", fees), 1_000);
+assert.equal(maximumTradingFeeAtoms(10, 7_000, "sell", fees), 840);
+assert.equal(maximumTradingFeeAtoms(10, 5_000, "buy", { ...fees, makerFeeRate: 0.1 }), 2_500);
+const quantity = quantityWithinBuyBudget(250_000, 5_000, fees);
+assert.equal(quantity, 49);
+assert.ok(buyReserveAtoms(quantity, 5_000, fees) <= 250_000);
+assert.ok(buyReserveAtoms(quantity + 1, 5_000, fees) > 250_000);
+const execution = estimateFeeExecution([{ price: 0.4, quantity: 2, total: 2 }, { price: 0.5, quantity: 4, total: 6 }], "buy", 5_000, 4, fees);
+assert.deepEqual(execution, { filledQuantity: 4, grossAtoms: 18_000, feeAtoms: 392, averagePrice: 0.45 });
+assert.equal(estimateFeeExecution([{ price: 0.4, quantity: 2, total: 2 }], "buy", 3_900, 4, fees).filledQuantity, 0);
+assert.equal(positionCostAtoms(12_345, 3, 1), 4_115);
+assert.equal(positionCostAtoms(12_345, 3, 4), null);
+const originalQuote = { outcomeId: "yes", mode: "quick", revision: 0, quantity: 1, costBasisAtoms: 2_000 };
+assert.equal(currentPositionCostAtoms(originalQuote, "yes", "quick", 0, 1), 2_000);
+// A private fill invalidates the old 0.20 basis before the new 0.50 average arrives.
+assert.equal(currentPositionCostAtoms(originalQuote, "yes", "quick", 1, 1), null);
+assert.equal(currentPositionCostAtoms(originalQuote, "no", "quick", 0, 1), null);
+assert.equal(currentPositionCostAtoms(originalQuote, "yes", "limit", 0, 1), null);
+const updatedQuote = { ...originalQuote, revision: 1, quantity: 2, costBasisAtoms: 10_000 };
+assert.equal(6_000 - currentPositionCostAtoms(updatedQuote, "yes", "quick", 1, 1)!, 1_000);
+console.log("trading-fees tests passed");

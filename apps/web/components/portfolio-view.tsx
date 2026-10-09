@@ -6,7 +6,7 @@ import { ChangeEvent, FormEvent, KeyboardEvent, useCallback, useEffect, useRef, 
 import { ArrowUpRight, Check, Clock3, Eye, ImageUp, Layers3, LockKeyhole, MoreHorizontal, Plus, Radio, Save, TrendingUp, UserRound, WalletCards, X } from "lucide-react";
 import { sessionChangedEvent } from "@/lib/brand";
 import { BrowserApiError, cancelAccountOrder, updateAccountProfile, uploadAccountAvatar } from "@/lib/browser-api";
-import { formatContractPrice, formatPoints, formatProbability, formatSignedPoints } from "@/lib/format";
+import { formatAtomAmount, formatContractPrice, formatPoints, formatProbability, formatSignedPoints } from "@/lib/format";
 import { usePrivateRealtime, type RealtimeConnectionState } from "@/lib/realtime";
 import type { AccountOrder, AccountOrderStatus, PortfolioSnapshot } from "@/lib/types";
 import { LocalDateTime } from "./local-date-time";
@@ -54,6 +54,7 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
     OrderReserve: t("Резерв под заявку", "Order reserve"),
     OrderRelease: t("Освобождение резерва", "Reserve release"),
     Fill: t("Исполненная сделка", "Executed trade"),
+    TradingFee: t("Торговая комиссия", "Trading fee"),
     Split: t("Создание полного набора", "Complete set creation"),
     Merge: t("Объединение полного набора", "Complete set merge"),
     Settlement: t("Выплата по результату", "Outcome payout"),
@@ -275,7 +276,7 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
         ) : tab === "orders" ? (
           orders.length ? <div className="data-table-wrap">
             <table className="data-table orders-table">
-              <thead><tr><th>{t("Рынок / исход", "Market / outcome")}</th><th>{t("Статус", "Status")}</th><th>{t("Сторона", "Side")}</th><th>{t("Лимит", "Limit")}</th><th>{t("Исполнено", "Filled")}</th><th>{t("Создана", "Created")}</th><th><span className="sr-only">{t("Действия", "Actions")}</span></th></tr></thead>
+              <thead><tr><th>{t("Рынок / исход", "Market / outcome")}</th><th>{t("Статус", "Status")}</th><th>{t("Сторона", "Side")}</th><th>{t("Лимит", "Limit")}</th><th>{t("Исполнено", "Filled")}</th><th>{t("Комиссия исполнений", "Fill fees")}</th><th>{t("Создана", "Created")}</th><th><span className="sr-only">{t("Действия", "Actions")}</span></th></tr></thead>
               <tbody>
                 {orders.map((order) => (
                   <tr key={order.id}>
@@ -284,6 +285,16 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
                     <td data-label={t("Сторона", "Side")}><span className={`side-badge ${order.side}`}>{order.side === "buy" ? t("Покупка", "Buy") : t("Продажа", "Sell")}</span></td>
                     <td data-label={t("Лимит", "Limit")}><strong>{formatContractPrice(order.price, locale)}</strong><small className="table-secondary">{order.timeInForce === "IOC" ? t("сразу или отменить", "immediate or cancel") : t("до отмены", "good till cancelled")}</small></td>
                     <td data-label={t("Исполнено", "Filled")}>{order.filled.toLocaleString(localeTag)} / {order.quantity.toLocaleString(localeTag)}</td>
+                    <td data-label={t("Комиссия исполнений", "Fill fees")}>
+                      <strong>{order.totalFeeAtoms === null ? t("Недоступно", "Unavailable") : formatAtomAmount(order.totalFeeAtoms, locale)}</strong>
+                      {order.fillCount > order.fills.length && <small className="table-secondary">{t(`Показаны последние ${order.fills.length} из ${order.fillCount}; итоговая комиссия учитывает все исполнения.`, `Showing the latest ${order.fills.length} of ${order.fillCount}; the total fee includes every fill.`)}</small>}
+                      {order.fills.length > 0 && <details className="order-fee-details"><summary>{t("Детали исполнений", "Fill details")}</summary>{order.fills.map((fill) => <div key={fill.id}>
+                        <strong>{fill.quantity.toLocaleString(localeTag)} × {formatAtomAmount(fill.priceAtoms, locale)}</strong>
+                        <small className="table-secondary">{fill.isMaker ? "Maker" : "Taker"} · {t("ставка", "rate")} {fill.appliedFeeRate} · {formatAtomAmount(fill.feeAtoms, locale)}</small>
+                        <small className="table-secondary">{t("Профиль комиссии", "Fee profile")} {fill.feeProfileId ?? t("исторический", "historical")} · {t("версия", "revision")} {fill.feeProfileRevision}</small>
+                        <LocalDateTime value={fill.createdAt} />
+                      </div>)}</details>}
+                    </td>
                     <td data-label={t("Создана", "Created")}><LocalDateTime value={order.createdAt} /></td>
                     <td>{(order.status === "open" || order.status === "partially_filled") && <button className="cancel-order" type="button" disabled={pendingOrderId === order.id} onClick={() => void cancelOrder(order)}><X size={15} /> {pendingOrderId === order.id ? t("Отменяем…", "Cancelling…") : t("Отменить остаток", "Cancel remainder")}</button>}</td>
                   </tr>
@@ -294,13 +305,15 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
         ) : tab === "trades" ? (
           portfolio.trades.length ? <div className="data-table-wrap">
             <table className="data-table trades-history-table">
-              <thead><tr><th>{t("Рынок / исход", "Market / outcome")}</th><th>{t("Действие", "Action")}</th><th>{t("Цена", "Price")}</th><th>{t("Контрактов", "Contracts")}</th><th>{t("Фактически", "Total")}</th><th>{t("Время", "Time")}</th></tr></thead>
+              <thead><tr><th>{t("Рынок / исход", "Market / outcome")}</th><th>{t("Действие", "Action")}</th><th>{t("Цена", "Price")}</th><th>{t("Контрактов", "Contracts")}</th><th>{t("Стоимость без комиссии", "Order Value")}</th><th>{t("Комиссия / ставка", "Fee / rate")}</th><th>{t("С учётом комиссии", "Including fee")}</th><th>{t("Время", "Time")}</th></tr></thead>
               <tbody>{portfolio.trades.map((trade) => <tr key={trade.id}>
                 <td><Link href={`/markets/id/${trade.marketId}`} className="table-market-name">{trade.marketTitle}</Link><span className="table-outcome">{trade.outcome}</span></td>
                 <td data-label={t("Действие", "Action")}><span className={`side-badge ${trade.side}`}>{trade.side === "buy" ? t("Куплено", "Bought") : t("Продано", "Sold")}</span><small className="table-secondary">{trade.isMaker ? t("заявка ждала в книге", "order rested in the book") : t("исполнено сразу", "filled immediately")}</small></td>
                 <td data-label={t("Цена", "Price")}><strong>{formatContractPrice(trade.price, locale)}</strong></td>
                 <td data-label={t("Контрактов", "Contracts")}>{trade.quantity.toLocaleString(localeTag)}</td>
-                <td data-label={t("Фактически", "Total")}>{formatPoints(trade.total, locale)}</td>
+                <td data-label={t("Стоимость без комиссии", "Order Value")}>{formatAtomAmount(Math.round(trade.total * 10_000), locale)}</td>
+                <td data-label={t("Комиссия / ставка", "Fee / rate")}><strong>{trade.feeAtoms === null ? t("Недоступно", "Unavailable") : formatAtomAmount(trade.feeAtoms, locale)}</strong><small className="table-secondary">{trade.appliedFeeRate ?? "—"} · {t("версия", "revision")} {trade.feeProfileRevision ?? "—"}</small></td>
+                <td data-label={t("С учётом комиссии", "Including fee")}>{trade.feeAtoms === null ? "—" : formatAtomAmount(Math.round(trade.total * 10_000) + (trade.side === "buy" ? trade.feeAtoms : -trade.feeAtoms), locale)}</td>
                 <td data-label={t("Время", "Time")}><LocalDateTime value={trade.createdAt} /></td>
               </tr>)}</tbody>
             </table>
@@ -312,7 +325,7 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
               <tbody>{portfolio.balanceHistory.map((movement) => <tr key={movement.id}>
                 <td><strong>{ledgerTypeLabels[movement.type] ?? movement.type}</strong></td>
                 <td data-label={t("Часть баланса", "Balance bucket")}>{movement.bucket === "available" ? t("Доступно", "Available") : movement.bucket === "reserved" ? t("Зарезервировано", "Reserved") : t("Обеспечение", "Collateral")}</td>
-                <td data-label={t("Изменение", "Change")}><strong className={movement.amount >= 0 ? "positive" : "negative"}>{formatSignedPoints(movement.amount, locale)}</strong></td>
+                <td data-label={t("Изменение", "Change")}><strong className={movement.amount >= 0 ? "positive" : "negative"}>{movement.amount > 0 ? "+" : ""}{formatAtomAmount(Math.round(movement.amount * 10_000), locale)}</strong></td>
                 <td data-label={t("Время", "Time")}><LocalDateTime value={movement.createdAt} /></td>
                 <td data-label={t("Ссылка", "Reference")}><code>{movement.reference}</code></td>
               </tr>)}</tbody>

@@ -27,9 +27,12 @@ public sealed class AccountFillContractTests
         var buy = Order.Create(buyerId, market.Id, yes.Id, OrderSide.Buy, OrderTimeInForce.GoodTillCancelled,
             OrderSource.Limit, 4_500, 3, Guid.NewGuid(), 2, now.AddSeconds(1));
         var fill = Fill.Create(sell, buy, 2, now.AddSeconds(2));
+        var profile = TradingFeeProfile.Create(null, 7, 0.04m, 0.01m, null, now);
+        fill.ApplyFees(profile);
         db.Markets.Add(market);
         db.Orders.AddRange(sell, buy);
         db.Fills.Add(fill);
+        db.TradingFeeProfiles.Add(profile);
         await db.SaveChangesAsync();
 
         var buyerRows = await AccountEndpoints.LoadFillsAsync(buyerId, 200, db, CancellationToken.None);
@@ -45,8 +48,14 @@ public sealed class AccountFillContractTests
         Assert.Equal("Yes, it happens", buyerFill.OutcomeTitle);
         Assert.Equal(OrderSide.Buy, buyerFill.Side);
         Assert.False(buyerFill.IsMaker);
+        Assert.Equal(fill.BuyerFeeAtoms, buyerFill.FeeAtoms);
+        Assert.Equal(0.04m, buyerFill.AppliedFeeRate);
+        Assert.Equal(profile.Id, buyerFill.FeeProfileId);
+        Assert.Equal(7, buyerFill.FeeProfileRevision);
         Assert.Equal(OrderSide.Sell, Assert.Single(sellerRows).Side);
         Assert.True(sellerRows[0].IsMaker);
+        Assert.Equal(fill.SellerFeeAtoms, sellerRows[0].FeeAtoms);
+        Assert.Equal(0.01m, sellerRows[0].AppliedFeeRate);
         Assert.Empty(unrelatedRows);
 
         var contractProperties = typeof(AccountFillResponse).GetProperties().Select(property => property.Name).ToHashSet(StringComparer.Ordinal);

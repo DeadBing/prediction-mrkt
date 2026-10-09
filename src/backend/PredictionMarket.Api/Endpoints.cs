@@ -60,7 +60,8 @@ public static class Endpoints
             var accountId = await db.WalletAccounts.Where(x => x.OwnerUserId == userId).Select(x => x.Id).SingleAsync(ct);
             var source = request.TimeInForce == OrderTimeInForce.ImmediateOrCancel ? OrderSource.Quick : OrderSource.Limit;
             var result = await commands.PlaceAsync(new PlaceOrderCommand(accountId, request.MarketId, request.OutcomeId,
-                request.Side, request.TimeInForce, source, request.LimitPriceAtoms, request.Quantity, request.ClientOrderId), ct);
+                request.Side, request.TimeInForce, source, request.LimitPriceAtoms, request.Quantity, request.ClientOrderId,
+                request.ExpectedFeeProfileId, request.ExpectedFeeProfileRevision), ct);
             return Results.Ok(result);
         }).RequireAuthorization(AuthPolicies.User).RequireAntiforgery().RequireRateLimiting(AuthPolicies.OrderRateLimit);
         orders.MapDelete("/{orderId:guid}", async (Guid orderId, ClaimsPrincipal principal, PredictionMarketDbContext db, IOrderCommandService commands, CancellationToken ct) =>
@@ -166,4 +167,6 @@ public sealed record PlaceOrderRequest(
     OrderTimeInForce TimeInForce,
     int LimitPriceAtoms,
     long Quantity,
-    Guid ClientOrderId);
+    Guid ClientOrderId,
+    Guid? ExpectedFeeProfileId = null,
+    long? ExpectedFeeProfileRevision = null);

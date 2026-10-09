@@ -173,6 +173,7 @@ export interface MarketSummary {
 }
 
 export interface MarketDetail extends MarketSummary {
+  tradingFees: TradingFeeProfile | null;
   eventTitle: string;
   description: string;
   rules: string[];
@@ -244,6 +245,9 @@ export interface OpenOrder {
 export type AccountOrderStatus = "open" | "partially_filled" | "filled" | "cancelled" | "rejected" | "expired";
 
 export interface AccountOrder extends OpenOrder {
+  totalFeeAtoms: number | null;
+  fillCount: number;
+  fills: AccountOrderFill[];
   status: AccountOrderStatus;
   timeInForce: OrderTimeInForce;
   remaining: number;
@@ -260,6 +264,29 @@ export interface AccountTrade {
   price: number;
   quantity: number;
   total: number;
+  isMaker: boolean;
+  feeAtoms: number | null;
+  appliedFeeRate: number | null;
+  feeProfileId: string | null;
+  feeProfileRevision: number | null;
+  createdAt: string;
+}
+
+export interface TradingFeeProfile {
+  profileId: string | null;
+  revision: number;
+  takerFeeRate: number;
+  makerFeeRate: number;
+}
+
+export interface AccountOrderFill {
+  id: string;
+  quantity: number;
+  priceAtoms: number;
+  feeAtoms: number;
+  appliedFeeRate: number;
+  feeProfileId: string | null;
+  feeProfileRevision: number;
   isMaker: boolean;
   createdAt: string;
 }

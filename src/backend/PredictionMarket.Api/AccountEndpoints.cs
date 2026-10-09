@@ -69,7 +69,17 @@ public static class AccountEndpoints
                 x.order.OutcomeId, OutcomeTitle = x.outcome.Title, OutcomeSortOrder = x.outcome.SortOrder,
                 x.order.Side, x.order.TimeInForce, x.order.Source, x.order.LimitPriceAtoms, x.order.Quantity,
                 x.order.FilledQuantity, RemainingQuantity = x.order.Quantity - x.order.FilledQuantity,
-                x.order.Status, x.order.CreatedAt, x.order.ClosedAt
+                x.order.Status, x.order.CreatedAt, x.order.ClosedAt,
+                TotalFeeAtoms = db.Fills.Where(fill => fill.BuyOrderId == x.order.Id || fill.SellOrderId == x.order.Id)
+                    .Sum(fill => (long?)(fill.BuyOrderId == x.order.Id ? fill.BuyerFeeAtoms : fill.SellerFeeAtoms)) ?? 0,
+                FillCount = db.Fills.Count(fill => fill.BuyOrderId == x.order.Id || fill.SellOrderId == x.order.Id),
+                Fills = db.Fills.Where(fill => fill.BuyOrderId == x.order.Id || fill.SellOrderId == x.order.Id)
+                    .OrderByDescending(fill => fill.CreatedAt).ThenByDescending(fill => fill.MatchSequence)
+                    .ThenByDescending(fill => fill.ExecutionIndex).ThenByDescending(fill => fill.Id).Take(200)
+                    .Select(fill => new { fill.Id, fill.PriceAtoms, fill.Quantity, fill.CreatedAt,
+                        FeeAtoms = fill.BuyOrderId == x.order.Id ? fill.BuyerFeeAtoms : fill.SellerFeeAtoms,
+                        AppliedFeeRate = fill.MakerOrderId == x.order.Id ? fill.MakerFeeRate : fill.TakerFeeRate,
+                        fill.FeeProfileId, fill.FeeProfileRevision, IsMaker = fill.MakerOrderId == x.order.Id }).ToList()
             }).ToListAsync(ct));
         });
 
@@ -112,7 +122,10 @@ public static class AccountEndpoints
                     fill.Quantity,
                     fill.GrossAtoms,
                     fill.CreatedAt,
-                    fill.MakerOrderId == (fill.BuyerAccountId == accountId ? fill.BuyOrderId : fill.SellOrderId)))
+                    fill.MakerOrderId == (fill.BuyerAccountId == accountId ? fill.BuyOrderId : fill.SellOrderId),
+                    fill.BuyerAccountId == accountId ? fill.BuyerFeeAtoms : fill.SellerFeeAtoms,
+                    fill.MakerOrderId == (fill.BuyerAccountId == accountId ? fill.BuyOrderId : fill.SellOrderId) ? fill.MakerFeeRate : fill.TakerFeeRate,
+                    fill.FeeProfileId, fill.FeeProfileRevision, fill.MakerFeeRate, fill.TakerFeeRate))
             .Take(limit)
             .ToListAsync(ct);
     }
@@ -136,4 +149,10 @@ internal sealed record AccountFillResponse(
     long Quantity,
     long GrossAtoms,
     DateTimeOffset CreatedAt,
-    bool IsMaker);
+    bool IsMaker,
+    long FeeAtoms,
+    decimal AppliedFeeRate,
+    Guid? FeeProfileId,
+    long FeeProfileRevision,
+    decimal MakerFeeRate,
+    decimal TakerFeeRate);

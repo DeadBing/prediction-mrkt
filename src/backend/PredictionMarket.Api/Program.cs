@@ -233,6 +233,7 @@ app.MapDisputeEndpoints();
 app.MapAdminEndpoints();
 app.MapAdminReadEndpoints();
 app.MapMarketMakingEndpoints();
+app.MapTradingFeeEndpoints();
 app.MapClientOperationsEndpoints();
 app.MapResolutionCorrectionEndpoints();
 app.MapHub<MarketHub>("/hubs/market");
@@ -255,8 +256,10 @@ namespace PredictionMarket.Api
         {
             if (exception is not DomainException) return false;
             logger.LogWarning(exception, "Domain command was rejected");
-            context.Response.StatusCode = StatusCodes.Status400BadRequest;
-            await Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Command rejected", detail: exception.Message)
+            var status = exception.Message == "trading_fee_profile_changed"
+                ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest;
+            context.Response.StatusCode = status;
+            await Results.Problem(statusCode: status, title: "Command rejected", detail: exception.Message)
                 .ExecuteAsync(context);
             return true;
         }

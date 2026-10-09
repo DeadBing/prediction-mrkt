@@ -31,6 +31,13 @@ public sealed class Order
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
     public DateTimeOffset? ClosedAt { get; private set; }
+    // Null belongs to legacy writers, whose BUY holds contain only the remaining limit notional.
+    public long? ReservedAtoms { get; private set; }
+    public void SetReservedAtoms(long atoms)
+    {
+        if (atoms < 0 || Side != OrderSide.Buy) throw new DomainException("Invalid order reservation.");
+        ReservedAtoms = atoms;
+    }
     public long RemainingQuantity => Quantity - FilledQuantity;
     public bool IsOpen => Status is OrderStatus.Open or OrderStatus.PartiallyFilled;
 
@@ -107,6 +114,22 @@ public sealed class Fill
     public long MatchSequence { get; private set; }
     public int ExecutionIndex { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
+
+    public Guid? FeeProfileId { get; private set; }
+    public long FeeProfileRevision { get; private set; }
+    public decimal MakerFeeRate { get; private set; }
+    public decimal TakerFeeRate { get; private set; }
+    public long BuyerFeeAtoms { get; private set; }
+    public long SellerFeeAtoms { get; private set; }
+    public void ApplyFees(TradingFeeProfile profile)
+    {
+        if (FeeProfileId.HasValue) throw new DomainException("Fill fees are immutable.");
+        FeeProfileId = profile.Id; FeeProfileRevision = profile.Revision;
+        MakerFeeRate = profile.MakerFeeRate; TakerFeeRate = profile.TakerFeeRate;
+        BuyerFeeAtoms = TradingFeeCalculator.Calculate(PriceAtoms, Quantity, BuyOrderId == MakerOrderId ? MakerFeeRate : TakerFeeRate);
+        SellerFeeAtoms = SellOrderId.HasValue
+            ? TradingFeeCalculator.Calculate(PriceAtoms, Quantity, SellOrderId == MakerOrderId ? MakerFeeRate : TakerFeeRate) : 0;
+    }
 
     public static Fill Create(Order maker, Order taker, long quantity, DateTimeOffset now, int executionIndex = 0)
     {

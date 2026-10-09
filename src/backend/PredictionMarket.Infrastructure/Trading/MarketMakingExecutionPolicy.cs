@@ -17,6 +17,7 @@ internal sealed class MarketMakingExecutionPolicy
     private readonly MarketMakingLimits global;
     private readonly MarketMakingLimits category;
     private readonly MarketMakerCapital? capital;
+    private readonly TradingFeeProfile fees;
     private MarketMakerRisk? risk;
     private readonly long otherGlobalRisk;
     private readonly long otherEventRisk;
@@ -32,7 +33,7 @@ internal sealed class MarketMakingExecutionPolicy
         MarketMakingLimits category, MarketMakerCapital? capital, MarketMakerRisk? risk,
         long otherGlobalRisk, long otherEventRisk, long otherCategoryRisk, MarketMakingUsageSnapshot usage,
         MarketMakingCategoryUsage categoryUsage, Dictionary<Guid, long> participantNotional,
-        Dictionary<Guid, (long Quantity, long Basis)> inventory, bool enabled, string? error)
+        Dictionary<Guid, (long Quantity, long Basis)> inventory, TradingFeeProfile fees, bool enabled, string? error)
     {
         this.command = command; this.global = global; this.category = category; this.capital = capital; this.risk = risk;
         this.otherGlobalRisk = otherGlobalRisk; this.otherEventRisk = otherEventRisk; this.otherCategoryRisk = otherCategoryRisk;
@@ -40,12 +41,13 @@ internal sealed class MarketMakingExecutionPolicy
         dailyPnl = usage.DailyPnlAtoms; monthlyPnl = usage.MonthlyPnlAtoms;
         categoryDailyVolume = categoryUsage.DailyVolumeAtoms; categoryMonthlyVolume = categoryUsage.MonthlyVolumeAtoms;
         categoryDailyPnl = categoryUsage.DailyPnlAtoms; categoryMonthlyPnl = categoryUsage.MonthlyPnlAtoms;
-        this.participantNotional = participantNotional; this.inventory = inventory; Enabled = enabled; Error = error;
+        this.participantNotional = participantNotional; this.inventory = inventory; this.fees = fees; Enabled = enabled; Error = error;
     }
 
     public static async Task<MarketMakingExecutionPolicy> LoadAsync(PredictionMarketDbContext db, Market market,
         PlaceOrderCommand command, IReadOnlyCollection<Order> makers, DateTimeOffset now, CancellationToken ct)
     {
+        var fees = await EfTradingFeeService.ProfileAsync(db, market.Id, ct);
         var settings = await db.SystemTradingSettings.AsNoTracking().SingleOrDefaultAsync(x => x.Id == SystemTradingSettings.SingletonId, ct);
         var categoryId = await db.Events.Where(x => x.Id == market.EventId).Select(x => x.CategoryId).SingleAsync(ct);
         var categorySettings = await db.MarketMakingCategorySettings.AsNoTracking().SingleOrDefaultAsync(x => x.CategoryId == categoryId, ct);
@@ -79,7 +81,7 @@ internal sealed class MarketMakingExecutionPolicy
             risks.Where(x => x.MarketId != market.Id).Sum(x => x.Risk.WorstLossAtoms),
             risks.Where(x => x.MarketId != market.Id && x.EventId == market.EventId).Sum(x => x.Risk.WorstLossAtoms),
             risks.Where(x => x.MarketId != market.Id && x.CategoryId == categoryId).Sum(x => x.Risk.WorstLossAtoms),
-            usage, categoryUsage, notionals, inventory, error is null, error);
+            usage, categoryUsage, notionals, inventory, fees, error is null, error);
     }
 
     internal static string? StopLoss(MarketMakingLimits limits, long daily, long monthly) =>
@@ -107,10 +109,12 @@ internal sealed class MarketMakingExecutionPolicy
             Math.Max(currentRisk, Math.Min(global.GlobalRiskLimitAtoms, global.CapitalAtoms) - otherGlobalRisk),
             Math.Max(currentRisk, Math.Min(global.EventRiskLimitAtoms, category.EventRiskLimitAtoms) - otherEventRisk),
             Math.Max(currentRisk, Math.Min(category.GlobalRiskLimitAtoms, category.CapitalAtoms) - otherCategoryRisk) }.Min();
-        var execution = new MarketMakerRiskOrder(command.OutcomeId, side, priceAtoms, quantity);
+        var feeRate = command.Source == OrderSource.MarketMaker ? fees.TakerFeeRate : fees.MakerFeeRate;
+        var execution = new MarketMakerRiskOrder(command.OutcomeId, side, priceAtoms, quantity, feeRate);
         quantity = MarketMakerRiskCalculator.AllowedQuantity(risk, maxRisk, execution);
         var position = inventory.GetValueOrDefault(command.OutcomeId);
         long Pnl(long amount) => side == OrderSide.Buy || amount == 0 ? 0 : checked(amount * priceAtoms -
+            TradingFeeCalculator.Calculate(priceAtoms, amount, feeRate) -
             (amount == position.Quantity ? position.Basis : (long)((decimal)position.Basis * amount / position.Quantity)));
         bool WithinStopLoss(long amount)
         {
@@ -132,10 +136,11 @@ internal sealed class MarketMakingExecutionPolicy
         }
         if (quantity == 0) return 0;
         var notional = checked(priceAtoms * quantity);
+        var fee = TradingFeeCalculator.Calculate(priceAtoms, quantity, feeRate);
         var realized = Pnl(quantity);
         inventory[command.OutcomeId] = side == OrderSide.Buy
-            ? (checked(position.Quantity + quantity), checked(position.Basis + notional))
-            : (position.Quantity - quantity, position.Basis - (notional - realized));
+            ? (checked(position.Quantity + quantity), checked(position.Basis + notional + fee))
+            : (position.Quantity - quantity, position.Basis - (notional - fee - realized));
         dailyPnl += realized; monthlyPnl += realized; categoryDailyPnl += realized; categoryMonthlyPnl += realized;
         dailyVolume += notional; monthlyVolume += notional; categoryDailyVolume += notional; categoryMonthlyVolume += notional;
         participantNotional[participantId] = checked(participantNotional.GetValueOrDefault(participantId) + notional);

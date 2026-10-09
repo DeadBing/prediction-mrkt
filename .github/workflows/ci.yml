@@ -42,26 +42,30 @@ jobs:
 
       - name: Deploy
         run: |
-          ssh deploy@88.218.92.54 '
+          ssh deploy@88.218.92.54 bash -se <<'REMOTE'
             set -eu
             cd /opt/prediction-market
-            stop_worker() {
-              worker_ids=$(docker ps --quiet \
+            deployment_sha='${{ github.sha }}'
+            stop_runtime() {
+              runtime_ids=$(docker ps --quiet \
                 --filter label=com.docker.compose.project=prediction-market \
                 --filter label=com.docker.compose.service=worker) || return $?
-              if [ -n "$worker_ids" ]; then
-                docker stop --time 30 $worker_ids
-              fi
+              api_ids=$(docker ps --quiet \
+                --filter label=com.docker.compose.project=prediction-market \
+                --filter label=com.docker.compose.service=api) || return $?
+              for ids in "$runtime_ids" "$api_ids"; do
+                if [ -n "$ids" ]; then docker stop --time 30 $ids || return $?; fi
+              done
             }
             services_may_have_changed=false
             gateway_refreshed=false
-            worker_must_be_stopped=false
+            runtime_must_be_stopped=false
             cleanup_failed_deploy() {
               status=$?
               trap - EXIT
-              if [ "$worker_must_be_stopped" = true ]; then
-                if ! stop_worker; then
-                  echo "Could not stop the Worker while failing the deploy." >&2
+              if [ "$runtime_must_be_stopped" = true ]; then
+                if ! stop_runtime; then
+                  echo "Could not stop API/Worker while failing the deploy." >&2
                 fi
               fi
               if [ "$services_may_have_changed" = true ] && [ "$gateway_refreshed" != true ]; then
@@ -79,10 +83,45 @@ jobs:
               "printf \"%s\\n\" \"127.0.0.1 web admin api\" >> /etc/hosts; exec nginx -t"
             COMPOSE_PARALLEL_LIMIT=1 docker compose build
             docker compose run --rm --no-deps migrator --validate-seed-config
-            # Build and read-only validation do not require an automation outage. Stop only at cutover, then keep
-            # the fail-closed behavior if replacement or public verification fails.
-            worker_must_be_stopped=true
-            stop_worker
+            # Old binaries cannot read TradingFeeRevenue or respect fee-inclusive holds. Engage the existing
+            # safety gate only for this schema cutover, preserving any pre-existing operator/reconciliation stop.
+            # Recovery is deliberately manual through the reconciliation-checked admin API after release smoke.
+            runtime_must_be_stopped=true
+            docker compose exec -T postgres sh -ec \
+              'exec psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v release_sha="$1"' \
+              sh "$deployment_sha" <<'SQL'
+            BEGIN;
+            SELECT pg_advisory_xact_lock(hashtextextended('prediction-market:platform-safety:v1', 0));
+            DO $$ BEGIN
+              IF NOT EXISTS (SELECT 1 FROM platform_safety_state WHERE "Id" = '3f33f3e2-7ac8-48cb-a31b-4642b43307d9' FOR UPDATE) THEN
+                RAISE EXCEPTION 'Platform safety singleton missing; abort deployment';
+              END IF;
+            END $$;
+            WITH stopped AS (
+              UPDATE platform_safety_state SET "IsStopped" = true,
+                "StopReason" = 'TradingFees coordinated deployment maintenance', "TriggerMarketId" = NULL,
+                "StoppedAt" = now(), "RecoveredByUserId" = NULL, "RecoveryReason" = NULL,
+                "RecoveredAt" = NULL, "UpdatedAt" = now()
+              WHERE "Id" = '3f33f3e2-7ac8-48cb-a31b-4642b43307d9' AND NOT "IsStopped"
+                AND NOT EXISTS (SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20261009135225_TradingFees')
+              RETURNING *
+            )
+            INSERT INTO outbox_messages ("Id", "Type", "PayloadJson", "Audience", "OccurredAt", "Attempts")
+              SELECT gen_random_uuid(), 'system.platform-safe-stop',
+                jsonb_build_object('reason', "StopReason", 'action', 'deployment-maintenance',
+                  'releaseSha', :'release_sha', 'timestamp', "StoppedAt"), 'System', "StoppedAt", 0
+              FROM stopped;
+            COMMIT;
+          SQL
+            stop_runtime
+            umask 077
+            mkdir -p artifacts/deploy-backups
+            chmod 700 artifacts/deploy-backups
+            backup_path="artifacts/deploy-backups/$deployment_sha-$(date -u +%Y%m%dT%H%M%SZ).pg_dump"
+            docker compose exec -T postgres sh -ec \
+              'exec pg_dump --format=custom -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "$backup_path"
+            chmod 600 "$backup_path"
+            docker compose exec -T postgres pg_restore --list < "$backup_path" >/dev/null
             services_may_have_changed=true
             COMPOSE_PARALLEL_LIMIT=1 docker compose up \
               -d --no-build --remove-orphans \
@@ -129,7 +168,7 @@ jobs:
             fi
             docker compose ps
             trap - EXIT
-          '
+          REMOTE
   backend:
     runs-on: ubuntu-latest
     services:

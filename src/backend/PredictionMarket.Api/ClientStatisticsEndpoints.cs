@@ -109,8 +109,8 @@ public static partial class ClientOperationsEndpoints
             Money("grossLoss", unknownPnl == 0 ? grossLoss : null, "/statistics/pnl"),
             Money("netPnl", unknownPnl == 0 ? net : null, "/statistics/pnl"),
             Money("clientPnl", unknownPnl == 0 ? net : null, "/statistics/pnl"),
-            // Launch charges no fees. Client losses are not company revenue.
-            Money("companyPnl", 0, "/statistics/pnl"),
+            Money("companyPnl", await fills.SumAsync(x => (long?)((accounts.Contains(x.BuyerAccountId) ? x.BuyerFeeAtoms : 0)
+                + (x.SellerAccountId.HasValue && accounts.Contains(x.SellerAccountId.Value) ? x.SellerFeeAtoms : 0)), ct) ?? 0, "/trading-fees"),
             Money("averagePnl", unknownPnl == 0 && pnlCount > 0 ? (decimal)net / pnlCount : null, "/statistics/pnl"),
             new ClientMetric("profitableTrades", unknownPnl == 0 ? await movements.CountAsync(x => x.Type == PositionMovementType.Trade && x.RealizedPnlAtoms > 0, ct) : null, "count", "/statistics/pnl"),
             new ClientMetric("losingTrades", unknownPnl == 0 ? await movements.CountAsync(x => x.Type == PositionMovementType.Trade && x.RealizedPnlAtoms < 0, ct) : null, "count", "/statistics/pnl"),

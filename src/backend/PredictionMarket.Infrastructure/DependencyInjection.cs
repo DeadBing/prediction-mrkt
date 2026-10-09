@@ -44,6 +44,7 @@ public static class DependencyInjection
         services.AddSingleton<LiveReferenceQuoteBuffer>();
         services.AddSingleton<OrderMatchingEngine>();
         services.AddScoped<IOrderCommandService, EfOrderCommandService>();
+        services.AddScoped<ITradingFeeService, EfTradingFeeService>();
         services.AddScoped<IMarketQueryService, EfMarketQueryService>();
         services.AddScoped<IMarketHistoryQueryService, EfMarketHistoryQueryService>();
         services.AddScoped<IReferenceHistoryQueryService, EfReferenceHistoryQueryService>();

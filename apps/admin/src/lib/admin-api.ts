@@ -40,8 +40,11 @@ import { eventTypeOf } from "./catalog-localization";
 import { mockClientData } from "./client-operations-mock";
 import { mapMarketMakingSnapshot, type BackendMarketMakingSnapshot } from "./market-making";
 import { createMockMarketMakingSnapshot } from "./market-making-mock";
+import { createMockTradingFeeSnapshot } from "./trading-fees-mock";
+import type { TradingFeeSnapshot } from "./trading-fees";
 
 class MockAdminApi implements AdminApi {
+  async getTradingFees() { return createMockTradingFeeSnapshot(); }
   async getMarketMaking() { return createMockMarketMakingSnapshot(); }
   async getDashboard(): Promise<DashboardData> {
     return dashboardData;
@@ -201,6 +204,8 @@ const listQuery = (options?: { status?: string; limit?: number }) => {
 
 class HttpAdminApi implements AdminApi {
   constructor(private readonly baseUrl: string) {}
+
+  getTradingFees() { return this.request<TradingFeeSnapshot>("/admin/trading-fees"); }
 
   async getMarketMaking() { return mapMarketMakingSnapshot(await this.request<BackendMarketMakingSnapshot>("/admin/market-making")); }
 

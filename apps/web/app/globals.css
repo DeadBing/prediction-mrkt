@@ -899,6 +899,9 @@ h1, h2, h3, p { margin-top: 0; }
 .order-status-badge.filled { color: var(--lime-text); background: rgb(201 255 101 / 7%); }
 .order-status-badge.cancelled, .order-status-badge.rejected { color: var(--red); background: rgb(255 116 116 / 7%); }
 .table-secondary { display: block; margin-top: 4px; color: var(--muted); font-size: 8px; }
+.order-fee-details { min-width: 140px; margin-top: 6px; font-size: 9px; }
+.order-fee-details summary { color: var(--text); cursor: pointer; }
+.order-fee-details > div { padding-top: 8px; margin-top: 8px; border-top: 1px solid var(--line-soft); }
 .balance-card > em { margin: -9px 0 0; color: var(--muted); font-size: 8px; font-style: normal; line-height: 1.45; }
 
 @media (max-width: 1120px) {

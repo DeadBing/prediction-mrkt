@@ -238,6 +238,7 @@ interface BackendFootballMatch {
 }
 
 interface BackendMarket {
+  tradingFees?: MarketDetail["tradingFees"];
   id: string;
   eventId: string;
   slug: string;
@@ -414,6 +415,9 @@ interface BackendPosition {
 }
 
 interface BackendOrder {
+  totalFeeAtoms?: number;
+  fillCount?: number;
+  fills?: AccountOrder["fills"];
   id: string;
   marketId: string;
   marketSlug: string;
@@ -434,6 +438,10 @@ interface BackendOrder {
 }
 
 interface BackendFill {
+  feeAtoms?: number;
+  appliedFeeRate?: number;
+  feeProfileId: string | null;
+  feeProfileRevision?: number;
   id: string;
   marketId: string;
   marketSlug: string;
@@ -935,6 +943,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
 
     return {
       ...summary,
+      tradingFees: rawMarket.tradingFees ?? null,
       eventTitle: summary.economicRelease
         ? economicReleaseEventTitle(summary.economicRelease, locale)
         : football
@@ -1068,6 +1077,9 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         timeInForce: order.timeInForce === "ImmediateOrCancel" ? "IOC" : "GTC",
         remaining: order.remainingQuantity,
         closedAt: order.closedAt,
+        totalFeeAtoms: order.totalFeeAtoms ?? null,
+        fillCount: order.fillCount ?? order.fills?.length ?? 0,
+        fills: order.fills ?? [],
       };
     });
     const mappedOrders: OpenOrder[] = orderHistory.filter((order) => order.status === "open" || order.status === "partially_filled");
@@ -1082,6 +1094,10 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       quantity: fill.quantity,
       total: atomsToVusd(fill.grossAtoms),
       isMaker: fill.isMaker,
+      feeAtoms: fill.feeAtoms ?? null,
+      appliedFeeRate: fill.appliedFeeRate ?? null,
+      feeProfileId: fill.feeProfileId,
+      feeProfileRevision: fill.feeProfileRevision ?? null,
       createdAt: fill.createdAt,
     }));
     const balanceHistory: BalanceMovement[] = ledger.map((entry) => ({

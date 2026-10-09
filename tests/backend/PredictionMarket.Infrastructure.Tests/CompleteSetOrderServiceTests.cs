@@ -213,6 +213,7 @@ public sealed class CompleteSetOrderServiceTests
                 db.WalletAccounts.Add(third.Value.Wallet);
             }
             db.MarketCollaterals.Add(collateral);
+            await TradingFeeTestModel.UseZeroFeesAsync(db, Now);
             await db.SaveChangesAsync();
             return new TradingFixture(db, new EfOrderCommandService(db, new OrderMatchingEngine(), new FixedTimeProvider(Now),
                     new ConfigurationBuilder().Build()),

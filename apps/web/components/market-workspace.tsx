@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowDown, ArrowUp, Check, ChevronDown, Info, Minus, Plus, Radio, RotateCcw, Zap } from "lucide-react";
-import { BrowserApiError, placeOrder } from "@/lib/browser-api";
-import { formatContractPrice, formatPoints, formatProbability } from "@/lib/format";
-import { useMarketRealtime, type RealtimeConnectionState } from "@/lib/realtime";
-import type { MarketDetail, MarketStatus, OrderBookLevel, OrderSide, OrderTimeInForce, Outcome } from "@/lib/types";
+import { BrowserApiError, getAccountPositionCosts, placeOrder } from "@/lib/browser-api";
+import { formatAtomAmount, formatContractPrice, formatProbability } from "@/lib/format";
+import { buyReserveAtoms, currentPositionCostAtoms, estimateFeeExecution, maximumTradingFeeAtoms, quantityWithinBuyBudget, type PositionCostQuote } from "@/lib/trading-fees";
+import { useMarketRealtime, usePrivateRealtime, type RealtimeConnectionState } from "@/lib/realtime";
+import { sessionChangedEvent } from "@/lib/brand";
+import type { MarketDetail, MarketStatus, OrderSide, OrderTimeInForce, Outcome, TradingFeeProfile } from "@/lib/types";
 import { executableBookForOutcome, type ExecutableBook, marketAcceptsOrders, quickOrderHasNoFill, initialOutcomeId as resolveInitialOutcomeId } from "@/lib/market-trading";
 import { shouldShowConfirmedOutcomePresentation } from "@/lib/settled-display";
 import { LocalDateTime } from "./local-date-time";
@@ -116,23 +118,6 @@ function normalizeQuantity(value: number, maximum: number): number {
   return Math.min(Math.max(1, maximum), Math.max(1, value));
 }
 
-function estimateExecution(levels: OrderBookLevel[], side: OrderSide, limitPrice: number | undefined, requestedQuantity: number) {
-  if (limitPrice === undefined || requestedQuantity <= 0) return { filledQuantity: 0, gross: 0, averagePrice: null as number | null };
-  let remaining = requestedQuantity;
-  let filledQuantity = 0;
-  let gross = 0;
-  for (const level of levels) {
-    const eligible = side === "buy" ? level.price <= limitPrice : level.price >= limitPrice;
-    if (!eligible) break;
-    const filledAtLevel = Math.min(remaining, level.quantity);
-    filledQuantity += filledAtLevel;
-    gross += filledAtLevel * level.price;
-    remaining -= filledAtLevel;
-    if (remaining === 0) break;
-  }
-  return { filledQuantity, gross, averagePrice: filledQuantity > 0 ? gross / filledQuantity : null };
-}
-
 function OutcomeSwitch({ outcomes, selectedOutcomeId, onSelectOutcome }: {
   outcomes: Outcome[];
   selectedOutcomeId: string;
@@ -151,10 +136,11 @@ function OutcomeSwitch({ outcomes, selectedOutcomeId, onSelectOutcome }: {
   );
 }
 
-function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced, outcomes, selectedOutcomeId, onSelectOutcome }: {
+function OrderTicket({ outcome, marketId, book, tradingFees, liveMode, onOrderPlaced, outcomes, selectedOutcomeId, onSelectOutcome }: {
   outcome: Outcome;
   marketId: string;
   book: MarketDetail["orderBooks"][string];
+  tradingFees: TradingFeeProfile | null;
   liveMode: boolean;
   onOrderPlaced: () => void;
   outcomes: Outcome[];
@@ -173,6 +159,13 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced, outcome
   const [notice, setNotice] = useState("");
   const [noticeTone, setNoticeTone] = useState<"success" | "error" | "neutral">("neutral");
   const [pending, setPending] = useState(false);
+  const [positionCost, setPositionCost] = useState<PositionCostQuote | null>(null);
+  const [positionRevision, setPositionRevision] = useState(0);
+  const refreshPositionCost = useCallback(() => {
+    setPositionCost(null);
+    setPositionRevision((revision) => revision + 1);
+  }, []);
+  usePrivateRealtime(liveMode && side === "sell", refreshPositionCost);
   const pendingRef = useRef(false);
   const retryIntentRef = useRef<{ fingerprint: string; clientOrderId: string } | null>(null);
   const bestAsk = book.asks[0]?.price;
@@ -181,22 +174,54 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced, outcome
   const guardedPrice = immediatePrice === undefined
     ? undefined
     : side === "buy" ? Math.min(0.99, immediatePrice + guard) : Math.max(0.01, immediatePrice - guard);
-  const quickQuantity = side === "buy" && guardedPrice ? Math.max(0, Math.floor(amount / guardedPrice)) : quantity;
+  const quickQuantity = side === "buy" && guardedPrice && tradingFees
+    ? quantityWithinBuyBudget(Math.round(amount * 10_000), Math.round(guardedPrice * 10_000), tradingFees)
+    : side === "buy" ? 0 : quantity;
   const submitPrice = mode === "quick" ? guardedPrice : limitPrice;
   const submitQuantity = mode === "quick" ? quickQuantity : quantity;
   const maximumQuantity = submitPrice === undefined ? 1 : Math.max(1, Math.floor(MAX_USER_ORDER_VUSD / submitPrice));
-  const execution = estimateExecution(side === "buy" ? book.asks : book.bids, side, submitPrice, submitQuantity);
-  const maximumCost = side === "buy" ? (submitPrice ?? 0) * submitQuantity : 0;
+  const submitPriceAtoms = submitPrice === undefined ? undefined : Math.round(submitPrice * 10_000);
+  const execution = estimateFeeExecution(side === "buy" ? book.asks : book.bids, side, submitPriceAtoms, submitQuantity, tradingFees);
+  const maximumFee = tradingFees && submitPriceAtoms !== undefined ? maximumTradingFeeAtoms(submitQuantity, submitPriceAtoms, side, tradingFees) : 0;
+  const maximumCost = tradingFees && submitPriceAtoms !== undefined ? buyReserveAtoms(submitQuantity, submitPriceAtoms, tradingFees) : 0;
   const orderNotional = (submitPrice ?? 0) * submitQuantity;
   const exceedsPilotLimit = orderNotional > MAX_USER_ORDER_VUSD + 0.000_001;
-  const payout = mode === "quick" ? execution.filledQuantity : submitQuantity;
+  const displayedQuantity = mode === "quick" ? execution.filledQuantity : submitQuantity;
+  const orderValueAtoms = mode === "quick" ? execution.grossAtoms : (submitPriceAtoms ?? 0) * submitQuantity;
+  const displayedFeeAtoms = mode === "quick" ? execution.feeAtoms : maximumFee;
+  const totalAtoms = orderValueAtoms + (side === "buy" ? displayedFeeAtoms : -displayedFeeAtoms);
+  const payoutAtoms = side === "buy" ? displayedQuantity * 10_000 : 0;
+  const openingCostAtoms = currentPositionCostAtoms(positionCost, outcome.id, mode, positionRevision, displayedQuantity);
+  const profitAtoms = side === "buy" ? payoutAtoms - totalAtoms : openingCostAtoms === null ? null : totalAtoms - openingCostAtoms;
+
+  useEffect(() => {
+    if (!liveMode || side !== "sell") return;
+    const controller = new AbortController();
+    void getAccountPositionCosts(controller.signal).then((positions) => {
+      const position = positions.find((position) => position.outcomeId === outcome.id);
+      if (!controller.signal.aborted) setPositionCost(position ? { ...position, mode, revision: positionRevision } : null);
+    }).catch(() => {
+      if (!controller.signal.aborted) setPositionCost(null);
+    });
+    window.addEventListener("focus", refreshPositionCost);
+    window.addEventListener("online", refreshPositionCost);
+    window.addEventListener(sessionChangedEvent, refreshPositionCost);
+    return () => {
+      controller.abort();
+      window.removeEventListener("focus", refreshPositionCost);
+      window.removeEventListener("online", refreshPositionCost);
+      window.removeEventListener(sessionChangedEvent, refreshPositionCost);
+    };
+  }, [liveMode, side, outcome.id, mode, positionRevision, refreshPositionCost]);
 
   function chooseMode(nextMode: TicketMode) {
+    if (nextMode !== mode) refreshPositionCost();
     setMode(nextMode);
     if (nextMode === "limit" && immediatePrice !== undefined) setLimitPrice(immediatePrice);
   }
 
   function chooseSide(nextSide: OrderSide) {
+    if (nextSide !== side) refreshPositionCost();
     setSide(nextSide);
     const nextPrice = nextSide === "buy" ? bestAsk : bestBid;
     if (mode === "limit" && nextPrice !== undefined) setLimitPrice(nextPrice);
@@ -205,6 +230,11 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced, outcome
   async function submitOrder() {
     if (pendingRef.current) return;
     setNotice("");
+    if (!tradingFees) {
+      setNoticeTone("error");
+      setNotice(t("Не удалось получить ставки комиссии. Обновите данные перед подтверждением.", "Fee rates are unavailable. Refresh the data before confirming."));
+      return;
+    }
     if (submitPrice === undefined || !Number.isSafeInteger(submitQuantity) || submitQuantity <= 0) {
       setNoticeTone("error");
       setNotice(side === "buy" ? t("Сейчас нет заявок на продажу в выбранном диапазоне цены.", "There are no sell orders in the selected price range.") : t("Сейчас нет заявок на покупку в выбранном диапазоне цены.", "There are no buy orders in the selected price range."));
@@ -232,7 +262,7 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced, outcome
     }
 
     const orderTimeInForce = mode === "quick" ? "IOC" : timeInForce;
-    const fingerprint = [marketId, outcome.id, side, orderTimeInForce, Math.round(submitPrice * 10_000), submitQuantity].join(":");
+    const fingerprint = [marketId, outcome.id, side, orderTimeInForce, Math.round(submitPrice * 10_000), submitQuantity, tradingFees.profileId, tradingFees.revision].join(":");
     const clientOrderId = retryIntentRef.current?.fingerprint === fingerprint
       ? retryIntentRef.current.clientOrderId
       : crypto.randomUUID();
@@ -248,6 +278,8 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced, outcome
         priceVusd: submitPrice,
         quantity: submitQuantity,
         clientOrderId,
+        expectedFeeProfileId: tradingFees.profileId,
+        expectedFeeProfileRevision: tradingFees.revision,
       });
       retryIntentRef.current = null;
       setNoticeTone(result.filledQuantity > 0 ? "success" : "neutral");
@@ -263,6 +295,7 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced, outcome
         setNotice(t(`Сделка подтверждена: исполнено ${result.filledQuantity} контрактов.`, `Trade confirmed: ${result.filledQuantity} contracts filled.`));
       }
       onOrderPlaced();
+      refreshPositionCost();
     } catch (error) {
       setNoticeTone("error");
       if (error instanceof BrowserApiError && error.status === 401) {
@@ -272,6 +305,7 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced, outcome
       } else if (error instanceof BrowserApiError) {
         if (error.status >= 400 && error.status < 500) retryIntentRef.current = null;
         setNotice(error.message);
+        if (error.code === "trading_fee_profile_changed") router.refresh();
       } else {
         setNotice(t("Статус заявки не удалось подтвердить. Проверьте портфель или повторите ту же заявку: будет использован прежний идентификатор, поэтому дубликат не создастся.", "The order status could not be confirmed. Check your portfolio or retry the same order; the previous identifier will be reused, so no duplicate will be created."));
       }
@@ -359,23 +393,30 @@ function OrderTicket({ outcome, marketId, book, liveMode, onOrderPlaced, outcome
       )}
 
       <div className="ticket-summary">
-        <div><span>{t("Запрошено контрактов", "Contracts requested")}</span><strong>{submitQuantity || "—"}</strong></div>
+        <div><span>{t("Цена", "Price")}</span><strong>{submitPrice === undefined ? "—" : formatAtomAmount(submitPriceAtoms ?? 0, locale)}</strong></div>
+        <div><span>{t("Количество контрактов", "Quantity")}</span><strong>{submitQuantity || "—"}</strong></div>
         <div><span>{mode === "quick" ? t("Ожидаемое исполнение", "Expected execution") : t("Исполнится сразу по текущей книге", "Immediate fill from current book")}</span><strong>{execution.filledQuantity} {t("из", "of")} {submitQuantity || 0}</strong></div>
-        {execution.averagePrice !== null && <div><span>{t("Средняя цена ожидаемых сделок", "Average expected trade price")}</span><strong>{formatContractPrice(execution.averagePrice, locale)}</strong></div>}
-        {side === "buy" ? <>
-          <div><span>{t("Оценка фактического списания", "Estimated actual debit")}</span><strong>{formatPoints(execution.gross, locale)}</strong></div>
-          <div><span>{t("Максимальный резерв", "Maximum reserve")}</span><strong>{formatPoints(maximumCost, locale)}</strong></div>
-          <div><span>{mode === "quick" ? t("Выплата по ожидаемому исполнению", "Payout for expected fill") : t("Максимальная выплата при полном исполнении", "Maximum payout if fully filled")}</span><strong>{formatPoints(payout, locale)}</strong></div>
-        </> : <>
-          <div><span>{t("Оценка поступления", "Estimated proceeds")}</span><strong>{formatPoints(execution.gross, locale)}</strong></div>
-          <div><span>{t("Минимальная цена контракта", "Minimum contract price")}</span><strong>{submitPrice === undefined ? "—" : formatContractPrice(submitPrice, locale)}</strong></div>
-        </>}
-        <div><span>{t("Максимальная комиссия", "Maximum fee")}</span><strong>0 VUSD</strong></div>
+        {execution.averagePrice !== null && <div><span>{t("Средняя цена ожидаемых сделок", "Average expected trade price")}</span><strong>{formatAtomAmount(Math.round(execution.averagePrice * 10_000), locale)}</strong></div>}
+        <div><span>{t("Стоимость без комиссии", "Order Value")}</span><strong>{formatAtomAmount(orderValueAtoms, locale)}</strong></div>
+        <div><span>{t("Торговая комиссия", "Trading Fee")} <button type="button" className="info-button" title={t("Комиссия = количество × ставка × цена × (1 − цена). Taker исполняется сразу, maker сначала ждёт в книге. Только исполненные контракты облагаются комиссией, отдельно при каждом исполнении с округлением вверх до 0,0001 VUSD. Размещение, отмена и итоговая выплата бесплатны.", "Fee = quantity × rate × price × (1 − price). Taker fills immediately; maker first rests in the book. Only executed contracts incur a fee, rounded up to 0.0001 VUSD per fill. Placement, cancellation, and final settlement are free.")} aria-label={t("Как рассчитывается торговая комиссия", "How the trading fee is calculated")}><Info size={14} /></button></span><strong>{tradingFees ? formatAtomAmount(displayedFeeAtoms, locale) : "—"}</strong></div>
+        <div><span>{side === "buy" ? t("Итоговые расходы", "Total Cost") : t("Чистое поступление", "Net Proceeds")}</span><strong>{tradingFees ? formatAtomAmount(totalAtoms, locale) : "—"}</strong></div>
+        {side === "buy" && <div><span>{t("Максимальный резерв с комиссией", "Maximum reserve including fee")}</span><strong>{tradingFees ? formatAtomAmount(maximumCost, locale) : "—"}</strong></div>}
+        {mode === "quick" && <div><span>{t("Максимальная комиссия по текущим ставкам", "Maximum fee at current rates")}</span><strong>{tradingFees ? formatAtomAmount(maximumFee, locale) : "—"}</strong></div>}
+        <div><span>{t("Возможная выплата", "Potential Payout")}</span><strong>{formatAtomAmount(payoutAtoms, locale)}</strong></div>
+        <div><span>{t("Возможная прибыль с учётом комиссий", "Potential Profit including fees")}</span><strong>{tradingFees && profitAtoms !== null ? formatAtomAmount(profitAtoms, locale) : "—"}</strong></div>
       </div>
+
+      {tradingFees ? <p className="ticket-order-warning">{t(`Ставки: taker ${tradingFees.takerFeeRate} · maker ${tradingFees.makerFeeRate}.`, `Rates: taker ${tradingFees.takerFeeRate} · maker ${tradingFees.makerFeeRate}.`)} {mode === "limit"
+        ? t("Расчёт для полного исполнения по лимитной цене; комиссия показана как максимум по текущим ставкам. Фактические цены, количество и число исполнений изменят сумму. Новые ставки применяются к будущим исполнениям ожидающей заявки.", "Calculated for a full fill at the limit price; the fee is a maximum at current rates. Actual prices, quantity, and number of fills change the amount. New rates apply to future fills of a resting order.")
+        : t("Оценка по текущей книге; фактическая сумма зависит от цены, количества и числа исполнений. Указанная сумма покупки включает резерв комиссии.", "Estimated from the current book; the actual amount depends on prices, quantity, and number of fills. The buy amount includes the fee reserve.")}</p>
+        : <p className="ticket-limit-warning" role="alert">{t("Ставки комиссии недоступны. Обновите данные перед подтверждением заявки.", "Fee rates are unavailable. Refresh the data before confirming the order.")}</p>}
+      <p className="ticket-order-warning">{side === "buy"
+        ? t("Возможная выплата и прибыль предполагают выигрыш купленного исхода и учитывают комиссию открытия. При проигрыше выплата равна нулю.", "Potential payout and profit assume the purchased outcome wins and include the opening fee. A losing outcome pays zero.")
+        : t("Проданные контракты больше не участвуют в итоговой выплате. Прибыль рассчитана от себестоимости позиции с комиссией открытия; если позиция недоступна, прибыль не показана.", "Sold contracts receive no final payout. Profit uses the position cost basis including the opening fee; it is unavailable when the position cannot be loaded.")}</p>
 
       {exceedsPilotLimit && <p className="ticket-limit-warning" role="alert">{t(`Стоимость заявки выше пилотного лимита ${MAX_USER_ORDER_VUSD} VUSD.`, `Order value exceeds the ${MAX_USER_ORDER_VUSD} VUSD pilot limit.`)}</p>}
 
-      <button type="button" className={`button ticket-submit ${side}`} onClick={() => void submitOrder()} disabled={pending || submitPrice === undefined || submitQuantity <= 0 || exceedsPilotLimit || (mode === "quick" && quickOrderHasNoFill(execution.filledQuantity, submitQuantity))}>
+      <button type="button" className={`button ticket-submit ${side}`} onClick={() => void submitOrder()} disabled={pending || !tradingFees || submitPrice === undefined || submitQuantity <= 0 || exceedsPilotLimit || (mode === "quick" && quickOrderHasNoFill(execution.filledQuantity, submitQuantity))}>
         {side === "buy" ? <ArrowUp size={18} /> : <ArrowDown size={18} />}
         {pending ? t("Ждём подтверждение…", "Waiting for confirmation…") : mode === "quick" ? side === "buy" ? t("Купить по доступной цене", "Buy at available price") : t("Продать по доступной цене", "Sell at available price") : side === "buy" ? t("Разместить заявку на покупку", "Place buy order") : t("Разместить заявку на продажу", "Place sell order")}
       </button>
@@ -487,7 +528,7 @@ export function MarketWorkspace({ market, liveMode = false, initialOutcomeId }: 
         <OrderBook market={visibleMarket} outcomeId={outcome.id} connectionState={realtime.connectionState} lastSequence={realtime.lastSequence} />
       </div>
       {tradeable
-        ? <OrderTicket key={outcome.id} outcome={outcome} marketId={market.id} book={executableBook} liveMode={liveMode} onOrderPlaced={realtime.refreshOrderBook} outcomes={liveOutcomes} selectedOutcomeId={outcomeId} onSelectOutcome={setOutcomeId} />
+        ? <OrderTicket key={outcome.id} outcome={outcome} marketId={market.id} book={executableBook} tradingFees={market.tradingFees} liveMode={liveMode} onOrderPlaced={realtime.refreshOrderBook} outcomes={liveOutcomes} selectedOutcomeId={outcomeId} onSelectOutcome={setOutcomeId} />
         : <TradingUnavailable status={market.status} opensAt={market.opensAt} expired={market.status === "open"} outcomes={liveOutcomes} selectedOutcomeId={outcomeId} onSelectOutcome={setOutcomeId} />}
     </div>
   );

@@ -61,6 +61,7 @@
 .mm-info > button:hover, .mm-info > button:focus-visible { color: var(--primary); background: var(--primary-soft); outline: 2px solid var(--primary); outline-offset: 1px; }
 .mm-info [role=tooltip] { visibility: hidden; opacity: 0; position: absolute; z-index: 30; top: calc(100% + 8px); right: -2px; width: min(280px, calc(100vw - 60px)); padding: 13px 15px; background: var(--sidebar); color: #fff; border-radius: 9px; box-shadow: var(--shadow-md); font-size: 12px; font-weight: 400; line-height: 1.6; transition: opacity .12s; pointer-events: none; }
 .mm-info:hover [role=tooltip], .mm-info:focus-within [role=tooltip], .mm-info--open [role=tooltip] { visibility: visible; opacity: 1; }
+.mm-info.mm-info--dismissed [role=tooltip] { visibility: hidden; opacity: 0; }
 .mm-category-check { display: flex; align-items: center; gap: 10px; font-weight: 600; white-space: nowrap; }
 .mm-category-check input { width: 17px; height: 17px; accent-color: var(--primary); }
 .mm-category-table td > small { display: block; margin-top: 5px; font-size: 10px; color: var(--muted); white-space: nowrap; }
@@ -1173,6 +1174,10 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8
 }
 
 /* White label catalog rows. Swatches are the fastest way to recognise a brand in a list. */
+.trading-fees-workspace form { display: grid; gap: 18px; }
+.trading-fees-table { min-width: 760px; }
+.trading-fees-table .ops-field { min-width: 145px; }
+.trading-fees-table small { display: block; }
 .wl-row__brand { display: grid; gap: 3px; }
 .wl-row__brand code { color: var(--muted); font-size: 11px; }
 .wl-row__muted { color: var(--muted); }

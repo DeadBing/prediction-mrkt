@@ -64,6 +64,9 @@ public sealed class PredictionMarketDbContext(DbContextOptions<PredictionMarketD
     public DbSet<LedgerEntry> LedgerEntries => Set<LedgerEntry>();
     public DbSet<Order> Orders => Set<Order>();
     public DbSet<Fill> Fills => Set<Fill>();
+    public DbSet<TradingFeeProfile> TradingFeeProfiles => Set<TradingFeeProfile>();
+    public DbSet<TradingFeeSettings> TradingFeeSettings => Set<TradingFeeSettings>();
+    public DbSet<TradingFeeCategorySettings> TradingFeeCategorySettings => Set<TradingFeeCategorySettings>();
     public DbSet<Position> Positions => Set<Position>();
     public DbSet<PositionMovement> PositionMovements => Set<PositionMovement>();
     public DbSet<MarketCollateral> MarketCollaterals => Set<MarketCollateral>();

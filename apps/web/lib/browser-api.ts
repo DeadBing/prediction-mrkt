@@ -38,6 +38,8 @@ export interface PlaceOrderInput {
   priceVusd: number;
   quantity: number;
   clientOrderId?: string;
+  expectedFeeProfileId?: string | null;
+  expectedFeeProfileRevision?: number;
 }
 
 export interface PlaceOrderResponse {
@@ -51,6 +53,10 @@ export interface PlaceOrderResponse {
     priceAtoms: number;
     quantity: number;
     grossAtoms: number;
+    feeAtoms: number;
+    appliedFeeRate: number;
+    feeProfileId: string | null;
+    feeProfileRevision: number;
   }>;
 }
 
@@ -123,6 +129,8 @@ function localizedServerDetail(detail: string | undefined, locale: Locale): stri
 function localizedServerCode(code: string | undefined, locale: Locale): string | undefined {
   const translations: Record<string, [string, string]> = {
     empty_file: ["Файл пуст.", "The file is empty."],
+    trading_fee_profile_changed: ["Ставки комиссии изменились. Проверьте обновлённые расходы и подтвердите заявку ещё раз.", "Trading fee rates changed. Review the updated costs and confirm the order again."],
+    trading_fee_profile_required: ["Обновите страницу, чтобы проверить текущую торговую комиссию.", "Refresh the page to review the current trading fee."],
     resolution_changed: ["Результат уже изменился. Обновите страницу и проверьте новую revision.", "The result has changed. Refresh the page and review the new revision."],
     challenge_window_closed: ["Окно подачи спора уже закрыто.", "The dispute window has closed."],
     positive_position_required: ["Подать спор может только участник с положительной позицией на момент закрытия.", "Only a participant with a positive position at close may submit a dispute."],
@@ -336,7 +344,26 @@ export function placeOrder(input: PlaceOrderInput): Promise<PlaceOrderResponse> 
     limitPriceAtoms,
     quantity: input.quantity,
     clientOrderId: input.clientOrderId ?? crypto.randomUUID(),
+    expectedFeeProfileId: input.expectedFeeProfileId,
+    expectedFeeProfileRevision: input.expectedFeeProfileRevision,
   });
+}
+
+export interface AccountPositionCost {
+  outcomeId: string;
+  quantity: number;
+  costBasisAtoms: number;
+}
+
+export async function getAccountPositionCosts(signal?: AbortSignal): Promise<AccountPositionCost[]> {
+  const response = await fetch(browserApiPath("/account/portfolio"), {
+    credentials: "include",
+    cache: "no-store",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) throw await readError(response);
+  return response.json() as Promise<AccountPositionCost[]>;
 }
 
 export async function getDisputeEligibility(marketId: string): Promise<DisputeEligibilityResponse> {

@@ -2,6 +2,12 @@
 
 Local development requires .NET SDK `10.0.204` or a newer .NET 10 feature band. `global.json` rolls forward to the newest compatible installed feature band; CI and the backend Docker build intentionally install `10.0.302` explicitly.
 
+## Trading fees
+
+`20261009135225_TradingFees` introduces versioned global/category policies with default taker `0.04` and maker `0`, immutable fill fees, explicit BUY holds and a separate `TradingFeeRevenue` wallet. `/api/admin/trading-fees` exposes settings/revenue; only SUPER_ADMIN may change rates. Fees apply to future executions independently of MM, including BUY/SELL and participant mint; settlement adds none. See [the Trading Fees contract](../../docs/trading-fees-contract.md) for atom rounding, reserves, reports and wire fields.
+
+Before migration, engage the existing persisted platform safe-stop and stop/drain all old API/Worker instances. The new `TradingFeeRevenue` wallet kind is unreadable by old enum converters, and old binaries cannot release a new fee-inclusive BUY hold correctly: do not overlap them with the migrated database. Compatible binaries preserve legacy notional-only cancellation. Reopen trading only after compatible binaries are running everywhere; keep MM disabled until its fee-aware risk logic is present. Used fee history makes destructive rollback unsafe; use a compatible forward repair.
+
 ## Hourly BTC/ETH automation
 
 The Worker creates the current UTC observation window for `BTC-USDT` and `ETH-USDT` at period start, not in advance. Creation is allowed only during a short grace after the hour starts (default 180 seconds). The strike is the opening price of the in-progress one-hour Binance Spot kline, written into the market title. The market stays `Open` until the observation hour ends; new bets stop after 70% of the window (42 minutes for a one-hour market). Resolution compares the final exact one-hour Binance Spot kline close with the captured strike: `close > strike` is `UP`, and `close <= strike` (including equality) is `NOT_UP`. Provisioning is idempotent through a versioned `HourlyMarketJob.AutomationKey` and market slug. Known unopened legacy forward rows are retired only when their exact shape and lack of participant economics make unwind safe; their cancelled market and completed job remain as audit history under the legacy identity. Markets start without dormant complete-set inventory by default; collateral funds are locked only when participants mint complete sets. Operators can explicitly opt in to pre-minted inventory through configuration.

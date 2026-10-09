@@ -10,12 +10,12 @@ public enum WhiteLabelStatus { Draft, Active, Suspended }
 
 /// <summary>The theme modes a white label can be styled for; mirrors the public site theme cookie.</summary>
 public enum ColorSchemeMode { Light, Dark }
-public enum WalletAccountKind { User, SystemMarketMaker, Treasury, MarketCollateral, MarketMakerRisk }
+public enum WalletAccountKind { User, SystemMarketMaker, Treasury, MarketCollateral, MarketMakerRisk, TradingFeeRevenue }
 public enum LedgerBucket { Available, Reserved, Collateral }
 public enum LedgerJournalType
 {
     Genesis, Grant, OrderReserve, OrderRelease, Fill, Split, Merge, Settlement, Adjustment,
-    DisputeBondReserve, DisputeBondRelease, DisputeBondForfeit, ResolutionCompensation
+    DisputeBondReserve, DisputeBondRelease, DisputeBondForfeit, ResolutionCompensation, TradingFee
 }
 public enum MarketTemplate { ManualBinary, PriceDirection, MutuallyExclusive, EconomicRelease, NaturalEarthquake, NaturalWeather, FootballMatch }
 public enum MarketStatus { Draft, Scheduled, Open, Suspended, Closing, Closed, Resolving, Settling, Settled, Cancelled }

@@ -562,6 +562,7 @@ public sealed partial class PostgresTradingRaceTests
         public override void Customize(ModelBuilder modelBuilder, DbContext context)
         {
             base.Customize(modelBuilder, context);
+            TradingFeeTestModel.IgnoreFees(modelBuilder);
             modelBuilder.Entity<PositionMovement>().Ignore(x => x.RealizedPnlAtoms);
             modelBuilder.Entity<User>().Ignore(x => x.IsSuperAdmin);
             modelBuilder.Entity<MarketMakerCapital>().Ignore(x => x.PnlBasisVersion);
@@ -636,6 +637,7 @@ public sealed partial class PostgresTradingRaceTests
             var collateralWallet = WalletAccount.CreateSystem(WalletAccountKind.MarketCollateral, "Race collateral", Now);
             db.AddRange(category, predictionEvent, market, firstUser, secondUser, firstWallet, secondWallet, collateralWallet,
                 MarketCollateral.Create(market.Id, collateralWallet.Id));
+            await TradingFeeTestModel.UseZeroFeesAsync(db, Now);
             await db.SaveChangesAsync();
             return new SeededMarket(market.Id, yes.Id, no.Id, firstWallet.Id, secondWallet.Id);
         }

@@ -23,7 +23,7 @@ export function mockClientData(resource: string, rawQuery: string): unknown {
   users.sort((a, b) => b.joinedAt.localeCompare(a.joinedAt) || a.id.localeCompare(b.id));
   const clients = users.filter(u => u.role === "User");
   const moneyIds = new Set(["deposits", "withdrawals", "netCashFlow", "tradingVolume", "tradingVolumeToday", "totalBalance", "totalEquity", "floatingPnl", "grossProfit", "grossLoss", "netPnl", "clientPnl", "companyPnl", "averagePnl", "averageDeposit", "averageWithdrawal"]);
-  const metric = (id: string, value = 0): ClientMetric => ({ id, value, unit: moneyIds.has(id) || /^(deposits|withdrawals|netCashFlow)/.test(id) ? "atoms" : "count", href: id.includes("eposit") ? "/payments/deposits" : id.includes("ithdraw") ? "/payments/withdrawals" : "/users" });
+  const metric = (id: string, value = 0): ClientMetric => ({ id, value, unit: moneyIds.has(id) || /^(deposits|withdrawals|netCashFlow)/.test(id) ? "atoms" : "count", href: id === "companyPnl" ? "/trading-fees" : id.includes("eposit") ? "/payments/deposits" : id.includes("ithdraw") ? "/payments/withdrawals" : "/users" });
   const total = clients.reduce((sum, u) => sum + u.balanceAtoms, 0);
   if (resource === "dashboard") return { observedAt: now, paymentsExecutionAvailable: false, groups: [
     { id: "users", metrics: [metric("totalUsers", clients.length), metric("activeUsers"), metric("activePartners"), ...["Today", "7d", "30d"].flatMap(s => [metric(`newUsers${s}`), metric(`newPartners${s}`)])] },

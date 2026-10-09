@@ -122,6 +122,7 @@ const marketDetails: Record<string, MarketDetail> = Object.fromEntries(marketSum
   const upHistory = [49, 52, 51, 50, 54, 53, 56, up.probability];
   const detail: MarketDetail = {
     ...market,
+    tradingFees: { profileId: "df66000d-7404-4b4f-a000-000000000001", revision: 0, takerFeeRate: 0.04, makerFeeRate: 0 },
     eventTitle: `${seed.symbol}/USDT · часовой рынок`,
     description: `Цена ${seed.symbol}/USDT фиксируется в момент создания маркета и не изменяется. Контракт «Да / UP» выигрывает, только если итоговая цена Binance Spot строго выше ${seed.strike.toLocaleString("ru-RU")} USDT; при равенстве или более низкой цене выигрывает «Нет / NOT_UP». Приём ставок закрывается после 70% периода.`,
     rules: [
@@ -178,29 +179,30 @@ const portfolio: PortfolioSnapshot = {
   avatarUrl: null,
   bio: "Тестирую краткосрочные крипторынки и записываю основания каждого решения.",
   isPublic: true,
-  availableBalance: 9_950.54,
-  reservedBalance: 18.72,
-  portfolioValue: 10_004.6,
-  positionsPnl: 4.6,
+  availableBalance: 9_949.6802,
+  reservedBalance: 19.08,
+  portfolioValue: 10_004.1002,
+  positionsPnl: 4.1002,
   pnlChange30d: null,
-  equityCurve: historyTimes.map((at, index) => ({ at, value: 10_000 + [0, -4, 2, 5, 3, 7, 6, 4.6][index] })),
+  equityCurve: historyTimes.map((at, index) => ({ at, value: 10_000 + [0, -4, 2, 5, 3, 7, 6, 4.1002][index] })),
   positions: [
-    { id: "p1", marketId: primaryMarket.id, marketSlug: primaryMarket.slug, marketTitle: primaryMarket.title, outcome: primaryUp.label, probability: primaryUp.probability, quantity: 62, averagePrice: 0.4958, currentValue: 35.34, pnl: 4.6, closesAt: primaryMarket.closesAt, color: primaryUp.color },
+    { id: "p1", marketId: primaryMarket.id, marketSlug: primaryMarket.slug, marketTitle: primaryMarket.title, outcome: primaryUp.label, probability: primaryUp.probability, quantity: 62, averagePrice: 31.2398 / 62, currentValue: 35.34, pnl: 4.1002, closesAt: primaryMarket.closesAt, color: primaryUp.color },
   ],
   orders: [
     { id: "ord-1", marketId: primaryMarket.id, marketSlug: primaryMarket.slug, marketTitle: primaryMarket.title, outcome: primaryUp.label, side: "buy", price: 0.52, filled: 12, quantity: 48, createdAt: isoAt(generatedAtMs - 42 * 60 * 1_000) },
   ],
   orderHistory: [
-    { id: "ord-1", marketId: primaryMarket.id, marketSlug: primaryMarket.slug, marketTitle: primaryMarket.title, outcome: primaryUp.label, side: "buy", price: 0.52, filled: 12, quantity: 48, remaining: 36, status: "partially_filled", timeInForce: "GTC", createdAt: isoAt(generatedAtMs - 42 * 60 * 1_000), closedAt: null },
-    { id: "ord-0", marketId: primaryMarket.id, marketSlug: primaryMarket.slug, marketTitle: primaryMarket.title, outcome: primaryUp.label, side: "buy", price: 0.49, filled: 50, quantity: 50, remaining: 0, status: "filled", timeInForce: "IOC", createdAt: isoAt(generatedAtMs - 68 * 60 * 1_000), closedAt: isoAt(generatedAtMs - 68 * 60 * 1_000) },
+    { id: "ord-1", marketId: primaryMarket.id, marketSlug: primaryMarket.slug, marketTitle: primaryMarket.title, outcome: primaryUp.label, side: "buy", price: 0.52, filled: 12, quantity: 48, remaining: 36, status: "partially_filled", timeInForce: "GTC", createdAt: isoAt(generatedAtMs - 42 * 60 * 1_000), closedAt: null, totalFeeAtoms: 0, fillCount: 1, fills: [{ id: "fill-2", quantity: 12, priceAtoms: 5_200, feeAtoms: 0, appliedFeeRate: 0, feeProfileId: "df66000d-7404-4b4f-a000-000000000001", feeProfileRevision: 0, isMaker: true, createdAt: isoAt(generatedAtMs - 42 * 60 * 1_000 + 10_000) }] },
+    { id: "ord-0", marketId: primaryMarket.id, marketSlug: primaryMarket.slug, marketTitle: primaryMarket.title, outcome: primaryUp.label, side: "buy", price: 0.49, filled: 50, quantity: 50, remaining: 0, status: "filled", timeInForce: "IOC", createdAt: isoAt(generatedAtMs - 68 * 60 * 1_000), closedAt: isoAt(generatedAtMs - 68 * 60 * 1_000), totalFeeAtoms: 4_998, fillCount: 1, fills: [{ id: "fill-1", quantity: 50, priceAtoms: 4_900, feeAtoms: 4_998, appliedFeeRate: 0.04, feeProfileId: "df66000d-7404-4b4f-a000-000000000001", feeProfileRevision: 0, isMaker: false, createdAt: isoAt(generatedAtMs - 68 * 60 * 1_000) }] },
   ],
   trades: [
-    { id: "fill-1", marketId: primaryMarket.id, marketSlug: primaryMarket.slug, marketTitle: primaryMarket.title, outcome: primaryUp.label, side: "buy", price: 0.49, quantity: 50, total: 24.5, isMaker: false, createdAt: isoAt(generatedAtMs - 68 * 60 * 1_000) },
-    { id: "fill-2", marketId: primaryMarket.id, marketSlug: primaryMarket.slug, marketTitle: primaryMarket.title, outcome: primaryUp.label, side: "buy", price: 0.52, quantity: 12, total: 6.24, isMaker: true, createdAt: isoAt(generatedAtMs - 42 * 60 * 1_000 + 10_000) },
+    { id: "fill-1", marketId: primaryMarket.id, marketSlug: primaryMarket.slug, marketTitle: primaryMarket.title, outcome: primaryUp.label, side: "buy", price: 0.49, quantity: 50, total: 24.5, isMaker: false, feeAtoms: 4_998, appliedFeeRate: 0.04, feeProfileId: "df66000d-7404-4b4f-a000-000000000001", feeProfileRevision: 0, createdAt: isoAt(generatedAtMs - 68 * 60 * 1_000) },
+    { id: "fill-2", marketId: primaryMarket.id, marketSlug: primaryMarket.slug, marketTitle: primaryMarket.title, outcome: primaryUp.label, side: "buy", price: 0.52, quantity: 12, total: 6.24, isMaker: true, feeAtoms: 0, appliedFeeRate: 0, feeProfileId: "df66000d-7404-4b4f-a000-000000000001", feeProfileRevision: 0, createdAt: isoAt(generatedAtMs - 42 * 60 * 1_000 + 10_000) },
   ],
   balanceHistory: [
     { id: "ledger-3", type: "Fill", bucket: "reserved", amount: -6.24, reference: "fill:fill-2", createdAt: isoAt(generatedAtMs - 42 * 60 * 1_000 + 10_000) },
-    { id: "ledger-2", type: "OrderReserve", bucket: "reserved", amount: 24.96, reference: "reserve:ord-1", createdAt: isoAt(generatedAtMs - 42 * 60 * 1_000) },
+    { id: "ledger-2", type: "OrderReserve", bucket: "reserved", amount: 25.44, reference: "reserve:ord-1", createdAt: isoAt(generatedAtMs - 42 * 60 * 1_000) },
+    { id: "ledger-fee-1", type: "TradingFee", bucket: "reserved", amount: -0.4998, reference: "fee:fill-1", createdAt: isoAt(generatedAtMs - 68 * 60 * 1_000) },
     { id: "ledger-1", type: "Grant", bucket: "available", amount: 10_000, reference: "welcome-grant", createdAt: "2026-08-01T10:00:00.000Z" },
   ],
 };
@@ -284,6 +286,7 @@ const economicDetails: Record<string, MarketDetail> = Object.fromEntries(economi
   const no = market.outcomes[1];
   const detail: MarketDetail = {
     ...market,
+    tradingFees: { profileId: "df66000d-7404-4b4f-a000-000000000001", revision: 0, takerFeeRate: 0.04, makerFeeRate: 0 },
     eventTitle: economicReleaseEventTitle(facts, "ru"),
     description: economicReleaseDescription(facts, "ru"),
     rules: economicReleaseRules(facts, market.closesAt, "ru"),
@@ -512,6 +515,7 @@ const naturalDetails: Record<string, MarketDetail> = Object.fromEntries(naturalS
   const winner = weather ? (weather.result ? yes : no) : null;
   const detail: MarketDetail = {
     ...market,
+    tradingFees: { profileId: "df66000d-7404-4b4f-a000-000000000001", revision: 0, takerFeeRate: 0.04, makerFeeRate: 0 },
     eventTitle: earthquake
       ? naturalEarthquakeEventTitle(earthquake, "ru")
       : naturalWeatherEventTitle(weather!, "ru"),
@@ -661,6 +665,7 @@ const footballDetails: Record<string, MarketDetail> = Object.fromEntries(footbal
   const resolvedAt = isoAt(footballResolvedMs);
   const detail: MarketDetail = {
     ...market,
+    tradingFees: { profileId: "df66000d-7404-4b4f-a000-000000000001", revision: 0, takerFeeRate: 0.04, makerFeeRate: 0 },
     eventTitle: footballEventTitle(facts, "ru"),
     description: footballDescription(facts, "ru"),
     rules: footballRules(facts, market.tradingClosesAt, resolvedAt, "ru"),

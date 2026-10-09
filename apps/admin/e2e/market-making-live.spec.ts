@@ -2,6 +2,8 @@ import { createServer, type Server } from "node:http";
 import { spawn, type ChildProcess } from "node:child_process";
 import { expect, test } from "@playwright/test";
 import { mmLimitFields, type BackendMarketMakingSnapshot, type MarketMakingUpdate, type MmAtomOverrides } from "../src/lib/market-making";
+import { createMockTradingFeeSnapshot, applyMockTradingFeeUpdate } from "../src/lib/trading-fees-mock";
+import type { TradingFeeSnapshot, TradingFeeUpdate } from "../src/lib/trading-fees";
 
 const apiUrl = "http://127.0.0.1:5590";
 const previewUrl = "http://127.0.0.1:3220";
@@ -11,6 +13,8 @@ let snapshot: BackendMarketMakingSnapshot;
 let received: MarketMakingUpdate | null;
 let csrfHeader: string | undefined;
 let saveError = "";
+let feeSnapshot: TradingFeeSnapshot;
+let feeReceived: TradingFeeUpdate | null;
 
 function reset() {
   const limits = { capitalAtoms: 5_000_000, globalRiskLimitAtoms: 2_000_000, eventRiskLimitAtoms: 500_000, dailyVolumeLimitAtoms: 10_000_000, monthlyVolumeLimitAtoms: 100_000_000, maxOrderSizeAtoms: 100_000, dailyStopLossAtoms: 300_000, monthlyStopLossAtoms: 1_000_000 };
@@ -21,6 +25,7 @@ function reset() {
       currentRiskAtoms: 10_000, dailyVolumeAtoms: 0, monthlyVolumeAtoms: 0, dailyPnlAtoms: -1, monthlyPnlAtoms: -1, activeMmOrders: 0 }],
     activationBlockers: [], runtimeEnabled: true, canManage: true, updatedAt: "2026-10-09T23:59:59Z" };
   received = null; csrfHeader = undefined; saveError = "";
+  feeSnapshot = createMockTradingFeeSnapshot(); feeReceived = null;
 }
 
 test.beforeAll(async () => {
@@ -30,6 +35,16 @@ test.beforeAll(async () => {
     if (path === "/api/auth/me") return response.end(JSON.stringify({ id: "admin", email: "qa@example.test", displayName: "QA admin", role: "Admin", isSuperAdmin: snapshot.canManage, walletId: "wallet", availableAtoms: 0, reservedAtoms: 0 }));
     if (path === "/api/auth/csrf") return response.end(JSON.stringify({ token: "mm-test-csrf", header: "X-CSRF-TOKEN" }));
     if (path === "/api/admin/market-making" && request.method === "GET") return response.end(JSON.stringify(snapshot));
+    if (path === "/api/admin/trading-fees" && request.method === "GET") return response.end(JSON.stringify(feeSnapshot));
+    if (path === "/api/admin/trading-fees" && request.method === "PUT") {
+      let body = ""; request.on("data", chunk => { body += chunk; });
+      request.on("end", () => {
+        feeReceived = JSON.parse(body) as TradingFeeUpdate; csrfHeader = request.headers["x-csrf-token"] as string | undefined;
+        if (feeReceived.expectedRevision !== feeSnapshot.settings.revision) { response.statusCode = 409; return response.end(JSON.stringify({ error: "trading_fee_settings_revision_conflict" })); }
+        feeSnapshot = applyMockTradingFeeUpdate(feeSnapshot, feeReceived); response.end(JSON.stringify(feeSnapshot));
+      });
+      return;
+    }
     if (path === "/api/admin/market-making" && request.method === "PUT") {
       let body = ""; request.on("data", (chunk) => { body += chunk; });
       request.on("end", () => {
@@ -68,6 +83,34 @@ test("normal admins monitor exact live metrics with all mutations disabled", asy
   await expect(page.locator("[data-mm-metric=availableCapital]")).toContainText("499,9999 VUSD");
   await expect(page.locator("[data-mm-metric=dailyPnl]")).toContainText("-0,0001 VUSD");
   expect(received).toBeNull();
+});
+
+test("Trading Fees permits admin reads and disables every rate mutation", async ({ page }) => {
+  snapshot.canManage = false; feeSnapshot.settings.canEdit = false;
+  feeSnapshot.revenue.todayRevenueAtoms = 1;
+  await page.goto(`${previewUrl}/admin/trading-fees`);
+  await expect(page.getByLabel("Ставка Taker", { exact: true })).toBeDisabled();
+  await expect(page.getByLabel("Ставка Maker", { exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Сохранить ставки", exact: true })).toBeDisabled();
+  await expect(page.locator(".ops-metric").first()).toContainText("0,0001 VUSD");
+  expect(feeReceived).toBeNull();
+});
+
+test("Trading Fees sends a CSRF protected revision and preserves drafts on stale saves", async ({ page }) => {
+  await page.goto(`${previewUrl}/admin/trading-fees`);
+  await page.getByLabel("Ставка Taker", { exact: true }).fill("0.03");
+  feeSnapshot.settings.revision = 1;
+  await page.getByRole("button", { name: "Сохранить ставки", exact: true }).click();
+  await expect(page.locator(".trading-fees-workspace").getByRole("alert")).toHaveText("Настройки комиссий изменены другим администратором. Обновите данные.");
+  await expect(page.getByLabel("Ставка Taker", { exact: true })).toHaveValue("0.03");
+  expect(feeReceived!.expectedRevision).toBe(0);
+  expect(csrfHeader).toBe("mm-test-csrf");
+  await page.getByRole("button", { name: "Обновить", exact: true }).click();
+  await page.getByLabel("Ставка Maker", { exact: true }).fill("0.000001");
+  await page.getByRole("button", { name: "Сохранить ставки", exact: true }).click();
+  await expect(page.getByRole("status")).toHaveText("Настройки торговых комиссий сохранены.");
+  expect(feeReceived!.expectedRevision).toBe(1);
+  expect(feeReceived!.makerFeeRate).toBe(0.000001);
 });
 
 test("live polling preserves an unsaved draft and rejects a stale settings revision", async ({ page }) => {

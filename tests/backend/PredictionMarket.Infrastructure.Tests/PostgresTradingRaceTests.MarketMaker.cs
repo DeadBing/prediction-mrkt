@@ -308,6 +308,7 @@ public sealed partial class PostgresTradingRaceTests
         approver.PromoteToSuperAdmin(Now);
         db.AddRange(category, predictionEvent, market, mm, user, participant, admin,
             approver, MarketMakerConfig.Create(market.Id, mm.Id, Now));
+        if (!legacySchema) await TradingFeeTestModel.UseZeroFeesAsync(db, Now);
         await db.SaveChangesAsync();
         if (!legacySchema) await EnableCentralMmFixtureAsync(db, category.Id, admin.Id, clock.GetUtcNow());
         var provisioning = new EfMarketProvisioningService(db, MakerRuntime, clock);

@@ -153,6 +153,7 @@ public sealed class MultiParticipantTradingTests
             db.Markets.Add(market);
             db.WalletAccounts.Add(collateralWallet);
             db.MarketCollaterals.Add(collateral);
+            await TradingFeeTestModel.UseZeroFeesAsync(db, Now);
             await db.SaveChangesAsync();
             var service = new EfOrderCommandService(db, new OrderMatchingEngine(), new FixedClock(Now),
                 new ConfigurationBuilder().Build());

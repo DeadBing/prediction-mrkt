@@ -12,6 +12,10 @@ export function formatPoints(value: number, locale: Locale): string {
   return `${vusdFormatter(locale).format(value)} VUSD`;
 }
 
+export function formatAtomAmount(atoms: number, locale: Locale): string {
+  return `${new Intl.NumberFormat(localeTag(locale), { maximumFractionDigits: 4 }).format(atoms / 10_000)} VUSD`;
+}
+
 export function formatCompactPoints(value: number, locale: Locale): string {
   return `${compactFormatter(locale).format(value)} VUSD`;
 }

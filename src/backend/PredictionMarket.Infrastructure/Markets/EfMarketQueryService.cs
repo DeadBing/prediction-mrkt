@@ -3,6 +3,7 @@ using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Infrastructure.Markets;
 
@@ -88,6 +89,13 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
         if (marketIds.Count == 0) return [];
         var markets = await db.Markets.AsNoTracking().Where(x => marketIds.Contains(x.Id) && x.Status != MarketStatus.Draft).ToListAsync(cancellationToken);
         var ids = markets.Select(x => x.Id).ToArray();
+        var globalFee = await EfTradingFeeService.GlobalAsync(db, cancellationToken);
+        var categoryFees = await (from market in db.Markets.AsNoTracking()
+            join occurrence in db.Events.AsNoTracking() on market.EventId equals occurrence.Id
+            join settings in db.TradingFeeCategorySettings.AsNoTracking() on occurrence.CategoryId equals settings.CategoryId
+            join profile in db.TradingFeeProfiles.AsNoTracking() on settings.ProfileId equals profile.Id
+            where ids.Contains(market.Id)
+            select new { MarketId = market.Id, Profile = profile }).ToDictionaryAsync(x => x.MarketId, x => x.Profile, cancellationToken);
         var outcomes = await db.Outcomes.AsNoTracking().Where(x => ids.Contains(x.MarketId)).OrderBy(x => x.SortOrder).ToListAsync(cancellationToken);
         var outcomeIds = outcomes.Select(x => x.Id).ToArray();
         var orders = await db.Orders.AsNoTracking().Where(x => ids.Contains(x.MarketId) &&
@@ -264,7 +272,11 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
             return new MarketSummaryDto(market.Id, market.EventId, market.Slug, market.Title, market.Rules, market.Template,
                 market.Status, market.OpensAt, market.ClosesAt, market.TradingClosesAt, market.ExpectedResolutionAt, market.SourceProvider,
                 market.SourceSymbol, market.SourceInterval, market.StrikePrice, market.BookVersion, books, volume, traders, liquidity, recent,
-                publicResolution, economicRelease, earthquake, weather, football);
+                publicResolution, economicRelease, earthquake, weather, football,
+                new TradingFeeProfileDto((categoryFees.GetValueOrDefault(market.Id) ?? globalFee).Id,
+                    (categoryFees.GetValueOrDefault(market.Id) ?? globalFee).Revision,
+                    (categoryFees.GetValueOrDefault(market.Id) ?? globalFee).TakerFeeRate,
+                    (categoryFees.GetValueOrDefault(market.Id) ?? globalFee).MakerFeeRate));
         }).ToArray();
     }
 

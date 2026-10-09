@@ -78,4 +78,31 @@ public sealed class MarketMakerRiskCalculatorTests
         Assert.Equal(0, balanced.WorstLossAtoms);
         Assert.All(balanced.Outcomes, outcome => Assert.Equal(4_000, outcome.ProfitLossAtoms));
     }
+
+    [Theory]
+    [InlineData(OrderSide.Sell, 6_000, -8_192, 11_808)]
+    [InlineData(OrderSide.Buy, 4_000, 11_808, -8_192)]
+    public void Execution_fees_reduce_terminal_cash_for_every_outcome(OrderSide side, int price, long yesPnl, long noPnl)
+    {
+        var neutral = MarketMakerRiskCalculator.Calculate(100_000, 60_000,
+            new Dictionary<Guid, long> { [Yes] = 4, [No] = 4 }, []);
+        var execution = new MarketMakerRiskOrder(Yes, side, price, 2, 0.04m);
+        var result = MarketMakerRiskCalculator.ApplyExecution(neutral, execution);
+        Assert.Equal(8_192, result.WorstLossAtoms);
+        Assert.Equal(yesPnl, result.Outcomes.Single(x => x.OutcomeId == Yes).ProfitLossAtoms);
+        Assert.Equal(noPnl, result.Outcomes.Single(x => x.OutcomeId == No).ProfitLossAtoms);
+        Assert.Equal(1, MarketMakerRiskCalculator.AllowedQuantity(neutral, 8_191, execution));
+    }
+
+    [Fact]
+    public void Fragmented_order_risk_is_conservative_but_execution_rounds_only_once_per_fill()
+    {
+        var quantities = new Dictionary<Guid, long> { [Yes] = 0, [No] = 0 };
+        var order = new MarketMakerRiskOrder(Yes, OrderSide.Buy, 3_333, 3, 0.0001m);
+        var initial = MarketMakerRiskCalculator.Calculate(100_000, 100_000, quantities, []);
+        var resting = MarketMakerRiskCalculator.Calculate(100_000, 100_000, quantities, [order]);
+        var executed = MarketMakerRiskCalculator.ApplyExecution(initial, order);
+        Assert.Equal(10_002, resting.WorstLossAtoms);
+        Assert.Equal(10_000, executed.WorstLossAtoms);
+    }
 }

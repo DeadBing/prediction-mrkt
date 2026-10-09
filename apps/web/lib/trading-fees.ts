@@ -1,0 +1,60 @@
+import type { OrderBookLevel, OrderSide, TradingFeeProfile } from "./types";
+
+export const ATOMS_PER_VUSD = 10_000;
+
+export function tradingFeeAtoms(quantity: number, priceAtoms: number, feeRate: number): number {
+  const numerator = BigInt(quantity) * BigInt(Math.round(feeRate * 1_000_000)) * BigInt(priceAtoms) * BigInt(ATOMS_PER_VUSD - priceAtoms);
+  const denominator = BigInt(1_000_000 * ATOMS_PER_VUSD);
+  return Number((numerator + denominator - BigInt(1)) / denominator);
+}
+
+// Each contract may fill separately, so the reserve rounds each contract up at the worst permitted price.
+export function maximumTradingFeeAtoms(quantity: number, limitPriceAtoms: number, side: OrderSide, profile: TradingFeeProfile): number {
+  const peakPrice = side === "buy" ? Math.min(limitPriceAtoms, 5_000) : Math.max(limitPriceAtoms, 5_000);
+  return quantity * tradingFeeAtoms(1, peakPrice, Math.max(profile.takerFeeRate, profile.makerFeeRate));
+}
+
+export function buyReserveAtoms(quantity: number, limitPriceAtoms: number, profile: TradingFeeProfile): number {
+  return quantity * limitPriceAtoms + maximumTradingFeeAtoms(quantity, limitPriceAtoms, "buy", profile);
+}
+
+export function quantityWithinBuyBudget(budgetAtoms: number, limitPriceAtoms: number, profile: TradingFeeProfile): number {
+  return Math.max(0, Math.floor(budgetAtoms / buyReserveAtoms(1, limitPriceAtoms, profile)));
+}
+
+export function estimateFeeExecution(levels: OrderBookLevel[], side: OrderSide, limitPriceAtoms: number | undefined, requestedQuantity: number, profile: TradingFeeProfile | null) {
+  let remaining = requestedQuantity;
+  let filledQuantity = 0;
+  let grossAtoms = 0;
+  let feeAtoms = 0;
+  if (limitPriceAtoms === undefined || !profile) return { filledQuantity, grossAtoms, feeAtoms, averagePrice: null };
+  for (const level of levels) {
+    const priceAtoms = Math.round(level.price * ATOMS_PER_VUSD);
+    if (side === "buy" ? priceAtoms > limitPriceAtoms : priceAtoms < limitPriceAtoms) break;
+    const quantity = Math.min(remaining, level.quantity);
+    filledQuantity += quantity;
+    grossAtoms += quantity * priceAtoms;
+    feeAtoms += tradingFeeAtoms(quantity, priceAtoms, profile.takerFeeRate);
+    remaining -= quantity;
+    if (remaining <= 0) break;
+  }
+  return { filledQuantity, grossAtoms, feeAtoms, averagePrice: filledQuantity > 0 ? grossAtoms / filledQuantity / ATOMS_PER_VUSD : null };
+}
+
+export function positionCostAtoms(costBasisAtoms: number, positionQuantity: number, soldQuantity: number): number | null {
+  if (positionQuantity <= 0 || soldQuantity > positionQuantity) return null;
+  return Math.floor(costBasisAtoms * soldQuantity / positionQuantity);
+}
+
+export interface PositionCostQuote {
+  outcomeId: string;
+  mode: string;
+  revision: number;
+  quantity: number;
+  costBasisAtoms: number;
+}
+
+export function currentPositionCostAtoms(quote: PositionCostQuote | null, outcomeId: string, mode: string, revision: number, soldQuantity: number): number | null {
+  if (!quote || quote.outcomeId !== outcomeId || quote.mode !== mode || quote.revision !== revision) return null;
+  return positionCostAtoms(quote.costBasisAtoms, quote.quantity, soldQuantity);
+}

@@ -36,8 +36,11 @@ public sealed partial class UserAdministrationTests
             var sell = Order.Create(sellerAccount, market.Id, yes.Id, OrderSide.Sell, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4000, 2, Guid.NewGuid(), 1, now);
             var buy = Order.Create(buyerAccount, market.Id, yes.Id, OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4500, 2, Guid.NewGuid(), 2, now);
             var fill = Fill.Create(sell, buy, 2, now);
+            var feeProfile = TradingFeeProfile.Create(category.Id, 1, 0.04m, 0.01m, admin.Id, now);
+            fill.ApplyFees(feeProfile);
+            buy.ApplyFill(2, now); sell.ApplyFill(2, now);
             var position = Position.Create(buyerAccount, yes.Id); position.Acquire(2, 6000);
-            db.AddRange(category, occurrence, market, sell, buy, fill, position);
+            db.AddRange(category, occurrence, market, sell, buy, feeProfile, fill, position);
             db.PositionMovements.Add(PositionMovement.Create(yes.Id, sellerAccount, buyerAccount, PositionMovementType.Trade, 2, $"fill:{fill.Id}", now, 2000));
             await db.SaveChangesAsync();
         }
@@ -47,6 +50,21 @@ public sealed partial class UserAdministrationTests
         Assert.Equal(2, metrics["activeUsers"].GetInt32()); Assert.Equal(1, metrics["numberOfTrades"].GetInt32());
         Assert.Equal(8000, metrics["tradingVolume"].GetInt64()); Assert.Equal(108000, metrics["totalEquity"].GetInt64());
         Assert.Equal(2000, metrics["floatingPnl"].GetInt64()); Assert.Equal(2000, metrics["netPnl"].GetInt64()); Assert.Equal(0, metrics["deposits"].GetInt64());
+        Assert.Equal(240, metrics["companyPnl"].GetInt64());
+        var filtered = await JsonOk(await client.GetAsync($"{Clients}/statistics?userId={buyer.Id}&from={Uri.EscapeDataString(now.AddMinutes(-1).ToString("O"))}&to={Uri.EscapeDataString(now.AddMinutes(1).ToString("O"))}"));
+        Assert.Equal(192, filtered.GetProperty("metrics").EnumerateArray().Single(x => x.GetProperty("id").GetString() == "companyPnl").GetProperty("value").GetInt64());
+        var feeRevenue = await JsonOk(await client.GetAsync("/api/admin/trading-fees"));
+        Assert.Equal(240, feeRevenue.GetProperty("revenue").GetProperty("totalRevenueAtoms").GetInt64());
+        Assert.Equal(0.03m, feeRevenue.GetProperty("revenue").GetProperty("effectiveFeeRate").GetDecimal());
+        using var owner = host.Client(); await LoginAsync(owner, buyer.Email);
+        var orderRows = await JsonOk(await owner.GetAsync("/api/account/orders"));
+        var orderRow = Assert.Single(orderRows.EnumerateArray());
+        Assert.Equal(192, orderRow.GetProperty("totalFeeAtoms").GetInt64());
+        Assert.Equal(1, orderRow.GetProperty("fillCount").GetInt32());
+        var ownFill = Assert.Single(orderRow.GetProperty("fills").EnumerateArray());
+        Assert.Equal(192, ownFill.GetProperty("feeAtoms").GetInt64());
+        Assert.Equal(0.04m, ownFill.GetProperty("appliedFeeRate").GetDecimal());
+        Assert.Equal(1, ownFill.GetProperty("feeProfileRevision").GetInt64());
         var users = await JsonOk(await client.GetAsync($"{Clients}/users?hasTradingActivity=true&hasOpenPositions=true"));
         Assert.Equal(buyer.Id, users.GetProperty("items")[0].GetProperty("id").GetGuid());
         Assert.Equal(buyerAccount, users.GetProperty("items")[0].GetProperty("accountId").GetGuid());

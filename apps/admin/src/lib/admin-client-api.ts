@@ -22,6 +22,7 @@ import type {
   ResolutionIncidentSummary,
 } from "./admin-types";
 import { mapMarketMakingSnapshot, mmErrorMessages, type BackendMarketMakingSnapshot, type MarketMakingUpdate } from "./market-making";
+import { tradingFeeErrorMessages, type TradingFeeSnapshot, type TradingFeeUpdate } from "./trading-fees";
 
 interface CsrfResponse {
   token: string;
@@ -39,6 +40,7 @@ export class AdminClientApiError extends Error {
 }
 
 const adminErrorMessages: Record<string, string> = {
+  ...tradingFeeErrorMessages,
   mm_settings_invalid: "Проверьте лимиты, категории и параметры котировок.",
   mm_settings_revision_conflict: "Настройки изменены другим администратором. Обновите данные.",
   mm_super_admin_required: "Изменять Market Making может только SUPER_ADMIN.",
@@ -130,6 +132,8 @@ const adminErrorMessages: Record<string, string> = {
 };
 
 export const getMarketMaking = async () => mapMarketMakingSnapshot(await request<BackendMarketMakingSnapshot>("/api/admin/market-making"));
+export const getTradingFees = () => request<TradingFeeSnapshot>("/api/admin/trading-fees");
+export const updateTradingFees = (input: TradingFeeUpdate) => csrfRequest<TradingFeeSnapshot>("/api/admin/trading-fees", { method: "PUT", body: JSON.stringify(input) });
 export const updateMarketMaking = async (input: MarketMakingUpdate) => mapMarketMakingSnapshot(await csrfRequest<BackendMarketMakingSnapshot>("/api/admin/market-making", { method: "PUT", body: JSON.stringify(input) }));
 
 const adminDetailMessages: Record<string, string> = {

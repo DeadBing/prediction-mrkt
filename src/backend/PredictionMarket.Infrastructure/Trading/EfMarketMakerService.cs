@@ -226,12 +226,22 @@ internal sealed class EfMarketMakerService(
         // Visible only inside this replacement transaction; a failed refresh rolls the lease back as well.
         await RecordSuccessAsync(marketId, market.BookVersion, cancellationToken);
         var placed = 0;
+        var fees = await EfTradingFeeService.ProfileAsync(db, marketId, cancellationToken);
+        var maximumFeeRate = Math.Max(fees.TakerFeeRate, fees.MakerFeeRate);
+        var remainingCashBudget = config.MaxCashBudgetAtoms;
         foreach (var quote in supplementalQuotes.OrderBy(x => x.Level).ThenBy(x => x.OutcomeId).ThenBy(x => x.Side))
         {
             var currentWallet = await db.WalletAccounts.AsNoTracking().SingleAsync(x => x.Id == config.SystemAccountId, cancellationToken);
             var risk = await EfMarketMakerRisk.ReadAsync(db, capital, checked(currentWallet.AvailableAtoms + currentWallet.ReservedAtoms), cancellationToken);
             var quantity = MarketMakerRiskCalculator.AllowedQuantity(risk, profileMarketRisk,
-                new MarketMakerRiskOrder(quote.OutcomeId, quote.Side, quote.PriceAtoms, quote.Quantity));
+                new MarketMakerRiskOrder(quote.OutcomeId, quote.Side, quote.PriceAtoms, quote.Quantity, maximumFeeRate));
+            if (quote.Side == OrderSide.Buy)
+            {
+                var perContractReserve = checked(quote.PriceAtoms +
+                    TradingFeeCalculator.MaximumPerContract(quote.PriceAtoms, fees.TakerFeeRate, fees.MakerFeeRate));
+                quantity = Math.Min(quantity, Math.Min(currentWallet.AvailableAtoms, remainingCashBudget) / perContractReserve);
+                remainingCashBudget = checked(remainingCashBudget - quantity * perContractReserve);
+            }
             if (quantity == 0) continue;
             var clientOrderId = DeterministicGuid($"mm:{config.Id}:{refreshVersion}:{quote.OutcomeId}:{quote.Side}:{quote.Level}:{quote.PriceAtoms}");
             var placement = await orderCommands.PlaceAsync(new PlaceOrderCommand(config.SystemAccountId, marketId, quote.OutcomeId, quote.Side,

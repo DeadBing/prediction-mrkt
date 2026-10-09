@@ -292,6 +292,14 @@ export interface AdminOpenOrder {
 }
 
 export interface FillSummary {
+  buyerFeeAtoms: number;
+  sellerFeeAtoms: number;
+  makerFeeAtoms: number;
+  takerFeeAtoms: number;
+  makerFeeRate: number;
+  takerFeeRate: number;
+  feeProfileId: string | null;
+  feeProfileRevision: number;
   id: string;
   time: string;
   outcomeId?: string;
@@ -903,6 +911,7 @@ export interface FootballOddsDashboard {
 }
 
 export interface AdminApi {
+  getTradingFees(): Promise<import("./trading-fees").TradingFeeSnapshot>;
   getMarketMaking(): Promise<import("./market-making").MarketMakingSnapshot>;
   getDashboard(): Promise<DashboardData>;
   getWhiteLabels(): Promise<WhiteLabelCatalog>;
