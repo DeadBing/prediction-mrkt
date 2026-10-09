@@ -61,6 +61,18 @@ internal sealed class EfOrderCommandService(
         _ = MarketConstants.ValidateOrderNotional(command.LimitPriceAtoms, command.Quantity, command.Source);
         var now = clock.GetUtcNow();
         if (market.Status != MarketStatus.Open || !market.AcceptsOrdersAt(now)) throw new DomainException("Market is not open for trading.");
+        if (!marketMakerEnabled && command.Source != OrderSource.MarketMaker &&
+            !await db.SystemTradingSettings.AsNoTracking().AnyAsync(x => x.Id == SystemTradingSettings.SingletonId &&
+                x.Mode == SystemTradingSettings.ExchangeWithMm, cancellationToken))
+        {
+            var approvedStaleOrders = await db.Orders.AsNoTracking().Where(x => x.MarketId == command.MarketId &&
+                    x.Source == OrderSource.MarketMaker && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled) &&
+                    db.MarketMakerCapitals.Any(c => c.MarketId == x.MarketId && c.AccountId == x.AccountId && c.ReturnedAt == null))
+                .Select(x => new { x.Id, x.AccountId }).ToArrayAsync(cancellationToken);
+            foreach (var stale in approvedStaleOrders) await CancelAsync(stale.AccountId, stale.Id, cancellationToken);
+            if (approvedStaleOrders.Length > 0)
+                market = (await MarketTransactionLock.LoadMarketAsync(db, command.MarketId, cancellationToken))!;
+        }
         if (!marketMakerEnabled || await db.Orders.AnyAsync(x => x.MarketId == command.MarketId &&
             x.Source == OrderSource.MarketMaker && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled) &&
             !db.MarketMakerCapitals.Any(capital => capital.MarketId == x.MarketId && capital.AccountId == x.AccountId && capital.ReturnedAt == null), cancellationToken))
@@ -108,6 +120,8 @@ internal sealed class EfOrderCommandService(
                 .ToListAsync(cancellationToken)
             : [];
         var makers = directMakers.Concat(complementaryMakers).DistinctBy(x => x.Id).ToArray();
+        var hasMarketMaker = command.Source == OrderSource.MarketMaker || directMakers.Any(x => x.Source == OrderSource.MarketMaker);
+        if (hasMarketMaker) await MarketMakingControlReadModel.AcquireExecutionLockAsync(db, cancellationToken);
 
         MarketCollateral? collateral = null;
         if (supportsParticipantMint)
@@ -146,6 +160,16 @@ internal sealed class EfOrderCommandService(
             if (MarketMakerRiskCalculator.AllowedQuantity(risk, capital.MaxLossAtoms, requestedRisk) < command.Quantity)
                 throw new DomainException("mm_capital_risk_limit");
         }
+        var policyObservedAt = clock.GetUtcNow();
+        var executionPolicy = hasMarketMaker
+            ? await MarketMakingExecutionPolicy.LoadAsync(db, market, command, makers, policyObservedAt, cancellationToken) : null;
+        while (hasMarketMaker && MarketMakingControlReadModel.DayStart(policyObservedAt) != MarketMakingControlReadModel.DayStart(clock.GetUtcNow()))
+        {
+            policyObservedAt = clock.GetUtcNow();
+            executionPolicy = await MarketMakingExecutionPolicy.LoadAsync(db, market, command, makers, policyObservedAt, cancellationToken);
+        }
+        if (command.Source == OrderSource.MarketMaker && executionPolicy is { Enabled: false })
+            throw new DomainException(executionPolicy.Error ?? "mm_exchange_only");
         // A wallet shared with another market can keep this command waiting beyond the betting cutoff.
         now = clock.GetUtcNow();
         if (!market.AcceptsOrdersAt(now)) throw new DomainException("Market is not open for trading.");
@@ -186,8 +210,10 @@ internal sealed class EfOrderCommandService(
 
         db.Orders.Add(order);
         var match = supportsParticipantMint
-            ? matcher.MatchBinaryBuy(order, eligibleDirectMakers, eligibleComplementaryMakers, now)
-            : matcher.Match(order, eligibleDirectMakers, now);
+            ? matcher.MatchBinaryBuy(order, eligibleDirectMakers, eligibleComplementaryMakers, now,
+                executionPolicy is null ? null : (maker, price, quantity) => executionPolicy.Allow(maker, price, quantity, order.Id))
+            : matcher.Match(order, eligibleDirectMakers, now,
+                executionPolicy is null ? null : (maker, price, quantity) => executionPolicy.Allow(maker, price, quantity, order.Id));
 
         foreach (var fill in match.TradeFills)
         {
@@ -244,6 +270,7 @@ internal sealed class EfOrderCommandService(
                 db.OutboxMessages.Add(OutboxMessage.CreateUser("user.order-changed", ownerUserId,
                     JsonSerializer.Serialize(new { affected.Id, affected.MarketId, affected.OutcomeId, Status = affected.Status.ToString(), affected.FilledQuantity, affected.RemainingQuantity }, PublicEventJsonOptions), now));
         await db.SaveChangesAsync(cancellationToken);
+        if (hasMarketMaker) await MarketMakingControlReadModel.EnforceAutomaticStopsAsync(db, now, cancellationToken);
         if (tx is not null) await tx.CommitAsync(cancellationToken);
         return ToResult(order, match.Fills, match.SelfTradePrevented);
     }

@@ -1,0 +1,57 @@
+import { expect, test } from "@playwright/test";
+
+test("MM configuration confirms category risk changes and mode without a second administrator", async ({ page }) => {
+  const errors: string[] = []; page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/admin/market-making");
+  await expect(page.getByRole("heading", { level: 1, name: "Market Making" })).toBeVisible();
+  await expect(page.locator(".sidebar__nav [aria-current=page]")).toHaveText("Market Making");
+  await expect(page.locator("[data-mm-metric]")).toHaveCount(8);
+  await expect(page.getByRole("switch", { name: "Режим MM" })).toHaveAttribute("aria-checked", "false");
+  await expect(page.getByLabel("Уровни котировок", { exact: true })).toHaveValue("3");
+  await expect(page.getByLabel("Базовый размер котировки", { exact: true })).toHaveValue("4");
+  const information = page.getByRole("button", { name: "Информация: Капитал MM", exact: true });
+  await information.focus(); await expect(page.getByRole("tooltip", { name: "Капитал Premarex, выделенный для обеспечения собственных сделок." })).toBeVisible();
+  await page.keyboard.press("Escape"); await expect(page.getByRole("tooltip", { name: "Капитал Premarex, выделенный для обеспечения собственных сделок." })).toBeHidden();
+  await page.getByRole("checkbox", { name: "Криптовалюты", exact: true }).check();
+  await page.getByRole("button", { name: "Лимиты: Криптовалюты", exact: true }).click();
+  const category = page.getByRole("region", { name: "Лимиты: Криптовалюты", exact: true });
+  await expect(category.getByLabel("Лимит риска события", { exact: true })).toHaveValue("");
+  await category.getByLabel("Лимит риска события", { exact: true }).fill("25.0001");
+  await page.getByLabel("Причина изменения", { exact: true }).fill("Approve category and individual limit");
+  await page.getByRole("button", { name: "Проверить и сохранить", exact: true }).click();
+  const confirmation = page.getByRole("dialog");
+  await expect(confirmation.getByRole("heading", { name: "Список изменений", exact: true })).toBeVisible();
+  await expect(confirmation).toContainText("Криптовалюты · Лимит риска события");
+  await expect(confirmation).toContainText("25.0001 VUSD");
+  await confirmation.getByRole("button", { name: "Подтверждаю", exact: true }).click();
+  await expect(page.getByRole("status")).toHaveText("Настройки Market Making сохранены.");
+  await page.getByLabel("Причина изменения", { exact: true }).fill("Activate approved category");
+  await page.getByRole("switch", { name: "Режим MM" }).click();
+  await expect(confirmation.getByRole("heading", { name: "Подтвердить включение Market Making", exact: true })).toBeVisible();
+  await expect(confirmation).toContainText("Второй администратор и дополнительная 2FA для режима не требуются.");
+  await confirmation.getByRole("button", { name: "Подтверждаю", exact: true }).click();
+  await expect(page.getByRole("switch", { name: "Режим MM" })).toHaveAttribute("aria-checked", "true");
+  await page.getByLabel("Причина изменения", { exact: true }).fill("Stop MM safely");
+  await page.getByRole("switch", { name: "Режим MM" }).click();
+  await expect(confirmation).toContainText("Позиции и обязательства сохраняются до settlement.");
+  await confirmation.getByRole("button", { name: "Подтверждаю", exact: true }).click();
+  await expect(page.getByRole("switch", { name: "Режим MM" })).toHaveAttribute("aria-checked", "false");
+  expect(errors).toEqual([]);
+});
+
+test("MM tooltips work on mobile and all monetary settings use bilingual labels", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.context().addCookies([{ name: "premarex_locale", value: "en", domain: "127.0.0.1", path: "/" }]);
+  await page.goto("/admin/market-making");
+  await expect(page.getByLabel("MM Capital", { exact: true })).toHaveValue("500");
+  const tooltip = page.getByRole("button", { name: "Information: Available Capital", exact: true });
+  await tooltip.click();
+  await expect(page.getByRole("tooltip", { name: "Free capital available for new MM trades.", exact: true })).toBeVisible();
+  await expect(page.getByText("UTC day:", { exact: false })).toBeVisible();
+  await page.getByLabel("Global Risk Limit", { exact: true }).fill("250");
+  await page.getByLabel("Change reason", { exact: true }).fill("Review risk increase");
+  await page.getByRole("button", { name: "Review and save", exact: true }).click();
+  await expect(page.getByRole("dialog")).toContainText("You are confirming an increase in permitted Premarex risk.");
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("switch", { name: "MM mode" })).toHaveAttribute("aria-checked", "false");
+});

@@ -11,6 +11,7 @@ x-dotnet-environment: &dotnet-environment
   Seed__Enabled: ${SEED_ENABLED:-true}
   Seed__AdminEmail: ${SEED_ADMIN_EMAIL:-admin@forecast.local}
   Seed__AdminUsername: ${SEED_ADMIN_USERNAME:-admin}
+  Seed__AdminIsSuperAdmin: ${SEED_ADMIN_IS_SUPER_ADMIN:-false}
   Seed__WelcomeGrantVusd: ${WELCOME_GRANT_VUSD:-10000}
   Seed__TreasuryBootstrapVusd: ${TREASURY_BOOTSTRAP_VUSD:-1000000}
   Seed__SystemCollateralBootstrapVusd: ${SYSTEM_COLLATERAL_BOOTSTRAP_VUSD:-10000}

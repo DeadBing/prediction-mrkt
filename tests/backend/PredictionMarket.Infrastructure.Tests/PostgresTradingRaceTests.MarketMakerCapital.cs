@@ -58,11 +58,15 @@ public sealed partial class PostgresTradingRaceTests
         db.Orders.Add(legacy); await db.SaveChangesAsync();
         var journals = await db.LedgerJournals.Select(x => x.Id).ToArrayAsync();
         await db.Database.MigrateAsync();
+        (await db.Users.SingleAsync(x => x.Id == seed.AdminId)).PromoteToSuperAdmin(Now);
+        (await db.Users.SingleAsync(x => x.Id == seed.ApproverId)).PromoteToSuperAdmin(Now);
+        await db.SaveChangesAsync();
         Assert.Empty(await db.MarketMakerCapitals.ToListAsync());
         Assert.Equal(OrderStatus.Open, (await db.Orders.AsNoTracking().SingleAsync()).Status);
         Assert.Equal(50, (await db.Positions.AsNoTracking().SingleAsync(x => x.Id == position.Id)).Quantity);
         var service = CapitalService(db, clock);
-        var proposal = await service.ProposeAsync(seed.MarketId, seed.AdminId, CapitalRequest());
+        var proposal = await service.ProposeAsync(seed.MarketId, seed.AdminId, CapitalRequest() with
+            { FairValue = FixtureFairValue(seed.YesId, seed.NoId, clock.GetUtcNow()) });
         await service.ConfirmAsync(seed.MarketId, proposal.Id, seed.ApproverId);
         db.ChangeTracker.Clear();
         Assert.Equal(OrderStatus.Cancelled, (await db.Orders.SingleAsync()).Status);
@@ -72,13 +76,15 @@ public sealed partial class PostgresTradingRaceTests
         Assert.NotEqual(seed.AccountId, (await db.MarketMakerCapitals.SingleAsync()).AccountId);
         Assert.Equal(100, (await db.MarketCollaterals.SingleAsync()).OutstandingSets);
         var rollback = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync("20260908141357_WhiteLabelOwner"));
-        Assert.Contains("preserve approval and economic history", rollback.MessageText);
+        Assert.Contains("Cannot roll back MarketMakingControl", rollback.MessageText);
+        Assert.Contains("accounting or approval history exists", rollback.MessageText);
+        Assert.Contains("20261009095628_MarketMakingControl", await db.Database.GetAppliedMigrationsAsync());
         Assert.Single(await db.MarketMakerCapitals.ToListAsync());
         await AssertBalancedJournalsAsync(db);
     }
 
     [Fact]
-    public async Task Mm_capital_requires_two_admins_exact_pending_version_and_idempotent_confirmation()
+    public async Task Mm_capital_requires_super_admin_exact_pending_version_and_idempotent_self_confirmation()
     {
         await using var database = await RaceDatabase.TryCreateAsync();
         if (database is null) return;
@@ -86,18 +92,21 @@ public sealed partial class PostgresTradingRaceTests
         var seed = await SeedMakerAsync(database, clock, approveCapital: false);
         await using var db = database.CreateDbContext();
         var service = CapitalService(db, clock);
-        var request = CapitalRequest();
+        var request = CapitalRequest() with { FairValue = FixtureFairValue(seed.YesId, seed.NoId, clock.GetUtcNow()) };
         var proposed = await service.ProposeAsync(seed.MarketId, seed.AdminId, request);
         Assert.Equal(proposed.Id, (await service.ProposeAsync(seed.MarketId, seed.AdminId, request)).Id);
         await Assert.ThrowsAsync<DomainException>(() => service.ProposeAsync(seed.MarketId, seed.AdminId, request with { CapitalAtoms = 2_000_000 }));
-        Assert.Equal("mm_capital_second_admin_required", (await Assert.ThrowsAsync<DomainException>(() =>
-            service.ConfirmAsync(seed.MarketId, proposed.Id, seed.AdminId))).Message);
+        var plainAdmin = await db.Users.SingleAsync(x => x.Id == seed.ApproverId);
+        db.Entry(plainAdmin).Property(x => x.IsSuperAdmin).CurrentValue = false;
+        await db.SaveChangesAsync();
+        Assert.Equal("mm_super_admin_required", (await Assert.ThrowsAsync<DomainException>(() =>
+            service.ConfirmAsync(seed.MarketId, proposed.Id, seed.ApproverId))).Message);
         var replacement = await service.ProposeAsync(seed.MarketId, seed.AdminId, request with { Id = Guid.NewGuid(), Reason = "Replace the exact proposal" });
         Assert.Equal("mm_capital_proposal_stale", (await Assert.ThrowsAsync<DomainException>(() =>
-            service.ConfirmAsync(seed.MarketId, proposed.Id, seed.ApproverId))).Message);
+            service.ConfirmAsync(seed.MarketId, proposed.Id, seed.AdminId))).Message);
         await using var secondDb = database.CreateDbContext();
-        await Task.WhenAll(service.ConfirmAsync(seed.MarketId, replacement.Id, seed.ApproverId),
-            CapitalService(secondDb, clock).ConfirmAsync(seed.MarketId, replacement.Id, seed.ApproverId)).WaitAsync(TimeSpan.FromSeconds(20));
+        await Task.WhenAll(service.ConfirmAsync(seed.MarketId, replacement.Id, seed.AdminId),
+            CapitalService(secondDb, clock).ConfirmAsync(seed.MarketId, replacement.Id, seed.AdminId)).WaitAsync(TimeSpan.FromSeconds(20));
         db.ChangeTracker.Clear();
         var snapshot = await service.GetAsync(seed.MarketId);
         Assert.Null(snapshot.PendingProposal);
@@ -107,6 +116,7 @@ public sealed partial class PostgresTradingRaceTests
         Assert.False((await db.MarketMakerConfigs.SingleAsync()).Enabled);
         Assert.Equal(1, await db.LedgerJournals.CountAsync(x => x.IdempotencyKey == $"mm-capital:fund:{replacement.Id}"));
         Assert.Equal(1, await db.OutboxMessages.CountAsync(x => x.Type == "admin.mm-capital-confirmed"));
+        Assert.Equal(seed.AdminId, (await db.MarketMakerCapitalProposals.SingleAsync(x => x.Id == replacement.Id)).ConfirmedBy);
         await Assert.ThrowsAsync<DomainException>(() => Maker(db, clock).ConfigureMarketAsync(seed.MarketId,
             MakerSettings(snapshot.Capital.AccountId) with { QuoteSize = 99 }, seed.AdminId));
         await AssertBalancedJournalsAsync(db);
@@ -126,8 +136,10 @@ public sealed partial class PostgresTradingRaceTests
         await using var secondDb = database.CreateDbContext();
         var firstService = CapitalService(firstDb, clock, runtime);
         var secondService = CapitalService(secondDb, clock, runtime);
-        var a = await firstService.ProposeAsync(first.MarketId, first.AdminId, CapitalRequest(500_000));
-        var b = await secondService.ProposeAsync(second.MarketId, second.AdminId, CapitalRequest(500_000));
+        var a = await firstService.ProposeAsync(first.MarketId, first.AdminId, CapitalRequest(500_000) with
+            { FairValue = FixtureFairValue(first.YesId, first.NoId, clock.GetUtcNow()) });
+        var b = await secondService.ProposeAsync(second.MarketId, second.AdminId, CapitalRequest(500_000) with
+            { FairValue = FixtureFairValue(second.YesId, second.NoId, clock.GetUtcNow()) });
         async Task<string?> Confirm(EfMarketMakerCapitalService service, MakerMarket seed, Guid id)
         {
             try { await service.ConfirmAsync(seed.MarketId, id, seed.ApproverId); return null; }
@@ -171,7 +183,8 @@ public sealed partial class PostgresTradingRaceTests
         var purchase = await commands.PlaceAsync(new PlaceOrderCommand(seed.ParticipantAccountId, seed.MarketId, ask.OutcomeId,
             OrderSide.Buy, OrderTimeInForce.ImmediateOrCancel, OrderSource.Quick, ask.LimitPriceAtoms, 1, Guid.NewGuid()));
         Assert.Equal(1, purchase.FilledQuantity);
-        var lower = await service.ProposeAsync(seed.MarketId, seed.AdminId, CapitalRequest(0, 0));
+        var lower = await service.ProposeAsync(seed.MarketId, seed.AdminId, CapitalRequest(0, 0) with
+            { FairValue = FixtureFairValue(seed.YesId, seed.NoId, clock.GetUtcNow()) });
         await service.ConfirmAsync(seed.MarketId, lower.Id, seed.ApproverId);
         db.ChangeTracker.Clear();
         snapshot = await service.GetAsync(seed.MarketId);
@@ -200,7 +213,8 @@ public sealed partial class PostgresTradingRaceTests
         var seed = await SeedMakerAsync(database, clock, approveCapital: false);
         await using var db = database.CreateDbContext();
         var service = CapitalService(db, clock);
-        var proposal = await service.ProposeAsync(seed.MarketId, seed.AdminId, CapitalRequest());
+        var proposal = await service.ProposeAsync(seed.MarketId, seed.AdminId, CapitalRequest() with
+            { FairValue = FixtureFairValue(seed.YesId, seed.NoId, clock.GetUtcNow()) });
         if (scenario == "cutoff") clock.SetUtcNow(Now.AddHours(1));
         if (scenario == "runtime-off") service = CapitalService(db, clock, new ConfigurationBuilder().Build());
         if (scenario == "safe-stop")

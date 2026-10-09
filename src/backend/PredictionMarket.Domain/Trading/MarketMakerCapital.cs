@@ -15,8 +15,9 @@ public sealed class MarketMakerCapital
     public long ReturnedAtoms { get; private set; }
     public long FinalLossAtoms { get; private set; }
     public DateTimeOffset? ReturnedAt { get; private set; }
+    public int PnlBasisVersion { get; private set; }
 
-    public static MarketMakerCapital Create(Guid marketId, Guid accountId) => new() { MarketId = marketId, AccountId = accountId };
+    public static MarketMakerCapital Create(Guid marketId, Guid accountId) => new() { MarketId = marketId, AccountId = accountId, PnlBasisVersion = 1 };
 
     public void Approve(Guid proposalId, long fundedAtoms, long maxLossAtoms, long currentRiskAtoms)
     {
@@ -55,8 +56,8 @@ public sealed class MarketMakerCapitalProposal
     public void Cancel(DateTimeOffset now) { if (!ConfirmedAt.HasValue) CancelledAt ??= now; }
     public void Confirm(Guid adminId, DateTimeOffset now)
     {
-        if (adminId == ProposedBy || CancelledAt.HasValue || ConfirmedAt.HasValue)
-            throw new DomainException("MM capital requires another administrator and a pending proposal.");
+        if (CancelledAt.HasValue || ConfirmedAt.HasValue)
+            throw new DomainException("MM capital requires a pending proposal.");
         ConfirmedBy = adminId; ConfirmedAt = now;
     }
 }

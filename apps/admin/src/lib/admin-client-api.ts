@@ -21,6 +21,7 @@ import type {
   ResolutionCorrectionSummary,
   ResolutionIncidentSummary,
 } from "./admin-types";
+import { mapMarketMakingSnapshot, mmErrorMessages, type BackendMarketMakingSnapshot, type MarketMakingUpdate } from "./market-making";
 
 interface CsrfResponse {
   token: string;
@@ -38,6 +39,11 @@ export class AdminClientApiError extends Error {
 }
 
 const adminErrorMessages: Record<string, string> = {
+  mm_settings_invalid: "Проверьте лимиты, категории и параметры котировок.",
+  mm_settings_revision_conflict: "Настройки изменены другим администратором. Обновите данные.",
+  mm_super_admin_required: "Изменять Market Making может только SUPER_ADMIN.",
+  mm_activation_confirmation_required: "Подтвердите включение Market Making.",
+  mm_risk_increase_confirmation_required: "Подтвердите увеличение лимитов риска.",
   operations_invalid_input: "Проверьте заполнение полей",
   operations_invalid_filter: "Проверьте фильтры и диапазон дат",
   operations_invalid_country: "Укажите двухбуквенный код страны",
@@ -77,9 +83,9 @@ const adminErrorMessages: Record<string, string> = {
   natural_city_time_zone_unavailable: "Часовой пояс города недоступен на этом хосте, город нельзя активировать",
   unknown_event_type: "Неизвестный тип события",
   market_maker_runtime_disabled: "System MM отключён конфигурацией запуска",
-  mm_capital_approval_required: "Сначала согласуйте риск-капитал с другим администратором",
+  mm_capital_approval_required: "Сначала подтвердите риск-капитал как SUPER_ADMIN",
   mm_capital_settings_require_approval: "Изменение параметров требует нового согласования капитала",
-  mm_capital_second_admin_required: "Предложение должен подтвердить другой администратор",
+  mm_capital_second_admin_required: "Изменять Market Making может только SUPER_ADMIN.",
   mm_capital_proposal_stale: "Предложение заменено или бюджет уже изменился. Обновите данные.",
   mm_capital_proposal_conflict: "Идентификатор предложения уже использован с другими параметрами",
   mm_capital_proposal_not_found: "Предложение капитала не найдено",
@@ -123,6 +129,9 @@ const adminErrorMessages: Record<string, string> = {
   invalid_resolution_correction: "Проверьте параметры, evidence и источник correction proposal",
 };
 
+export const getMarketMaking = async () => mapMarketMakingSnapshot(await request<BackendMarketMakingSnapshot>("/api/admin/market-making"));
+export const updateMarketMaking = async (input: MarketMakingUpdate) => mapMarketMakingSnapshot(await csrfRequest<BackendMarketMakingSnapshot>("/api/admin/market-making", { method: "PUT", body: JSON.stringify(input) }));
+
 const adminDetailMessages: Record<string, string> = {
   "Image exceeds the 5 MiB limit.": "Изображение превышает лимит 5 МиБ",
   "Only JPEG, PNG and WebP images are supported.": "Поддерживаются только JPEG, PNG и WebP.",
@@ -153,6 +162,9 @@ const adminDetailMessages: Record<string, string> = {
 const readError = async (response: Response, fallback: string) => {
   try {
     const body = (await response.json()) as { title?: string; detail?: string; error?: string };
+    if (body.error && (body.error.startsWith("mm_") || body.error === "market_maker_runtime_disabled")) {
+      return (body.detail ?? body.error).split(";").map((code) => mmErrorMessages[code.trim()] ?? adminErrorMessages[code.trim()] ?? code.trim()).join(" ");
+    }
     if (body.error && adminErrorMessages[body.error]) return adminErrorMessages[body.error];
     if (body.detail && adminErrorMessages[body.detail]) return adminErrorMessages[body.detail];
     if (body.detail && adminDetailMessages[body.detail]) return adminDetailMessages[body.detail];
@@ -306,7 +318,7 @@ export const setNaturalCityActive = (code: string, input: NaturalActivationInput
 export const getMarketMaker = (marketId: string) =>
   request<MarketMakerResponse>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker`);
 
-export const marketMakerErrorMessage = (code: string) => adminErrorMessages[code] ?? "Настройки сохранены, но котирование остановлено с ошибкой.";
+export const marketMakerErrorMessage = (code: string) => mmErrorMessages[code] ?? adminErrorMessages[code] ?? "Настройки сохранены, но котирование остановлено с ошибкой.";
 export const getMarketMakerCapital = (marketId: string) =>
   request<MarketMakerCapitalSnapshot>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker/capital`);
 export const proposeMarketMakerCapital = (marketId: string, input: MarketMakerCapitalRequest) =>

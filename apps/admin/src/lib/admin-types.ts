@@ -903,6 +903,7 @@ export interface FootballOddsDashboard {
 }
 
 export interface AdminApi {
+  getMarketMaking(): Promise<import("./market-making").MarketMakingSnapshot>;
   getDashboard(): Promise<DashboardData>;
   getWhiteLabels(): Promise<WhiteLabelCatalog>;
   getEvents(options?: { type?: string }): Promise<EventSummary[]>;

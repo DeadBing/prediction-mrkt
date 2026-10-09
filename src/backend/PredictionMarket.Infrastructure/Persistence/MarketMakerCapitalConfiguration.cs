@@ -17,6 +17,7 @@ internal sealed class MarketMakerCapitalConfiguration : IEntityTypeConfiguration
             t.HasCheckConstraint("ck_mm_capital_reservation", "(\"ReturnedAt\" IS NULL AND \"ReservedRiskAtoms\" >= \"MaxLossAtoms\") OR (\"ReturnedAt\" IS NOT NULL AND \"ReservedRiskAtoms\" = 0)");
         });
         b.HasKey(x => x.MarketId); b.Property(x => x.MarketId).ValueGeneratedNever();
+        b.Property(x => x.PnlBasisVersion).HasDefaultValue(0);
         b.HasIndex(x => x.AccountId).IsUnique();
         b.HasOne<Market>().WithOne().HasForeignKey<MarketMakerCapital>(x => x.MarketId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<WalletAccount>().WithOne().HasForeignKey<MarketMakerCapital>(x => x.AccountId).OnDelete(DeleteBehavior.Restrict);
@@ -30,7 +31,7 @@ internal sealed class MarketMakerCapitalProposalConfiguration : IEntityTypeConfi
     {
         b.ToTable("market_maker_capital_proposals", t =>
         {
-            t.HasCheckConstraint("ck_mm_capital_approval", "\"ExpectedRevision\" >= 0 AND ((\"ConfirmedAt\" IS NULL AND \"ConfirmedBy\" IS NULL) OR (\"ConfirmedAt\" IS NOT NULL AND \"ConfirmedBy\" IS NOT NULL AND \"ConfirmedBy\" <> \"ProposedBy\" AND \"CancelledAt\" IS NULL))");
+            t.HasCheckConstraint("ck_mm_capital_approval", "\"ExpectedRevision\" >= 0 AND ((\"ConfirmedAt\" IS NULL AND \"ConfirmedBy\" IS NULL) OR (\"ConfirmedAt\" IS NOT NULL AND \"ConfirmedBy\" IS NOT NULL AND \"CancelledAt\" IS NULL))");
         });
         b.HasKey(x => x.Id); b.Property(x => x.Id).ValueGeneratedNever();
         // Text preserves the canonical request bytes used for idempotency comparisons.

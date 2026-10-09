@@ -138,6 +138,67 @@ public sealed class OrderMatchingEngineTests
         Assert.Equal(OrderStatus.Open, maker.Status);
     }
 
+    [Fact]
+    public void Mm_quantity_gate_preserves_price_time_and_leaves_gtc_remainder_in_the_book()
+    {
+        var taker = NewOrder(Guid.NewGuid(), OrderSide.Buy, 5_100, 10, 10);
+        var participant = NewOrder(Guid.NewGuid(), OrderSide.Sell, 5_000, 2, 1);
+        var mm = Order.Create(Guid.NewGuid(), _market, _outcome, OrderSide.Sell, OrderTimeInForce.GoodTillCancelled,
+            OrderSource.MarketMaker, 5_000, 10, Guid.NewGuid(), 2, _now);
+        var laterParticipant = NewOrder(Guid.NewGuid(), OrderSide.Sell, 5_100, 1, 3);
+
+        var result = _engine.Match(taker, [laterParticipant, mm, participant], _now,
+            (maker, price, quantity) => maker.Source == OrderSource.MarketMaker ? Math.Min(3, quantity) : quantity);
+
+        Assert.Equal([participant.Id, mm.Id, laterParticipant.Id], result.Fills.Select(x => x.SellOrderId));
+        Assert.Equal([2L, 3L, 1L], result.Fills.Select(x => x.Quantity));
+        Assert.Equal([5_000, 5_000, 5_100], result.Fills.Select(x => x.PriceAtoms));
+        Assert.Equal(OrderStatus.PartiallyFilled, taker.Status);
+        Assert.Equal(4, taker.RemainingQuantity);
+        Assert.Equal(7, mm.RemainingQuantity);
+    }
+
+    [Fact]
+    public void Blocked_mm_does_not_block_participant_or_complementary_liquidity()
+    {
+        var opposite = Guid.NewGuid();
+        var taker = NewOrder(Guid.NewGuid(), OrderSide.Buy, 5_100, 4, 10);
+        var mm = Order.Create(Guid.NewGuid(), _market, _outcome, OrderSide.Sell, OrderTimeInForce.GoodTillCancelled,
+            OrderSource.MarketMaker, 4_800, 4, Guid.NewGuid(), 1, _now);
+        var direct = NewOrder(Guid.NewGuid(), OrderSide.Sell, 5_000, 1, 2);
+        var complementary = NewOrder(Guid.NewGuid(), OrderSide.Buy, 5_100, 2, 3, outcome: opposite);
+        var prices = new List<int>();
+
+        var result = _engine.MatchBinaryBuy(taker, [direct, mm], [complementary], _now, (maker, price, quantity) =>
+        {
+            prices.Add(price);
+            return maker.Source == OrderSource.MarketMaker ? 0 : quantity;
+        });
+
+        Assert.Equal([4_800, 4_900, 5_000], prices);
+        Assert.Equal(2, Assert.Single(result.CompleteSetExecutions).Quantity);
+        Assert.Equal(1, Assert.Single(result.TradeFills).Quantity);
+        Assert.Equal(OrderStatus.Open, mm.Status);
+        Assert.Equal(3, taker.FilledQuantity);
+        Assert.Equal(1, taker.RemainingQuantity);
+        Assert.Equal(OrderStatus.PartiallyFilled, taker.Status);
+    }
+
+    [Theory]
+    [InlineData(-1, 0)]
+    [InlineData(100, 2)]
+    public void Execution_gate_cannot_fill_negative_or_excess_quantity(long permitted, long expected)
+    {
+        var taker = NewOrder(Guid.NewGuid(), OrderSide.Buy, 5_000, 2, 2);
+        var maker = NewOrder(Guid.NewGuid(), OrderSide.Sell, 4_500, 2, 1);
+
+        var result = _engine.Match(taker, [maker], _now, (_, _, _) => permitted);
+
+        Assert.Equal(expected, result.Fills.Sum(x => x.Quantity));
+        Assert.Equal(2 - expected, taker.RemainingQuantity);
+        Assert.Equal(2 - expected, maker.RemainingQuantity);
+    }
+
     private Order NewOrder(Guid account, OrderSide side, int price, long quantity, long sequence,
         OrderTimeInForce tif = OrderTimeInForce.GoodTillCancelled, Guid? outcome = null) =>
         Order.Create(account, _market, outcome ?? _outcome, side, tif, OrderSource.Limit, price, quantity, Guid.NewGuid(), sequence, _now.AddSeconds(-sequence));

@@ -330,6 +330,7 @@ interface BackendAuthenticatedUser {
   bio?: string;
   isPublic?: boolean;
   role: string;
+  isSuperAdmin?: boolean;
   walletId: string;
   availableAtoms: number;
   reservedAtoms: number;

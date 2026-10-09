@@ -23,6 +23,7 @@ internal sealed class UserConfiguration : IEntityTypeConfiguration<User>
         b.Property(x => x.NormalizedEmail).HasMaxLength(320).IsRequired();
         b.HasIndex(x => x.NormalizedEmail).IsUnique().HasFilter("\"PasswordLoginEnabled\"");
         b.Property(x => x.PasswordLoginEnabled).IsRequired();
+        b.Property(x => x.IsSuperAdmin).HasDefaultValue(false);
         b.Property(x => x.PasswordHash).HasMaxLength(512); b.Property(x => x.Role).HasConversion<string>().HasMaxLength(20);
         b.HasOne(x => x.Profile).WithOne().HasForeignKey<UserProfile>(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
     }

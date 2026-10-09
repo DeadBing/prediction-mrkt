@@ -2369,6 +2369,11 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.Property<bool>("IsBlocked")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IsSuperAdmin")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("NormalizedEmail")
                         .IsRequired()
                         .HasMaxLength(320)
@@ -3718,6 +3723,11 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.Property<long>("MaxLossAtoms")
                         .HasColumnType("bigint");
 
+                    b.Property<int>("PnlBasisVersion")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
                     b.Property<long>("ReservedRiskAtoms")
                         .HasColumnType("bigint");
 
@@ -3788,7 +3798,7 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
 
                     b.ToTable("market_maker_capital_proposals", null, t =>
                         {
-                            t.HasCheckConstraint("ck_mm_capital_approval", "\"ExpectedRevision\" >= 0 AND ((\"ConfirmedAt\" IS NULL AND \"ConfirmedBy\" IS NULL) OR (\"ConfirmedAt\" IS NOT NULL AND \"ConfirmedBy\" IS NOT NULL AND \"ConfirmedBy\" <> \"ProposedBy\" AND \"CancelledAt\" IS NULL))");
+                            t.HasCheckConstraint("ck_mm_capital_approval", "\"ExpectedRevision\" >= 0 AND ((\"ConfirmedAt\" IS NULL AND \"ConfirmedBy\" IS NULL) OR (\"ConfirmedAt\" IS NOT NULL AND \"ConfirmedBy\" IS NOT NULL AND \"CancelledAt\" IS NULL))");
                         });
                 });
 
@@ -3890,6 +3900,71 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_mm_state_versions", "\"LastRefreshVersion\" >= 0 AND \"LastBookVersion\" >= 0");
                         });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Trading.MarketMakingCategorySettings", b =>
+                {
+                    b.Property<Guid>("CategoryId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("DailyPausedUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("RiskProfileId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("StopReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("CategoryId");
+
+                    b.HasIndex("RiskProfileId");
+
+                    b.ToTable("market_making_category_settings", (string)null);
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Trading.MarketMakingSettingsHistory", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AfterJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("BeforeJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ActorId");
+
+                    b.HasIndex("Revision")
+                        .IsUnique();
+
+                    b.ToTable("market_making_settings_history", (string)null);
                 });
 
             modelBuilder.Entity("PredictionMarket.Domain.Trading.Order", b =>
@@ -4056,6 +4131,120 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.ToTable("position_movements", null, t =>
                         {
                             t.HasCheckConstraint("ck_position_movements_quantity", "\"Quantity\" > 0");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Trading.RiskProfile", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<long?>("CapitalAtoms")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid?>("CategoryId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CreatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<long?>("DailyStopLossAtoms")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("DailyVolumeLimitAtoms")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("EventRiskLimitAtoms")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("GlobalRiskLimitAtoms")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("MaxOrderSizeAtoms")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("MonthlyStopLossAtoms")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("MonthlyVolumeLimitAtoms")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("Version")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedBy");
+
+                    b.HasIndex("Version")
+                        .IsUnique()
+                        .HasFilter("\"CategoryId\" IS NULL");
+
+                    b.HasIndex("CategoryId", "Version")
+                        .IsUnique();
+
+                    b.ToTable("risk_profiles", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_risk_profile_amounts", "\"Version\" > 0 AND (\"CapitalAtoms\" IS NULL OR \"CapitalAtoms\" BETWEEN 0 AND 9000000000000000) AND (\"GlobalRiskLimitAtoms\" IS NULL OR \"GlobalRiskLimitAtoms\" BETWEEN 0 AND 9000000000000000) AND (\"EventRiskLimitAtoms\" IS NULL OR \"EventRiskLimitAtoms\" BETWEEN 0 AND 9000000000000000) AND (\"DailyVolumeLimitAtoms\" IS NULL OR \"DailyVolumeLimitAtoms\" BETWEEN 0 AND 9000000000000000) AND (\"MonthlyVolumeLimitAtoms\" IS NULL OR \"MonthlyVolumeLimitAtoms\" BETWEEN 0 AND 9000000000000000) AND (\"MaxOrderSizeAtoms\" IS NULL OR \"MaxOrderSizeAtoms\" BETWEEN 0 AND 9000000000000000) AND (\"DailyStopLossAtoms\" IS NULL OR \"DailyStopLossAtoms\" BETWEEN 0 AND 9000000000000000) AND (\"MonthlyStopLossAtoms\" IS NULL OR \"MonthlyStopLossAtoms\" BETWEEN 0 AND 9000000000000000)");
+
+                            t.HasCheckConstraint("ck_risk_profile_global", "\"CategoryId\" IS NOT NULL OR (\"CapitalAtoms\" IS NOT NULL AND \"GlobalRiskLimitAtoms\" IS NOT NULL AND \"EventRiskLimitAtoms\" IS NOT NULL AND \"DailyVolumeLimitAtoms\" IS NOT NULL AND \"MonthlyVolumeLimitAtoms\" IS NOT NULL AND \"MaxOrderSizeAtoms\" IS NOT NULL AND \"DailyStopLossAtoms\" IS NOT NULL AND \"MonthlyStopLossAtoms\" IS NOT NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Trading.SystemTradingSettings", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("BaseQuoteSize")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset?>("DailyPausedUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<int>("QuoteLevels")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid?>("RiskProfileId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("StopReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RiskProfileId");
+
+                    b.ToTable("system_trading_settings", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_system_trading_settings", "\"Id\" = 1 AND \"Mode\" IN ('EXCHANGE_ONLY', 'EXCHANGE_WITH_MM') AND \"Revision\" >= 0 AND \"QuoteLevels\" BETWEEN 1 AND 10 AND \"BaseQuoteSize\" BETWEEN 1 AND 1000000 AND (\"Mode\" = 'EXCHANGE_ONLY' OR \"RiskProfileId\" IS NOT NULL)");
+                        });
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            BaseQuoteSize = 4L,
+                            Mode = "EXCHANGE_ONLY",
+                            QuoteLevels = 3,
+                            Revision = 0L,
+                            UpdatedAt = new DateTimeOffset(new DateTime(1970, 1, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0))
                         });
                 });
 
@@ -4745,6 +4934,30 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("PredictionMarket.Domain.Trading.MarketMakingCategorySettings", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Catalog.Category", null)
+                        .WithOne()
+                        .HasForeignKey("PredictionMarket.Domain.Trading.MarketMakingCategorySettings", "CategoryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Trading.RiskProfile", null)
+                        .WithMany()
+                        .HasForeignKey("RiskProfileId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Trading.MarketMakingSettingsHistory", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("ActorId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("PredictionMarket.Domain.Trading.Order", b =>
                 {
                     b.HasOne("PredictionMarket.Domain.Wallet.WalletAccount", null)
@@ -4779,6 +4992,28 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .HasForeignKey("OutcomeId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Trading.RiskProfile", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Catalog.Category", null)
+                        .WithMany()
+                        .HasForeignKey("CategoryId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PredictionMarket.Domain.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedBy")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Trading.SystemTradingSettings", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Trading.RiskProfile", null)
+                        .WithMany()
+                        .HasForeignKey("RiskProfileId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("PredictionMarket.Domain.Wallet.LedgerEntry", b =>

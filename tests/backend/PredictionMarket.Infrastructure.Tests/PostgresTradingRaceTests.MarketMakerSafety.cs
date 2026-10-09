@@ -133,7 +133,7 @@ public sealed partial class PostgresTradingRaceTests
         var seed = await SeedMakerAsync(database, clock, approveCapital: false);
         await using var db = database.CreateDbContext();
         var service = CapitalService(db, clock);
-        var proposal = await service.ProposeAsync(seed.MarketId, seed.AdminId, CapitalRequest());
+        var proposal = await service.ProposeAsync(seed.MarketId, seed.AdminId, CapitalRequest(sets: 0));
         await service.ConfirmAsync(seed.MarketId, proposal.Id, seed.ApproverId);
         var capital = (await service.GetAsync(seed.MarketId)).Capital!;
         if (automated)
@@ -173,9 +173,8 @@ public sealed partial class PostgresTradingRaceTests
         probabilities[seed.YesId] += 10_000 % outcomeCount;
         var request = CapitalRequest() with { FairValue = new("Independent test evidence", Now, Now.AddMinutes(15), probabilities) };
         var proposal = await service.ProposeAsync(seed.MarketId, seed.AdminId, request);
-        Assert.Equal("mm_capital_second_admin_required", (await Assert.ThrowsAsync<DomainException>(() =>
-            service.ConfirmAsync(seed.MarketId, proposal.Id, seed.AdminId))).Message);
-        await service.ConfirmAsync(seed.MarketId, proposal.Id, seed.ApproverId);
+        await service.ConfirmAsync(seed.MarketId, proposal.Id, seed.AdminId);
+        Assert.Equal(seed.AdminId, (await service.ConfirmAsync(seed.MarketId, proposal.Id, seed.AdminId)).ConfirmedBy);
         var capital = (await service.GetAsync(seed.MarketId)).Capital!;
         var maker = Maker(db, clock);
         var settings = MakerSettings(capital.AccountId);

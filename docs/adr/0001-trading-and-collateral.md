@@ -2,6 +2,8 @@
 
 Status: accepted
 
+The central Market Making extension accepted for implementation on 2026-10-09 is described in [ADR 0003](0003-central-market-making.md). It adds an OFF-by-default category/global execution gate without replacing this collateral, matching or settlement model. The new specification supersedes the historical two-admin MM approval requirement: capital, fair value, quote controls and central activation require an active SUPER_ADMIN, who can confirm their own exact saved proposal. Independent sourced evidence, version checks and immutable financial history remain mandatory. Resolution/correction two-person rules are unchanged.
+
 ## Context
 
 The reference SQL modeled fixed-price purchases where the platform was the counterparty. Premarex requires a real order book, partial fills, resale, fully backed settlement, and markets with two to ten mutually exclusive outcomes. The launch product is participant-to-participant: Premarex must not need to quote or take directional risk to create binary liquidity.

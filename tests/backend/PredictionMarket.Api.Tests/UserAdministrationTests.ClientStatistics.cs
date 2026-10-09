@@ -1,12 +1,15 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Identity;
 using PredictionMarket.Domain.Operations;
 using PredictionMarket.Domain.Trading;
+using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Persistence;
 
 namespace PredictionMarket.Api.Tests;
@@ -59,7 +62,7 @@ public sealed partial class UserAdministrationTests
             var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
             await db.Database.MigrateAsync(previous);
         }
-        var user = await host.SeedUserAsync(); var admin = await host.SeedUserAsync(admin: true);
+        var user = await SeedLegacyStatisticsUserAsync(host); var admin = await SeedLegacyStatisticsUserAsync(host, admin: true);
         Guid movementId = Guid.NewGuid(); var now = DateTimeOffset.UtcNow;
         await using (var scope = host.Factory.Services.CreateAsyncScope())
         {
@@ -87,5 +90,29 @@ public sealed partial class UserAdministrationTests
             Assert.Contains("history exists", error.MessageText);
             Assert.Equal(54321, (await db.WalletAccounts.SingleAsync(x => x.OwnerUserId == user.Id)).AvailableAtoms);
         }
+    }
+
+    private static async Task<User> SeedLegacyStatisticsUserAsync(Host host, bool admin = false)
+    {
+        await using var scope = host.Factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var now = DateTimeOffset.UtcNow;
+        var user = User.Register($"legacy-statistics-{Guid.NewGuid():N}@example.test", "Legacy statistics user", now);
+        user.SetPasswordHash(scope.ServiceProvider.GetRequiredService<IPasswordHasher<User>>().HashPassword(user, Password), now);
+        if (admin) user.PromoteToAdmin(now);
+        // The previous schema deliberately lacks IsSuperAdmin; write only its original identity columns.
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO users ("Id", "Email", "NormalizedEmail", "PasswordLoginEnabled", "PasswordHash", "Role", "IsBlocked", "CreatedAt", "UpdatedAt")
+            VALUES ({user.Id}, {user.Email}, {user.NormalizedEmail}, {user.PasswordLoginEnabled}, {user.PasswordHash}, {user.Role.ToString()}, {user.IsBlocked}, {user.CreatedAt}, {user.UpdatedAt})
+            """);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO user_profiles ("UserId", "Handle", "DisplayName", "IsPublic", "CreatedAt", "UpdatedAt")
+            VALUES ({user.Id}, {user.Profile.Handle}, {user.Profile.DisplayName}, {user.Profile.IsPublic}, {user.Profile.CreatedAt}, {user.Profile.UpdatedAt})
+            """);
+        db.WalletAccounts.Add(WalletAccount.CreateUser(user.Id, now));
+        await db.SaveChangesAsync();
+        await transaction.CommitAsync();
+        return user;
     }
 }

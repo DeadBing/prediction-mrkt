@@ -20,8 +20,8 @@ test("MM accepts an individually reviewed proposal for a PriceDirection market",
   for (const field of await probabilities.all()) await field.fill("5000");
   await panel.getByLabel("Причина", { exact: true }).fill("Review individual test market");
   await panel.getByRole("button", { name: "Отправить на согласование", exact: true }).click();
-  await expect(panel.getByRole("status")).toHaveText("Предложение сохранено. Требуется другой администратор.");
-  await expect(panel.getByRole("heading", { name: "Ожидает второго администратора", exact: true })).toBeVisible();
+  await expect(panel.getByRole("status")).toHaveText("Предложение сохранено. Подтвердите параметры как SUPER_ADMIN.");
+  await expect(panel.getByRole("heading", { name: "Ожидает подтверждения SUPER_ADMIN", exact: true })).toBeVisible();
 });
 import { operationModules, statisticViews } from "../src/lib/client-operations";
 

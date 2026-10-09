@@ -5,6 +5,61 @@ namespace PredictionMarket.Application.Tests;
 
 public sealed class MarketMakerQuotePlannerTests
 {
+    [Theory]
+    [InlineData(OrderSide.Buy, 5_000, 4_900)]
+    [InlineData(OrderSide.Sell, 5_000, 5_100)]
+    public void Competitive_participant_depth_suppresses_only_the_available_quantity_once(OrderSide side, int participantPrice, int quotePrice)
+    {
+        var outcome = Guid.NewGuid();
+        var step = side == OrderSide.Buy ? -100 : 100;
+        MarketMakerQuote[] quotes = [new(outcome, side, 0, quotePrice, 4), new(outcome, side, 1, quotePrice + step, 4),
+            new(outcome, side, 2, quotePrice + 2 * step, 4)];
+
+        var remaining = MarketMakerQuotePlanner.Supplement(quotes, [new(outcome, side, participantPrice, 6)]);
+
+        Assert.Equal([1, 2], remaining.Select(x => x.Level));
+        Assert.Equal([2L, 4L], remaining.Select(x => x.Quantity));
+        Assert.Equal(6, remaining.Sum(x => x.Quantity));
+    }
+
+    [Theory]
+    [InlineData(OrderSide.Buy, 4_800, 4_900)]
+    [InlineData(OrderSide.Sell, 5_200, 5_100)]
+    public void Worse_participant_prices_leave_better_quotes_and_only_replace_competitive_levels(OrderSide side, int participantPrice, int quotePrice)
+    {
+        var outcome = Guid.NewGuid();
+        var step = side == OrderSide.Buy ? -100 : 100;
+        MarketMakerQuote[] quotes = [new(outcome, side, 2, quotePrice + 2 * step, 4), new(outcome, side, 0, quotePrice, 4),
+            new(outcome, side, 1, quotePrice + step, 4)];
+
+        var remaining = MarketMakerQuotePlanner.Supplement(quotes, [new(outcome, side, participantPrice, 6)]);
+
+        Assert.Equal([0, 2], remaining.OrderBy(x => x.Level).Select(x => x.Level));
+        Assert.Equal([4L, 2L], remaining.OrderBy(x => x.Level).Select(x => x.Quantity));
+    }
+
+    [Fact]
+    public void Noncompetitive_wrong_side_and_other_outcome_orders_do_not_suppress_quotes()
+    {
+        var outcome = Guid.NewGuid();
+        MarketMakerQuote[] quotes = [new(outcome, OrderSide.Buy, 0, 4_900, 4), new(outcome, OrderSide.Sell, 0, 5_100, 4)];
+
+        var remaining = MarketMakerQuotePlanner.Supplement(quotes,
+            [new(outcome, OrderSide.Buy, 4_800, 100), new(outcome, OrderSide.Sell, 5_200, 100),
+                new(Guid.NewGuid(), OrderSide.Buy, 6_000, 100)]);
+
+        Assert.Equal(quotes, remaining);
+    }
+
+    [Fact]
+    public void Equal_price_full_participant_depth_leaves_no_mm_quote()
+    {
+        var outcome = Guid.NewGuid();
+        MarketMakerQuote[] quotes = [new(outcome, OrderSide.Sell, 0, 5_100, 4)];
+
+        Assert.Empty(MarketMakerQuotePlanner.Supplement(quotes, [new(outcome, OrderSide.Sell, 5_100, 4)]));
+    }
+
     [Fact]
     public void Fair_vector_is_normalized_and_quotes_respect_inventory_and_cash_limits()
     {

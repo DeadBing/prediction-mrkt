@@ -48,4 +48,34 @@ public sealed class MarketMakerRiskCalculatorTests
         Assert.Equal(60_000, risk.WorstLossAtoms);
         Assert.Equal(-60_000, risk.Outcomes.Single(x => x.OutcomeId == third).ProfitLossAtoms);
     }
+
+    [Theory]
+    [InlineData(OrderSide.Sell, 6_000, -8_000, 12_000)]
+    [InlineData(OrderSide.Buy, 4_000, 12_000, -8_000)]
+    public void Execution_simulation_matches_cash_and_inventory_for_every_winner(OrderSide side, int price, long yesPnl, long noPnl)
+    {
+        var neutral = MarketMakerRiskCalculator.Calculate(100_000, 60_000,
+            new Dictionary<Guid, long> { [Yes] = 4, [No] = 4 }, []);
+
+        var result = MarketMakerRiskCalculator.ApplyExecution(neutral, new(Yes, side, price, 2));
+
+        Assert.Equal(8_000, result.WorstLossAtoms);
+        Assert.Equal(yesPnl, result.Outcomes.Single(x => x.OutcomeId == Yes).ProfitLossAtoms);
+        Assert.Equal(noPnl, result.Outcomes.Single(x => x.OutcomeId == No).ProfitLossAtoms);
+        Assert.Equal(0, neutral.WorstLossAtoms);
+    }
+
+    [Fact]
+    public void Actual_execution_can_reduce_existing_directional_loss_without_profit_offsets()
+    {
+        var neutral = MarketMakerRiskCalculator.Calculate(100_000, 60_000,
+            new Dictionary<Guid, long> { [Yes] = 4, [No] = 4 }, []);
+        var directional = MarketMakerRiskCalculator.ApplyExecution(neutral, new(Yes, OrderSide.Sell, 6_000, 2));
+
+        var balanced = MarketMakerRiskCalculator.ApplyExecution(directional, new(No, OrderSide.Sell, 6_000, 2));
+
+        Assert.Equal(8_000, directional.WorstLossAtoms);
+        Assert.Equal(0, balanced.WorstLossAtoms);
+        Assert.All(balanced.Outcomes, outcome => Assert.Equal(4_000, outcome.ProfitLossAtoms));
+    }
 }

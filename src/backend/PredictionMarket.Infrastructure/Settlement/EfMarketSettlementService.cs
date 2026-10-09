@@ -57,6 +57,8 @@ internal sealed class EfMarketSettlementService(
             return new SettlementExecutionResult(marketId, market.Status, true, 0, 0);
         }
         if (market.Status is not (MarketStatus.Resolving or MarketStatus.Settling)) throw new DomainException("Market is not ready for settlement.");
+        var hasMarketMakerCapital = await db.MarketMakerCapitals.AsNoTracking().AnyAsync(x => x.MarketId == marketId, cancellationToken);
+        if (hasMarketMakerCapital) await MarketMakingControlReadModel.AcquireExecutionLockAsync(db, cancellationToken);
         var lockedEligibilityCheckedAt = clock.GetUtcNow();
         EnsureExpectedResolutionTimeReached(market, lockedEligibilityCheckedAt);
         if (await db.Orders.AnyAsync(x => x.MarketId == marketId && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled), cancellationToken))
@@ -125,6 +127,7 @@ internal sealed class EfMarketSettlementService(
                 db.OutboxMessages.Add(OutboxMessage.CreateUser("user.market-settled", userId,
                     RealtimePayloadJson.Serialize(new { MarketId = market.Id, Status = market.Status.ToString(), PayoutAtoms = payout.Value }), now));
         await db.SaveChangesAsync(cancellationToken);
+        if (hasMarketMakerCapital) await MarketMakingControlReadModel.EnforceAutomaticStopsAsync(db, now, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new SettlementExecutionResult(market.Id, market.Status, false, plan.TotalPayoutAtoms, plan.PositionsToBurn);
     }

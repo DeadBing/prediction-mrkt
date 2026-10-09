@@ -45,6 +45,25 @@ public sealed class MarketMakerAndOutboxTests
     }
 
     [Fact]
+    public void Capital_proposal_allows_same_operator_confirmation_and_preserves_terminal_history()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var actor = Guid.NewGuid();
+        var proposal = MarketMakerCapitalProposal.Create(Guid.NewGuid(), Guid.NewGuid(), actor, 0, "{}", now);
+
+        proposal.Confirm(actor, now.AddSeconds(1));
+
+        Assert.Equal(actor, proposal.ConfirmedBy);
+        Assert.Equal(now.AddSeconds(1), proposal.ConfirmedAt);
+        Assert.Throws<DomainException>(() => proposal.Confirm(actor, now.AddSeconds(2)));
+        proposal.Cancel(now.AddSeconds(2));
+        Assert.Null(proposal.CancelledAt);
+        var cancelled = MarketMakerCapitalProposal.Create(Guid.NewGuid(), Guid.NewGuid(), actor, 0, "{}", now);
+        cancelled.Cancel(now);
+        Assert.Throws<DomainException>(() => cancelled.Confirm(actor, now.AddSeconds(1)));
+    }
+
+    [Fact]
     public void Outbox_factories_cannot_mix_public_and_private_targets()
     {
         var now = DateTimeOffset.UtcNow;

@@ -24,6 +24,7 @@ public sealed class User
     public bool PasswordLoginEnabled { get; private set; }
     public string? PasswordHash { get; private set; }
     public UserRole Role { get; private set; }
+    public bool IsSuperAdmin { get; private set; }
     public bool IsBlocked { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
@@ -55,6 +56,8 @@ public sealed class User
     public void Block(DateTimeOffset now) { IsBlocked = true; UpdatedAt = now; }
     public void Unblock(DateTimeOffset now) { IsBlocked = false; UpdatedAt = now; }
     public void PromoteToAdmin(DateTimeOffset now) { Role = UserRole.Admin; UpdatedAt = now; }
+    public void PromoteToSuperAdmin(DateTimeOffset now)
+    { Role = UserRole.Admin; IsSuperAdmin = true; UpdatedAt = now; }
 
     private void SetEmail(string value)
     {

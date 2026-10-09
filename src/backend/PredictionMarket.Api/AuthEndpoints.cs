@@ -18,6 +18,8 @@ public static class AuthPolicies
 {
     public const string User = "User";
     public const string Admin = "Admin";
+    public const string SuperAdmin = "SuperAdmin";
+    public const string SuperAdminClaim = "premarex:super-admin";
     public const string AuthRateLimit = "auth";
     public const string OrderRateLimit = "orders";
     public const string MediaRateLimit = "media";
@@ -387,6 +389,7 @@ public static class AuthEndpoints
         {
             new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()), new Claim(ClaimTypes.Email, user.Email),
             new Claim(ClaimTypes.Name, user.Profile.DisplayName), new Claim(ClaimTypes.Role, user.Role.ToString()),
+            new Claim(AuthPolicies.SuperAdminClaim, user.IsSuperAdmin ? "true" : "false"),
             new Claim(CredentialVersionClaim, CredentialVersion(user)),
             new Claim(ClientSessionTracking.SessionClaim, sessionId.ToString())
         };
@@ -402,6 +405,7 @@ public static class AuthEndpoints
         var user = await db.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id);
         var credentialVersion = ReadCredentialVersion(context.Principal);
         if (user is null || user.IsBlocked || context.Principal?.FindFirstValue(ClaimTypes.Role) != user.Role.ToString() ||
+            (context.Principal?.FindFirstValue(AuthPolicies.SuperAdminClaim) == "true") != user.IsSuperAdmin ||
             !CredentialVersionMatches(user, credentialVersion))
         {
             context.RejectPrincipal(); await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
@@ -465,7 +469,7 @@ public static class AuthEndpoints
     private static AuthenticatedUserResponse ToResponse(User user, WalletAccount wallet) =>
         new(user.Id, user.Email, user.Profile.Handle, user.Profile.DisplayName, user.Profile.AvatarUrl, user.Profile.Bio,
             user.Profile.IsPublic, user.Role, wallet.Id, wallet.AvailableAtoms, wallet.ReservedAtoms,
-            MarketConstants.AtomsToVusd(wallet.AvailableAtoms), MarketConstants.AtomsToVusd(wallet.ReservedAtoms));
+            MarketConstants.AtomsToVusd(wallet.AvailableAtoms), MarketConstants.AtomsToVusd(wallet.ReservedAtoms), user.IsSuperAdmin);
 
     private sealed record NewUserRegistration(bool Succeeded, WalletAccount? Wallet);
 }
@@ -474,4 +478,4 @@ public sealed record RegisterRequest(string Email, string Handle, string Display
 public sealed record LoginRequest(string Email, string Password);
 public sealed record AuthenticatedUserResponse(Guid Id, string Email, string Handle, string DisplayName, string? AvatarUrl,
     string? Bio, bool IsPublic, UserRole Role, Guid WalletId, long AvailableAtoms, long ReservedAtoms,
-    decimal AvailableVusd, decimal ReservedVusd);
+    decimal AvailableVusd, decimal ReservedVusd, bool IsSuperAdmin = false);

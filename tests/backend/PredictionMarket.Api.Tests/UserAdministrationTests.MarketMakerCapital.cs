@@ -18,7 +18,7 @@ public sealed partial class UserAdministrationTests
     public async Task Mm_capital_routes_require_admin_and_csrf_before_mutations()
     {
         await using var host = await Host.CreateAsync();
-        var admin = await host!.SeedUserAsync(admin: true);
+        var admin = await host!.SeedUserAsync(admin: true, superAdmin: true);
         var user = await host.SeedUserAsync();
         var route = $"/api/admin/markets/{Guid.NewGuid()}/market-maker/capital";
         using var anonymous = host.Client();
@@ -47,12 +47,12 @@ public sealed partial class UserAdministrationTests
     [InlineData(MarketTemplate.NaturalEarthquake)]
     [InlineData(MarketTemplate.NaturalWeather)]
     [InlineData(MarketTemplate.FootballMatch)]
-    public async Task Mm_capital_http_contract_preserves_atoms_and_independent_administrator_approval(MarketTemplate template)
+    public async Task Mm_capital_http_contract_preserves_atoms_and_single_super_administrator_approval(MarketTemplate template)
     {
         await using var host = await Host.CreateAsync(postgres: true, mmPilot: true);
         if (host is null) return;
-        var proposer = await host.SeedUserAsync(admin: true);
-        var approver = await host.SeedUserAsync(admin: true);
+        var proposer = await host.SeedUserAsync(admin: true, superAdmin: true);
+        var approver = await host.SeedUserAsync(admin: true, superAdmin: true);
         Guid marketId;
         Dictionary<Guid, int> probabilities;
         await using (var scope = host.Factory.Services.CreateAsyncScope())
@@ -92,11 +92,10 @@ public sealed partial class UserAdministrationTests
         Assert.Equal(TimeSpan.Zero, body.GetProperty("createdAt").GetDateTimeOffset().Offset);
         var confirm = route + $"/proposals/{request.Id}/confirm";
         var selfApproval = await first.PostAsJsonAsync(confirm, new { });
-        Assert.Equal(HttpStatusCode.BadRequest, selfApproval.StatusCode);
-        Assert.Equal("mm_capital_second_admin_required", (await selfApproval.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
-        var approved = await second.PostAsJsonAsync(confirm, new { });
+        Assert.Equal(HttpStatusCode.OK, selfApproval.StatusCode);
+        var approved = await first.PostAsJsonAsync(confirm, new { });
         Assert.Equal(HttpStatusCode.OK, approved.StatusCode);
-        Assert.Equal(approver.Id, (await approved.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("confirmedBy").GetGuid());
+        Assert.Equal(proposer.Id, (await approved.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("confirmedBy").GetGuid());
         var snapshot = await first.GetFromJsonAsync<JsonElement>(route);
         Assert.Equal(JsonValueKind.Null, snapshot.GetProperty("pendingProposal").ValueKind);
         var capital = snapshot.GetProperty("capital");
@@ -110,11 +109,25 @@ public sealed partial class UserAdministrationTests
         Assert.False(monitor.GetProperty("config").GetProperty("enabled").GetBoolean());
         Assert.Equal(request.FairValue!.ValidUntil, monitor.GetProperty("fairValueValidUntil").GetDateTimeOffset());
         Assert.Equal(capital.GetProperty("accountId").GetGuid(), monitor.GetProperty("config").GetProperty("systemAccountId").GetGuid());
-        Assert.Equal(HttpStatusCode.OK, (await second.PostAsJsonAsync(confirm, new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await first.PostAsJsonAsync(confirm, new { })).StatusCode);
         Assert.Equal(request.FairValue!.ValidUntil, capital.GetProperty("fairValue").GetProperty("validUntil").GetDateTimeOffset());
         var settings = new MarketMakerConfiguration(capital.GetProperty("accountId").GetGuid(), true,
             MaxCashBudgetAtoms: 200_000, MaxInventoryPerOutcome: 100, Reason: "Start reviewed valuation");
         var mmRoute = $"/api/admin/markets/{marketId}/market-maker";
+        await using (var scope = host.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+            var now = DateTimeOffset.UtcNow;
+            var categoryId = await (from market in db.Markets join occurrence in db.Events on market.EventId equals occurrence.Id
+                where market.Id == marketId select occurrence.CategoryId).SingleAsync();
+            var central = await db.SystemTradingSettings.SingleAsync();
+            var global = RiskProfile.Create(null, 1, proposer.Id, now, 1_000_000, 1_000_000, 1_000_000,
+                10_000_000, 100_000_000, 1_000_000, 1_000_000, 1_000_000);
+            var categoryProfile = RiskProfile.Create(categoryId, 1, proposer.Id, now, null, null, null, null, null, null, null, null);
+            central.Update(SystemTradingSettings.ExchangeWithMm, global.Id, 3, 4, now);
+            db.AddRange(global, categoryProfile, MarketMakingCategorySettings.Create(categoryId, true, categoryProfile.Id, now));
+            await db.SaveChangesAsync();
+        }
         var started = await first.PutAsJsonAsync(mmRoute, settings);
         Assert.Equal(HttpStatusCode.OK, started.StatusCode);
         Assert.True((await started.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("refreshed").GetBoolean());
@@ -125,7 +138,7 @@ public sealed partial class UserAdministrationTests
         var confirmedAudit = await auditDb.OutboxMessages.SingleAsync(x => x.Type == "admin.mm-capital-confirmed");
         var metadata = AdminActionAudit.ReadMetadata(confirmedAudit.PayloadJson);
         Assert.NotNull(metadata);
-        Assert.Equal(approver.Id, metadata.ActorId);
+        Assert.Equal(proposer.Id, metadata.ActorId);
         Assert.Equal(marketId.ToString(), metadata.EntityId);
         Assert.Equal(request.Reason, metadata.Reason);
         var switches = await auditDb.OutboxMessages.Where(x => x.Type == "admin.mm-switch").OrderBy(x => x.OccurredAt).ToArrayAsync();

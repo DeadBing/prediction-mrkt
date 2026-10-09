@@ -22,7 +22,8 @@ internal sealed class EfMarketMakerService(
     IConfiguration configuration,
     TimeProvider clock,
     ILogger<EfMarketMakerService> logger,
-    IMarketMakerCapitalService capitalService) : IMarketMakerService
+    IMarketMakerCapitalService capitalService,
+    IPlatformSafetyService? platformSafety = null) : IMarketMakerService
 {
     public async Task<MarketMakerRefreshResult> ConfigureMarketAsync(Guid marketId, MarketMakerConfiguration request, Guid actorId, CancellationToken cancellationToken = default)
     {
@@ -35,7 +36,9 @@ internal sealed class EfMarketMakerService(
             if (request.Enabled) await PlatformSafetyGate.AcquireSharedAndEnsureOperationalAsync(db, cancellationToken);
             else await PlatformSafetyGate.AcquireSharedAsync(db, cancellationToken);
             await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+            if (request.Enabled) await MarketMakingControlReadModel.AcquireExecutionLockAsync(db, cancellationToken);
             db.ChangeTracker.Clear();
+            await RequireSuperAdminAsync(actorId, cancellationToken);
             if (!await db.Markets.AnyAsync(x => x.Id == marketId, cancellationToken)) throw new DomainException("Market was not found.");
             var account = await db.WalletAccounts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.SystemAccountId, cancellationToken);
             if (account?.Kind is not (WalletAccountKind.SystemMarketMaker or WalletAccountKind.MarketMakerRisk)) throw new DomainException("Configured MM account is not a system market-maker account.");
@@ -80,7 +83,9 @@ internal sealed class EfMarketMakerService(
             if (active) await PlatformSafetyGate.AcquireSharedAsync(db, cancellationToken);
             else await PlatformSafetyGate.AcquireSharedAndEnsureOperationalAsync(db, cancellationToken);
             await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+            if (!active) await MarketMakingControlReadModel.AcquireExecutionLockAsync(db, cancellationToken);
             db.ChangeTracker.Clear();
+            await RequireSuperAdminAsync(actorId, cancellationToken);
             var config = await db.MarketMakerConfigs.SingleOrDefaultAsync(x => x.MarketId == marketId, cancellationToken);
             if (config is null) return null;
             if (!active) await RequireCapitalAsync(marketId, config.SystemAccountId, cancellationToken);
@@ -114,7 +119,12 @@ internal sealed class EfMarketMakerService(
             logger.LogError(exception, "Market maker refresh failed for {MarketId}; activating kill switch", marketId);
             try
             {
-                await HaltAfterFailureAsync(marketId, exception.Message, cancellationToken);
+                var ledgerFailure = exception.Message.Contains("collateral", StringComparison.OrdinalIgnoreCase) ||
+                    exception.Message.Contains("ledger", StringComparison.OrdinalIgnoreCase);
+                var criticalReason = ledgerFailure ? "mm_ledger_unhealthy" : exception is OverflowException ||
+                    exception.Message is "mm_risk_engine_not_ready" or "mm_capital_insufficient_funds" ? "mm_critical_risk_error" : null;
+                await HaltAfterFailureAsync(marketId, exception.Message, cancellationToken, criticalReason);
+                if (ledgerFailure && platformSafety is not null) await platformSafety.ReconcileAndStopAsync(cancellationToken);
             }
             catch (Exception stopException) when (stopException is not OperationCanceledException)
             {
@@ -132,6 +142,7 @@ internal sealed class EfMarketMakerService(
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken) : null;
         await PlatformSafetyGate.AcquireSharedAsync(db, cancellationToken);
         await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+        await MarketMakingControlReadModel.AcquireExecutionLockAsync(db, cancellationToken);
         db.ChangeTracker.Clear();
         var market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken)
             ?? throw new DomainException("Market was not found.");
@@ -154,11 +165,39 @@ internal sealed class EfMarketMakerService(
         }
         await PlatformSafetyGate.AcquireSharedAndEnsureOperationalAsync(db, cancellationToken);
 
+        var settings = await db.SystemTradingSettings.AsNoTracking().SingleOrDefaultAsync(x => x.Id == SystemTradingSettings.SingletonId, cancellationToken);
+        var categoryId = await db.Events.Where(x => x.Id == market.EventId).Select(x => x.CategoryId).SingleAsync(cancellationToken);
+        var categorySettings = await db.MarketMakingCategorySettings.AsNoTracking().SingleOrDefaultAsync(x => x.CategoryId == categoryId, cancellationToken);
+        var categoryActive = await db.Categories.AsNoTracking().AnyAsync(x => x.Id == categoryId && x.IsActive, cancellationToken);
+        var profiles = await db.RiskProfiles.AsNoTracking().Where(x => x.Id == (settings == null ? null : settings.RiskProfileId) ||
+            x.Id == (categorySettings == null ? null : (Guid?)categorySettings.RiskProfileId)).ToListAsync(cancellationToken);
+        var globalLimits = MarketMakingControlReadModel.Limits(profiles.SingleOrDefault(x => x.Id == settings?.RiskProfileId));
+        var categoryLimits = MarketMakingControlReadModel.Effective(globalLimits,
+            MarketMakingControlReadModel.Overrides(profiles.SingleOrDefault(x => x.Id == categorySettings?.RiskProfileId)));
+        var usage = await MarketMakingControlReadModel.ReadUsageAsync(db, clock.GetUtcNow(), cancellationToken);
+        var categoryUsage = usage.Categories.GetValueOrDefault(categoryId) ?? new MarketMakingCategoryUsage(0, 0, 0, 0, 0);
+        if (settings?.Mode != SystemTradingSettings.ExchangeWithMm || categorySettings?.Enabled != true || !categoryActive ||
+            usage.DailyVolumeAtoms >= globalLimits.DailyVolumeLimitAtoms || usage.MonthlyVolumeAtoms >= globalLimits.MonthlyVolumeLimitAtoms ||
+            categoryUsage.DailyVolumeAtoms >= categoryLimits.DailyVolumeLimitAtoms || categoryUsage.MonthlyVolumeAtoms >= categoryLimits.MonthlyVolumeLimitAtoms ||
+            MarketMakingExecutionPolicy.StopLoss(globalLimits, usage.DailyPnlAtoms, usage.MonthlyPnlAtoms) is not null ||
+            MarketMakingExecutionPolicy.StopLoss(categoryLimits, categoryUsage.DailyPnlAtoms, categoryUsage.MonthlyPnlAtoms) is not null)
+        {
+            await RecordSuccessAsync(marketId, market.BookVersion, cancellationToken);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+            return new MarketMakerRefreshResult(marketId, false, false, 0, cancelled, null);
+        }
+
         var wallet = await db.WalletAccounts.AsNoTracking().SingleAsync(x => x.Id == config.SystemAccountId, cancellationToken);
         if (wallet.Kind != WalletAccountKind.MarketMakerRisk) throw new DomainException("mm_capital_approval_required");
         var capital = await RequireCapitalAsync(marketId, config.SystemAccountId, cancellationToken);
         var initialRisk = await EfMarketMakerRisk.ReadAsync(db, capital, checked(wallet.AvailableAtoms + wallet.ReservedAtoms), cancellationToken);
-        if (initialRisk.WorstLossAtoms > capital.MaxLossAtoms) throw new DomainException("mm_capital_risk_limit");
+        var allRisks = await MarketMakingControlReadModel.ReadRisksAsync(db, cancellationToken);
+        var otherRisks = allRisks.Where(x => x.MarketId != marketId).ToArray();
+        var profileMarketRisk = new[] {
+            Math.Max(initialRisk.WorstLossAtoms, Math.Min(globalLimits.GlobalRiskLimitAtoms, globalLimits.CapitalAtoms) - otherRisks.Sum(x => x.Risk.WorstLossAtoms)),
+            Math.Max(initialRisk.WorstLossAtoms, Math.Min(globalLimits.EventRiskLimitAtoms, categoryLimits.EventRiskLimitAtoms) - otherRisks.Where(x => x.EventId == market.EventId).Sum(x => x.Risk.WorstLossAtoms)),
+            Math.Max(initialRisk.WorstLossAtoms, Math.Min(categoryLimits.GlobalRiskLimitAtoms, categoryLimits.CapitalAtoms) - otherRisks.Where(x => x.CategoryId == categoryId).Sum(x => x.Risk.WorstLossAtoms)),
+            Math.Max(initialRisk.WorstLossAtoms, capital.MaxLossAtoms) }.Min();
         var outcomes = await db.Outcomes.AsNoTracking().Where(x => x.MarketId == marketId).OrderBy(x => x.SortOrder).ToListAsync(cancellationToken);
         var outcomeIds = outcomes.Select(x => x.Id).ToArray();
         var positions = await db.Positions.AsNoTracking().Where(x => x.AccountId == config.SystemAccountId && outcomeIds.Contains(x.OutcomeId))
@@ -169,39 +208,66 @@ internal sealed class EfMarketMakerService(
         MarketMakerQuoteSafety.ValidateFairValue(market, outcomeIds, fairValue, clock.GetUtcNow());
         var inputs = outcomes.Select(outcome => new MarketMakerOutcomeInput(outcome.Id,
             fairValue!.ProbabilitiesBps[outcome.Id], outcome.SortOrder, positions.GetValueOrDefault(outcome.Id)?.Quantity ?? 0)).ToArray();
-        var plan = MarketMakerQuotePlanner.Build(inputs, config.SpreadAtoms, config.Levels, config.LevelSpacingAtoms,
-            config.QuoteSize, config.MaxCashBudgetAtoms, wallet.AvailableAtoms, config.MaxInventoryPerOutcome);
+        var plan = MarketMakerQuotePlanner.Build(inputs, config.SpreadAtoms, settings!.QuoteLevels, config.LevelSpacingAtoms,
+            settings.BaseQuoteSize, config.MaxCashBudgetAtoms, wallet.AvailableAtoms, config.MaxInventoryPerOutcome);
+        var participantOrders = await db.Orders.AsNoTracking().Where(x => x.MarketId == marketId &&
+                x.Source != OrderSource.MarketMaker && x.AccountId != config.SystemAccountId &&
+                (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled) &&
+                !db.WalletAccounts.Any(w => w.Id == x.AccountId && w.OwnerUserId.HasValue &&
+                    db.Users.Any(u => u.Id == w.OwnerUserId && u.IsBlocked)))
+            .Select(x => new MarketMakerLiquidity(x.OutcomeId, x.Side, x.LimitPriceAtoms, x.Quantity - x.FilledQuantity))
+            .ToListAsync(cancellationToken);
+        if (MarketConstants.SupportsParticipantMint(market.Template, outcomeIds.Length))
+            participantOrders.AddRange(participantOrders.Where(x => x.Side == OrderSide.Buy)
+                .Select(x => new MarketMakerLiquidity(outcomeIds.Single(id => id != x.OutcomeId), OrderSide.Sell,
+                    MarketConstants.PayoutAtoms - x.PriceAtoms, x.Quantity)).ToArray());
+        var supplementalQuotes = MarketMakerQuotePlanner.Supplement(plan.Quotes, participantOrders);
 
         // Visible only inside this replacement transaction; a failed refresh rolls the lease back as well.
         await RecordSuccessAsync(marketId, market.BookVersion, cancellationToken);
         var placed = 0;
-        foreach (var quote in plan.Quotes.OrderBy(x => x.Level).ThenBy(x => x.OutcomeId).ThenBy(x => x.Side))
+        foreach (var quote in supplementalQuotes.OrderBy(x => x.Level).ThenBy(x => x.OutcomeId).ThenBy(x => x.Side))
         {
             var currentWallet = await db.WalletAccounts.AsNoTracking().SingleAsync(x => x.Id == config.SystemAccountId, cancellationToken);
             var risk = await EfMarketMakerRisk.ReadAsync(db, capital, checked(currentWallet.AvailableAtoms + currentWallet.ReservedAtoms), cancellationToken);
-            var quantity = MarketMakerRiskCalculator.AllowedQuantity(risk, capital.MaxLossAtoms,
+            var quantity = MarketMakerRiskCalculator.AllowedQuantity(risk, profileMarketRisk,
                 new MarketMakerRiskOrder(quote.OutcomeId, quote.Side, quote.PriceAtoms, quote.Quantity));
             if (quantity == 0) continue;
             var clientOrderId = DeterministicGuid($"mm:{config.Id}:{refreshVersion}:{quote.OutcomeId}:{quote.Side}:{quote.Level}:{quote.PriceAtoms}");
-            await orderCommands.PlaceAsync(new PlaceOrderCommand(config.SystemAccountId, marketId, quote.OutcomeId, quote.Side,
+            var placement = await orderCommands.PlaceAsync(new PlaceOrderCommand(config.SystemAccountId, marketId, quote.OutcomeId, quote.Side,
                 OrderTimeInForce.GoodTillCancelled, OrderSource.MarketMaker, quote.PriceAtoms, quantity, clientOrderId), cancellationToken);
             db.ChangeTracker.Clear();
             placed++;
+            if (placement.Fills.Count == 0) continue;
+            var stillEnabled = await db.SystemTradingSettings.AsNoTracking().AnyAsync(x => x.Id == SystemTradingSettings.SingletonId &&
+                x.Mode == SystemTradingSettings.ExchangeWithMm, cancellationToken) &&
+                await db.MarketMakingCategorySettings.AsNoTracking().AnyAsync(x => x.CategoryId == categoryId && x.Enabled, cancellationToken);
+            var filledUsage = await MarketMakingControlReadModel.ReadUsageAsync(db, clock.GetUtcNow(), cancellationToken);
+            var filledCategory = filledUsage.Categories.GetValueOrDefault(categoryId) ?? new MarketMakingCategoryUsage(0, 0, 0, 0, 0);
+            if (!stillEnabled || filledUsage.DailyVolumeAtoms >= globalLimits.DailyVolumeLimitAtoms ||
+                filledUsage.MonthlyVolumeAtoms >= globalLimits.MonthlyVolumeLimitAtoms ||
+                filledCategory.DailyVolumeAtoms >= categoryLimits.DailyVolumeLimitAtoms ||
+                filledCategory.MonthlyVolumeAtoms >= categoryLimits.MonthlyVolumeLimitAtoms)
+            {
+                cancelled += await CancelOwnOrdersAsync(marketId, config.SystemAccountId, cancellationToken);
+                break;
+            }
         }
-        if (placed == 0 && plan.Quotes.Count > 0) throw new DomainException("mm_capital_risk_limit");
         var bookVersion = await db.Markets.AsNoTracking().Where(x => x.Id == marketId).Select(x => x.BookVersion).SingleAsync(cancellationToken);
         await RecordSuccessAsync(marketId, bookVersion, cancellationToken);
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         return new MarketMakerRefreshResult(marketId, true, false, placed, cancelled, null);
     }
 
-    private async Task HaltAfterFailureAsync(Guid marketId, string error, CancellationToken cancellationToken)
+    private async Task HaltAfterFailureAsync(Guid marketId, string error, CancellationToken cancellationToken, string? criticalReason = null)
     {
         // RefreshLockedAsync has already rolled back. Cleanup must remain available during platform safe-stop.
         db.ChangeTracker.Clear();
         await using var transaction = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken) : null;
+        await PlatformSafetyGate.AcquireSharedAsync(db, cancellationToken);
         await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+        await MarketMakingControlReadModel.AcquireExecutionLockAsync(db, cancellationToken);
         var config = await db.MarketMakerConfigs.SingleOrDefaultAsync(x => x.MarketId == marketId, cancellationToken);
         if (config is null) return;
         await CancelOwnOrdersAsync(marketId, config.SystemAccountId, cancellationToken);
@@ -211,6 +277,13 @@ internal sealed class EfMarketMakerService(
         if (state is null) { state = MarketMakerState.Create(marketId, clock.GetUtcNow()); db.MarketMakerStates.Add(state); }
         config.SetKillSwitch(true, clock.GetUtcNow());
         state.RecordError(error, clock.GetUtcNow());
+        if (criticalReason is not null)
+        {
+            var settings = await db.SystemTradingSettings.SingleOrDefaultAsync(x => x.Id == SystemTradingSettings.SingletonId, cancellationToken);
+            settings?.Stop(criticalReason, clock.GetUtcNow());
+            db.OutboxMessages.Add(OutboxMessage.CreateSystem("system.market-making-stopped",
+                JsonSerializer.Serialize(new { reason = criticalReason, marketId, error }), clock.GetUtcNow()));
+        }
         await db.SaveChangesAsync(cancellationToken);
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
     }
@@ -219,6 +292,20 @@ internal sealed class EfMarketMakerService(
     {
         try { await capitalService.ReturnSettledAsync(maxMarkets, cancellationToken); }
         catch (DomainException exception) { logger.LogWarning(exception, "MM capital return deferred; quote cancellation remains available"); }
+        db.ChangeTracker.Clear();
+        if (await db.MarketMakerConfigs.AsNoTracking().AnyAsync(cancellationToken))
+        {
+            await using var stopTransaction = db.Database.IsRelational()
+                ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken) : null;
+            await PlatformSafetyGate.AcquireSharedAsync(db, cancellationToken);
+            await MarketMakingControlReadModel.AcquireExecutionLockAsync(db, cancellationToken);
+            await MarketMakingControlReadModel.EnforceAutomaticStopsAsync(db, clock.GetUtcNow(), cancellationToken);
+            if (stopTransaction is not null) await stopTransaction.CommitAsync(cancellationToken);
+            db.ChangeTracker.Clear();
+        }
+        if (platformSafety is not null && await db.SystemTradingSettings.AsNoTracking().AnyAsync(
+                x => x.StopReason == "mm_ledger_unhealthy", cancellationToken))
+            await platformSafety.ReconcileAndStopAsync(cancellationToken);
         var unapprovedMarketIds = await db.Orders.AsNoTracking().Where(order => order.Source == OrderSource.MarketMaker &&
             (order.Status == OrderStatus.Open || order.Status == OrderStatus.PartiallyFilled) &&
             !db.MarketMakerCapitals.Any(capital => capital.MarketId == order.MarketId && capital.AccountId == order.AccountId && capital.ReturnedAt == null))
@@ -257,6 +344,7 @@ internal sealed class EfMarketMakerService(
         var ids = await db.MarketMakerConfigs.AsNoTracking()
             .Where(config =>
                 (config.Enabled && !config.KillSwitch && db.Markets.Any(market => market.Id == config.MarketId && market.Status == MarketStatus.Open)) ||
+                db.MarketMakerCapitals.Any(capital => capital.MarketId == config.MarketId && capital.ReturnedAt == null) ||
                 db.Orders.Any(order => order.MarketId == config.MarketId && order.AccountId == config.SystemAccountId &&
                     order.Source == OrderSource.MarketMaker && (order.Status == OrderStatus.Open || order.Status == OrderStatus.PartiallyFilled)))
             .OrderBy(x => db.MarketMakerStates.Where(state => state.MarketId == x.MarketId)
@@ -280,10 +368,17 @@ internal sealed class EfMarketMakerService(
         var capital = await db.MarketMakerCapitals.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == marketId &&
             x.AccountId == accountId && x.ReturnedAt == null, ct);
         if (capital is null) throw new DomainException("mm_capital_approval_required");
+        if (capital.PnlBasisVersion < 1) throw new DomainException("mm_pnl_basis_legacy");
         var limit = MarketMakerRuntimeOptions.Read(configuration).MaxPilotLossAtoms;
         var used = await db.MarketMakerCapitals.SumAsync(x => (long?)(x.ReservedRiskAtoms + x.FinalLossAtoms), ct) ?? 0;
         if (limit <= 0 || used > limit) throw new DomainException("mm_capital_pilot_limit_exceeded");
         return capital;
+    }
+
+    private async Task RequireSuperAdminAsync(Guid actorId, CancellationToken ct)
+    {
+        if (!await db.Users.AsNoTracking().AnyAsync(x => x.Id == actorId && x.Role == UserRole.Admin &&
+                x.IsSuperAdmin && !x.IsBlocked, ct)) throw new DomainException("mm_super_admin_required");
     }
 
     private async Task<MarketMakerRefreshResult> EnforceDisabledRuntimeAsync(Guid marketId, CancellationToken cancellationToken)
@@ -299,6 +394,17 @@ internal sealed class EfMarketMakerService(
             .ToListAsync(cancellationToken);
         if (staleOrders.Count == 0)
             return new MarketMakerRefreshResult(marketId, false, false, 0, 0, null);
+
+        var exchangeOnly = !await db.SystemTradingSettings.AsNoTracking().AnyAsync(
+            x => x.Id == SystemTradingSettings.SingletonId && x.Mode == SystemTradingSettings.ExchangeWithMm, cancellationToken);
+        var approvedAccountIds = await db.MarketMakerCapitals.AsNoTracking().Where(x => x.MarketId == marketId && x.ReturnedAt == null)
+            .Select(x => x.AccountId).ToArrayAsync(cancellationToken);
+        if (exchangeOnly && staleOrders.All(x => approvedAccountIds.Contains(x.AccountId)))
+        {
+            foreach (var order in staleOrders) await orderCommands.CancelAsync(order.AccountId, order.Id, cancellationToken);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+            return new MarketMakerRefreshResult(marketId, false, false, 0, staleOrders.Count, null);
+        }
 
         try
         {

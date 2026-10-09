@@ -38,8 +38,11 @@ import {
 } from "./mock-data";
 import { eventTypeOf } from "./catalog-localization";
 import { mockClientData } from "./client-operations-mock";
+import { mapMarketMakingSnapshot, type BackendMarketMakingSnapshot } from "./market-making";
+import { createMockMarketMakingSnapshot } from "./market-making-mock";
 
 class MockAdminApi implements AdminApi {
+  async getMarketMaking() { return createMockMarketMakingSnapshot(); }
   async getDashboard(): Promise<DashboardData> {
     return dashboardData;
   }
@@ -198,6 +201,8 @@ const listQuery = (options?: { status?: string; limit?: number }) => {
 
 class HttpAdminApi implements AdminApi {
   constructor(private readonly baseUrl: string) {}
+
+  async getMarketMaking() { return mapMarketMakingSnapshot(await this.request<BackendMarketMakingSnapshot>("/admin/market-making")); }
 
   clientData<T>(resource: string, query: string) {
     return this.request<T>(`/admin/clients/${resource}${query ? `?${query}` : ""}`);

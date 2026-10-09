@@ -1,0 +1,43 @@
+# Central Market Making contract
+
+This contract implements the operator's Market Making specification dated 2026-10-09. [ADR 0003](adr/0003-central-market-making.md) records the approved risk design. Central settings supplement the existing [isolated capital and fair-value pilot](market-maker-pilot.md).
+
+## Permission and readiness
+
+`EXCHANGE_ONLY` is the initial persisted mode. `EXCHANGE_WITH_MM` permits eligible, explicitly funded markets only in selected categories. Runtime disabled, platform safe-stop, missing approved capital/evidence, an expired quote lease, a halted risk engine, insufficient capital or a non-tradeable market still prevent MM execution.
+
+The administrator must be an active `SUPER_ADMIN` for central settings, per-market quote controls and capital/fair-value approval. Enabling and increasing limits require a confirmation of the selected categories and reviewed limits by the same administrator; a second administrator and extra 2FA are not required. The same SUPER_ADMIN may confirm their own exact saved capital proposal; funding retries remain idempotent. Configuration changes have an expected revision and immutable actor/reason/before/after audit history. Decreases apply before the next execution and do not rewrite historical fills or open positions. The historical pilot's second-admin MM rule is superseded; resolution/correction approval rules are unchanged.
+
+Activation checks the runtime, platform safety, requested capital, approved eligible markets and the persisted Worker/risk readiness. A rejected check returns its reason. Central activation never funds wallets, generates a probability estimate, renews expired evidence or automatically enables future markets.
+
+## Limits and monitoring
+
+Every money setting and monitor value is stored/transmitted in atoms; the UI edits VUSD. `10_000 atoms = 1 VUSD`. Capital is funding, order/volume limits are executed notional and risk limits are scenario loss. They are not interchangeable.
+
+Global settings include MM Capital, Global Risk Limit, Event Risk Limit, Daily/Monthly Volume Limit, Max Order Size, Daily/Monthly Stop-Loss, Quote Levels (default 3) and Base Quote Size (default 4). A category may override the applicable limits; an unset override inherits globally. Aggregate global limits always remain binding.
+
+The monitor reports status, free capital, current worst-case risk, daily/monthly executed MM volume, daily/monthly realized P&L, active MM orders, category usage and the UTC observation timestamp. The UI polls without navigation or page reload and preserves unsaved form values.
+
+All periods use UTC: the daily window is `[00:00 UTC, next 00:00 UTC)`, and the monthly window begins on the first day at `00:00 UTC`. Fills exactly on the boundary belong to the new period; future-dated rows are excluded. MM volume counts the immutable MM trade once and excludes participant-only trades. P&L sums the recorded realized results of MM sale/settlement position movements in their realization period; allocation and Treasury movements are not trading profit. New approved complete sets assign their full cost basis to outcomes using the approved fair-value weights with deterministic integer remainder. The persisted P&L-basis version records this policy. Legacy basis versions or unknown current-month realized history fail closed for new MM exposure; immutable history is not rewritten or guessed.
+
+Scenario risk evaluates every outcome using MM cash (including reserves) and inventory (including reserved tokens). The per-market capital envelope additionally counts adverse partial fills of remaining MM orders. Central event usage sums current position losses of its unfinished markets conservatively; global usage sums unfinished losses without cross-event profit offsets. A candidate fill is simulated against these terminal outcomes before execution. The engine rechecks the effective category/global limits under the same locks as execution.
+
+## Execution and Smart Liquidity
+
+The existing Matching Engine continues best-price then time priority, Transfer and binary complete-set matching. No separate MM matching/ledger/settlement path is introduced. Every MM candidate is checked before mutation; only its permitted quantity reaches matching. A clipped MM fill can coexist with additional participant fills. Unfilled participant GTC quantity remains active.
+
+Quote Engine prices, spreads and fair-value policy remain unchanged. For each proposed side/level, competitive participant quantity at prices equal to or better than that proposed quote reduces MM depth. Quantity already used at a better level is not counted again. Noncompetitive orders do not suppress MM quotes. Quote Levels and Base Quote Size remain the only new depth controls; there is no Target Liquidity.
+
+Central OFF, disabled category or an automatic stop prevents new MM quotes and execution and cancels unfilled MM orders. Participant orders remain. Existing MM positions and obligations continue to the ordinary resolution/challenge/settlement flow.
+
+Daily stop-loss pauses until manual resumption after the UTC day. Monthly stop-loss disables until manual re-enabling. Critical capital/Risk errors require manual recovery. Ledger invariant failures use the existing platform kill switch. Passing time or a Worker restart does not automatically resume MM after a latched stop.
+
+## Transactions and rollout
+
+MM execution/refresh, funding/return and MM settlement use the existing shared platform safety gate, market/grouped-market lock and persisted `system_trading_settings` singleton row before collateral, position or wallet mutation. This serializes cross-market risk, volume and realized P&L. Treasury remains in the deterministic wallet order used for actual money transfers, avoiding an inversion with compensation/dispute paths. Central configuration uses the exclusive safety gate and singleton row so a decrease or OFF change cannot race a fill. Worker stop evaluation releases its singleton transaction before per-market cleanup. Journals, fills, positions, wallet holds, risk/usage state and outbox commit atomically. A quote refresh that reaches a stop commits its permitted partial fills and stop, cancels only MM remainders and stops planning. Network/provider I/O remains outside these locks.
+
+Apply `20261009095628_MarketMakingControl` with every MM runtime disabled, update all API and Worker binaries, then review readiness and enable explicitly. Migration seeds central OFF, disables prior quote configurations, adds explicit SUPER_ADMIN capability and versioned profiles, and preserves existing capital, approval, inventory, fill, journal and audit rows. Prior MM capital receives legacy P&L-basis version zero and cannot reopen exposure until safely reconciled. Existing administrators do not gain blanket SUPER_ADMIN capability; explicitly opt in the configured bootstrap administrator with `Seed:AdminIsSuperAdmin` / `SEED_ADMIN_IS_SUPER_ADMIN` (default false). Keep OFF across any overlap with old binaries. Configuration and economic history make destructive rollback unsafe; use a compatible forward repair.
+
+## Verification
+
+Pure tests cover competitive liquidity, price boundaries, adverse scenario loss and partial quantity limits. Disposable PostgreSQL tests cover fresh/previous-schema migration, cross-market shared volume/risk limits, stop/cancel behavior, matching price-time priority, partial GTC remainder, and transactionally balanced journals. API tests cover `SUPER_ADMIN`, CSRF, revision/confirmation and explicit readiness errors. The applicable full repository gates are required; PostgreSQL fixtures that return because no connection was provided do not count as race coverage.

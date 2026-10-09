@@ -38,6 +38,17 @@ public static class MarketMakerRiskCalculator
         return allowed;
     }
 
+    public static MarketMakerRisk ApplyExecution(MarketMakerRisk risk, MarketMakerRiskOrder execution)
+    {
+        var outcomes = risk.Outcomes.Select(outcome =>
+        {
+            var change = checked(UnitChange(outcome.OutcomeId, execution) * execution.Quantity);
+            return outcome with { TerminalAtoms = checked(outcome.TerminalAtoms + change),
+                ProfitLossAtoms = checked(outcome.ProfitLossAtoms + change) };
+        }).ToArray();
+        return new MarketMakerRisk(Math.Max(0, checked(-outcomes.Min(x => x.ProfitLossAtoms))), outcomes);
+    }
+
     private static long UnitChange(Guid winner, MarketMakerRiskOrder order)
     {
         long payout = winner == order.OutcomeId ? MarketConstants.PayoutAtoms : 0;

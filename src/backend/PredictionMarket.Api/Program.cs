@@ -127,7 +127,9 @@ if (googleAuth.Enabled)
 }
 builder.Services.AddAuthorizationBuilder()
     .AddPolicy(AuthPolicies.User, policy => policy.RequireAuthenticatedUser().RequireRole(nameof(UserRole.User), nameof(UserRole.Admin)))
-    .AddPolicy(AuthPolicies.Admin, policy => policy.RequireAuthenticatedUser().RequireRole(nameof(UserRole.Admin)));
+    .AddPolicy(AuthPolicies.Admin, policy => policy.RequireAuthenticatedUser().RequireRole(nameof(UserRole.Admin)))
+    .AddPolicy(AuthPolicies.SuperAdmin, policy => policy.RequireAuthenticatedUser().RequireRole(nameof(UserRole.Admin))
+        .RequireClaim(AuthPolicies.SuperAdminClaim, "true"));
 builder.Services.AddAntiforgery(options => { options.HeaderName = "X-CSRF-TOKEN"; options.Cookie.Name = "prediction_market_csrf"; options.Cookie.SameSite = SameSiteMode.Lax; });
 var corsEnabled = builder.Configuration.GetValue("Cors:Enabled", true);
 if (corsEnabled)
@@ -230,6 +232,7 @@ app.MapPredictionMarketEndpoints();
 app.MapDisputeEndpoints();
 app.MapAdminEndpoints();
 app.MapAdminReadEndpoints();
+app.MapMarketMakingEndpoints();
 app.MapClientOperationsEndpoints();
 app.MapResolutionCorrectionEndpoints();
 app.MapHub<MarketHub>("/hubs/market");

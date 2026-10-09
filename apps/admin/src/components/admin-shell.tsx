@@ -139,6 +139,11 @@ const navigation: Array<{ label?: string; items: Array<{ href: string; label: st
     "label": "Управление рынком",
     "items": [
       {
+        "href": "/market-making",
+        "label": "Market Making",
+        "icon": "activity"
+      },
+      {
         "href": "/events",
         "label": "События и рынки",
         "icon": "layers"
@@ -163,6 +168,7 @@ const navigation: Array<{ label?: string; items: Array<{ href: string; label: st
 ];
 
 const titles: Record<string, string> = {
+  "market-making": "Market Making",
   events: "События и рынки",
   markets: "Мониторинг рынка",
   resolution: "Центр решений",

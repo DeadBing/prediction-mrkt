@@ -212,10 +212,10 @@ public static class AdminEndpoints
         });
         admin.MapPost("/markets/{id:guid}/market-maker/capital/proposals", async (Guid id, MarketMakerCapitalRequest request,
             System.Security.Claims.ClaimsPrincipal principal, IMarketMakerCapitalService service, CancellationToken ct) =>
-            Results.Ok(await service.ProposeAsync(id, principal.GetUserId(), request, ct))).RequireAntiforgery();
+            Results.Ok(await service.ProposeAsync(id, principal.GetUserId(), request, ct))).RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
         admin.MapPost("/markets/{id:guid}/market-maker/capital/proposals/{proposalId:guid}/confirm", async (Guid id, Guid proposalId,
             System.Security.Claims.ClaimsPrincipal principal, IMarketMakerCapitalService service, CancellationToken ct) =>
-            Results.Ok(await service.ConfirmAsync(id, proposalId, principal.GetUserId(), ct))).RequireAntiforgery();
+            Results.Ok(await service.ConfirmAsync(id, proposalId, principal.GetUserId(), ct))).RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
         admin.MapPut("/markets/{id:guid}/market-maker", async (Guid id, MarketMakerConfiguration request, PredictionMarketDbContext db,
             IMarketMakerService service, IConfiguration configuration, System.Security.Claims.ClaimsPrincipal principal, CancellationToken ct) =>
         {
@@ -229,7 +229,7 @@ public static class AdminEndpoints
             if (existingAccountId.HasValue && existingAccountId != request.SystemAccountId)
                 return Results.Conflict(new { error = "system_account_is_immutable" });
             return Results.Ok(await service.ConfigureMarketAsync(id, request, principal.GetUserId(), ct));
-        }).RequireAntiforgery();
+        }).RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
         admin.MapPost("/markets/{id:guid}/market-maker/kill-switch", async (Guid id, KillSwitchRequest request,
             IMarketMakerService service, IConfiguration configuration, System.Security.Claims.ClaimsPrincipal principal, CancellationToken ct) =>
         {
@@ -237,7 +237,7 @@ public static class AdminEndpoints
                 return Results.Conflict(new { error = "market_maker_runtime_disabled" });
             return await service.SetKillSwitchAsync(id, request.Active, principal.GetUserId(), request.Reason, ct) is { } result
                 ? Results.Ok(result) : Results.NotFound();
-        }).RequireAntiforgery();
+        }).RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
 
         // Activation only decides whether the next occurrence opens. Occurrences that already exist keep running to
         // settlement, because turning a country or city off must never strand participant exposure.

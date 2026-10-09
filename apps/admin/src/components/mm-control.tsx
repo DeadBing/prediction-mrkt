@@ -45,6 +45,7 @@ export function MmControl({ marketId, initial, mockMode }: {
   const [fairDraft, setFairDraft] = useState({ source: "", observedAt: "", validUntil: "", probabilitiesBps: {} as Record<string, number> });
   const [switchReason, setSwitchReason] = useState("");
   const [adminId, setAdminId] = useState(mockMode ? "mock-admin" : "");
+  const [isSuperAdmin, setIsSuperAdmin] = useState(mockMode);
   const [expanded, setExpanded] = useState(false);
   const [now, setNow] = useState(0);
   const [loading, setLoading] = useState(!mockMode);
@@ -75,7 +76,7 @@ export function MmControl({ marketId, initial, mockMode }: {
         ]);
         if (cancelled || current !== version.current) return;
         setSnapshot(remote); setBudget(remoteBudget); setFresh(true); setNow(Date.now());
-        if (admin) setAdminId(admin.id);
+        if (admin) { setAdminId(admin.id); setIsSuperAdmin(admin.isSuperAdmin === true); }
         if (first) {
           if (remote) setConfig(savedMarketMakerConfig(remote.config));
           if (remoteBudget.capital) setDraft((previous) => ({ ...previous,
@@ -96,6 +97,7 @@ export function MmControl({ marketId, initial, mockMode }: {
 
   const mutate = async (requested: Action) => {
     if (busy.current) return;
+    if (!isSuperAdmin) { setFeedback({ error: true, text: "Изменять Market Making может только SUPER_ADMIN." }); return; }
     if ((requested === "start" || (requested === "kill" && killSwitch)) && switchReason.trim().length < 5) {
       setFeedback({ error: true, text: "Укажите причину переключения MM: от 5 до 1000 символов" }); return;
     }
@@ -150,7 +152,7 @@ export function MmControl({ marketId, initial, mockMode }: {
       }
       if (requested === "propose") proposalRetry.current = null;
       setFeedback({ error: !!error, text: error ? marketMakerErrorMessage(error) : requested === "propose"
-        ? "Предложение сохранено. Требуется другой администратор." : requested === "confirm"
+        ? "Предложение сохранено. Подтвердите параметры как SUPER_ADMIN." : requested === "confirm"
           ? "Капитал согласован. Можно запустить утверждённые котировки." : "Состояние MM обновлено" });
     } catch (error) {
       if (current === version.current) setFeedback({ error: true,
@@ -170,7 +172,7 @@ export function MmControl({ marketId, initial, mockMode }: {
 
   return <section className="panel mm-panel">
     <div className="mm-panel__top"><div><span className="section-icon"><Icon name="zap" width={19} height={19} /></span>
-      <div><h2>{t("System MM · риск-капитал")}</h2><p>{t("Отдельный бюджет рынка · согласование двумя администраторами")}</p></div></div>
+      <div><h2>{t("System MM · риск-капитал")}</h2><p>{t("Отдельный бюджет рынка · подтверждение SUPER_ADMIN")}</p></div></div>
       <Badge tone={status === "Котирование активно" ? "positive" : "neutral"}>{t(status)}</Badge></div>
     <p className="inline-feedback">{t("Последнее обновление: {value}", { value: heartbeatText })}</p>
     {!fresh && !loading ? <p className="inline-feedback inline-feedback--error">{t("Не удалось подтвердить состояние MM")}</p> : null}
@@ -200,16 +202,16 @@ export function MmControl({ marketId, initial, mockMode }: {
     <label className="mm-capital-reason">{t("Причина переключения MM")}<textarea maxLength={1000} value={switchReason}
       onChange={(event) => setSwitchReason(event.target.value)} /></label>
     <div className="mm-actions">
-      <button className="button button--primary" type="button" disabled={!!action || !snapshot || (stopped && !canStart)}
+      <button className="button button--primary" type="button" disabled={!isSuperAdmin || !!action || !snapshot || (stopped && !canStart)}
         onClick={() => void mutate(stopped ? "start" : "stop")}>{t(stopped ? "Запустить утверждённые котировки" : "Остановить котирование")}</button>
       <button className={`button ${killSwitch ? "button--secondary" : "button--danger"}`} type="button"
-        disabled={!!action || !snapshot || (killSwitch && (!fresh || !runtime || !capital || terminal))}
+        disabled={!isSuperAdmin || !!action || !snapshot || (killSwitch && (!fresh || !runtime || !capital || terminal))}
         onClick={() => void mutate("kill")}>{t(killSwitch ? "Снять kill switch" : "Kill switch")}</button>
     </div>
-    {!capital ? <p className="inline-feedback">{t("Сначала согласуйте риск-капитал с другим администратором")}</p> : null}
+    {!capital ? <p className="inline-feedback">{t("Сначала подтвердите риск-капитал как SUPER_ADMIN")}</p> : null}
     {!runtime ? <p className="inline-feedback">{t("Для финансирования включите пилот и задайте общий лимит риска")}</p> : null}
     {pending ? <div className="mm-capital-proposal">
-      <h3>{t("Ожидает второго администратора")}</h3>
+      <h3>{t("Ожидает подтверждения SUPER_ADMIN")}</h3>
       <p>{t("Автор: {id}. Версия бюджета: {revision}.", { id: pending.proposedBy, revision: pending.expectedRevision })}</p>
       <dl><dt>{t("Выделенный капитал")}</dt><dd>{amount(pending.request.capitalAtoms)}</dd>
         <dt>{t("Лимит потерь")}</dt><dd>{amount(pending.request.maxLossAtoms)}</dd>
@@ -220,13 +222,13 @@ export function MmControl({ marketId, initial, mockMode }: {
         <p>{t("Время оценки")} · <LocalDateTime value={pending.request.fairValue.observedAt} /> · {t("Оценка действует до")} · <LocalDateTime value={pending.request.fairValue.validUntil} /></p>
         <dl>{inventories.map((item) => <div key={item.outcomeId}><dt>{t(item.title)}</dt><dd>{formatNumber((pending.request.fairValue!.probabilitiesBps[item.outcomeId] ?? 0) / 100, locale)}%</dd></div>)}</dl></> : null}
       <button className="button button--primary" type="button" onClick={() => void mutate("confirm")}
-        disabled={!!action || !fresh || !runtime || !adminId || pending.proposedBy === adminId || !snapshot?.acceptsOrders || terminal || pending.expectedRevision !== (capital?.revision ?? 0)}>
+        disabled={!isSuperAdmin || !!action || !fresh || !runtime || !adminId || !snapshot?.acceptsOrders || terminal || pending.expectedRevision !== (capital?.revision ?? 0)}>
         {t("Подтвердить параметры и выделить средства")}</button>
-      {pending.proposedBy === adminId ? <p>{t("Предложение должен подтвердить другой администратор")}</p> : null}
+      <p>{t("Подтвердить может тот же SUPER_ADMIN. Второй администратор и дополнительная 2FA не требуются.")}</p>
     </div> : null}
     {!terminal ? <>
       <button className="button button--secondary" type="button" onClick={() => setExpanded(!expanded)}>{t(expanded ? "Скрыть параметры" : "Предложить капитал и параметры")}</button>
-      {expanded ? <fieldset className="mm-capital-form" disabled={!!action}>
+      {expanded ? <fieldset className="mm-capital-form" disabled={!isSuperAdmin || !!action}>
         <p>{t("Суммы в атомах: 10 000 атомов = 1 VUSD. Капитал — итоговая сумма выделения; наборы добавляются один раз при подтверждении.")}</p>
         <div className="mm-settings">
           {([["capitalAtoms", "Капитал, атомы"], ["maxLossAtoms", "Лимит потерь, атомы"], ["completeSets", "Добавить полных наборов"]] as const).map(([key, label]) =>

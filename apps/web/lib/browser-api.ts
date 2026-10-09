@@ -24,6 +24,7 @@ export interface AuthenticatedUser {
   bio?: string | null;
   isPublic?: boolean;
   role: "User" | "Admin";
+  isSuperAdmin?: boolean;
   walletId: string;
   availableAtoms: number;
   reservedAtoms: number;

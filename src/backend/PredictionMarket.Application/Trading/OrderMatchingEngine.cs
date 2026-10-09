@@ -21,7 +21,8 @@ public sealed record MatchingResult(
 
 public sealed class OrderMatchingEngine
 {
-    public MatchingResult Match(Order taker, IEnumerable<Order> restingOrders, DateTimeOffset now)
+    public MatchingResult Match(Order taker, IEnumerable<Order> restingOrders, DateTimeOffset now,
+        Func<Order, int, long, long>? executionLimit = null)
     {
         ArgumentNullException.ThrowIfNull(taker);
         ArgumentNullException.ThrowIfNull(restingOrders);
@@ -45,6 +46,8 @@ public sealed class OrderMatchingEngine
             }
 
             var quantity = Math.Min(taker.RemainingQuantity, maker.RemainingQuantity);
+            if (executionLimit is not null) quantity = Math.Clamp(executionLimit(maker, maker.LimitPriceAtoms, quantity), 0, quantity);
+            if (quantity == 0) continue;
             var fill = Fill.Create(maker, taker, quantity, now, fills.Count);
             maker.ApplyFill(quantity, now);
             taker.ApplyFill(quantity, now);
@@ -63,7 +66,8 @@ public sealed class OrderMatchingEngine
         Order taker,
         IEnumerable<Order> directSells,
         IEnumerable<Order> complementaryBuys,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        Func<Order, int, long, long>? executionLimit = null)
     {
         ArgumentNullException.ThrowIfNull(taker);
         ArgumentNullException.ThrowIfNull(directSells);
@@ -99,6 +103,8 @@ public sealed class OrderMatchingEngine
             }
 
             var quantity = Math.Min(taker.RemainingQuantity, maker.RemainingQuantity);
+            if (executionLimit is not null) quantity = Math.Clamp(executionLimit(maker, candidate.TakerPriceAtoms, quantity), 0, quantity);
+            if (quantity == 0) continue;
             if (candidate.IsCompleteSet)
             {
                 var executionGroupId = Guid.NewGuid();

@@ -111,6 +111,7 @@ public sealed class DemoDataSeeder(
             if (verification is PasswordVerificationResult.Failed or PasswordVerificationResult.SuccessRehashNeeded)
                 user.SetPasswordHash(passwordHasher.HashPassword(user, password), now);
         }
+        if (admin && configuration.GetValue("Seed:AdminIsSuperAdmin", false)) user.PromoteToSuperAdmin(now);
     }
 
     private async Task<Category> EnsureCategoryAsync(string slug, string title, int sort, CancellationToken ct)

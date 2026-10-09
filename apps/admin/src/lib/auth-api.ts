@@ -3,6 +3,7 @@ export interface AdminSession {
   email: string;
   displayName: string;
   role: string | number;
+  isSuperAdmin?: boolean;
   walletId: string;
   availableAtoms: number;
   reservedAtoms: number;

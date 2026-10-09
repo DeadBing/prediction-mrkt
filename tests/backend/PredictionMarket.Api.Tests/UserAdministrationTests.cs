@@ -224,7 +224,7 @@ public sealed partial class UserAdministrationTests
             catch { await result.DisposeAsync(); throw; }
         }
 
-        public async Task<User> SeedUserAsync(bool admin = false, bool blocked = false, bool external = false)
+        public async Task<User> SeedUserAsync(bool admin = false, bool blocked = false, bool external = false, bool superAdmin = false)
         {
             await using var scope = Factory.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
@@ -233,6 +233,7 @@ public sealed partial class UserAdministrationTests
             var user = external ? User.RegisterExternal(email, "Test user", now) : User.Register(email, "Test user", now);
             if (!external) user.SetPasswordHash(scope.ServiceProvider.GetRequiredService<IPasswordHasher<User>>().HashPassword(user, Password), now);
             if (admin) user.PromoteToAdmin(now);
+            if (superAdmin) user.PromoteToSuperAdmin(now);
             if (blocked) user.Block(now);
             db.AddRange(user, WalletAccount.CreateUser(user.Id, now));
             await db.SaveChangesAsync();

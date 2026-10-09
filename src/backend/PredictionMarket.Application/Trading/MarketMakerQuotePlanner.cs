@@ -5,10 +5,40 @@ namespace PredictionMarket.Application.Trading;
 
 public sealed record MarketMakerOutcomeInput(Guid OutcomeId, decimal FairWeight, int SortOrder, long OwnedQuantity);
 public sealed record MarketMakerQuote(Guid OutcomeId, OrderSide Side, int Level, int PriceAtoms, long Quantity);
+public sealed record MarketMakerLiquidity(Guid OutcomeId, OrderSide Side, int PriceAtoms, long Quantity);
 public sealed record MarketMakerQuotePlan(IReadOnlyList<NormalizedProbability> FairProbabilities, IReadOnlyList<MarketMakerQuote> Quotes, long BidNotionalAtoms);
 
 public static class MarketMakerQuotePlanner
 {
+    public static IReadOnlyList<MarketMakerQuote> Supplement(IReadOnlyList<MarketMakerQuote> quotes,
+        IReadOnlyCollection<MarketMakerLiquidity> participantOrders)
+    {
+        var result = new List<MarketMakerQuote>();
+        foreach (var group in quotes.GroupBy(x => (x.OutcomeId, x.Side)))
+        {
+            var liquidity = participantOrders.Where(x => (x.OutcomeId, x.Side) == group.Key && x.Quantity > 0)
+                .Select(x => (x.PriceAtoms, Remaining: x.Quantity)).ToArray();
+            var ordered = group.Key.Side == OrderSide.Buy
+                ? group.OrderByDescending(x => x.PriceAtoms).ThenBy(x => x.Level)
+                : group.OrderBy(x => x.PriceAtoms).ThenBy(x => x.Level);
+            foreach (var quote in ordered)
+            {
+                var missing = quote.Quantity;
+                for (var i = 0; i < liquidity.Length && missing > 0; i++)
+                {
+                    var competitive = quote.Side == OrderSide.Buy
+                        ? liquidity[i].PriceAtoms >= quote.PriceAtoms : liquidity[i].PriceAtoms <= quote.PriceAtoms;
+                    if (!competitive) continue;
+                    var used = Math.Min(missing, liquidity[i].Remaining);
+                    missing -= used;
+                    liquidity[i].Remaining -= used;
+                }
+                if (missing > 0) result.Add(quote with { Quantity = missing });
+            }
+        }
+        return result;
+    }
+
     public static MarketMakerQuotePlan Build(
         IReadOnlyCollection<MarketMakerOutcomeInput> outcomes,
         int spreadAtoms,

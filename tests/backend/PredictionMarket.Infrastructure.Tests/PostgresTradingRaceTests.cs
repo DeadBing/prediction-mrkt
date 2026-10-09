@@ -563,6 +563,8 @@ public sealed partial class PostgresTradingRaceTests
         {
             base.Customize(modelBuilder, context);
             modelBuilder.Entity<PositionMovement>().Ignore(x => x.RealizedPnlAtoms);
+            modelBuilder.Entity<User>().Ignore(x => x.IsSuperAdmin);
+            modelBuilder.Entity<MarketMakerCapital>().Ignore(x => x.PnlBasisVersion);
         }
     }
 

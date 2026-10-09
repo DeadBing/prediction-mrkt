@@ -87,7 +87,6 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
         db.ChangeTracker.Clear();
         var proposal = await db.MarketMakerCapitalProposals.SingleOrDefaultAsync(x => x.Id == proposalId && x.MarketId == marketId, cancellationToken)
             ?? throw new DomainException("mm_capital_proposal_not_found");
-        if (proposal.ProposedBy == adminId) throw new DomainException("mm_capital_second_admin_required");
         if (proposal.ConfirmedAt.HasValue)
         {
             await EnsureAdminsAsync([adminId], cancellationToken);
@@ -106,6 +105,29 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
         var capital = await db.MarketMakerCapitals.SingleOrDefaultAsync(x => x.MarketId == marketId, cancellationToken);
         if ((capital?.Revision ?? 0) != proposal.ExpectedRevision || capital?.ReturnedAt is not null)
             throw new DomainException("mm_capital_proposal_stale");
+        await MarketMakingControlReadModel.AcquireExecutionLockAsync(db, cancellationToken);
+        var central = await db.SystemTradingSettings.AsNoTracking().SingleOrDefaultAsync(x => x.Id == 1, cancellationToken);
+        if (central?.RiskProfileId is { } profileId)
+        {
+            var profile = await db.RiskProfiles.AsNoTracking().SingleAsync(x => x.Id == profileId, cancellationToken);
+            var outstanding = await db.MarketMakerCapitals.Where(x => x.ReturnedAt == null)
+                .SumAsync(x => (long?)(x.FundedAtoms - x.ReturnedAtoms), cancellationToken) ?? 0;
+            if (checked(outstanding - (capital?.FundedAtoms ?? 0) + request.CapitalAtoms) > profile.CapitalAtoms)
+                throw new DomainException("mm_capital_limit_exceeded");
+            var categoryId = await db.Events.Where(x => x.Id == market.EventId).Select(x => x.CategoryId).SingleAsync(cancellationToken);
+            var categoryProfile = await (from category in db.MarketMakingCategorySettings.AsNoTracking()
+                                         join riskProfile in db.RiskProfiles on category.RiskProfileId equals riskProfile.Id
+                                         where category.CategoryId == categoryId select riskProfile).SingleOrDefaultAsync(cancellationToken);
+            var categoryLimit = MarketMakingControlReadModel.Effective(MarketMakingControlReadModel.Limits(profile),
+                MarketMakingControlReadModel.Overrides(categoryProfile)).CapitalAtoms;
+            var categoryOutstanding = await (from allocated in db.MarketMakerCapitals.AsNoTracking()
+                                             join allocatedMarket in db.Markets on allocated.MarketId equals allocatedMarket.Id
+                                             join occurrence in db.Events on allocatedMarket.EventId equals occurrence.Id
+                                             where allocated.ReturnedAt == null && occurrence.CategoryId == categoryId
+                                             select (long?)(allocated.FundedAtoms - allocated.ReturnedAtoms)).SumAsync(cancellationToken) ?? 0;
+            if (checked(categoryOutstanding - (capital?.FundedAtoms ?? 0) + request.CapitalAtoms) > categoryLimit)
+                throw new DomainException("mm_category_capital_limit_exceeded");
+        }
         var collateral = db.Database.IsNpgsql()
             ? await db.MarketCollaterals.FromSqlInterpolated($"SELECT * FROM market_collateral WHERE \"MarketId\" = {marketId} FOR UPDATE").SingleAsync(cancellationToken)
             : await db.MarketCollaterals.SingleAsync(x => x.MarketId == marketId, cancellationToken);
@@ -155,6 +177,10 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
             throw new DomainException("mm_capital_pilot_limit_exceeded");
         var delta = checked(request.CapitalAtoms - previousFunded);
         var mintAtoms = checked(request.CompleteSets * MarketConstants.PayoutAtoms);
+        var mintFairValue = request.FairValue ?? await MarketMakerQuoteSafety.ReadAsync(db, marketId, cancellationToken);
+        if (mintAtoms > 0)
+            MarketMakerQuoteSafety.ValidateFairValue(market,
+                await db.Outcomes.Where(x => x.MarketId == marketId).Select(x => x.Id).ToArrayAsync(cancellationToken), mintFairValue, clock.GetUtcNow());
         if (wallets[treasuryId].AvailableAtoms < delta || checked(wallet.AvailableAtoms + delta) < mintAtoms)
             throw new DomainException("mm_capital_insufficient_funds");
         if (!market.AcceptsOrdersAt(clock.GetUtcNow())) throw new DomainException("mm_capital_market_closed");
@@ -180,7 +206,7 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
                 var position = await db.Positions.SingleOrDefaultAsync(x => x.AccountId == wallet.Id && x.OutcomeId == outcomeId, cancellationToken);
                 if (position is null) { position = Position.Create(wallet.Id, outcomeId); db.Positions.Add(position); }
                 if (position.ReservedQuantity != 0) throw new DomainException("mm_capital_reservations_remain");
-                position.Mint(request.CompleteSets);
+                position.Acquire(request.CompleteSets, checked(request.CompleteSets * mintFairValue!.ProbabilitiesBps[outcomeId]));
                 db.PositionMovements.Add(PositionMovement.Create(outcomeId, null, wallet.Id, PositionMovementType.Mint,
                     request.CompleteSets, $"mm-capital:split:{proposal.Id}", now));
             }
@@ -212,6 +238,7 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
             db.ChangeTracker.Clear();
             var market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken);
             if (market?.Status != MarketStatus.Settled) continue;
+            await MarketMakingControlReadModel.AcquireExecutionLockAsync(db, cancellationToken);
             var capital = await db.MarketMakerCapitals.SingleAsync(x => x.MarketId == marketId, cancellationToken);
             var treasuryId = await db.WalletAccounts.Where(x => x.Kind == WalletAccountKind.Treasury).Select(x => x.Id).SingleAsync(cancellationToken);
             var wallets = await LockWalletsAsync([treasuryId, capital.AccountId], cancellationToken);
@@ -256,7 +283,7 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
             var user = db.Database.IsNpgsql()
                 ? await db.Users.FromSqlInterpolated($"SELECT * FROM users WHERE \"Id\" = {id} FOR UPDATE").SingleOrDefaultAsync(ct)
                 : await db.Users.SingleOrDefaultAsync(x => x.Id == id, ct);
-            if (user is null || user.Role != UserRole.Admin || user.IsBlocked) throw new DomainException("mm_capital_admin_required");
+            if (user is null || user.Role != UserRole.Admin || !user.IsSuperAdmin || user.IsBlocked) throw new DomainException("mm_super_admin_required");
         }
     }
 

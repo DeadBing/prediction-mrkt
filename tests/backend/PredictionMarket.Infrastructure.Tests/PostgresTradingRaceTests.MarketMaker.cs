@@ -303,12 +303,13 @@ public sealed partial class PostgresTradingRaceTests
         var participant = WalletAccount.CreateUser(user.Id, Now);
         participant.Credit(100_000, Now);
         var admin = User.RegisterExternal($"mm-admin-{Guid.NewGuid():N}@example.test", "Admin", Now);
-        admin.PromoteToAdmin(Now);
+        admin.PromoteToSuperAdmin(Now);
         var approver = User.RegisterExternal($"mm-approver-{Guid.NewGuid():N}@example.test", "Approver", Now);
-        approver.PromoteToAdmin(Now);
+        approver.PromoteToSuperAdmin(Now);
         db.AddRange(category, predictionEvent, market, mm, user, participant, admin,
             approver, MarketMakerConfig.Create(market.Id, mm.Id, Now));
         await db.SaveChangesAsync();
+        if (!legacySchema) await EnableCentralMmFixtureAsync(db, category.Id, admin.Id, clock.GetUtcNow());
         var provisioning = new EfMarketProvisioningService(db, MakerRuntime, clock);
         Assert.Equal(50, (await provisioning.OpenAsync(market.Id)).CompleteSets);
         Assert.True((await provisioning.OpenAsync(market.Id)).AlreadyApplied);
@@ -326,6 +327,22 @@ public sealed partial class PostgresTradingRaceTests
 
     private static MarketMakerFairValue FixtureFairValue(Guid yesId, Guid noId, DateTimeOffset at) =>
         new("Independent test evidence", at, at.AddMinutes(15), new Dictionary<Guid, int> { [yesId] = 5000, [noId] = 5000 });
+
+    private static async Task EnableCentralMmFixtureAsync(PredictionMarketDbContext db, Guid categoryId, Guid actorId, DateTimeOffset now)
+    {
+        var settings = await db.SystemTradingSettings.SingleAsync();
+        if (settings.RiskProfileId is null)
+        {
+            var profile = RiskProfile.Create(null, 1, actorId, now, 100_000_000, 10_000_000, 10_000_000,
+                100_000_000, 100_000_000, 1_000_000, 10_000_000, 10_000_000);
+            db.RiskProfiles.Add(profile);
+            settings.Update(SystemTradingSettings.ExchangeWithMm, profile.Id, 3, 10, now);
+        }
+        var categoryProfile = RiskProfile.Create(categoryId, 1, actorId, now, null, null, null, null, null, null, null, null);
+        db.RiskProfiles.Add(categoryProfile);
+        db.MarketMakingCategorySettings.Add(MarketMakingCategorySettings.Create(categoryId, true, categoryProfile.Id, now));
+        await db.SaveChangesAsync();
+    }
 
     private sealed record MakerMarket(Guid MarketId, Guid YesId, Guid NoId, Guid AccountId, Guid ParticipantAccountId, Guid AdminId, Guid ApproverId);
 
