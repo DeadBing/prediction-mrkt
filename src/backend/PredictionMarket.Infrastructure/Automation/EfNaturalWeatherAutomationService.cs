@@ -281,6 +281,9 @@ internal sealed class EfNaturalWeatherAutomationService(
         try
         {
             await PlatformSafetyGate.AcquireSharedAndEnsureOperationalAsync(db, cancellationToken);
+            // Both natural families use the existing maker row to serialize creators before identity and time checks.
+            var marketMaker = await NaturalMarketOperations.LockFirstMarketMakerAsync(db, cancellationToken)
+                ?? throw new DomainException("Seeded system market-maker account is required for natural-market automation.");
             // The clock and the window are both re-derived inside the transaction: a slow provider read must not open a
             // market whose betting window has already effectively closed.
             var creationNow = clock.GetUtcNow().ToUniversalTime();
@@ -309,8 +312,6 @@ internal sealed class EfNaturalWeatherAutomationService(
 
             var maximumThreshold = NaturalRounding.RoundHalfUp(forecast.Forecast!.MaximumCelsius);
             var minimumThreshold = NaturalRounding.RoundHalfUp(forecast.Forecast.MinimumCelsius);
-            var marketMaker = await NaturalMarketOperations.LockFirstMarketMakerAsync(db, cancellationToken)
-                ?? throw new DomainException("Seeded system market-maker account is required for natural-market automation.");
             var category = await NaturalMarketOperations.EnsureCategoryAsync(db, cancellationToken);
             var occurrence = NaturalWeatherOccurrence.Create(weather.Name, city.Code, window.TargetDate, city.TimeZoneId,
                 NaturalTimeZone.LocalDayStartUtc(zone, window.TargetDate), window.ClosesAt, location.Latitude,

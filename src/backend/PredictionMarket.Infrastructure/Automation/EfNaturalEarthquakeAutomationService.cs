@@ -645,6 +645,10 @@ internal sealed class EfNaturalEarthquakeAutomationService(
         try
         {
             await PlatformSafetyGate.AcquireSharedAndEnsureOperationalAsync(db, cancellationToken);
+            // Provisioning can overlap after the close-cycle lock is released. Serialize creators on the existing
+            // maker row before re-reading the clock and identities; a waiting creator must see the winner's commit.
+            var marketMaker = await NaturalMarketOperations.LockFirstMarketMakerAsync(db, cancellationToken)
+                ?? throw new DomainException("Seeded system market-maker account is required for natural-market automation.");
             // The clock is re-read inside the transaction so a slow catalogue read cannot open a month whose creation
             // grace has already expired.
             var creationNow = clock.GetUtcNow().ToUniversalTime();
@@ -678,8 +682,6 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                     $"Earthquake markets for {country.Code} {period.PeriodStart:yyyy-MM} cannot be created because event slug {eventSlug} is already taken.");
             }
 
-            var marketMaker = await NaturalMarketOperations.LockFirstMarketMakerAsync(db, cancellationToken)
-                ?? throw new DomainException("Seeded system market-maker account is required for natural-market automation.");
             var category = await NaturalMarketOperations.EnsureCategoryAsync(db, cancellationToken);
             var occurrence = NaturalEarthquakeOccurrence.Create(catalogue.Name, country.Code, period.PeriodStart,
                 period.PeriodEnd, thresholds.Values.CalculatedMagnitude, thresholds.Values.CalculatedCount,

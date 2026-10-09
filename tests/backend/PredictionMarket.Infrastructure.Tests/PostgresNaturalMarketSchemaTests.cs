@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PredictionMarket.Application.Abstractions;
@@ -287,11 +289,13 @@ public sealed class PostgresNaturalMarketSchemaTests
     // ---------------------------------------------------------------- concurrency
 
     /// <summary>
-    /// Two workers running the same cycle must not both open the month. The cross-worker advisory lock and the unique
-    /// occurrence index together make exactly one of them win.
+    /// Both workers finish their close pass before provisioning. Hold the existing maker row until both reach it,
+    /// forcing the competing creation transactions to overlap instead of relying on scheduler timing.
     /// </summary>
-    [Fact]
-    public async Task Two_concurrent_market_cycles_open_the_month_exactly_once()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Two_concurrent_market_cycles_open_the_month_exactly_once(bool creationGraceElapsed)
     {
         await using var database = await NaturalDatabase.TryCreateAsync();
         if (database is null) return;
@@ -301,18 +305,42 @@ public sealed class PostgresNaturalMarketSchemaTests
 
         await using var firstDb = database.CreateDbContext("natural-first");
         await using var secondDb = database.CreateDbContext("natural-second");
-        var clock = new FixedClock(Now);
+        var clock = new MutableClock(Now);
         var catalogue = new StubCatalogue { Readings = HistoryReadings() };
+        var logger = new ProvisioningLogger();
+        await using var blocker = database.OpenConnection();
+        await blocker.OpenAsync();
+        await using var transaction = await blocker.BeginTransactionAsync();
+        await using (var command = new NpgsqlCommand(
+                         "SELECT \"Id\" FROM wallet_accounts WHERE \"Kind\" = 'SystemMarketMaker' FOR UPDATE",
+                         blocker, transaction))
+            await command.ExecuteScalarAsync();
 
-        var results = await Task.WhenAll(
-            CreateService(firstDb, catalogue, clock).RunMarketCycleAsync(),
-            CreateService(secondDb, catalogue, clock).RunMarketCycleAsync());
+        Task<NaturalEarthquakeCycleResult> first;
+        Task<NaturalEarthquakeCycleResult> second;
+        try
+        {
+            first = CreateService(firstDb, catalogue, clock, logger: logger).RunMarketCycleAsync();
+            Assert.True(await WaitForMakerLockAsync(database, "natural-first"), "First cycle did not reach the maker lock.");
+            second = CreateService(secondDb, catalogue, clock, logger: logger).RunMarketCycleAsync();
+            Assert.True(await WaitForMakerLockAsync(database, "natural-second"), "Second cycle did not reach the maker lock.");
+            if (creationGraceElapsed) clock.Set(PeriodStart.AddHours(6));
+        }
+        finally
+        {
+            await transaction.RollbackAsync();
+        }
+        var results = await Task.WhenAll(first, second);
 
-        Assert.Equal(1, results.Sum(result => result.OccurrencesCreated));
-        Assert.Equal(0, results.Sum(result => result.Failed));
+        var expectedOccurrences = creationGraceElapsed ? 0 : 1;
+        Assert.Equal(expectedOccurrences, results.Sum(result => result.OccurrencesCreated));
+        Assert.True(results.Sum(result => result.Failed) == 0,
+            string.Join(Environment.NewLine, logger.Errors.Select(exception => exception.ToString())));
         seedDb.ChangeTracker.Clear();
-        Assert.Equal(1, await seedDb.NaturalEarthquakeOccurrences.CountAsync());
-        Assert.Equal(2, await seedDb.Markets.CountAsync());
+        Assert.Equal(expectedOccurrences, await seedDb.NaturalEarthquakeOccurrences.CountAsync());
+        Assert.Equal(expectedOccurrences, await seedDb.Events.CountAsync());
+        Assert.Equal(2 * expectedOccurrences, await seedDb.Markets.CountAsync());
+        Assert.Equal(2 * expectedOccurrences, await seedDb.OutboxMessages.CountAsync(x => x.Type == "market.created"));
     }
 
     /// <summary>Two concurrent ingestion cycles must not double-count a quake.</summary>
@@ -516,10 +544,42 @@ public sealed class PostgresNaturalMarketSchemaTests
         PredictionMarketDbContext db,
         INaturalEarthquakeProvider catalogue,
         TimeProvider clock,
-        IConfiguration? configuration = null) =>
+        IConfiguration? configuration = null,
+        ILogger<EfNaturalEarthquakeAutomationService>? logger = null) =>
         new(db, new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build()),
             catalogue, NaturalCountryLocator.Shared, configuration ?? Settings(), clock,
-            NullLogger<EfNaturalEarthquakeAutomationService>.Instance);
+            logger ?? NullLogger<EfNaturalEarthquakeAutomationService>.Instance);
+
+    private sealed class ProvisioningLogger : ILogger<EfNaturalEarthquakeAutomationService>
+    {
+        public ConcurrentQueue<Exception> Errors { get; } = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Error;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (exception is not null) Errors.Enqueue(exception);
+        }
+    }
+
+    private static async Task<bool> WaitForMakerLockAsync(NaturalDatabase database, string applicationName)
+    {
+        await using var connection = database.OpenConnection();
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_stat_activity
+                WHERE datname = current_database() AND application_name = @application_name
+                  AND wait_event_type = 'Lock' AND query LIKE '%SystemMarketMaker%')
+            """, connection);
+        command.Parameters.AddWithValue("application_name", applicationName);
+        for (var attempt = 0; attempt < 200; attempt++)
+        {
+            if ((bool)(await command.ExecuteScalarAsync())!) return true;
+            await Task.Delay(25);
+        }
+        return false;
+    }
 
     private sealed record LegacyMarket(Guid CategoryId, Guid EventId, Guid MarketId);
 
