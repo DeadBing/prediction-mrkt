@@ -42,7 +42,8 @@ jobs:
 
       - name: Deploy
         run: |
-          ssh deploy@88.218.92.54 bash -se <<'REMOTE'
+          # Read the entire script before execution; Compose commands must not consume its remaining stdin.
+          ssh deploy@88.218.92.54 'deployment_script=$(cat); exec bash -se -c "$deployment_script" </dev/null' <<'REMOTE'
             set -eu
             cd /opt/prediction-market
             deployment_sha='${{ github.sha }}'
