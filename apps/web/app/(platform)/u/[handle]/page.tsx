@@ -3,11 +3,11 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowUpRight, CalendarDays, CheckCircle2, Layers3, Share2, TrendingUp } from "lucide-react";
 import { LocalDateTime } from "@/components/local-date-time";
-import { MiniLine } from "@/components/mini-line";
 import { UserAvatar } from "@/components/user-avatar";
 import { formatSignedPoints } from "@/lib/format";
 import { predictionMarketApi } from "@/lib/api";
 import { localeTag, pick } from "@/lib/locale";
+import { plotProfileEquity, profileEquityNowMs } from "@/lib/profile-equity";
 import { getServerLocale } from "@/lib/server-locale";
 
 interface ProfilePageProps { params: Promise<{ handle: string }> }
@@ -30,6 +30,7 @@ export default async function PublicProfilePage({ params }: ProfilePageProps) {
   ]);
   if (!profile) notFound();
   const equityPositive = profile.score >= 0;
+  const equityPlot = plotProfileEquity(equityCurve, profileEquityNowMs());
 
   return (
     <div className="shell public-profile-page">
@@ -56,10 +57,12 @@ export default async function PublicProfilePage({ params }: ProfilePageProps) {
       <div className="profile-grid">
         <section className="profile-chart-panel">
           <div className="profile-panel-heading"><div><span className="section-kicker">{pick(locale, "Динамика", "Trend")}</span><h2>{pick(locale, "Счёт профиля", "Profile score")}</h2></div><span className={equityPositive ? "positive" : "negative"}><TrendingUp size={15} /> {formatSignedPoints(profile.score, locale)}</span></div>
-          {equityCurve.length > 1 ? (
+          {equityPlot ? (
             <>
-              <MiniLine points={equityCurve.map((point) => point.value)} positive={equityPositive} label={pick(locale, `Динамика результата пользователя ${profile.displayName}`, `Score history for ${profile.displayName}`)} className="profile-equity-line" />
-              <div className="profile-chart-axis"><span><LocalDateTime value={profile.joinedAt} options={{ day: "numeric", month: "short", year: "numeric" }} /></span><span>{pick(locale, "Сейчас", "Now")}</span></div>
+              <svg className={`mini-line ${equityPositive ? "is-positive" : "is-negative"} profile-equity-line`} viewBox="0 0 100 40" role="img" aria-label={pick(locale, `Динамика результата пользователя ${profile.displayName}`, `Score history for ${profile.displayName}`)} preserveAspectRatio="none">
+                <polyline points={equityPlot.points.map((point) => `${point.x},${point.y}`).join(" ")} fill="none" vectorEffect="non-scaling-stroke" />
+              </svg>
+              <div className="profile-chart-axis"><span><LocalDateTime value={equityPlot.startsAt} options={{ day: "numeric", month: "short", year: "numeric" }} /></span><span>{equityPlot.endsNow ? pick(locale, "Сейчас", "Now") : <LocalDateTime value={equityPlot.endsAt} options={{ day: "numeric", month: "short", year: "numeric" }} />}</span></div>
             </>
           ) : <div className="profile-history-unavailable">{pick(locale, "Завершённых рынков пока нет. Динамика счёта появится после первого расчёта.", "No settled markets yet. The score line appears after the first settlement.")}</div>}
         </section>
