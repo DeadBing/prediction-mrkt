@@ -24,8 +24,12 @@ export async function generateMetadata({ params }: ProfilePageProps): Promise<Me
 export default async function PublicProfilePage({ params }: ProfilePageProps) {
   const locale = await getServerLocale();
   const { handle } = await params;
-  const profile = await predictionMarketApi.getPublicProfile(handle);
+  const [profile, equityCurve] = await Promise.all([
+    predictionMarketApi.getPublicProfile(handle),
+    predictionMarketApi.getPublicProfileEquity(handle),
+  ]);
   if (!profile) notFound();
+  const equityPositive = profile.score >= 0;
 
   return (
     <div className="shell public-profile-page">
@@ -51,13 +55,13 @@ export default async function PublicProfilePage({ params }: ProfilePageProps) {
 
       <div className="profile-grid">
         <section className="profile-chart-panel">
-          <div className="profile-panel-heading"><div><span className="section-kicker">{pick(locale, "Динамика", "Trend")}</span><h2>{pick(locale, "Счёт профиля", "Profile score")}</h2></div><span className="positive"><TrendingUp size={15} /> {formatSignedPoints(profile.score, locale)}</span></div>
-          {profile.equityCurve.length > 1 ? (
+          <div className="profile-panel-heading"><div><span className="section-kicker">{pick(locale, "Динамика", "Trend")}</span><h2>{pick(locale, "Счёт профиля", "Profile score")}</h2></div><span className={equityPositive ? "positive" : "negative"}><TrendingUp size={15} /> {formatSignedPoints(profile.score, locale)}</span></div>
+          {equityCurve.length > 1 ? (
             <>
-              <MiniLine points={profile.equityCurve.map((point) => point.value)} label={pick(locale, `Динамика результата пользователя ${profile.displayName}`, `Score history for ${profile.displayName}`)} className="profile-equity-line" />
+              <MiniLine points={equityCurve.map((point) => point.value)} positive={equityPositive} label={pick(locale, `Динамика результата пользователя ${profile.displayName}`, `Score history for ${profile.displayName}`)} className="profile-equity-line" />
               <div className="profile-chart-axis"><span><LocalDateTime value={profile.joinedAt} options={{ day: "numeric", month: "short", year: "numeric" }} /></span><span>{pick(locale, "Сейчас", "Now")}</span></div>
             </>
-          ) : <div className="profile-history-unavailable">{pick(locale, "Временной ряд счёта пока не предоставляется API. Текущий результат показан выше.", "The API does not provide score history yet. The current result is shown above.")}</div>}
+          ) : <div className="profile-history-unavailable">{pick(locale, "Завершённых рынков пока нет. Динамика счёта появится после первого расчёта.", "No settled markets yet. The score line appears after the first settlement.")}</div>}
         </section>
 
         <section className="recent-calls-panel">

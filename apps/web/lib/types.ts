@@ -413,4 +413,5 @@ export interface PredictionMarketApi {
   getPortfolio(): Promise<PortfolioSnapshot>;
   getLeaderboard(period?: LeaderboardPeriod): Promise<{ season: Season; entries: LeaderboardEntry[] }>;
   getPublicProfile(handle: string): Promise<PublicProfile | null>;
+  getPublicProfileEquity(handle: string): Promise<PricePoint[]>;
 }

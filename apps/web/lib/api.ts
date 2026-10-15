@@ -18,6 +18,7 @@ import {
 } from "./price-direction-copy";
 import { listedVolumeInLastDay, selectHomeDiscoveryMarkets } from "./home-discovery";
 import { marketAcceptsOrders } from "./market-trading";
+import { profileEquityCurve, type ProfileEquityPoint } from "./profile-equity";
 import { applyResolvedOutcomePresentation } from "./settled-display";
 import {
   economicReleaseDescription,
@@ -71,6 +72,7 @@ import type {
   OrderBookLevel,
   Outcome,
   PortfolioSnapshot,
+  PricePoint,
   PredictionMarketApi,
   Season,
   WhiteLabelPreview,
@@ -355,6 +357,11 @@ interface BackendLeaderboard {
     settledMarkets: number;
     streak: number;
   }>;
+}
+
+interface BackendProfileEquity {
+  handle: string;
+  points: ProfileEquityPoint[];
 }
 
 interface BackendPublicProfile {
@@ -1181,6 +1188,16 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       }),
     };
   }
+
+  async getPublicProfileEquity(handle: string): Promise<PricePoint[]> {
+    try {
+      const payload = await this.request<BackendProfileEquity>(`/profiles/${encodeURIComponent(handle)}/equity`);
+      return profileEquityCurve(payload.points ?? []);
+    } catch (error) {
+      if (error instanceof BackendApiError && error.status === 404) return [];
+      throw error;
+    }
+  }
 }
 
 class LocalPredictionMarketAdapter implements PredictionMarketApi {
@@ -1402,6 +1419,11 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
       entries: leaderboardEntries,
     };
   }
+  async getPublicProfileEquity(handle: string): Promise<PricePoint[]> {
+    const profile = profiles[handle.toLowerCase()];
+    return profile ? profile.equityCurve.map((point) => ({ ...point })) : [];
+  }
+
   async getPublicProfile(handle: string) {
     const profile = profiles[handle.toLowerCase()];
     if (!profile) return null;
