@@ -14,6 +14,7 @@ public static class ProfileEndpoints
     {
         endpoints.MapGet("/api/leaderboard", GetLeaderboardAsync).WithTags("Leaderboard");
         endpoints.MapGet("/api/profiles/{handle}", GetPublicProfileAsync).WithTags("Profiles");
+        endpoints.MapGet("/api/profiles/{handle}/equity", GetPublicProfileEquityAsync).WithTags("Profiles");
 
         var account = endpoints.MapGroup("/api/account").WithTags("Account").RequireAuthorization(AuthPolicies.User);
         account.MapPut("/profile", async (UpdateProfileRequest request, ClaimsPrincipal principal,
@@ -128,6 +129,41 @@ public static class ProfileEndpoints
         });
     }
 
+    private static async Task<IResult> GetPublicProfileEquityAsync(string handle, HttpContext context,
+        PredictionMarketDbContext db, CancellationToken ct)
+    {
+        // The series changes when a market settles. A cached curve would disagree with the score on the profile.
+        context.Response.Headers.CacheControl = "no-store";
+        var normalized = handle.Trim().ToLowerInvariant();
+        var owner = await (from profile in db.UserProfiles.AsNoTracking()
+                           join user in db.Users.AsNoTracking() on profile.UserId equals user.Id
+                           where profile.Handle == normalized && profile.IsPublic && !user.IsBlocked
+                           select new { user.Id, profile.Handle, profile.DisplayName, profile.AvatarUrl, user.CreatedAt })
+            .SingleOrDefaultAsync(ct);
+        if (owner is null) return Results.NotFound();
+
+        var rows = await (from position in db.Positions.AsNoTracking()
+                          join outcome in db.Outcomes.AsNoTracking() on position.OutcomeId equals outcome.Id
+                          join market in db.Markets.AsNoTracking() on outcome.MarketId equals market.Id
+                          join account in db.WalletAccounts.AsNoTracking() on position.AccountId equals account.Id
+                          where account.OwnerUserId == owner.Id &&
+                                (market.Status == MarketStatus.Settled || market.Status == MarketStatus.Cancelled)
+                          select new PerformanceRow(owner.Id, owner.Handle, owner.DisplayName, owner.AvatarUrl,
+                              market.Id, market.Slug, market.Title, market.UpdatedAt, outcome.Id, outcome.Title,
+                              position.RealizedPnlAtoms)).ToListAsync(ct);
+        var markets = BuildMarketResults(rows).OrderBy(x => x.SettledAt).ThenBy(x => x.MarketId).ToArray();
+        var points = new List<ProfileEquityPoint>(markets.Length + 1) { new(owner.CreatedAt, 0) };
+        long cumulative = 0;
+        foreach (var market in markets)
+        {
+            cumulative = checked(cumulative + market.RealizedPnlAtoms);
+            var at = market.SettledAt < owner.CreatedAt ? owner.CreatedAt : market.SettledAt;
+            points.Add(new ProfileEquityPoint(at, cumulative));
+        }
+
+        return Results.Ok(new ProfileEquityResponse(owner.Handle, points));
+    }
+
     private static async Task<List<PerformanceRow>> LoadPerformanceAsync(PredictionMarketDbContext db,
         DateTimeOffset start, CancellationToken ct) =>
         await (from position in db.Positions.AsNoTracking()
@@ -186,6 +222,8 @@ public static class ProfileEndpoints
         string SelectedOutcomeTitle, long RealizedPnlAtoms);
     private sealed record LeaderRow(Guid UserId, string Handle, string DisplayName, string? AvatarUrl,
         long RealizedPnlAtoms, int AccuracyBps, int Streak, IReadOnlyList<MarketResultRow> Markets);
+    private sealed record ProfileEquityResponse(string Handle, IReadOnlyList<ProfileEquityPoint> Points);
+    private sealed record ProfileEquityPoint(DateTimeOffset At, long ScoreAtoms);
 }
 
 public sealed record UpdateProfileRequest(string DisplayName, string? Bio, bool IsPublic);

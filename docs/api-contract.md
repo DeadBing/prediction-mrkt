@@ -28,6 +28,7 @@ Public web indexing, canonical domains, sitemap behavior and search-operator set
 - `GET /api/markets/{marketId}/reference-history?interval=15m|1h|4h|1d|1mo&from={UTC}&to={UTC}`
 - `GET /api/leaderboard?period=week|month|all`
 - `GET /api/profiles/{handle}`
+- `GET /api/profiles/{handle}/equity` — public score history for the profile chart
 - `GET /api/media/{objectName}`
 - `GET /api/whitelabels/{slug}` — one served brand
 - `GET /api/whitelabels/{slug}/theme.css?mode=dark|light` — that brand's palette as a stylesheet
@@ -173,6 +174,8 @@ OAuth failures redirect to the originating login or registration page with one a
 - `registration_unavailable` — the welcome-grant treasury cannot fund a new account right now.
 
 Public profiles never expose email, wallet balance, orders, fills, ledger entries, or open positions.
+
+`GET /api/profiles/{handle}/equity` is `no-store` and uses the same visibility rule as the profile: a missing, private, or blocked handle is `404`. The body is `{ handle, points: [{ at, scoreAtoms }] }`. `points` starts at account creation with `scoreAtoms` 0, then adds one point per settled or cancelled market that profile traded, ordered by settlement time and then market id. Each `scoreAtoms` value is the cumulative realized result in atoms — the same settled and cancelled positions that produce `stats.scoreAtoms` — so the last point equals that score. A settlement earlier than account creation is reported at the creation instant, after the zero baseline. Open positions and wallet balances are not part of the series. An account with no settled markets returns only the zero baseline.
 
 The first successful registration receives exactly one welcome grant of `10_000 VUSD` (`100_000_000` atoms). Its ledger journal has a stable per-user idempotency key, so retries cannot create a second grant. Wallet and authenticated-user responses expose canonical atom balances plus derived `availableVusd` and `reservedVusd` values.
 

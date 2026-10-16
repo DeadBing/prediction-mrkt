@@ -6,6 +6,7 @@ import type {
   MarketDetail,
   MarketSummary,
   PortfolioSnapshot,
+  PricePoint,
   PublicProfile,
   Season,
   WhiteLabelPreview,
@@ -207,13 +208,43 @@ const portfolio: PortfolioSnapshot = {
   ],
 };
 
+const profileJoinedAt = "2026-08-01T00:00:00.000Z";
+const profileSettlements: Record<string, Array<[string, number]>> = {
+  northstar: [
+    ["2026-08-04T12:00:00.000Z", 90],
+    ["2026-08-04T12:00:00.000Z", 140],
+    ["2026-08-16T18:00:00.000Z", 360],
+  ],
+  quietalpha: [
+    ["2026-08-06T09:00:00.000Z", -20],
+    ["2026-08-20T09:00:00.000Z", 250],
+  ],
+  arcticfox: [
+    ["2026-08-08T09:00:00.000Z", 40],
+    ["2026-08-12T09:00:00.000Z", 110],
+  ],
+};
+const profileSettledAt: Record<string, string> = {
+  northstar: "2026-08-28T15:00:00.000Z",
+  quietalpha: "2026-08-30T12:00:00.000Z",
+  arcticfox: "2026-08-22T16:00:00.000Z",
+};
+
+function publicScoreCurve(handle: string, score: number): PricePoint[] {
+  return [
+    { at: profileJoinedAt, value: 0 },
+    ...(profileSettlements[handle] ?? []).map(([at, value]) => ({ at, value })),
+    { at: profileSettledAt[handle] ?? profileJoinedAt, value: score },
+  ];
+}
+
 const profiles: Record<string, PublicProfile> = Object.fromEntries(leaderboardEntries.map((entry) => [entry.handle, {
   handle: entry.handle,
   displayName: entry.displayName,
   initials: entry.initials,
   avatarUrl: entry.avatarUrl,
   bio: entry.handle === "arcticfox" ? portfolio.bio : "Участник закрытого пилота Premarex.",
-  joinedAt: "2026-08-01T00:00:00.000Z",
+  joinedAt: profileJoinedAt,
   rank: entry.rank,
   score: entry.score,
   settledPnl: entry.score,
@@ -222,7 +253,7 @@ const profiles: Record<string, PublicProfile> = Object.fromEntries(leaderboardEn
   marketsTraded: 18 - entry.rank,
   streak: entry.streak,
   favoriteCategory: "Крипто · 1 час",
-  equityCurve: portfolio.equityCurve,
+  equityCurve: publicScoreCurve(entry.handle, entry.score),
   recentCalls: [],
 }]));
 
