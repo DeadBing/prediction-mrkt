@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { LocalDateTime } from "@/components/local-date-time";
 import { Badge, ButtonLink, PageHeader } from "@/components/ui";
 import { WhiteLabelSettings } from "@/components/white-label-settings";
+import { WhiteLabelVisibilityControl } from "@/components/white-label-visibility-control";
 import { getAdminI18n } from "@/i18n/server";
 import { getAdminApi, isAdminMockMode } from "@/lib/admin-api";
 import type { Tone, WhiteLabelStatus } from "@/lib/admin-types";
@@ -37,7 +38,7 @@ export default async function WhiteLabelSettingsPage({ params }: { params: Promi
       <PageHeader
         eyebrow={t("White label")}
         title={brand.name}
-        description={t("Branding: название, логотипы, favicon и цветовая схема бренда.")}
+        description={t("Статус на сайте и Branding: название, логотипы, favicon и цветовая схема бренда.")}
         actions={(
           <>
             <ButtonLink href="/white-labels" icon="arrow-left" variant="secondary">{t("Назад к брендам")}</ButtonLink>
@@ -54,6 +55,8 @@ export default async function WhiteLabelSettingsPage({ params }: { params: Promi
         <div><span>{t("Автор")}</span>{brand.ownerHandle ? `@${brand.ownerHandle}` : <em>{t("оператор")}</em>}</div>
         <div><span>{t("Обновлён")}</span><LocalDateTime value={brand.updatedAt} /></div>
       </section>
+
+      <WhiteLabelVisibilityControl brand={brand} mockMode={isAdminMockMode()} />
 
       <WhiteLabelSettings brand={brand} mockMode={isAdminMockMode()} />
     </div>

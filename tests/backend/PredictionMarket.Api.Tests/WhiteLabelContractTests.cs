@@ -383,6 +383,60 @@ public sealed class WhiteLabelContractTests
     }
 
     [Fact]
+    public async Task A_brand_switched_off_the_site_is_hidden_from_every_public_read_until_enabled()
+    {
+        await using var db = CreateDb();
+        var active = AddTenant(db, "partner-one", "one.example.com", WhiteLabelStatus.Active);
+        active.SetColorScheme(ColorSchemeMode.Dark, "Partner dark", Palette(), null, Now);
+        var draft = AddTenant(db, "partner-draft", null, WhiteLabelStatus.Draft);
+        await db.SaveChangesAsync();
+        var http = new DefaultHttpContext();
+
+        var disabled = await WhiteLabelEndpoints.DisableWhiteLabelAsync(active.Id, db, Clock, CancellationToken.None);
+        var draftDisabled = await WhiteLabelEndpoints.DisableWhiteLabelAsync(draft.Id, db, Clock, CancellationToken.None);
+
+        Assert.Equal(Now, Body(disabled).GetProperty("DisabledAt").GetDateTimeOffset());
+        Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(draftDisabled).StatusCode);
+        Assert.Equal(404, StatusOf(await WhiteLabelEndpoints.GetWhiteLabelAsync("partner-one", db, CancellationToken.None)));
+        Assert.Equal(404, StatusOf(await WhiteLabelEndpoints.GetColorSchemeCssAsync("partner-one", "dark", http, db, CancellationToken.None)));
+        Assert.Equal(404, StatusOf(await WhiteLabelEndpoints.GetWhiteLabelPreviewAsync(active.Id, db, CancellationToken.None)));
+        Assert.Equal(404, StatusOf(await WhiteLabelEndpoints.GetWhiteLabelPreviewAsync(draft.Id, db, CancellationToken.None)));
+        // The operator still sees and can manage the brand, and its publication state is untouched.
+        var adminRow = Assert.IsType<AdminWhiteLabelResponse>(Assert.IsAssignableFrom<IValueHttpResult>(
+            await WhiteLabelEndpoints.GetAdminWhiteLabelAsync(active.Id, db, CancellationToken.None)).Value);
+        Assert.Equal(Now, adminRow.DisabledAt);
+        Assert.Equal(WhiteLabelStatus.Active, adminRow.Status);
+
+        var enabled = await WhiteLabelEndpoints.EnableWhiteLabelAsync(active.Id, db, Clock, CancellationToken.None);
+        var enabledAgain = await WhiteLabelEndpoints.EnableWhiteLabelAsync(active.Id, db, Clock, CancellationToken.None);
+
+        Assert.Equal(JsonValueKind.Null, Body(enabled).GetProperty("DisabledAt").ValueKind);
+        Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(enabledAgain).StatusCode);
+        Assert.Equal(200, StatusOf(await WhiteLabelEndpoints.GetWhiteLabelAsync("partner-one", db, CancellationToken.None)));
+        Assert.Equal(200, StatusOf(await WhiteLabelEndpoints.GetWhiteLabelPreviewAsync(active.Id, db, CancellationToken.None)));
+        Assert.Equal(404, StatusOf(await WhiteLabelEndpoints.GetWhiteLabelPreviewAsync(draft.Id, db, CancellationToken.None)));
+    }
+
+    [Fact]
+    public async Task The_fallback_tenant_cannot_be_switched_off_and_an_unknown_brand_is_not_found()
+    {
+        await using var db = CreateDb();
+        var fallback = AddTenant(db, "partner-one", "one.example.com", WhiteLabelStatus.Active);
+        fallback.MarkDefault(Now);
+        await db.SaveChangesAsync();
+
+        var refused = await WhiteLabelEndpoints.DisableWhiteLabelAsync(fallback.Id, db, Clock, CancellationToken.None);
+        var unknown = await WhiteLabelEndpoints.DisableWhiteLabelAsync(Guid.NewGuid(), db, Clock, CancellationToken.None);
+        var unknownEnable = await WhiteLabelEndpoints.EnableWhiteLabelAsync(Guid.NewGuid(), db, Clock, CancellationToken.None);
+
+        Assert.Equal(409, StatusOf(refused));
+        Assert.Equal("whitelabel_default_cannot_be_disabled", ErrorCode(refused));
+        Assert.Equal(404, StatusOf(unknown));
+        Assert.Equal(404, StatusOf(unknownEnable));
+        Assert.Null((await db.WhiteLabels.AsNoTracking().SingleAsync()).DisabledAt);
+    }
+
+    [Fact]
     public async Task An_admin_brand_upload_stores_a_content_version_and_leaves_the_brand_unchanged()
     {
         await using var db = CreateDb();
@@ -537,6 +591,8 @@ public sealed class WhiteLabelContractTests
     {
         public override DateTimeOffset GetUtcNow() => now;
     }
+
+    private static int StatusOf(IResult result) => Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode ?? 200;
 
     private static byte[] PngBytes(byte trailer = 0x00) => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, trailer];
 

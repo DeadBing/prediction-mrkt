@@ -24,6 +24,7 @@ import type {
   WhiteLabelColorSchemeInput,
   WhiteLabelSummary,
   WhiteLabelUpdateInput,
+  WhiteLabelVisibilityResult,
 } from "./admin-types";
 import { mapMarketMakingSnapshot, mmErrorMessages, type BackendMarketMakingSnapshot, type MarketMakingUpdate } from "./market-making";
 import { tradingFeeErrorMessages, type TradingFeeSnapshot, type TradingFeeUpdate } from "./trading-fees";
@@ -134,6 +135,7 @@ const adminErrorMessages: Record<string, string> = {
   platform_safety_unavailable: "Состояние platform safety недоступно; финансовая операция заблокирована",
   invalid_resolution_correction: "Проверьте параметры, evidence и источник correction proposal",
   whitelabel_host_taken: "Этот домен уже привязан к другому бренду",
+  whitelabel_default_cannot_be_disabled: "Бренд по умолчанию нельзя отключить",
   whitelabel_cannot_return_to_draft: "Опубликованный бренд нельзя вернуть в черновик",
   unknown_whitelabel_status: "Неизвестный статус бренда",
   unknown_colorscheme_mode: "Неизвестный режим палитры",
@@ -262,6 +264,13 @@ export const saveWhiteLabelColorScheme = (id: string, input: WhiteLabelColorSche
   csrfRequest<{ created: boolean }>(`/api/admin/whitelabels/${encodeURIComponent(id)}/colorschemes`, {
     method: "POST",
     body: JSON.stringify(input),
+  });
+
+/** Switches a brand on or off the site. Idempotent; the default brand cannot be switched off. */
+export const setWhiteLabelVisibility = (id: string, action: "enable" | "disable") =>
+  csrfRequest<WhiteLabelVisibilityResult>(`/api/admin/whitelabels/${encodeURIComponent(id)}/${action}`, {
+    method: "POST",
+    body: "{}",
   });
 
 /** Stores the file and returns its URL; the brand only changes when that URL is saved with `updateWhiteLabel`. */

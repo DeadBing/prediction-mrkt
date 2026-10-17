@@ -15,6 +15,7 @@ namespace PredictionMarket.Infrastructure.Tests;
 public sealed class PostgresWhiteLabelSchemaTests
 {
     private const string PreviousMigration = "20260814101051_NaturalMarkets";
+    private const string PreviousVisibilityMigration = "20261009135225_TradingFees";
     private static readonly DateTimeOffset Now = new(2026, 9, 1, 12, 0, 0, TimeSpan.Zero);
 
     private static ColorPalette Palette() => new(
@@ -83,6 +84,62 @@ public sealed class PostgresWhiteLabelSchemaTests
         Assert.NotEmpty(await db.Database.GetPendingMigrationsAsync());
 
         await db.Database.MigrateAsync();
+        Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+    }
+
+    /// <summary>
+    /// The site switch upgrades existing brands as shown, holds the fallback rule in SQL, and rolls back without
+    /// losing a brand: only the switch itself disappears, so a switched-off brand becomes visible again.
+    /// </summary>
+    [Fact]
+    public async Task The_site_switch_upgrades_existing_brands_as_shown_and_rolls_back_without_losing_them()
+    {
+        await using var database = await BrandingDatabase.TryCreateAsync(applyMigrations: false);
+        if (database is null) return;
+        await using var db = database.CreateDbContext();
+
+        await db.Database.MigrateAsync(PreviousVisibilityMigration);
+        var fallbackId = Guid.NewGuid();
+        var draftId = Guid.NewGuid();
+        // Raw SQL, as an older binary writes these rows: it knows nothing about DisabledAt.
+        await database.ExecuteAsync(
+            "INSERT INTO whitelabels (\"Id\", \"Slug\", \"Name\", \"Host\", \"Status\", \"IsDefault\", \"DefaultLocale\", \"CreatedAt\", \"UpdatedAt\") VALUES " +
+            "(@fallback, 'partner-one', 'Partner one', 'one.example.com', 'Active', TRUE, 'ru', @now, @now), " +
+            "(@draft, 'partner-draft', 'Partner draft', NULL, 'Draft', FALSE, 'en', @now, @now)",
+            command =>
+            {
+                command.Parameters.AddWithValue("fallback", fallbackId);
+                command.Parameters.AddWithValue("draft", draftId);
+                command.Parameters.AddWithValue("now", Now);
+            });
+
+        await db.Database.MigrateAsync();
+
+        db.ChangeTracker.Clear();
+        var upgraded = await db.WhiteLabels.AsNoTracking().OrderBy(x => x.Slug).ToListAsync();
+        Assert.Equal(["partner-draft", "partner-one"], upgraded.Select(x => x.Slug));
+        Assert.All(upgraded, brand => Assert.Null(brand.DisabledAt));
+
+        var violation = await Assert.ThrowsAsync<PostgresException>(() => database.ExecuteAsync(
+            "UPDATE whitelabels SET \"DisabledAt\" = @now WHERE \"Id\" = @id",
+            command =>
+            {
+                command.Parameters.AddWithValue("now", Now);
+                command.Parameters.AddWithValue("id", fallbackId);
+            }));
+        Assert.Equal("ck_whitelabels_default_enabled", violation.ConstraintName);
+
+        var draft = await db.WhiteLabels.SingleAsync(x => x.Id == draftId);
+        draft.Disable(Now.AddMinutes(1));
+        await db.SaveChangesAsync();
+
+        await db.Database.MigrateAsync(PreviousVisibilityMigration);
+        await db.Database.MigrateAsync();
+
+        db.ChangeTracker.Clear();
+        var restored = await db.WhiteLabels.AsNoTracking().OrderBy(x => x.Slug).ToListAsync();
+        Assert.Equal(2, restored.Count);
+        Assert.All(restored, brand => Assert.Null(brand.DisabledAt));
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());
     }
 

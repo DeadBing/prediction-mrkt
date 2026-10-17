@@ -57,6 +57,21 @@ public sealed class WhiteLabelConfigurationTests
         var activeOnly = Assert.Single(whiteLabel.GetCheckConstraints(),
             constraint => constraint.Name == "ck_whitelabels_default_active");
         Assert.Equal("NOT \"IsDefault\" OR \"Status\" = 'Active'", activeOnly.Sql);
+        var enabledOnly = Assert.Single(whiteLabel.GetCheckConstraints(),
+            constraint => constraint.Name == "ck_whitelabels_default_enabled");
+        Assert.Equal("NOT \"IsDefault\" OR \"DisabledAt\" IS NULL", enabledOnly.Sql);
+    }
+
+    [Fact]
+    public void The_site_switch_is_a_nullable_timestamp_so_existing_and_old_binary_rows_stay_shown()
+    {
+        using var db = ModelOnlyContext();
+        var whiteLabel = db.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(WhiteLabel))!;
+
+        var disabledAt = whiteLabel.FindProperty(nameof(WhiteLabel.DisabledAt))!;
+        Assert.True(disabledAt.IsNullable);
+        Assert.Null(disabledAt.GetDefaultValueSql());
+        Assert.Null(whiteLabel.FindProperty(nameof(WhiteLabel.IsDisabled)));
     }
 
     [Fact]

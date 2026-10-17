@@ -60,6 +60,10 @@ public sealed class AuthenticationBoundaryTests : IClassFixture<WebApplicationFa
         Assert.Equal(HttpStatusCode.Unauthorized, (await _client.PostAsJsonAsync(
             $"/api/admin/whitelabels/{tenantId}/colorschemes", new { mode = "Dark", name = "Partner dark" })).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await _client.GetAsync($"/api/admin/whitelabels/{tenantId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await _client.PostAsJsonAsync($"/api/admin/whitelabels/{tenantId}/disable", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await _client.PostAsJsonAsync($"/api/admin/whitelabels/{tenantId}/enable", new { })).StatusCode);
         using var upload = new MultipartFormDataContent { { new ByteArrayContent([0x89, 0x50, 0x4E, 0x47]), "file", "logo.png" } };
         Assert.Equal(HttpStatusCode.Unauthorized,
             (await _client.PostAsync($"/api/admin/whitelabels/{tenantId}/media/logo", upload)).StatusCode);

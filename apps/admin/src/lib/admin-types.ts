@@ -811,6 +811,8 @@ export interface WhiteLabelSummary {
   logoDarkUrl: string | null;
   faviconUrl: string | null;
   supportEmail: string | null;
+  /** When an operator switched the brand off the site (UTC ISO-8601), or null while it is shown. Independent of `status`. */
+  disabledAt: string | null;
   /** Null for a tenant an operator created; set for a brand built in the public constructor. */
   ownerUserId: string | null;
   ownerHandle: string | null;
@@ -849,6 +851,12 @@ export interface WhiteLabelColorSchemeInput {
 }
 
 export type WhiteLabelAsset = "logo" | "logo-dark" | "favicon";
+
+/** Response of `POST /api/admin/whitelabels/{id}/enable|disable`. */
+export interface WhiteLabelVisibilityResult {
+  id: string;
+  disabledAt: string | null;
+}
 
 export type FootballMatchStatus = "Discovered" | "MarketsCreated" | "AwaitingScore" | "Stalled" | "Resolved";
 export type FootballMatchWinner = "Home" | "Draw" | "Away";

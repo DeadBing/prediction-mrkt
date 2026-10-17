@@ -2052,6 +2052,9 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(2)")
                         .HasDefaultValue("ru");
 
+                    b.Property<DateTimeOffset?>("DisabledAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("FaviconUrl")
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
@@ -2117,6 +2120,8 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.ToTable("whitelabels", null, t =>
                         {
                             t.HasCheckConstraint("ck_whitelabels_default_active", "NOT \"IsDefault\" OR \"Status\" = 'Active'");
+
+                            t.HasCheckConstraint("ck_whitelabels_default_enabled", "NOT \"IsDefault\" OR \"DisabledAt\" IS NULL");
 
                             t.HasCheckConstraint("ck_whitelabels_host", "\"Host\" IS NULL OR \"Host\" ~ '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'");
 

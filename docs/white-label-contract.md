@@ -6,7 +6,7 @@ Scope boundary: a white label is **presentation identity**. It does not partitio
 
 ## Tables
 
-Schema history: `20260901111357_WhiteLabelBranding` created both tables; `20260908141357_WhiteLabelOwner` added the nullable `OwnerUserId`. Both are additive, so old API and worker binaries keep working unchanged during a rolling deploy, and the upgrade adopts existing operator-created tenants as ownerless — which is exactly what they are.
+Schema history: `20260901111357_WhiteLabelBranding` created both tables; `20260908141357_WhiteLabelOwner` added the nullable `OwnerUserId`; `20261017121002_WhiteLabelVisibility` added the nullable `DisabledAt` and `ck_whitelabels_default_enabled`. All are additive, so old API and worker binaries keep working unchanged during a rolling deploy, and the upgrade adopts existing operator-created tenants as ownerless — which is exactly what they are.
 
 ### `whitelabels`
 
@@ -23,6 +23,7 @@ One row per tenant.
 | `DefaultLocale` | `varchar(2)` | `ru` or `en`, default `ru`. |
 | `LogoUrl`, `LogoDarkUrl`, `FaviconUrl` | `varchar(2048)` NULL | Blank input is stored as `NULL`, never as an empty string. |
 | `SupportEmail` | `varchar(320)` NULL | |
+| `DisabledAt` | `timestamptz` NULL | When an operator switched the brand off the site; `NULL` while it is shown. Independent of `Status` and `Host`. |
 | `OwnerUserId` | `uuid` NULL | The participant who built this brand in the constructor; null for an operator-created tenant. FK to `users`, `ON DELETE RESTRICT`, non-unique index filtered on `"OwnerUserId" IS NOT NULL`. |
 | `CreatedAt`, `UpdatedAt` | `timestamptz` | UTC. |
 
@@ -35,6 +36,7 @@ Constraints:
 - `ck_whitelabels_slug`, `ck_whitelabels_host` — shape is enforced in SQL as well as in the aggregate, because operators and fixtures also write these rows.
 - `ck_whitelabels_serving_host` — `Draft` is the only status allowed without a host. An `Active` or `Suspended` tenant with no host would be unreachable.
 - `ck_whitelabels_default_active` — only an `Active` tenant may hold `IsDefault`.
+- `ck_whitelabels_default_enabled` — a tenant switched off the site may not hold `IsDefault`.
 - `ck_whitelabels_locale` — `ru` or `en`.
 
 ### `colorschemes`
@@ -106,10 +108,13 @@ Implemented in `src/backend/PredictionMarket.Api/WhiteLabelEndpoints.cs`. Reads 
 | `PUT /api/admin/whitelabels/{id}` | Admin + CSRF | Full mutable representation, including the target status. |
 | `POST /api/admin/whitelabels/{id}/colorschemes` | Admin + CSRF | Upsert of one mode's palette. |
 | `POST /api/admin/whitelabels/{id}/media/{logo\|logo-dark\|favicon}` | Admin + CSRF + rate limit | Stores one brand image and returns `{ mediaUrl }`; does not change the brand. |
+| `POST /api/admin/whitelabels/{id}/disable` | Admin + CSRF | Switches the brand off the site; returns `{ id, disabledAt }`. |
+| `POST /api/admin/whitelabels/{id}/enable` | Admin + CSRF | Puts it back on the site; returns `{ id, disabledAt: null }`. |
 
 Required behavior:
 
 - Only `Active` is public. A draft or suspended tenant is `404` on both public routes, so a guessed slug cannot reveal an unpublished brand or keep a withdrawn one alive.
+- The **site switch** is separate from publication and needs no host, so it works for drafts too. A brand with `DisabledAt` set is `404` on all three public reads — slug, `theme.css` and preview — exactly like an unknown brand, so the link does not reveal that it exists; the web brand route then renders its normal not-found page. Admin reads still return it with `disabledAt`, and constructor writes are unaffected. `disable` and `enable` take the brand row lock like every other brand write and are idempotent: repeating `disable` keeps the original `disabledAt`. Switching off the fallback tenant is `409 whitelabel_default_cannot_be_disabled`, and a switched-off tenant cannot be made the fallback (domain rule and `ck_whitelabels_default_enabled`). Enabling restores the brand exactly as it was; nothing else changes.
 - Creation always lands in `Draft`. Activation is a separate, explicit `PUT`, because an active tenant starts serving a host to real visitors.
 - `Draft` is a one-way starting state. A served tenant asking for `Draft` is `409 whitelabel_cannot_return_to_draft`; rewinding it would make its host optional again.
 - A taken slug or host is `409 whitelabel_slug_taken` / `409 whitelabel_host_taken`. The pre-check exists for a clear message; the unique indexes are what hold under two concurrent operators, and a unique violation is mapped to the same code rather than surfacing as a 500.
@@ -169,7 +174,7 @@ No schema migration or response-field change is needed. Old readers accept the s
 
 ### Operator settings
 
-The settings page edits branding only; status, host and slug are shown read-only. One **Save** writes the brand with `PUT` and then each changed palette with its own `POST .../colorschemes`. These are separate requests, so a failure after the first leaves the earlier part saved; the page keeps the unsaved part in the form and says so. Because `PUT` is a full replacement, the page re-reads the tenant immediately before it and sends the current host and status, so it does not undo a publish or suspend another operator made while the page was open.
+Above the form, **Site status** shows whether the brand is on the site and switches it with `disable`/`enable` after a confirmation; the action is disabled for the fallback tenant, and the catalog marks a switched-off brand. The settings form edits branding only; publication status, host and slug are shown read-only. One **Save** writes the brand with `PUT` and then each changed palette with its own `POST .../colorschemes`. These are separate requests, so a failure after the first leaves the earlier part saved; the page keeps the unsaved part in the form and says so. Because `PUT` is a full replacement, the page re-reads the tenant immediately before it and sends the current host and status, so it does not undo a publish or suspend another operator made while the page was open.
 
 An image is uploaded when it is chosen, but only its URL enters the form; it reaches the brand on Save, and **Discard changes** drops it. The header background is the `--header-bg` override in `extraTokens`; every other stored override is carried through a palette save unchanged. A theme the brand lacks can be added from the platform's own palette for that mode. All fourteen tokens are editable, including the semantic colours the constructor withholds, with a note that they must keep their meaning. The preview mirrors `apps/web/lib/white-label-chrome.ts`: the dark theme shows `logoDarkUrl` and falls back to `logoUrl`.
 
@@ -224,14 +229,14 @@ The constructor groups its palette controls by the part of the site they paint: 
 
 ## Rollback
 
-`Down` drops both tables. No market, order, fill, journal, resolution or settlement row references a white label, so the rollback loses branding an operator entered and nothing economic or auditable. Once a tenant resolver or a frontend surface depends on these tables, that assessment has to be revisited in this document and in the migration comment together.
+`Down` drops both tables. No market, order, fill, journal, resolution or settlement row references a white label, so the rollback loses branding an operator entered and nothing economic or auditable. Rolling back `WhiteLabelVisibility` drops only the site switch: every switched-off brand becomes visible again, which an operator must be told before that rollback. During a rolling deploy an old API binary ignores `DisabledAt`, so a brand switched off through a new binary can still be served by an old one until the rollout completes; switch brands off only after it. Once a tenant resolver or a frontend surface depends on these tables, that assessment has to be revisited in this document and in the migration comment together.
 
 ## Tests
 
 - `tests/backend/PredictionMarket.Domain.Tests/WhiteLabelBrandingTests.cs` — aggregate invariants, slug/host/colour normalisation, per-mode replacement.
 - `tests/backend/PredictionMarket.Infrastructure.Tests/WhiteLabelConfigurationTests.cs` — table names, nullability, filtered unique indexes and check-constraint SQL from the relational model.
-- `tests/backend/PredictionMarket.Infrastructure.Tests/PostgresWhiteLabelSchemaTests.cs` — real PostgreSQL: upgrade from `20260814101051_NaturalMarkets` with existing catalog rows, uniqueness, check constraints, fallback handover, cascade delete, and the insert/replace behavior of a palette written to an already-saved tenant. Every test returns without asserting when `ConnectionStrings__Postgres` is absent, so this file is not uniqueness or migration coverage unless a real connection was supplied.
-- `tests/backend/PredictionMarket.Api.Tests/WhiteLabelContractTests.cs` — endpoint contract: identity normalisation, conflict codes, status transitions, palette upsert, override rejection at the boundary and at render time, stylesheet content, `ETag`/`304`, the bounded admin catalog, the single admin read, and the admin media upload (a content-versioned object per file, brand unchanged).
+- `tests/backend/PredictionMarket.Infrastructure.Tests/PostgresWhiteLabelSchemaTests.cs` — real PostgreSQL: upgrade from `20260814101051_NaturalMarkets` with existing catalog rows, uniqueness, check constraints, fallback handover, cascade delete, the insert/replace behavior of a palette written to an already-saved tenant, and the `WhiteLabelVisibility` upgrade/rollback with rows an older binary wrote. Every test returns without asserting when `ConnectionStrings__Postgres` is absent, so this file is not uniqueness or migration coverage unless a real connection was supplied.
+- `tests/backend/PredictionMarket.Api.Tests/WhiteLabelContractTests.cs` — endpoint contract: identity normalisation, conflict codes, status transitions, palette upsert, override rejection at the boundary and at render time, stylesheet content, `ETag`/`304`, the bounded admin catalog, the single admin read, the admin media upload (a content-versioned object per file, brand unchanged), and the site switch (hidden from every public read, idempotent, fallback refused).
 - `tests/backend/PredictionMarket.Api.Tests/WhiteLabelConstructorContractTests.cs` — the self-service surface: ownership, the per-author draft bound, slug transliteration, replace-in-place, the second theme, and the preview read.
 - `tests/backend/PredictionMarket.Api.Tests/WhiteLabelConcurrencyTests.cs` — real PostgreSQL: publication versus author update in both orders, concurrent draft-limit enforcement and independent owners, concurrent palette insertion, publication during storage I/O, and preservation of legacy/current published image versions. Without `ConnectionStrings__Postgres`, these scenarios are not exercised.
 - `tests/backend/PredictionMarket.Api.Tests/AuthenticationBoundaryTests.cs` — every white-label write is refused for an anonymous caller.

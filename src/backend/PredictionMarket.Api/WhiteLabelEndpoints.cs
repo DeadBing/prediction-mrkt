@@ -56,6 +56,8 @@ public static class WhiteLabelEndpoints
         admin.MapPost("/whitelabels", CreateWhiteLabelAsync).RequireAntiforgery();
         admin.MapPut("/whitelabels/{id:guid}", UpdateWhiteLabelAsync).RequireAntiforgery();
         admin.MapPost("/whitelabels/{id:guid}/colorschemes", SaveColorSchemeAsync).RequireAntiforgery();
+        admin.MapPost("/whitelabels/{id:guid}/disable", DisableWhiteLabelAsync).RequireAntiforgery();
+        admin.MapPost("/whitelabels/{id:guid}/enable", EnableWhiteLabelAsync).RequireAntiforgery();
         return endpoints;
     }
 
@@ -71,7 +73,7 @@ public static class WhiteLabelEndpoints
         if (normalizedSlug is null) return Results.NotFound();
 
         var whiteLabel = await db.WhiteLabels.AsNoTracking()
-            .Where(x => x.Slug == normalizedSlug && x.Status == WhiteLabelStatus.Active)
+            .Where(x => x.Slug == normalizedSlug && x.Status == WhiteLabelStatus.Active && x.DisabledAt == null)
             .Select(x => new
             {
                 x.Id, x.Slug, x.Name, x.Host, x.Status, x.IsDefault, x.DefaultLocale,
@@ -104,7 +106,8 @@ public static class WhiteLabelEndpoints
 
         var scheme = await db.ColorSchemes.AsNoTracking()
             .Where(x => x.Mode == parsedMode && db.WhiteLabels.Any(tenant =>
-                tenant.Id == x.WhiteLabelId && tenant.Slug == normalizedSlug && tenant.Status == WhiteLabelStatus.Active))
+                tenant.Id == x.WhiteLabelId && tenant.Slug == normalizedSlug && tenant.Status == WhiteLabelStatus.Active
+                && tenant.DisabledAt == null))
             .SingleOrDefaultAsync(ct);
         if (scheme is null) return Results.NotFound();
 
@@ -121,13 +124,14 @@ public static class WhiteLabelEndpoints
     /// <summary>
     /// One brand by identifier, in any status, with its full palettes. This is the preview link the constructor
     /// hands back, so it must serve a <c>Draft</c> too: the unguessable identifier is the capability, which is why
-    /// the response carries no owner, host or fallback flag.
+    /// the response carries no owner, host or fallback flag. A brand an operator switched off the site is <c>404</c>
+    /// here like an unknown one, so the link cannot reveal that it exists.
     /// </summary>
     internal static async Task<IResult> GetWhiteLabelPreviewAsync(Guid id, PredictionMarketDbContext db, CancellationToken ct)
     {
         var whiteLabel = await db.WhiteLabels.AsNoTracking()
             .Include(x => x.ColorSchemes)
-            .SingleOrDefaultAsync(x => x.Id == id, ct);
+            .SingleOrDefaultAsync(x => x.Id == id && x.DisabledAt == null, ct);
         if (whiteLabel is null) return Results.NotFound();
 
         return Results.Ok(new WhiteLabelPreviewResponse(
@@ -336,7 +340,7 @@ public static class WhiteLabelEndpoints
             .Select(x => new
             {
                 x.Id, x.Slug, x.Name, x.Host, x.Status, x.IsDefault, x.DefaultLocale,
-                x.LogoUrl, x.LogoDarkUrl, x.FaviconUrl, x.SupportEmail, x.CreatedAt, x.UpdatedAt, x.OwnerUserId,
+                x.LogoUrl, x.LogoDarkUrl, x.FaviconUrl, x.SupportEmail, x.DisabledAt, x.CreatedAt, x.UpdatedAt, x.OwnerUserId,
                 // Null for an operator-created tenant, and also for a self-service draft whose profile is missing.
                 OwnerHandle = db.UserProfiles.Where(profile => profile.UserId == x.OwnerUserId)
                     .Select(profile => profile.Handle).FirstOrDefault(),
@@ -349,7 +353,7 @@ public static class WhiteLabelEndpoints
         return [.. rows.Select(row => new AdminWhiteLabelResponse(
             row.Id, row.Slug, row.Name, row.Host, row.Status, row.IsDefault, row.DefaultLocale,
             row.LogoUrl, row.LogoDarkUrl, row.FaviconUrl, row.SupportEmail,
-            row.OwnerUserId, row.OwnerHandle, row.OwnerDisplayName, $"/white-labels/{row.Id}",
+            row.DisabledAt, row.OwnerUserId, row.OwnerHandle, row.OwnerDisplayName, $"/white-labels/{row.Id}",
             [.. row.Schemes.OrderBy(scheme => scheme.Mode).Select(scheme => new AdminColorSchemeResponse(
                 scheme.Id, scheme.Mode, scheme.Name, ColorPalettePayload.From(scheme.ToPalette()),
                 ReadExtraTokens(scheme.ExtraTokensJson), CssUrl(row.Slug, scheme.Mode), scheme.CreatedAt, scheme.UpdatedAt))],
@@ -451,6 +455,38 @@ public static class WhiteLabelEndpoints
         if (conflict is null && transaction is not null) await transaction.CommitAsync(ct);
         return conflict ?? Results.Ok(new ColorSchemeSavedResponse(
             saved.Id, saved.WhiteLabelId, saved.Mode, saved.Name, created, CssUrl(whiteLabel.Slug, saved.Mode)));
+    }
+
+    /// <summary>
+    /// Switches a brand off the site: every public read of it becomes <c>404</c>, in any status. Idempotent — a
+    /// repeated call keeps the original moment. The fallback tenant is refused while it holds that role.
+    /// </summary>
+    internal static Task<IResult> DisableWhiteLabelAsync(Guid id, PredictionMarketDbContext db, TimeProvider clock,
+        CancellationToken ct) => SetVisibilityAsync(id, disabled: true, db, clock, ct);
+
+    /// <summary>Puts a switched-off brand back on the site exactly as it was. Idempotent.</summary>
+    internal static Task<IResult> EnableWhiteLabelAsync(Guid id, PredictionMarketDbContext db, TimeProvider clock,
+        CancellationToken ct) => SetVisibilityAsync(id, disabled: false, db, clock, ct);
+
+    private static async Task<IResult> SetVisibilityAsync(Guid id, bool disabled, PredictionMarketDbContext db,
+        TimeProvider clock, CancellationToken ct)
+    {
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct) : null;
+        // The same row lock as every other brand write, so a switch cannot interleave with an update or publication.
+        await LockWhiteLabelAsync(db, id, ct);
+        var whiteLabel = await db.WhiteLabels.SingleOrDefaultAsync(x => x.Id == id, ct);
+        if (whiteLabel is null) return Results.NotFound();
+        if (disabled && whiteLabel.IsDefault && !whiteLabel.IsDisabled)
+            return Results.Conflict(new { error = "whitelabel_default_cannot_be_disabled" });
+
+        var now = clock.GetUtcNow();
+        if (disabled) whiteLabel.Disable(now);
+        else whiteLabel.Enable(now);
+
+        var conflict = await TrySaveAsync(db, ct);
+        if (conflict is null && transaction is not null) await transaction.CommitAsync(ct);
+        return conflict ?? Results.Ok(new WhiteLabelVisibilityResponse(whiteLabel.Id, whiteLabel.DisabledAt));
     }
 
     // ---------------------------------------------------------------- CSS rendering
@@ -794,6 +830,9 @@ internal sealed record AdminColorSchemeResponse(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt);
 
+/// <summary>The result of switching a brand on or off the site; <c>DisabledAt</c> is <c>null</c> while it is shown.</summary>
+internal sealed record WhiteLabelVisibilityResponse(Guid Id, DateTimeOffset? DisabledAt);
+
 internal sealed record AdminWhiteLabelResponse(
     Guid Id,
     string Slug,
@@ -806,6 +845,7 @@ internal sealed record AdminWhiteLabelResponse(
     string? LogoDarkUrl,
     string? FaviconUrl,
     string? SupportEmail,
+    DateTimeOffset? DisabledAt,
     Guid? OwnerUserId,
     string? OwnerHandle,
     string? OwnerDisplayName,

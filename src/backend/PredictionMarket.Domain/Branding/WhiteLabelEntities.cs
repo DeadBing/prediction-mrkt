@@ -58,6 +58,16 @@ public sealed class WhiteLabel
     public string? LogoDarkUrl { get; private set; }
     public string? FaviconUrl { get; private set; }
     public string? SupportEmail { get; private set; }
+
+    /// <summary>
+    /// When an operator switched this brand off the site, or <c>null</c> while it is shown. It is independent of
+    /// <see cref="Status"/> and of the host: a disabled brand is hidden from every public read, whatever its
+    /// publication state, and enabling it restores exactly what was there before.
+    /// </summary>
+    public DateTimeOffset? DisabledAt { get; private set; }
+
+    public bool IsDisabled => DisabledAt is not null;
+
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
     public List<ColorScheme> ColorSchemes { get; private set; } = [];
@@ -134,9 +144,29 @@ public sealed class WhiteLabel
     /// checked per row, a handover must clear the previous default and flush it before claiming the role here,
     /// inside the same transaction.
     /// </summary>
+    /// <summary>
+    /// Hides the brand from the site. Repeating it keeps the original moment; the fallback tenant cannot be hidden
+    /// while it holds that role, for the same reason it cannot be suspended.
+    /// </summary>
+    public void Disable(DateTimeOffset now)
+    {
+        if (IsDisabled) return;
+        if (IsDefault) throw new DomainException("The default white label cannot be disabled while it is the fallback tenant.");
+        DisabledAt = now;
+        UpdatedAt = now;
+    }
+
+    public void Enable(DateTimeOffset now)
+    {
+        if (!IsDisabled) return;
+        DisabledAt = null;
+        UpdatedAt = now;
+    }
+
     public void MarkDefault(DateTimeOffset now)
     {
         if (Status != WhiteLabelStatus.Active) throw new DomainException("Only an active white label can be the default tenant.");
+        if (IsDisabled) throw new DomainException("A disabled white label cannot be the default tenant.");
         IsDefault = true;
         UpdatedAt = now;
     }

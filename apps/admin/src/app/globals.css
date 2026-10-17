@@ -1271,3 +1271,10 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8
   .wl-asset__actions { justify-content: flex-start; }
   .wl-token-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* White label site switch: one status line and its action above the settings form. */
+.wl-visibility { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; }
+.wl-visibility__copy { display: grid; gap: 5px; min-width: 0; }
+.wl-visibility__copy > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wl-visibility__copy small { color: var(--muted); font-size: 9px; line-height: 1.45; }
+.wl-visibility button:disabled { opacity: .45; pointer-events: none; }

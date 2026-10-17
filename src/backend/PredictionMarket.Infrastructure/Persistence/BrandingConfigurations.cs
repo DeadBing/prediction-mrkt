@@ -22,6 +22,8 @@ internal sealed class WhiteLabelConfiguration : IEntityTypeConfiguration<WhiteLa
             t.HasCheckConstraint("ck_whitelabels_serving_host", "\"Status\" = 'Draft' OR \"Host\" IS NOT NULL");
             // The fallback tenant is what an unmatched host renders, so it can never be a draft or suspended brand.
             t.HasCheckConstraint("ck_whitelabels_default_active", "NOT \"IsDefault\" OR \"Status\" = 'Active'");
+            // A brand switched off the site cannot be what an unmatched host renders either.
+            t.HasCheckConstraint("ck_whitelabels_default_enabled", "NOT \"IsDefault\" OR \"DisabledAt\" IS NULL");
             t.HasCheckConstraint("ck_whitelabels_locale", "\"DefaultLocale\" IN ('ru', 'en')");
         });
         b.HasKey(x => x.Id);
@@ -35,6 +37,7 @@ internal sealed class WhiteLabelConfiguration : IEntityTypeConfiguration<WhiteLa
         b.Property(x => x.LogoDarkUrl).HasMaxLength(WhiteLabel.MaximumUrlLength);
         b.Property(x => x.FaviconUrl).HasMaxLength(WhiteLabel.MaximumUrlLength);
         b.Property(x => x.SupportEmail).HasMaxLength(WhiteLabel.MaximumEmailLength);
+        b.Ignore(x => x.IsDisabled);
 
         b.HasIndex(x => x.Slug).IsUnique();
         b.HasIndex(x => x.OwnerUserId).HasFilter("\"OwnerUserId\" IS NOT NULL");

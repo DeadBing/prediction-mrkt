@@ -47,6 +47,43 @@ public sealed class WhiteLabelBrandingTests
     }
 
     [Fact]
+    public void Any_brand_can_be_switched_off_the_site_and_back_without_a_host()
+    {
+        var draft = WhiteLabel.Create("partner-one", "Partner One", null, "ru", Now);
+
+        draft.Disable(Now.AddMinutes(1));
+        draft.Disable(Now.AddMinutes(2));
+
+        Assert.True(draft.IsDisabled);
+        Assert.Equal(Now.AddMinutes(1), draft.DisabledAt);
+        Assert.Equal(Now.AddMinutes(1), draft.UpdatedAt);
+        Assert.Equal(WhiteLabelStatus.Draft, draft.Status);
+
+        draft.Enable(Now.AddMinutes(3));
+        draft.Enable(Now.AddMinutes(4));
+
+        Assert.False(draft.IsDisabled);
+        Assert.Null(draft.DisabledAt);
+        Assert.Equal(Now.AddMinutes(3), draft.UpdatedAt);
+    }
+
+    [Fact]
+    public void The_fallback_tenant_cannot_be_switched_off_and_a_switched_off_brand_cannot_become_it()
+    {
+        var fallback = WhiteLabel.Create("partner-one", "Partner One", "one.example.com", "ru", Now);
+        fallback.Activate(Now);
+        fallback.MarkDefault(Now);
+        var hidden = WhiteLabel.Create("partner-two", "Partner Two", "two.example.com", "ru", Now);
+        hidden.Activate(Now);
+        hidden.Disable(Now);
+
+        Assert.Throws<DomainException>(() => fallback.Disable(Now.AddMinutes(1)));
+        Assert.Throws<DomainException>(() => hidden.MarkDefault(Now.AddMinutes(1)));
+        Assert.False(fallback.IsDisabled);
+        Assert.False(hidden.IsDefault);
+    }
+
+    [Fact]
     public void A_draft_without_a_host_cannot_be_suspended_or_partially_changed()
     {
         var tenant = WhiteLabel.Create("partner-one", "Partner One", null, "ru", Now);

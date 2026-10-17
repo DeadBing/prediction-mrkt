@@ -84,6 +84,7 @@ export default async function WhiteLabelsPage() {
                   <td>
                     <Badge tone={statusTone[brand.status]} dot>{statusLabel[brand.status]}</Badge>
                     {brand.isDefault ? <Badge tone="info">{t("По умолчанию")}</Badge> : null}
+                    {brand.disabledAt ? <Badge tone="danger">{t("Отключён на сайте")}</Badge> : null}
                   </td>
                   <td>{brand.host ?? <span className="wl-row__muted">{t("не привязан")}</span>}</td>
                   <td>
