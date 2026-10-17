@@ -828,6 +828,28 @@ export interface WhiteLabelCatalog {
   items: WhiteLabelSummary[];
 }
 
+/** `PUT /api/admin/whitelabels/{id}` is a full replacement, so host and status travel even when unchanged. */
+export interface WhiteLabelUpdateInput {
+  name: string;
+  host: string | null;
+  status: WhiteLabelStatus;
+  defaultLocale: string;
+  logoUrl: string | null;
+  logoDarkUrl: string | null;
+  faviconUrl: string | null;
+  supportEmail: string | null;
+}
+
+/** `POST /api/admin/whitelabels/{id}/colorschemes` upserts the palette of one mode. */
+export interface WhiteLabelColorSchemeInput {
+  mode: WhiteLabelMode;
+  name: string;
+  palette: WhiteLabelPalette;
+  extraTokens: Record<string, string> | null;
+}
+
+export type WhiteLabelAsset = "logo" | "logo-dark" | "favicon";
+
 export type FootballMatchStatus = "Discovered" | "MarketsCreated" | "AwaitingScore" | "Stalled" | "Resolved";
 export type FootballMatchWinner = "Home" | "Draw" | "Away";
 export type FootballProbabilitySource = "ConsensusOdds" | "Fallback";
@@ -915,6 +937,7 @@ export interface AdminApi {
   getMarketMaking(): Promise<import("./market-making").MarketMakingSnapshot>;
   getDashboard(): Promise<DashboardData>;
   getWhiteLabels(): Promise<WhiteLabelCatalog>;
+  getWhiteLabel(id: string): Promise<WhiteLabelSummary | null>;
   getEvents(options?: { type?: string }): Promise<EventSummary[]>;
   getEvent(id: string): Promise<EventSummary | null>;
   getMarket(id: string, options?: { openOrdersPage?: number; openOrdersPageSize?: number }): Promise<MarketMonitor>;

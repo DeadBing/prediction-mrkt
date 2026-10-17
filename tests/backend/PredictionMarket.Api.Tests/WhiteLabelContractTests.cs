@@ -360,6 +360,61 @@ public sealed class WhiteLabelContractTests
     }
 
     [Fact]
+    public async Task The_admin_read_returns_one_tenant_in_any_status_in_the_catalog_shape()
+    {
+        await using var db = CreateDb();
+        var draft = AddTenant(db, "partner-draft", null, WhiteLabelStatus.Draft);
+        draft.SetColorScheme(ColorSchemeMode.Light, "Draft light", Palette(), null, Now);
+        AddTenant(db, "partner-one", "one.example.com", WhiteLabelStatus.Active);
+        await db.SaveChangesAsync();
+
+        var found = await WhiteLabelEndpoints.GetAdminWhiteLabelAsync(draft.Id, db, CancellationToken.None);
+        var missing = await WhiteLabelEndpoints.GetAdminWhiteLabelAsync(Guid.NewGuid(), db, CancellationToken.None);
+
+        var body = Assert.IsType<AdminWhiteLabelResponse>(Assert.IsAssignableFrom<IValueHttpResult>(found).Value);
+        var catalogRow = (await WhiteLabelEndpoints.LoadWhiteLabelsAsync(db, CancellationToken.None)).Items
+            .Single(item => item.Id == draft.Id);
+        Assert.Equal("partner-draft", body.Slug);
+        Assert.Equal(WhiteLabelStatus.Draft, body.Status);
+        Assert.Equal($"/white-labels/{draft.Id}", body.PreviewPath);
+        Assert.Equal(ColorSchemeMode.Light, Assert.Single(body.ColorSchemes).Mode);
+        Assert.Equal(JsonSerializer.Serialize(catalogRow, WireOptions), JsonSerializer.Serialize(body, WireOptions));
+        Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(missing).StatusCode);
+    }
+
+    [Fact]
+    public async Task An_admin_brand_upload_stores_a_content_version_and_leaves_the_brand_unchanged()
+    {
+        await using var db = CreateDb();
+        var tenant = AddTenant(db, "partner-one", "one.example.com", WhiteLabelStatus.Active);
+        tenant.SetBranding("/api/media/white-labels/old/logo.png", null, null, null, Now);
+        await db.SaveChangesAsync();
+        var storage = new RecordingMediaStorage();
+
+        var dark = await MediaEndpoints.UploadWhiteLabelAdminMediaAsync(tenant.Id, "Logo-Dark", PngFile(), db, storage, CancellationToken.None);
+        var retry = await MediaEndpoints.UploadWhiteLabelAdminMediaAsync(tenant.Id, "logo-dark", PngFile(), db, storage, CancellationToken.None);
+        var changed = await MediaEndpoints.UploadWhiteLabelAdminMediaAsync(tenant.Id, "logo-dark", PngFile(0x01), db, storage, CancellationToken.None);
+        var favicon = await MediaEndpoints.UploadWhiteLabelAdminMediaAsync(tenant.Id, "favicon", PngFile(), db, storage, CancellationToken.None);
+        var unknownAsset = await MediaEndpoints.UploadWhiteLabelAdminMediaAsync(tenant.Id, "banner", PngFile(), db, storage, CancellationToken.None);
+        var unknownTenant = await MediaEndpoints.UploadWhiteLabelAdminMediaAsync(Guid.NewGuid(), "logo", PngFile(), db, storage, CancellationToken.None);
+
+        var darkUrl = Body(dark).GetProperty("mediaUrl").GetString()!;
+        // The dark logo uses the legacy `logo` file name, so every API instance can serve it during a rollout.
+        Assert.Equal($"/api/media/{MediaEndpoints.WhiteLabelMediaObjectName(tenant.Id, "logo", PngBytes(), "png")}", darkUrl);
+        Assert.Equal(darkUrl, Body(retry).GetProperty("mediaUrl").GetString());
+        Assert.NotEqual(darkUrl, Body(changed).GetProperty("mediaUrl").GetString());
+        Assert.EndsWith("/favicon.png", Body(favicon).GetProperty("mediaUrl").GetString());
+        Assert.Equal(4, storage.ObjectNames.Count);
+        Assert.All(storage.ObjectNames, name =>
+            Assert.True(PredictionMarket.Application.Media.MediaObjectNameValidator.TryValidate(name, out _), name));
+        Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(unknownAsset).StatusCode);
+        Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(unknownTenant).StatusCode);
+        var stored = await db.WhiteLabels.AsNoTracking().SingleAsync();
+        Assert.Equal("/api/media/white-labels/old/logo.png", stored.LogoUrl);
+        Assert.Null(stored.LogoDarkUrl);
+    }
+
+    [Fact]
     public async Task An_unknown_numeric_mode_is_rejected_without_saving_a_palette()
     {
         await using var db = CreateDb();
@@ -481,5 +536,27 @@ public sealed class WhiteLabelContractTests
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private static byte[] PngBytes(byte trailer = 0x00) => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, trailer];
+
+    private static FormFile PngFile(byte trailer = 0x00)
+    {
+        var content = new MemoryStream(PngBytes(trailer));
+        return new FormFile(content, 0, content.Length, "file", "logo.png") { Headers = new HeaderDictionary(), ContentType = "image/png" };
+    }
+
+    private sealed class RecordingMediaStorage : PredictionMarket.Application.Abstractions.IMediaStorage
+    {
+        public List<string> ObjectNames { get; } = [];
+
+        public Task PutAsync(string objectName, ReadOnlyMemory<byte> content, string contentType, CancellationToken cancellationToken = default)
+        {
+            ObjectNames.Add(objectName);
+            return Task.CompletedTask;
+        }
+
+        public Task<PredictionMarket.Application.Abstractions.MediaBlob?> GetAsync(string objectName, CancellationToken cancellationToken = default) =>
+            Task.FromResult<PredictionMarket.Application.Abstractions.MediaBlob?>(null);
     }
 }

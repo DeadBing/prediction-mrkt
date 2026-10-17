@@ -101,9 +101,11 @@ Implemented in `src/backend/PredictionMarket.Api/WhiteLabelEndpoints.cs`. Reads 
 | `POST /api/whitelabels/drafts` | User + CSRF + rate limit | Creates a `Draft` owned by the caller, brand and palettes in one request. |
 | `PUT /api/whitelabels/drafts/{id}` | User + CSRF + rate limit | Replaces an own `Draft`. |
 | `GET /api/admin/whitelabels` | Admin | Every status with full palettes and the author. Bounded by `limit`, reported next to the true `total`. |
+| `GET /api/admin/whitelabels/{id}` | Admin | One tenant in any status, in exactly the catalog row shape; `404` when absent. |
 | `POST /api/admin/whitelabels` | Admin + CSRF | Creates a `Draft` tenant. |
 | `PUT /api/admin/whitelabels/{id}` | Admin + CSRF | Full mutable representation, including the target status. |
 | `POST /api/admin/whitelabels/{id}/colorschemes` | Admin + CSRF | Upsert of one mode's palette. |
+| `POST /api/admin/whitelabels/{id}/media/{logo\|logo-dark\|favicon}` | Admin + CSRF + rate limit | Stores one brand image and returns `{ mediaUrl }`; does not change the brand. |
 
 Required behavior:
 
@@ -114,6 +116,7 @@ Required behavior:
 - The palette write is an upsert on `mode` and reports `created` so a client can tell a first save from a replacement.
 - An unknown numeric `mode` is `400 unknown_colorscheme_mode`; an unknown numeric `status` is `400 unknown_whitelabel_status`. The aggregate also rejects undefined palette modes. Suspending a hostless draft is a domain rejection (`400`), before persistence.
 - Override names must be unique after trimming and case folding. A collision returns `400 colorscheme_token_invalid` with the second offending key, leaving the stored palette unchanged.
+- The admin media upload never writes the brand: the operator saves the returned URL with the row-locked `PUT`. It stores the same immutable content versions as the constructor (see "Image versions and concurrent publication"), so an unsaved upload cannot repaint a served brand. Any tenant status is accepted. `logo-dark` is stored under the `logo` file name — the version ID already separates it from the light logo, and every API instance accepts that name during a rolling deploy. The tenant is checked before and re-read after the storage I/O, without holding locks; an unknown asset or tenant is `404`.
 - `IsDefault` is deliberately **not** writable over HTTP. For an operational handover, release and claim with separate statements in one transaction. The table lock serializes these rare handovers with other tenant writes; a missing/inactive target changes nothing. The final `UPDATE` must report one affected row for a successful handover:
 
   ```sql
@@ -141,7 +144,7 @@ A participant may build and preview a brand; only an operator may publish one. T
 
 ### Image versions and concurrent publication
 
-Uploads write `white-labels/{versionId}/{logo|favicon}.{extension}`. The version ID is a UUIDv8 derived from SHA-256 over the draft ID and file bytes; the asset name and extension remain in the object key. Equal retries reuse a key, while changed content receives a different key and cannot overwrite bytes already referenced by a published brand. UUIDv8 also separates these keys from the legacy UUIDv4 draft IDs. A media URL is opaque to clients; the response remains `{ mediaUrl }`.
+Constructor and admin uploads write `white-labels/{versionId}/{logo|favicon}.{extension}`. The version ID is a UUIDv8 derived from SHA-256 over the draft ID and file bytes; the asset name and extension remain in the object key. Equal retries reuse a key, while changed content receives a different key and cannot overwrite bytes already referenced by a published brand. UUIDv8 also separates these keys from the legacy UUIDv4 draft IDs. A media URL is opaque to clients; the response remains `{ mediaUrl }`.
 
 The upload validates ownership before I/O, holds no database locks while reading or storing the file, and queries fresh ownership/status after I/O. Publication during upload returns `404`; the uploaded but unattached version may remain in storage and can be collected by a future orphan-retention job. Only the locked draft update attaches a returned URL, so publication between upload and attachment also refuses the late save. Old URLs, including `?v=` cache tokens, stay readable and their objects are never rewritten by the new uploader.
 
@@ -162,6 +165,13 @@ No schema migration or response-field change is needed. Old readers accept the s
 | Constructor | `apps/web/app/(platform)/white-labels/constructor` | Six colour choices, brand fields, live preview, one save button. |
 | Brand home | `apps/web/app/white-labels/[id]` | **The platform's own home page**, repainted. |
 | Operator catalog | `apps/admin/src/app/white-labels` | Every brand with status, domain, author and palette swatches. |
+| Operator settings | `apps/admin/src/app/white-labels/[id]` | Branding of one brand: name, support email, default language, logo, dark-theme logo, favicon, and both palettes with the header background. |
+
+### Operator settings
+
+The settings page edits branding only; status, host and slug are shown read-only. One **Save** writes the brand with `PUT` and then each changed palette with its own `POST .../colorschemes`. These are separate requests, so a failure after the first leaves the earlier part saved; the page keeps the unsaved part in the form and says so. Because `PUT` is a full replacement, the page re-reads the tenant immediately before it and sends the current host and status, so it does not undo a publish or suspend another operator made while the page was open.
+
+An image is uploaded when it is chosen, but only its URL enters the form; it reaches the brand on Save, and **Discard changes** drops it. The header background is the `--header-bg` override in `extraTokens`; every other stored override is carried through a palette save unchanged. A theme the brand lacks can be added from the platform's own palette for that mode. All fourteen tokens are editable, including the semantic colours the constructor withholds, with a note that they must keep their meaning. The preview mirrors `apps/web/lib/white-label-chrome.ts`: the dark theme shows `logoDarkUrl` and falls back to `logoUrl`.
 
 ### The brand page is the home page
 
@@ -221,7 +231,7 @@ The constructor groups its palette controls by the part of the site they paint: 
 - `tests/backend/PredictionMarket.Domain.Tests/WhiteLabelBrandingTests.cs` — aggregate invariants, slug/host/colour normalisation, per-mode replacement.
 - `tests/backend/PredictionMarket.Infrastructure.Tests/WhiteLabelConfigurationTests.cs` — table names, nullability, filtered unique indexes and check-constraint SQL from the relational model.
 - `tests/backend/PredictionMarket.Infrastructure.Tests/PostgresWhiteLabelSchemaTests.cs` — real PostgreSQL: upgrade from `20260814101051_NaturalMarkets` with existing catalog rows, uniqueness, check constraints, fallback handover, cascade delete, and the insert/replace behavior of a palette written to an already-saved tenant. Every test returns without asserting when `ConnectionStrings__Postgres` is absent, so this file is not uniqueness or migration coverage unless a real connection was supplied.
-- `tests/backend/PredictionMarket.Api.Tests/WhiteLabelContractTests.cs` — endpoint contract: identity normalisation, conflict codes, status transitions, palette upsert, override rejection at the boundary and at render time, stylesheet content, `ETag`/`304`, and the bounded admin catalog.
+- `tests/backend/PredictionMarket.Api.Tests/WhiteLabelContractTests.cs` — endpoint contract: identity normalisation, conflict codes, status transitions, palette upsert, override rejection at the boundary and at render time, stylesheet content, `ETag`/`304`, the bounded admin catalog, the single admin read, and the admin media upload (a content-versioned object per file, brand unchanged).
 - `tests/backend/PredictionMarket.Api.Tests/WhiteLabelConstructorContractTests.cs` — the self-service surface: ownership, the per-author draft bound, slug transliteration, replace-in-place, the second theme, and the preview read.
 - `tests/backend/PredictionMarket.Api.Tests/WhiteLabelConcurrencyTests.cs` — real PostgreSQL: publication versus author update in both orders, concurrent draft-limit enforcement and independent owners, concurrent palette insertion, publication during storage I/O, and preservation of legacy/current published image versions. Without `ConnectionStrings__Postgres`, these scenarios are not exercised.
 - `tests/backend/PredictionMarket.Api.Tests/AuthenticationBoundaryTests.cs` — every white-label write is refused for an anonymous caller.
@@ -231,7 +241,8 @@ The constructor groups its palette controls by the part of the site they paint: 
 ## Not built yet
 
 - Host-resolver middleware. A brand is reached by identifier, never by the request host, so `Host` is stored and validated but nothing routes on it.
-- Publishing from the operator catalog. The list is read-only; activation still goes through `PUT /api/admin/whitelabels/{id}`.
+- Publishing from the operator pages. The settings page edits branding only; activation, suspension and the host still go through `PUT /api/admin/whitelabels/{id}` directly.
+- Creating a tenant from the operator pages.
 - `IsDefault` over HTTP, for the per-row index reason above.
 - Retention/collection of unreferenced image versions after abandoned uploads.
 - A link to the constructor from the site header. It is reachable by address and from a brand page.

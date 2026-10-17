@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import { Badge, PageHeader, Stat } from "@/components/ui";
+import Link from "next/link";
+import { Badge, ButtonLink, PageHeader, Stat } from "@/components/ui";
 import { LocalDateTime } from "@/components/local-date-time";
 import { getAdminApi } from "@/lib/admin-api";
 import type { Tone, WhiteLabelStatus, WhiteLabelSummary } from "@/lib/admin-types";
@@ -68,7 +69,7 @@ export default async function WhiteLabelsPage() {
                 <th>{t("Автор")}</th>
                 <th>{t("Палитра")}</th>
                 <th>{t("Обновлён")}</th>
-                <th>{t("Страница")}</th>
+                <th>{t("Действия")}</th>
               </tr>
             </thead>
             <tbody>
@@ -76,7 +77,7 @@ export default async function WhiteLabelsPage() {
                 <tr key={brand.id}>
                   <td>
                     <div className="wl-row__brand">
-                      <strong>{brand.name}</strong>
+                      <Link href={`/white-labels/${brand.id}`}><strong>{brand.name}</strong></Link>
                       <code>{brand.slug}</code>
                     </div>
                   </td>
@@ -93,10 +94,13 @@ export default async function WhiteLabelsPage() {
                   <td><PaletteSwatches brand={brand} emptyLabel={t("нет палитры")} /></td>
                   <td><LocalDateTime value={brand.updatedAt} /></td>
                   <td>
-                    {/* The brand page lives in the public application, so this leaves the admin router on purpose. */}
-                    <a className="button button--ghost" href={brand.previewPath} target="_blank" rel="noreferrer">
-                      {t("Открыть")}
-                    </a>
+                    <div className="wl-row__actions">
+                      <ButtonLink href={`/white-labels/${brand.id}`} icon="settings" variant="secondary">{t("Настроить")}</ButtonLink>
+                      {/* The brand page lives in the public application, so this leaves the admin router on purpose. */}
+                      <a className="button button--ghost" href={brand.previewPath} target="_blank" rel="noreferrer">
+                        {t("Открыть")}
+                      </a>
+                    </div>
                   </td>
                 </tr>
               ))}

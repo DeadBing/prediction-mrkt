@@ -45,6 +45,16 @@ public static class MediaEndpoints
                 new RequestSizeLimitAttribute(MaxRequestBytes),
                 new RequestFormLimitsAttribute { MultipartBodyLengthLimit = MaxRequestBytes });
 
+        endpoints.MapPost("/api/admin/whitelabels/{id:guid}/media/{asset}", UploadWhiteLabelAdminMediaAsync)
+            .WithTags("Admin", "Media", "White label")
+            .Accepts<IFormFile>("multipart/form-data")
+            .RequireAuthorization(AuthPolicies.Admin)
+            .RequireAntiforgery()
+            .RequireRateLimiting(AuthPolicies.MediaRateLimit)
+            .WithMetadata(
+                new RequestSizeLimitAttribute(MaxRequestBytes),
+                new RequestFormLimitsAttribute { MultipartBodyLengthLimit = MaxRequestBytes });
+
         endpoints.MapGet("/api/media/{**objectName}", GetMediaAsync)
             .WithTags("Media");
 
@@ -135,6 +145,36 @@ public static class MediaEndpoints
                 && x.Status == WhiteLabelStatus.Draft, cancellationToken))
             return Results.NotFound();
         return Results.Ok(new { mediaUrl });
+    }
+
+    /// <summary>
+    /// Stores a brand asset for an operator and returns its URL without touching the brand. The operator saves the
+    /// URL with the rest of the branding through the row-locked update, and the object is the same immutable content
+    /// version a constructor draft uses, so an upload that is never saved cannot repaint a live brand.
+    /// </summary>
+    internal static async Task<IResult> UploadWhiteLabelAdminMediaAsync(
+        Guid id,
+        string asset,
+        [FromForm(Name = "file")] IFormFile file,
+        PredictionMarketDbContext db,
+        IMediaStorage mediaStorage,
+        CancellationToken cancellationToken)
+    {
+        var assetName = asset?.Trim().ToLowerInvariant();
+        if (assetName is not ("logo" or "logo-dark" or "favicon")) return Results.NotFound();
+        if (!await db.WhiteLabels.AsNoTracking().AnyAsync(x => x.Id == id, cancellationToken)) return Results.NotFound();
+
+        var (upload, error) = await ReadImageAsync(file, cancellationToken);
+        if (error is not null) return error;
+
+        // The dark logo is stored under the legacy `logo` file name: the content-version GUID already separates it
+        // from the light one, and every API instance, old or new, accepts that name during a rolling deploy.
+        var objectName = WhiteLabelMediaObjectName(
+            id, assetName == "favicon" ? "favicon" : "logo", upload!.Content, upload.Format.Extension);
+        await mediaStorage.PutAsync(objectName, upload.Content, upload.Format.ContentType, cancellationToken);
+        // I/O happens without database locks; the tenant is re-read afterwards in case it disappeared meanwhile.
+        if (!await db.WhiteLabels.AsNoTracking().AnyAsync(x => x.Id == id, cancellationToken)) return Results.NotFound();
+        return Results.Ok(new { mediaUrl = $"/api/media/{objectName}" });
     }
 
     internal static string WhiteLabelMediaObjectName(Guid draftId, string asset, byte[] content, string extension)

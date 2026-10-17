@@ -20,6 +20,10 @@ import type {
   ResolutionCorrectionResult,
   ResolutionCorrectionSummary,
   ResolutionIncidentSummary,
+  WhiteLabelAsset,
+  WhiteLabelColorSchemeInput,
+  WhiteLabelSummary,
+  WhiteLabelUpdateInput,
 } from "./admin-types";
 import { mapMarketMakingSnapshot, mmErrorMessages, type BackendMarketMakingSnapshot, type MarketMakingUpdate } from "./market-making";
 import { tradingFeeErrorMessages, type TradingFeeSnapshot, type TradingFeeUpdate } from "./trading-fees";
@@ -129,6 +133,13 @@ const adminErrorMessages: Record<string, string> = {
   platform_safe_stop_active: "Platform safe-stop активен; подтверждение выплаты временно заблокировано",
   platform_safety_unavailable: "Состояние platform safety недоступно; финансовая операция заблокирована",
   invalid_resolution_correction: "Проверьте параметры, evidence и источник correction proposal",
+  whitelabel_host_taken: "Этот домен уже привязан к другому бренду",
+  whitelabel_cannot_return_to_draft: "Опубликованный бренд нельзя вернуть в черновик",
+  unknown_whitelabel_status: "Неизвестный статус бренда",
+  unknown_colorscheme_mode: "Неизвестный режим палитры",
+  colorscheme_palette_required: "Заполните все цвета палитры",
+  colorscheme_token_invalid: "Дополнительный цвет палитры задан неверно",
+  colorscheme_too_many_tokens: "Слишком много дополнительных цветов палитры",
 };
 
 export const getMarketMaking = async () => mapMarketMakingSnapshot(await request<BackendMarketMakingSnapshot>("/api/admin/market-making"));
@@ -161,6 +172,10 @@ const adminDetailMessages: Record<string, string> = {
     "Футбольный рынок исправляется только целой группой из трёх исходов.",
   "Exactly one Treasury wallet is required for resolution compensation.": "Для компенсации должен быть настроен ровно один кошелёк казначейства",
   "Treasury balance is insufficient for resolution compensation.": "В казначействе недостаточно средств для компенсации",
+  "White label asset URL is too long.": "Адрес файла бренда слишком длинный",
+  "White label support email is invalid.": "Email поддержки указан неверно",
+  "White label locale must be ru or en.": "Язык бренда должен быть ru или en",
+  "A published white label must keep a host.": "У опубликованного бренда должен оставаться домен",
 };
 
 const readError = async (response: Response, fallback: string) => {
@@ -235,6 +250,28 @@ export const uploadEventImage = (eventId: string, file: File) => {
   const form = new FormData();
   form.append("file", file, file.name);
   return csrfRequest<unknown>(`/api/admin/events/${encodeURIComponent(eventId)}/image`, { method: "POST", body: form });
+};
+
+export const getWhiteLabel = (id: string) =>
+  request<WhiteLabelSummary>(`/api/admin/whitelabels/${encodeURIComponent(id)}`);
+
+export const updateWhiteLabel = (id: string, input: WhiteLabelUpdateInput) =>
+  csrfRequest<void>(`/api/admin/whitelabels/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(input) });
+
+export const saveWhiteLabelColorScheme = (id: string, input: WhiteLabelColorSchemeInput) =>
+  csrfRequest<{ created: boolean }>(`/api/admin/whitelabels/${encodeURIComponent(id)}/colorschemes`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+
+/** Stores the file and returns its URL; the brand only changes when that URL is saved with `updateWhiteLabel`. */
+export const uploadWhiteLabelMedia = (id: string, asset: WhiteLabelAsset, file: File) => {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return csrfRequest<{ mediaUrl: string }>(`/api/admin/whitelabels/${encodeURIComponent(id)}/media/${asset}`, {
+    method: "POST",
+    body: form,
+  });
 };
 
 export const createMarket = (input: CreateMarketInput) =>

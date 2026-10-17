@@ -20,6 +20,7 @@ import type {
   ResolutionIncidentSummary,
   UserSummary,
   WhiteLabelCatalog,
+  WhiteLabelSummary,
 } from "./admin-types";
 import {
   auditRows,
@@ -52,6 +53,10 @@ class MockAdminApi implements AdminApi {
 
   async getWhiteLabels(): Promise<WhiteLabelCatalog> {
     return whiteLabelCatalog;
+  }
+
+  async getWhiteLabel(id: string): Promise<WhiteLabelSummary | null> {
+    return whiteLabelCatalog.items.find((brand) => brand.id === id) ?? null;
   }
 
   async getEvents(options?: { type?: string }): Promise<EventSummary[]> {
@@ -254,6 +259,10 @@ class HttpAdminApi implements AdminApi {
 
   getWhiteLabels() {
     return this.request<WhiteLabelCatalog>("/admin/whitelabels");
+  }
+
+  getWhiteLabel(id: string) {
+    return this.requestOptional<WhiteLabelSummary>(`/admin/whitelabels/${encodeURIComponent(id)}`);
   }
 
   getEvents(options?: { type?: string }) {

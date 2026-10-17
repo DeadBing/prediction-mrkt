@@ -52,6 +52,7 @@ public static class WhiteLabelEndpoints
 
         var admin = endpoints.MapGroup("/api/admin").WithTags("Admin white label").RequireAuthorization(AuthPolicies.Admin);
         admin.MapGet("/whitelabels", GetWhiteLabelsAsync);
+        admin.MapGet("/whitelabels/{id:guid}", GetAdminWhiteLabelAsync);
         admin.MapPost("/whitelabels", CreateWhiteLabelAsync).RequireAntiforgery();
         admin.MapPut("/whitelabels/{id:guid}", UpdateWhiteLabelAsync).RequireAntiforgery();
         admin.MapPost("/whitelabels/{id:guid}/colorschemes", SaveColorSchemeAsync).RequireAntiforgery();
@@ -310,12 +311,28 @@ public static class WhiteLabelEndpoints
     internal static async Task<IResult> GetWhiteLabelsAsync(PredictionMarketDbContext db, CancellationToken ct) =>
         Results.Ok(await LoadWhiteLabelsAsync(db, ct));
 
+    /// <summary>
+    /// One tenant in any status, in the same shape as a catalog row, so the settings page edits exactly what the
+    /// catalog lists and the two never drift apart.
+    /// </summary>
+    internal static async Task<IResult> GetAdminWhiteLabelAsync(Guid id, PredictionMarketDbContext db, CancellationToken ct)
+    {
+        var rows = await LoadAdminRowsAsync(db.WhiteLabels.AsNoTracking().Where(x => x.Id == id), db, ct);
+        return rows.Count == 0 ? Results.NotFound() : Results.Ok(rows[0]);
+    }
+
     internal static async Task<AdminWhiteLabelListResponse> LoadWhiteLabelsAsync(PredictionMarketDbContext db, CancellationToken ct)
     {
         var total = await db.WhiteLabels.AsNoTracking().CountAsync(ct);
-        var rows = await db.WhiteLabels.AsNoTracking()
-            .OrderBy(x => x.Slug)
-            .Take(MaximumListSize)
+        var rows = await LoadAdminRowsAsync(
+            db.WhiteLabels.AsNoTracking().OrderBy(x => x.Slug).Take(MaximumListSize), db, ct);
+        return new AdminWhiteLabelListResponse(total, MaximumListSize, rows);
+    }
+
+    private static async Task<List<AdminWhiteLabelResponse>> LoadAdminRowsAsync(IQueryable<WhiteLabel> source,
+        PredictionMarketDbContext db, CancellationToken ct)
+    {
+        var rows = await source
             .Select(x => new
             {
                 x.Id, x.Slug, x.Name, x.Host, x.Status, x.IsDefault, x.DefaultLocale,
@@ -329,14 +346,14 @@ public static class WhiteLabelEndpoints
             })
             .ToListAsync(ct);
 
-        return new AdminWhiteLabelListResponse(total, MaximumListSize, [.. rows.Select(row => new AdminWhiteLabelResponse(
+        return [.. rows.Select(row => new AdminWhiteLabelResponse(
             row.Id, row.Slug, row.Name, row.Host, row.Status, row.IsDefault, row.DefaultLocale,
             row.LogoUrl, row.LogoDarkUrl, row.FaviconUrl, row.SupportEmail,
             row.OwnerUserId, row.OwnerHandle, row.OwnerDisplayName, $"/white-labels/{row.Id}",
             [.. row.Schemes.OrderBy(scheme => scheme.Mode).Select(scheme => new AdminColorSchemeResponse(
                 scheme.Id, scheme.Mode, scheme.Name, ColorPalettePayload.From(scheme.ToPalette()),
                 ReadExtraTokens(scheme.ExtraTokensJson), CssUrl(row.Slug, scheme.Mode), scheme.CreatedAt, scheme.UpdatedAt))],
-            row.CreatedAt, row.UpdatedAt))]);
+            row.CreatedAt, row.UpdatedAt))];
     }
 
     // ---------------------------------------------------------------- admin writes
