@@ -29,6 +29,7 @@ public static class MediaEndpoints
             .WithTags("Admin", "Media")
             .Accepts<IFormFile>("multipart/form-data")
             .RequireAuthorization(AuthPolicies.Admin)
+            .RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.PlatformMarkets)
             .RequireAntiforgery()
             .RequireRateLimiting(AuthPolicies.MediaRateLimit)
             .WithMetadata(
@@ -49,6 +50,8 @@ public static class MediaEndpoints
             .WithTags("Admin", "Media", "White label")
             .Accepts<IFormFile>("multipart/form-data")
             .RequireAuthorization(AuthPolicies.Admin)
+            .RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.WhiteLabelSettingsManage)
+            .AddEndpointFilter(WhiteLabelEndpoints.OwnWhiteLabelOnly)
             .RequireAntiforgery()
             .RequireRateLimiting(AuthPolicies.MediaRateLimit)
             .WithMetadata(

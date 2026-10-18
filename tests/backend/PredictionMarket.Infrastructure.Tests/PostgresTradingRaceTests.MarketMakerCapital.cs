@@ -63,8 +63,8 @@ public sealed partial class PostgresTradingRaceTests
             journals = await old.LedgerJournals.Select(x => x.Id).ToArrayAsync();
         }
         await db.Database.MigrateAsync();
-        (await db.Users.SingleAsync(x => x.Id == seed.AdminId)).PromoteToSuperAdmin(Now);
-        (await db.Users.SingleAsync(x => x.Id == seed.ApproverId)).PromoteToSuperAdmin(Now);
+        (await db.AdminAccounts.SingleAsync(x => x.Id == seed.AdminId)).PromoteToSuperAdmin(Now);
+        (await db.AdminAccounts.SingleAsync(x => x.Id == seed.ApproverId)).PromoteToSuperAdmin(Now);
         await db.SaveChangesAsync();
         Assert.Empty(await db.MarketMakerCapitals.ToListAsync());
         Assert.Equal(OrderStatus.Open, (await db.Orders.AsNoTracking().SingleAsync()).Status);
@@ -101,7 +101,7 @@ public sealed partial class PostgresTradingRaceTests
         var proposed = await service.ProposeAsync(seed.MarketId, seed.AdminId, request);
         Assert.Equal(proposed.Id, (await service.ProposeAsync(seed.MarketId, seed.AdminId, request)).Id);
         await Assert.ThrowsAsync<DomainException>(() => service.ProposeAsync(seed.MarketId, seed.AdminId, request with { CapitalAtoms = 2_000_000 }));
-        var plainAdmin = await db.Users.SingleAsync(x => x.Id == seed.ApproverId);
+        var plainAdmin = await db.AdminAccounts.SingleAsync(x => x.Id == seed.ApproverId);
         db.Entry(plainAdmin).Property(x => x.IsSuperAdmin).CurrentValue = false;
         await db.SaveChangesAsync();
         Assert.Equal("mm_super_admin_required", (await Assert.ThrowsAsync<DomainException>(() =>

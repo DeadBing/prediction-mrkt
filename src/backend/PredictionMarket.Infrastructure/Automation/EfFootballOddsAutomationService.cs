@@ -1,3 +1,4 @@
+using PredictionMarket.Infrastructure.Administration;
 using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -717,8 +718,7 @@ internal sealed class EfFootballOddsAutomationService(
             .Take(MaximumMonitoredMatchesPerCycle)
             .ToListAsync(cancellationToken);
 
-        var adminId = await db.Users.AsNoTracking().Where(x => x.Role == UserRole.Admin && !x.IsBlocked)
-            .OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(cancellationToken);
+        var adminId = await AdminActors.FindAutomationActorAsync(db, cancellationToken);
         var resolved = 0;
         var stalled = 0;
         var retried = 0;
@@ -805,7 +805,7 @@ internal sealed class EfFootballOddsAutomationService(
                 return ResolutionOutcome.Retry;
             }
 
-            if (!await db.Users.AnyAsync(x => x.Id == adminId && x.Role == UserRole.Admin && !x.IsBlocked, cancellationToken))
+            if (!await AdminActors.IsActivePlatformAdminAsync(db, adminId, cancellationToken))
             {
                 match.ScheduleRetry("The configured automation actor is no longer an active administrator.",
                     now.Add(settings.RetryDelay), now);

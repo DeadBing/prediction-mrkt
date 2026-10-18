@@ -59,7 +59,8 @@ internal sealed class SupportMessageConfiguration : IEntityTypeConfiguration<Sup
     {
         b.ToTable("support_messages"); b.HasKey(x => x.Id);
         b.HasOne<SupportConversation>().WithMany().HasForeignKey(x => x.ConversationId).OnDelete(DeleteBehavior.Restrict);
-        b.HasOne<User>().WithMany().HasForeignKey(x => x.AuthorId).OnDelete(DeleteBehavior.Restrict);
+        // AuthorId is the client for a client message and the administrator (admin_accounts) for an operator message,
+        // so it cannot reference a single table. The conversation foreign key still ties every message to its client.
         b.Property(x => x.Text).HasMaxLength(4000); b.Property(x => x.IdempotencyKey).HasMaxLength(100);
         b.HasIndex(x => new { x.ConversationId, x.CreatedAt }); b.HasIndex(x => new { x.AuthorId, x.IdempotencyKey }).IsUnique();
     }

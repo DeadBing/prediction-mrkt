@@ -1,6 +1,8 @@
 import "server-only";
 
 import { cookies } from "next/headers";
+import { serverWhiteLabelToken } from "./server-white-label";
+import { whiteLabelHeader } from "./white-label-path";
 import { activeSeason, homeSnapshot, leaderboardEntries, marketDetails, portfolio, profiles, whiteLabelPreviews } from "./mock-data";
 import { localeTag, parseLocale, pick, type Locale } from "./locale";
 import type { WhiteLabelPalette } from "./white-label";
@@ -765,6 +767,8 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
 
   private async request<T>(path: string, includeRequestCookies = false): Promise<T> {
     const headers = new Headers({ Accept: "application/json" });
+    // The catalog, leaderboard and session belong to the white label of the page being rendered (ADR 0004).
+    headers.set(whiteLabelHeader, await serverWhiteLabelToken());
     if (includeRequestCookies) {
       const cookieHeader = (await cookies()).toString();
       if (cookieHeader) headers.set("Cookie", cookieHeader);

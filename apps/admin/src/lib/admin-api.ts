@@ -1,5 +1,7 @@
 import "server-only";
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
+import type { AdminSession } from "./auth-api";
+import { adminWhiteLabelCookie, withWhiteLabelFilter } from "./white-label-scope";
 import { redirect } from "next/navigation";
 import type {
   AdminDispute,
@@ -214,11 +216,19 @@ class HttpAdminApi implements AdminApi {
 
   async getMarketMaking() { return mapMarketMakingSnapshot(await this.request<BackendMarketMakingSnapshot>("/admin/market-making")); }
 
-  clientData<T>(resource: string, query: string) {
-    return this.request<T>(`/admin/clients/${resource}${query ? `?${query}` : ""}`);
+  async clientData<T>(resource: string, query: string) {
+    // A platform administrator may narrow every client view to one white label; the API ignores the filter for a
+    // white-label administrator, whose scope always comes from the session (ADR 0004).
+    const scoped = withWhiteLabelFilter(query, await selectedWhiteLabel());
+    return this.request<T>(`/admin/clients/${resource}${scoped ? `?${scoped}` : ""}`);
   }
 
-  private async fetchResponse(path: string): Promise<Response> {
+  async session(): Promise<AdminSession | null> {
+    const response = await this.fetchResponse("/admin/auth/me", false);
+    return response.ok ? response.json() as Promise<AdminSession> : null;
+  }
+
+  private async fetchResponse(path: string, redirectOnDenied = true): Promise<Response> {
     const incomingHeaders = await headers();
     const cookie = incomingHeaders.get("cookie");
     const response = await fetch(`${this.baseUrl}${path}`, {
@@ -229,9 +239,9 @@ class HttpAdminApi implements AdminApi {
       },
     });
 
-    if (response.status === 401 || response.status === 403) {
-      redirect("/admin/login");
-    }
+    if (redirectOnDenied && response.status === 401) redirect("/admin/login");
+    // A signed-in administrator without the permission sees a notice instead of being sent back to sign in.
+    if (redirectOnDenied && response.status === 403) redirect("/admin/forbidden");
 
     return response;
   }
@@ -289,7 +299,8 @@ class HttpAdminApi implements AdminApi {
   }
 
   getDisputes() {
-    return this.request<AdminDispute[]>("/admin/disputes?take=100");
+    return selectedWhiteLabel().then((whiteLabelId) =>
+      this.request<AdminDispute[]>(`/admin/disputes?${withWhiteLabelFilter("take=100", whiteLabelId)}`));
   }
 
   getResolutionIncidents() {
@@ -338,6 +349,23 @@ export const getAdminApi = (): AdminApi => {
 };
 
 export const isAdminApiConfigured = () => Boolean(process.env.ADMIN_API_URL);
+
+async function selectedWhiteLabel(): Promise<string | null> {
+  return (await cookies()).get(adminWhiteLabelCookie)?.value ?? null;
+}
+
+const mockAdminSession: AdminSession = {
+  id: "mock-admin", email: "mock@puls.local", displayName: "Mock Admin", role: "Admin", isSuperAdmin: true,
+  whiteLabelId: "6f1b8c9e-0000-4000-8000-000000000001", whiteLabelName: "Premarex", isPlatform: true, permissions: [],
+};
+
+/** The signed-in administrator for server rendering, or null when the session is missing. */
+export const getAdminSession = async (): Promise<AdminSession | null> => {
+  if (isAdminMockMode()) return mockAdminSession;
+  const baseUrl = process.env.ADMIN_API_URL;
+  if (!baseUrl) return null;
+  return new HttpAdminApi(baseUrl.replace(/\/$/, "")).session();
+};
 export const getClientData = async <T,>(resource: string, query = ""): Promise<T> => {
   if (isAdminMockMode()) return mockClientData(resource, query) as T;
   const baseUrl = process.env.ADMIN_API_URL;

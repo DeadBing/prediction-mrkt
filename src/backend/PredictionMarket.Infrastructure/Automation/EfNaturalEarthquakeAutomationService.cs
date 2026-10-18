@@ -1,3 +1,4 @@
+using PredictionMarket.Infrastructure.Administration;
 using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -1024,7 +1025,7 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                     $"The occurrence was published against boundary dataset {occurrence.GeoVersion} but this instance ships {locator.GeoVersion}; an administrator must reconcile it.",
                     settings, now, cancellationToken);
 
-            if (!await db.Users.AnyAsync(x => x.Id == adminId && x.Role == UserRole.Admin && !x.IsBlocked, cancellationToken))
+            if (!await AdminActors.IsActivePlatformAdminAsync(db, adminId, cancellationToken))
                 return await ScheduleRetryInTransactionAsync(occurrence, transaction,
                     "The configured automation actor is no longer an active administrator.", settings, now, cancellationToken);
 

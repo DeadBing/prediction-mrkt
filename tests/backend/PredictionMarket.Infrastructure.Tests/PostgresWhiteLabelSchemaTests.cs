@@ -69,7 +69,7 @@ public sealed class PostgresWhiteLabelSchemaTests
         db.ChangeTracker.Clear();
         var preserved = await db.Categories.AsNoTracking().SingleAsync(x => x.Id == categoryId);
         Assert.Equal("crypto", preserved.Slug);
-        Assert.Empty(await db.WhiteLabels.AsNoTracking().ToListAsync());
+        Assert.Empty(await db.WhiteLabels.AsNoTracking().Where(x => x.Id != WhiteLabel.PlatformId).ToListAsync());
         Assert.Empty(await db.ColorSchemes.AsNoTracking().ToListAsync());
     }
 
@@ -116,7 +116,7 @@ public sealed class PostgresWhiteLabelSchemaTests
         await db.Database.MigrateAsync();
 
         db.ChangeTracker.Clear();
-        var upgraded = await db.WhiteLabels.AsNoTracking().OrderBy(x => x.Slug).ToListAsync();
+        var upgraded = await db.WhiteLabels.AsNoTracking().Where(x => x.Id != WhiteLabel.PlatformId).OrderBy(x => x.Slug).ToListAsync();
         Assert.Equal(["partner-draft", "partner-one"], upgraded.Select(x => x.Slug));
         Assert.All(upgraded, brand => Assert.Null(brand.DisabledAt));
 
@@ -137,7 +137,7 @@ public sealed class PostgresWhiteLabelSchemaTests
         await db.Database.MigrateAsync();
 
         db.ChangeTracker.Clear();
-        var restored = await db.WhiteLabels.AsNoTracking().OrderBy(x => x.Slug).ToListAsync();
+        var restored = await db.WhiteLabels.AsNoTracking().Where(x => x.Id != WhiteLabel.PlatformId).OrderBy(x => x.Slug).ToListAsync();
         Assert.Equal(2, restored.Count);
         Assert.All(restored, brand => Assert.Null(brand.DisabledAt));
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());
@@ -395,7 +395,7 @@ public sealed class PostgresWhiteLabelSchemaTests
 
         await using (var writeDb = database.CreateDbContext())
         {
-            var tenant = await writeDb.WhiteLabels.Include(x => x.ColorSchemes).SingleAsync();
+            var tenant = await writeDb.WhiteLabels.Include(x => x.ColorSchemes).SingleAsync(x => x.Id != WhiteLabel.PlatformId);
             var (scheme, created) = tenant.SetColorScheme(ColorSchemeMode.Dark, "Partner dark", Palette(), null, Now);
             Assert.True(created);
             writeDb.ColorSchemes.Add(scheme);
@@ -426,7 +426,7 @@ public sealed class PostgresWhiteLabelSchemaTests
         }
 
         await using var writeDb = database.CreateDbContext();
-        var tenant = await writeDb.WhiteLabels.Include(x => x.ColorSchemes).SingleAsync();
+        var tenant = await writeDb.WhiteLabels.Include(x => x.ColorSchemes).SingleAsync(x => x.Id != WhiteLabel.PlatformId);
         tenant.SetColorScheme(ColorSchemeMode.Dark, "Partner dark", Palette(), null, Now);
 
         await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => writeDb.SaveChangesAsync());
@@ -453,7 +453,7 @@ public sealed class PostgresWhiteLabelSchemaTests
         var later = Now.AddHours(1);
         await using (var writeDb = database.CreateDbContext())
         {
-            var tenant = await writeDb.WhiteLabels.Include(x => x.ColorSchemes).SingleAsync();
+            var tenant = await writeDb.WhiteLabels.Include(x => x.ColorSchemes).SingleAsync(x => x.Id != WhiteLabel.PlatformId);
             var (scheme, created) = tenant.SetColorScheme(
                 ColorSchemeMode.Dark, "Partner dark v2", Palette() with { Accent = "#00ff00" }, null, later);
             Assert.False(created);
@@ -504,7 +504,7 @@ public sealed class PostgresWhiteLabelSchemaTests
         await db.SaveChangesAsync();
 
         db.ChangeTracker.Clear();
-        var reloaded = await db.WhiteLabels.AsNoTracking().Include(x => x.ColorSchemes).SingleAsync();
+        var reloaded = await db.WhiteLabels.AsNoTracking().Include(x => x.ColorSchemes).SingleAsync(x => x.Id != WhiteLabel.PlatformId);
         var scheme = Assert.Single(reloaded.ColorSchemes);
 
         Assert.Equal(WhiteLabelStatus.Active, reloaded.Status);

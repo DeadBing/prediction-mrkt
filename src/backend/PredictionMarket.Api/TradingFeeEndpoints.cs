@@ -10,7 +10,7 @@ public static class TradingFeeEndpoints
     public static IEndpointRouteBuilder MapTradingFeeEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/admin/trading-fees")
-            .RequireAuthorization(AuthPolicies.Admin).WithTags("Trading Fees");
+            .RequireAuthorization(AuthPolicies.Admin).RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.PlatformMarketMaking).WithTags("Trading Fees");
         group.AddEndpointFilter(async (context, next) =>
         {
             context.HttpContext.Response.Headers.CacheControl = "no-store";

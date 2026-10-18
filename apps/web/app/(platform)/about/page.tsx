@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { SiteLink as Link } from "@/components/site-link";
 import { pick } from "@/lib/locale";
 import { getServerLocale } from "@/lib/server-locale";
 import { pageMetadata } from "@/lib/seo";

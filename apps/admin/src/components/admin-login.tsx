@@ -82,7 +82,7 @@ export function AdminLogin() {
             </button>
           </form>
 
-          <p className="login-footnote"><Icon name="lock" width={13} height={13} /> {t("Данные отправляются напрямую в same-origin `/api/auth`.")}</p>
+          <p className="login-footnote"><Icon name="lock" width={13} height={13} /> {t("Данные отправляются напрямую в same-origin `/api/admin/auth`.")}</p>
         </div>
       </section>
     </main>

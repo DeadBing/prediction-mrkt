@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using PredictionMarket.Domain.Administration;
 using PredictionMarket.Domain.Branding;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Automation;
@@ -15,6 +16,11 @@ namespace PredictionMarket.Infrastructure.Persistence;
 public sealed class PredictionMarketDbContext(DbContextOptions<PredictionMarketDbContext> options) : DbContext(options)
 {
     public DbSet<User> Users => Set<User>();
+    public DbSet<Account> Accounts => Set<Account>();
+    public DbSet<AdminAccount> AdminAccounts => Set<AdminAccount>();
+    public DbSet<AdminRole> AdminRoles => Set<AdminRole>();
+    public DbSet<WhiteLabelCategoryAccess> WhiteLabelCategoryAccess => Set<WhiteLabelCategoryAccess>();
+    public DbSet<WhiteLabelEventAccess> WhiteLabelEventAccess => Set<WhiteLabelEventAccess>();
     public DbSet<ClientDetails> ClientDetails => Set<ClientDetails>();
     public DbSet<VerificationDocument> VerificationDocuments => Set<VerificationDocument>();
     public DbSet<ClientPayment> ClientPayments => Set<ClientPayment>();

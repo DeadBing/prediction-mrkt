@@ -47,7 +47,7 @@ public sealed class WhiteLabelConcurrencyTests
         Assert.Equal(publicationFirst ? 204 : 200, Status(results[0]));
         Assert.Equal(publicationFirst ? 404 : 204, Status(results[1]));
         await using var read = database.Context();
-        var saved = await read.WhiteLabels.Include(x => x.ColorSchemes).SingleAsync();
+        var saved = await read.WhiteLabels.Include(x => x.ColorSchemes).SingleAsync(x => x.Id != WhiteLabel.PlatformId);
         Assert.Equal(WhiteLabelStatus.Active, saved.Status);
         Assert.Equal("Reviewed brand", saved.Name);
         // Refusing the parent write must refuse the palette write in the same operation too.
@@ -99,7 +99,7 @@ public sealed class WhiteLabelConcurrencyTests
         var originalUrl = $"/api/media/{originalKey}";
         await using (var setup = database.Context())
         {
-            var draft = await setup.WhiteLabels.SingleAsync();
+            var draft = await setup.WhiteLabels.SingleAsync(x => x.Id != WhiteLabel.PlatformId);
             draft.SetBranding(originalUrl, null, null, null, Now);
             await setup.SaveChangesAsync();
         }
@@ -121,7 +121,7 @@ public sealed class WhiteLabelConcurrencyTests
         Assert.Equal(404, Status(await uploading.WaitAsync(TimeSpan.FromSeconds(10))));
         Assert.Equal(OriginalImage, storage.Objects[originalKey]);
         await using var read = database.Context();
-        var published = await read.WhiteLabels.SingleAsync();
+        var published = await read.WhiteLabels.SingleAsync(x => x.Id != WhiteLabel.PlatformId);
         Assert.Equal(WhiteLabelStatus.Active, published.Status);
         Assert.Equal(originalUrl, published.LogoUrl);
 

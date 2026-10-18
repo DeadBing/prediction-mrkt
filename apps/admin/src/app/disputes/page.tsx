@@ -3,7 +3,8 @@ import { CorrectionReviewQueue } from "@/components/correction-review-queue";
 import { DisputeQueue } from "@/components/dispute-queue";
 import { Badge, PageHeader, Stat } from "@/components/ui";
 import { getAdminI18n } from "@/i18n/server";
-import { getAdminApi, isAdminMockMode } from "@/lib/admin-api";
+import { getAdminApi, getAdminSession, isAdminMockMode } from "@/lib/admin-api";
+import { hasPermission } from "@/lib/auth-api";
 import { formatNumber, formatVusdFromAtoms } from "@/lib/format";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -16,10 +17,12 @@ export const dynamic = "force-dynamic";
 export default async function DisputesPage() {
   const { locale, t } = await getAdminI18n();
   const api = getAdminApi();
+  // A white-label role reads its own clients' disputes; incidents and corrections are platform operations (ADR 0004).
+  const platform = hasPermission(await getAdminSession(), "platform.markets");
   const [disputes, incidents, corrections] = await Promise.all([
     api.getDisputes(),
-    api.getResolutionIncidents(),
-    api.getResolutionCorrections(),
+    platform ? api.getResolutionIncidents() : Promise.resolve([]),
+    platform ? api.getResolutionCorrections() : Promise.resolve([]),
   ]);
   const pending = disputes.filter((dispute) => dispute.status === "PendingReview");
   const reservedBondAtoms = disputes

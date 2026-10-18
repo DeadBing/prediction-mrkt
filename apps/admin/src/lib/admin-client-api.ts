@@ -28,6 +28,7 @@ import type {
 } from "./admin-types";
 import { mapMarketMakingSnapshot, mmErrorMessages, type BackendMarketMakingSnapshot, type MarketMakingUpdate } from "./market-making";
 import { tradingFeeErrorMessages, type TradingFeeSnapshot, type TradingFeeUpdate } from "./trading-fees";
+import { browserSelectedWhiteLabel, withWhiteLabelFilter } from "./white-label-scope";
 
 interface CsrfResponse {
   token: string;
@@ -46,6 +47,30 @@ export class AdminClientApiError extends Error {
 
 const adminErrorMessages: Record<string, string> = {
   ...tradingFeeErrorMessages,
+  admin_email_taken: "Администратор с таким email уже существует.",
+  admin_password_weak: "Пароль: минимум 10 символов, заглавная и строчная буквы, цифра и специальный знак.",
+  admin_role_not_found: "Роль не найдена для этого White Label.",
+  admin_role_platform_only: "Эта роль доступна только администраторам платформы.",
+  admin_owner_super_admin_only: "Назначать и изменять владельца WL может только супер-админ.",
+  admin_permission_escalation: "Нельзя выдать права, которых нет у вас.",
+  admin_super_admin_protected: "Супер-админа может изменить только супер-админ.",
+  admin_cannot_change_own_role: "Нельзя изменить собственную роль.",
+  admin_cannot_change_own_status: "Нельзя заблокировать собственную учётную запись.",
+  admin_role_in_use: "Роль назначена администраторам и не может быть удалена.",
+  admin_role_name_taken: "Роль с таким названием уже существует.",
+  admin_role_permissions_required: "Выберите хотя бы одно право.",
+  admin_permission_unknown: "Неизвестное право доступа.",
+  admin_permission_platform_only: "Права платформы нельзя выдать роли White Label.",
+  admin_role_name_invalid: "Название роли: от 2 до 80 символов.",
+  admin_display_name_invalid: "Имя: от 2 до 80 символов.",
+  admin_email_invalid: "Укажите корректный email.",
+  admin_status_invalid: "Неизвестный статус администратора.",
+  admin_promotion_retired: "Клиентов больше нельзя назначать администраторами: создайте администратора в разделе «Администраторы».",
+  white_label_not_found: "White Label не найден.",
+  whitelabel_publication_super_admin_only: "Статус и домен White Label меняет только супер-админ.",
+  catalog_access_platform_only: "Разрешать категории и события для WL может только администратор платформы.",
+  catalog_access_forbidden: "Недостаточно прав для изменения доступных событий.",
+  catalog_access_change_required: "Не выбрано изменение.",
   mm_settings_invalid: "Проверьте лимиты, категории и параметры котировок.",
   mm_settings_revision_conflict: "Настройки изменены другим администратором. Обновите данные.",
   mm_super_admin_required: "Изменять Market Making может только SUPER_ADMIN.",
@@ -224,7 +249,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 async function csrfRequest<T>(path: string, init: RequestInit): Promise<T> {
-  const csrf = await request<CsrfResponse>("/api/auth/csrf");
+  // Administrator requests use the administrator antiforgery token, bound to the administrator session.
+  const csrf = await request<CsrfResponse>("/api/admin/auth/csrf");
   if (!csrf.token) throw new AdminClientApiError(500, "API не вернул CSRF-токен");
 
   const headers = new Headers(init.headers);
@@ -240,7 +266,11 @@ async function csrfRequest<T>(path: string, init: RequestInit): Promise<T> {
 export const getCategories = () => request<CategoryOption[]>("/api/catalog/categories");
 export const clientOperation = <T,>(resource: string, body: object | FormData, method = "POST") =>
   csrfRequest<T>(`/api/admin/clients/${resource}`, { method, body: body instanceof FormData ? body : JSON.stringify(body) });
-export const readClientOperation = <T,>(resource: string) => request<T>(`/api/admin/clients/${resource}`);
+export const readClientOperation = <T,>(resource: string) => {
+  const [path, query = ""] = resource.split("?");
+  const scoped = withWhiteLabelFilter(query, browserSelectedWhiteLabel());
+  return request<T>(`/api/admin/clients/${path}${scoped ? `?${scoped}` : ""}`);
+};
 
 export const getMarketOutcomes = (marketId: string) =>
   request<{ outcomes: Array<{ outcomeId: string; title: string; initialProbabilityBps: number }> }>(`/api/markets/${encodeURIComponent(marketId)}`);
@@ -343,12 +373,6 @@ export const changeUserBlock = (userId: string, action: "block" | "unblock", inp
     body: JSON.stringify(input),
   });
 
-export const promoteUserToAdmin = (userId: string, input: AdminActionInput) =>
-  csrfRequest<{ id: string; role: "Admin"; changed: boolean }>(`/api/admin/users/${encodeURIComponent(userId)}/promote-admin`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-
 /**
  * Activation only decides whether the next occurrence opens markets: occurrences that already exist keep running to
  * settlement, so a deactivation never strands participant exposure.
@@ -391,3 +415,63 @@ export const setMarketMakerKillSwitch = (marketId: string, active: boolean, reas
     method: "POST",
     body: JSON.stringify({ active, reason }),
   });
+
+// ---------------------------------------------------------------- Administrators & Permissions (ADR 0004)
+
+export interface AdminPermissionDefinition { key: string; section: string; nameRu: string; nameEn: string; platformOnly: boolean }
+export interface AdministratorRow {
+  id: string; email: string; displayName: string; whiteLabelId: string; whiteLabelName: string; isPlatform: boolean;
+  roleId: string; roleKey: string | null; roleName: string; isSuperAdmin: boolean; status: "Active" | "Disabled";
+  createdAt: string; updatedAt: string; isSelf: boolean;
+}
+export interface AdminRoleRow {
+  id: string; key: string | null; name: string; nameEn: string; isSystem: boolean; whiteLabelId: string | null;
+  whiteLabelName: string | null; platformOnly: boolean; permissions: string[]; assignable: boolean;
+}
+export interface WhiteLabelOption {
+  id: string; slug: string; name: string; status: string; disabledAt: string | null; host: string | null;
+  isPlatform: boolean; deactivated: boolean;
+}
+
+const scopedQuery = (whiteLabelId?: string | null) => (whiteLabelId ? `?whiteLabelId=${encodeURIComponent(whiteLabelId)}` : "");
+
+export const getAdminPermissions = () => request<AdminPermissionDefinition[]>("/api/admin/permissions");
+export const getWhiteLabelOptions = () => request<WhiteLabelOption[]>("/api/admin/white-label-options");
+export const getAdministrators = (whiteLabelId?: string | null) =>
+  request<AdministratorRow[]>(`/api/admin/administrators${scopedQuery(whiteLabelId)}`);
+export const createAdministrator = (input: { email: string; displayName: string; password: string; roleId: string; whiteLabelId?: string | null }) =>
+  csrfRequest<{ id: string }>("/api/admin/administrators", { method: "POST", body: JSON.stringify(input) });
+export const updateAdministrator = (id: string, input: { displayName?: string; roleId?: string; status?: "Active" | "Disabled" }) =>
+  csrfRequest<{ id: string }>(`/api/admin/administrators/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(input) });
+export const resetAdministratorPassword = (id: string, password: string) =>
+  csrfRequest<{ id: string }>(`/api/admin/administrators/${encodeURIComponent(id)}/password`, { method: "POST", body: JSON.stringify({ password }) });
+export const getAdminRoles = (whiteLabelId?: string | null) =>
+  request<AdminRoleRow[]>(`/api/admin/roles${scopedQuery(whiteLabelId)}`);
+export const createAdminRole = (input: { name: string; permissions: string[]; whiteLabelId?: string | null }) =>
+  csrfRequest<{ id: string }>("/api/admin/roles", { method: "POST", body: JSON.stringify(input) });
+export const updateAdminRole = (id: string, input: { name: string; permissions: string[] }) =>
+  csrfRequest<{ id: string }>(`/api/admin/roles/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(input) });
+export const deleteAdminRole = (id: string) =>
+  csrfRequest<void>(`/api/admin/roles/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+// ---------------------------------------------------------------- Trading Settings: catalog visibility
+
+export interface CatalogAccessSwitches { allowedByPlatform: boolean; enabledByTenant: boolean }
+export interface CatalogAccessSnapshot {
+  whiteLabelId: string; whiteLabelName: string; marketsEnabled: boolean; canManagePlatform: boolean; canManageTenant: boolean;
+  categories: Array<CatalogAccessSwitches & { id: string; slug: string; title: string; isActive: boolean }>;
+  events: Array<CatalogAccessSwitches & { id: string; categoryId: string; title: string; startsAt: string | null; createdAt: string; openMarkets: number }>;
+}
+export type CatalogAccessChange = Partial<CatalogAccessSwitches>;
+
+export const getCatalogAccess = (whiteLabelId: string, search?: string) =>
+  request<CatalogAccessSnapshot>(`/api/admin/whitelabels/${encodeURIComponent(whiteLabelId)}/catalog-access${search?.trim() ? `?q=${encodeURIComponent(search.trim())}` : ""}`);
+export const setCategoryAccess = (whiteLabelId: string, categoryId: string, change: CatalogAccessChange) =>
+  csrfRequest<CatalogAccessSwitches>(`/api/admin/whitelabels/${encodeURIComponent(whiteLabelId)}/catalog-access/categories/${encodeURIComponent(categoryId)}`,
+    { method: "PUT", body: JSON.stringify(change) });
+export const setEventAccess = (whiteLabelId: string, eventId: string, change: CatalogAccessChange) =>
+  csrfRequest<CatalogAccessSwitches>(`/api/admin/whitelabels/${encodeURIComponent(whiteLabelId)}/catalog-access/events/${encodeURIComponent(eventId)}`,
+    { method: "PUT", body: JSON.stringify(change) });
+export const setMarketsEnabled = (whiteLabelId: string, enabled: boolean) =>
+  csrfRequest<{ id: string; marketsEnabled: boolean }>(`/api/admin/whitelabels/${encodeURIComponent(whiteLabelId)}/markets-enabled`,
+    { method: "PUT", body: JSON.stringify({ enabled }) });

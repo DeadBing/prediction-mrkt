@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { SiteLink as Link } from "@/components/site-link";
 import { useRouter } from "next/navigation";
 import { ChangeEvent, FormEvent, KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Check, Clock3, Eye, ImageUp, Layers3, LockKeyhole, MoreHorizontal, Plus, Radio, Save, TrendingUp, UserRound, WalletCards, X } from "lucide-react";

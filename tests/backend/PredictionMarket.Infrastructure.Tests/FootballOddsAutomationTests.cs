@@ -358,9 +358,8 @@ public sealed class FootballOddsAutomationTests
 
     private static async Task SeedPlatformAsync(PredictionMarketDbContext db)
     {
-        var admin = User.Register("admin@premarex.test", "Admin", Now);
-        admin.PromoteToAdmin(Now);
-        db.Users.Add(admin);
+        var admin = TestAdmins.Platform("admin@premarex.test", "Admin", Now);
+        db.AdminAccounts.Add(admin);
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "System MM", Now));
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.Treasury, "Treasury", Now));
         if (!await db.PlatformSafetyStates.AnyAsync()) db.PlatformSafetyStates.Add(PlatformSafetyState.CreateOperational(Now));

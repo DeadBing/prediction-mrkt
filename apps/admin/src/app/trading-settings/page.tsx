@@ -1,0 +1,9 @@
+import { TradingSettingsWorkspace } from "@/components/trading-settings-workspace";
+import { getAdminI18n } from "@/i18n/server";
+
+export const dynamic = "force-dynamic";
+export async function generateMetadata() { const { t } = await getAdminI18n(); return { title: t("Настройки торговли") }; }
+
+export default function TradingSettingsPage() {
+  return <TradingSettingsWorkspace />;
+}

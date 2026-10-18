@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { useAdminI18n } from "@/i18n/provider";
-import { clientOperation, changeUserBlock, promoteUserToAdmin } from "@/lib/admin-client-api";
+import { clientOperation, changeUserBlock } from "@/lib/admin-client-api";
 import { amountAtoms, isOperationReadOnly, cellValue, countryFlag, dateInputValue, documentTypes, formQuery, operationModules, riskNames, statusNames,
   type ClientUser, type Field, type OperationModule, type OperationPage, type OperationRow, type RiskRule, type SearchValues } from "@/lib/client-operations";
 import { formatVusdFromAtoms } from "@/lib/format";
@@ -111,9 +111,7 @@ function OperationDialog({ config, panel, mockMode, close }: { config: Operation
         close(); router.push(`/users/support/chat/${created.id}`); return;
       } else if (config.endpoint === "users" && user) {
         if (action === "block" && !window.confirm(t("Заблокировать {email}? Активные cookie-сессии будут отозваны.", { email: user.email }))) return;
-        if (action === "promote-admin" && !window.confirm(t("Назначить {email} администратором? Он получит полный доступ к админке и сможет назначать других администраторов.", { email: user.email }))) return;
         if (action === "block" || action === "unblock") await changeUserBlock(user.id, action, { reason });
-        else if (action === "promote-admin") await promoteUserToAdmin(user.id, { reason });
         else await clientOperation(`users/${user.id}/details`, { country: form.get("country"), phone: form.get("phone"), isPartner: form.get("isPartner") === "true", note: form.get("note"), revision: user.revision, reason }, "PUT");
       } else if (row?.id) {
         await clientOperation(`${config.endpoint}/${row.id}/${config.endpoint === "sessions" ? "revoke" : "review"}`, { status: form.get("status") ?? "Revoked", revision: row.revision ?? 0, reason });
@@ -141,7 +139,7 @@ function OperationDialog({ config, panel, mockMode, close }: { config: Operation
       {panel.create && config.create === "payment" ? <>{input("amount", "Сумма VUSD")}{input("method", "Метод", "", true, "text", 60)}{input("paymentAccount", "Платёжный счёт")}<p className="ops-notice">{t(config.notice!)}</p></> : null}
       {panel.create && config.create === "chat" ? <>{input("subject", "Тема", "", true, "text", 160)}<label className="ops-field"><span>{t("Сообщение")}</span><textarea name="text" required maxLength={4000} rows={5} /></label></> : null}
       {!panel.create && config.endpoint === "users" && user ? <>{input("country", "Код страны", user.country ?? "", false, "text", 2)}{input("phone", "Телефон", user.phone ?? "", false, "tel", 16)}{select("isPartner", "Партнёр", ["false", "true"], String(user.isPartner))}{input("note", "Примечание", user.note ?? "", false, "text", 1000)}
-        <label className="ops-field"><span>{t("Действие")}</span><select aria-label={t("Действие")} name="action"><option value="details">{t("Сохранить данные")}</option>{user.role !== "Admin" ? <option value={user.status === "blocked" ? "unblock" : "block"}>{t(user.status === "blocked" ? "Разблокировать" : "Блокировать")}</option> : null}{user.role !== "Admin" && user.passwordLoginEnabled && user.status !== "blocked" ? <option value="promote-admin">{t("Назначить администратором")}</option> : null}</select></label></> : null}
+        <label className="ops-field"><span>{t("Действие")}</span><select aria-label={t("Действие")} name="action"><option value="details">{t("Сохранить данные")}</option>{user.role !== "Admin" ? <option value={user.status === "blocked" ? "unblock" : "block"}>{t(user.status === "blocked" ? "Разблокировать" : "Блокировать")}</option> : null}</select></label></> : null}
       {!panel.create && config.endpoint === "documents" && !terminal ? select("status", "Решение", ["Approved", "Rejected", "ResubmissionRequired"]) : null}
       {!panel.create && config.endpoint === "payments" && !terminal ? select("status", "Решение", ["Rejected", "Cancelled"]) : null}
       {!panel.create && config.endpoint === "risk" ? select("status", "Решение", ["Reviewed", "Dismissed", "Open"]) : null}

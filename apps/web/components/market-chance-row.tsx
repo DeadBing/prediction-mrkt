@@ -1,7 +1,7 @@
 "use client";
 
 import type { CSSProperties } from "react";
-import Link from "next/link";
+import { SiteLink as Link } from "@/components/site-link";
 import { binaryYesNoOutcomes } from "@/lib/outcome-copy";
 import type { MarketSummary } from "@/lib/types";
 import { EventMarketBets } from "./event-market-bets";

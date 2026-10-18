@@ -53,7 +53,7 @@ internal sealed class DisputeDecisionConfiguration : IEntityTypeConfiguration<Di
         b.Property(x => x.Kind).HasConversion<string>().HasMaxLength(20);
         b.Property(x => x.Reason).HasMaxLength(DisputeDecision.MaximumReasonLength).IsRequired();
         b.HasIndex(x => x.DisputeId).IsUnique();
-        b.HasOne<User>().WithMany().HasForeignKey(x => x.AdminUserId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<PredictionMarket.Domain.Administration.AdminAccount>().WithMany().HasForeignKey(x => x.AdminUserId).OnDelete(DeleteBehavior.Restrict);
     }
 }
 
@@ -83,7 +83,7 @@ internal sealed class ResolutionIncidentConfiguration : IEntityTypeConfiguration
         b.HasOne<MarketResolution>().WithMany().HasForeignKey(x => x.BaselineResolutionId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<MarketDispute>().WithMany().HasForeignKey(x => x.TriggerDisputeId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<ReferenceCandle>().WithMany().HasForeignKey(x => x.ObservedReferenceCandleId).OnDelete(DeleteBehavior.Restrict);
-        b.HasOne<User>().WithMany().HasForeignKey(x => x.OpenedByUserId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<PredictionMarket.Domain.Administration.AdminAccount>().WithMany().HasForeignKey(x => x.OpenedByUserId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<ResolutionCorrection>().WithMany().HasForeignKey(x => x.ResolvedByResolutionId).OnDelete(DeleteBehavior.Restrict);
     }
 }

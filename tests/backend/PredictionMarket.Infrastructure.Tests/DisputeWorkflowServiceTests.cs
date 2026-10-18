@@ -126,12 +126,7 @@ public sealed class DisputeWorkflowServiceTests
         var correctionConfirmedAt = ConfirmedAt.AddMinutes(4);
         await using var fixture = await Fixture.CreateAsync(ConfirmedAt.AddMinutes(6));
         var outcomes = await fixture.Db.Set<Outcome>().OrderBy(x => x.SortOrder).ToArrayAsync();
-        var confirmingAdmin = User.Register(
-            $"confirm-{Guid.NewGuid():N}@example.test",
-            $"cfm{Guid.NewGuid():N}"[..20],
-            "Confirming admin",
-            ConfirmedAt.AddHours(-1));
-        confirmingAdmin.PromoteToAdmin(ConfirmedAt.AddMinutes(1));
+        var confirmingAdmin = TestAdmins.Platform($"confirm-{Guid.NewGuid():N}@example.test", "Confirming admin", ConfirmedAt.AddHours(-1));
         var incident = ResolutionIncident.OpenManually(
             fixture.Market.Id,
             fixture.Resolution.Id,
@@ -260,7 +255,7 @@ public sealed class DisputeWorkflowServiceTests
             PredictionMarketDbContext db,
             EfDisputeWorkflowService service,
             User user,
-            User admin,
+            PredictionMarket.Domain.Administration.AdminAccount admin,
             WalletAccount userWallet,
             WalletAccount treasury,
             Market market,
@@ -285,7 +280,7 @@ public sealed class DisputeWorkflowServiceTests
         public PredictionMarketDbContext Db { get; }
         public EfDisputeWorkflowService Service { get; }
         public User User { get; }
-        public User Admin { get; }
+        public PredictionMarket.Domain.Administration.AdminAccount Admin { get; }
         public WalletAccount UserWallet { get; }
         public WalletAccount Treasury { get; }
         public Market Market { get; }
@@ -327,12 +322,7 @@ public sealed class DisputeWorkflowServiceTests
                 $"usr{Guid.NewGuid():N}"[..20],
                 "Dispute user",
                 ConfirmedAt.AddHours(-4));
-            var admin = User.Register(
-                $"admin-{Guid.NewGuid():N}@example.test",
-                $"adm{Guid.NewGuid():N}"[..20],
-                "Dispute admin",
-                ConfirmedAt.AddHours(-4));
-            admin.PromoteToAdmin(ConfirmedAt.AddHours(-3));
+            var admin = TestAdmins.Platform($"admin-{Guid.NewGuid():N}@example.test", "Dispute admin", ConfirmedAt.AddHours(-4));
             var userWallet = WalletAccount.CreateUser(user.Id, ConfirmedAt.AddHours(-4));
             userWallet.Credit(1_000_000, ConfirmedAt.AddHours(-3));
             var treasury = WalletAccount.CreateSystem(

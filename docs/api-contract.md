@@ -8,11 +8,13 @@ The broker-style admin surface, `/api/admin/clients/*` DTOs, filters, pagination
 
 The running API is rooted at `/api`. JSON uses camelCase, timestamps are ISO-8601 UTC, enums are serialized as strings, identifiers are GUIDs, and canonical economic values are integer atoms. `10_000` atoms equals `1 VUSD` and is the payout of one winning token. Derived `...Vusd` fields use this exact conversion and are never a separate balance.
 
-VUSD is a virtual balance with no cash value: it cannot be purchased, withdrawn, exchanged, or automatically converted to money or cryptocurrency. Cookie-authenticated mutations require the antiforgery token returned by `GET /api/auth/csrf` in the `X-CSRF-TOKEN` header.
+VUSD is a virtual balance with no cash value: it cannot be purchased, withdrawn, exchanged, or automatically converted to money or cryptocurrency. Cookie-authenticated mutations require the antiforgery token returned by `GET /api/auth/csrf` (client surface) or `GET /api/admin/auth/csrf` (administrator surface, every `/api/admin/*` route) in the `X-CSRF-TOKEN` header. Each token is bound to the identity of its own cookie.
 
 For endpoints marked `RequireAntiforgery()`, an endpoint filter rejects missing, invalid or wrong-identity token validation before invoking JSON command handlers (`400 csrf_validation_failed`). A new token is needed after signing in or changing identity. Metadata alone is insufficient: ASP.NET's middleware records its verdict but does not itself stop request execution, as described in [Microsoft's antiforgery documentation](https://learn.microsoft.com/en-us/aspnet/core/security/anti-request-forgery?view=aspnetcore-10.0). Web and admin localize this error. Authentication/authorization still run first (`401`/`403`).
 
 ## Public catalog and market data
+
+The catalog is shared by every white label, and each white label shows only what its Trading Settings allow (ADR 0004). `GET /api/catalog/categories`, `GET /api/catalog/events`, `GET /api/home` and `GET /api/markets` omit hidden categories and events for the requested white label (`X-Premarex-White-Label`). A market or event reached by its ID stays readable, so a holder can always find and exit a position.
 
 Public web indexing, canonical domains, sitemap behavior and search-operator setup are documented in [Search discovery](search-discovery.md). These web routes do not change the API payloads below.
 
@@ -145,7 +147,8 @@ Creation serializes the draft count and insertion under the author's PostgreSQL 
 - `GET /api/auth/csrf`
 - `POST /api/auth/register`
 - `POST /api/auth/login`
-- `GET /api/auth/google/start?returnUrl={local-path}&source={login|register}`
+- `POST /api/auth/join`
+- `GET /api/auth/google/start?returnUrl={local-path}&source={login|register}&whiteLabel={whiteLabelId}`
 - `GET /api/auth/google/callback` — provider callback; not called directly by clients
 - `GET /api/auth/google/complete` — internal completion endpoint
 - `POST /api/auth/logout`
@@ -158,6 +161,19 @@ Creation serializes the draft count and insertion under the author's PostgreSQL 
 - `PUT /api/account/profile`
 - `POST /api/account/avatar` (`multipart/form-data`, field `file`, JPEG/PNG/WebP/GIF, at most 5 MiB)
 - `POST /api/whitelabels/drafts/{whiteLabelId}/media/{logo|favicon}` (`multipart/form-data`, field `file`, JPEG/PNG/WebP/GIF, at most 5 MiB; only the draft's owner)
+
+### White-label tenancy of clients (ADR 0004)
+
+Every client belongs to one white label. Public requests name the white label they are made on in the `X-Premarex-White-Label` header: a white-label ID on brand pages (`/white-labels/{whiteLabelId}/…`) or `platform` on the platform pages; the web adapters always send it and the web proxy overwrites a browser-supplied value. An absent header selects the platform for catalog reads and registration, and applies no session check. The header is only a selector: it chooses the catalog filter, the leaderboard and profiles, and the registration target. Authenticated data is always selected by the session, whose client belongs to exactly one white label; a session of another white label is anonymous on that request (`401` on authenticated routes) and is not destroyed.
+
+- A person has one login account (email and credentials) and one client per white label. `POST /api/auth/register` creates a new account and its client on the requested white label. When the email already has a password account: `409 email_already_registered` if it already has a client there, otherwise `409 account_exists_join_required`.
+- `POST /api/auth/login` verifies the account and signs in to its client on the requested white label. An account without a client there is `409 white_label_join_required` and no session is issued.
+- `POST /api/auth/join` `{ email, password, handle?, displayName? }` adds a client on the requested white label to an existing account; the account password is the proof. It returns `201` with the same body as `/api/auth/me`, creates the client's wallet and welcome grant, and is idempotent: an existing client is signed in instead. A wrong password is `401`; a requested handle taken on that white label is `409 handle_already_registered`; when no handle is given the account's first handle is reused if free, otherwise a generated one.
+- Registration, sign-in and joining are refused on a suspended or switched-off white label with `404 white_label_unavailable`; a draft brand accepts them like its pages are shown. A session of a deactivated white label is rejected on its next request.
+- Handles are unique within one white label. `GET /api/leaderboard` and `GET /api/profiles/{handle}` (and `/equity`) cover the requested white label only.
+- `GET /api/auth/me` additionally reports `whiteLabelId`. A password change belongs to the account and invalidates every client session of that account.
+- Every new client receives the welcome grant, including a further client of an existing account. Self-trade prevention remains per client.
+- Google sign-in carries the white label in its protected state (`whiteLabel` query on `start`); a verified Google identity already linked to the account may create the missing client on that white label directly. OAuth errors return to the brand's own `/login` or `/register` page; `white_label_unavailable` is added to the allowlisted codes.
 
 Google authentication uses the server-side authorization-code flow. The browser starts at `/api/auth/google/start`; Google returns to `/api/auth/google/callback`, and the authentication handler continues through `/api/auth/google/complete`. A provider subject that is already mapped signs in to its existing local account; an unmapped provider subject creates a new local user, wallet and welcome grant, then signs in. Both outcomes issue the same `prediction_market_session` cookie as password login and redirect to the local destination. The `source` value is stored in protected state and selects only whether a safe OAuth error returns to `/login` or `/register`; it never changes account resolution or creation. Missing or unknown source defaults to `login`. The completion request is bound to the protected provider state with a per-flow identifier. `returnUrl` is stored inside that protected state, may only be a local relative path, and defaults to `/portfolio`; absolute, protocol-relative and cross-origin return URLs are never accepted.
 
@@ -182,6 +198,8 @@ The first successful registration receives exactly one welcome grant of `10_000 
 The current list contract is intentionally bounded, not paginated: orders, fills and ledger accept `take` up to 200. Portfolio returns only positions with positive current quantity; a separate completed-position and paginated-history contract remains future work. Own fills include `feeAtoms`, `appliedFeeRate`, nullable `feeProfileId` and `feeProfileRevision`; these are the owner's actual fee and immutable applied profile. Own orders include `totalFeeAtoms`, `fillCount` and a bounded latest-200 `fills` detail list with the same fee provenance. The total/count cover all of that order's executions even when the inline detail list is truncated. Legacy fills expose their actual zero fee and absent profile.
 
 ## Trading commands
+
+A BUY order on a market hidden for the client's white label is `409 market_not_available` before the order command runs. SELL of owned inventory and cancellation remain available on a hidden market, and settlement is unaffected.
 
 `POST /api/orders` accepts:
 
@@ -274,7 +292,21 @@ Corrections are append-only and confirmation requires an administrator other tha
 
 ## Admin API
 
-All routes below require the `Admin` role. Mutations also require CSRF.
+Administrators are separate accounts (ADR 0004). Every `/api/admin/*` route authenticates only with the administrator cookie `prediction_market_admin_session`, issued by:
+
+- `GET /api/admin/auth/csrf`, `POST /api/admin/auth/login` `{ email, password }`, `POST /api/admin/auth/logout`, `GET /api/admin/auth/me`.
+
+`me` and `login` return `{ id, email, displayName, role: "Admin", isSuperAdmin, whiteLabelId, whiteLabelName, isPlatform, adminRoleId, adminRoleKey, adminRoleName, permissions }`. A client session on an administrator route is `401`; a signed-in administrator without the route's permission is `403`. The administrator is re-read on every request, so disabling, a role or permission change, a password change or deactivating its white label applies immediately. Every route below also requires the permission named in [ADR 0004](adr/0004-white-label-tenancy.md); platform operations (market and resolution commands, disputes decisions, corrections, safe-stop, automation reads, jobs, audit, market making and fees) require platform-only permissions that only administrators of the platform white label hold. Mutations also require CSRF.
+
+Client data is scoped: an administrator of a white label reads and changes only its own clients. A platform administrator sees every white label and may pass `whiteLabelId` to `/api/admin/clients/*` reads, `/api/admin/disputes` and `/api/admin/administrators` to narrow the view; the parameter is ignored for a white-label administrator. A client row, document, chat, session, payment or risk alert outside the scope is `404`, like a missing row. The market monitor identifies only the scope's own clients. Client rows additionally report `loginAccountId`, `whiteLabelId` and `whiteLabelName`; crosses add the `Account` match type for the same person's clients on other white labels, visible to platform administrators only.
+
+- Permissions: `GET /api/admin/permissions` → `[{ key, section, nameRu, nameEn, platformOnly }]`; `GET /api/admin/white-label-options` → the white labels the administrator may see.
+- Administrators: `GET /api/admin/administrators[?whiteLabelId]`, `POST /api/admin/administrators` `{ email, displayName, password, roleId, whiteLabelId? }`, `PUT /api/admin/administrators/{id}` `{ displayName?, roleId?, status? }`, `POST /api/admin/administrators/{id}/password` `{ password }`. Errors: `409 admin_email_taken`, `400 admin_password_weak`, `400 admin_role_not_found`, `400 admin_role_platform_only`, `403 admin_owner_super_admin_only`, `403 admin_permission_escalation`, `403 admin_super_admin_protected`, `409 admin_cannot_change_own_role`, `409 admin_cannot_change_own_status`.
+- Roles: `GET /api/admin/roles[?whiteLabelId]` (system roles plus the white label's custom roles, each with `permissions` and `assignable`), `POST /api/admin/roles` `{ name, permissions, whiteLabelId? }`, `PUT /api/admin/roles/{id}`, `DELETE /api/admin/roles/{id}` (`409 admin_role_in_use`).
+- Trading Settings: `GET /api/admin/whitelabels/{whiteLabelId}/catalog-access[?q]`, `PUT .../catalog-access/categories/{categoryId}` and `PUT .../catalog-access/events/{eventId}` with `{ allowedByPlatform?, enabledByTenant? }` (platform switch `403 catalog_access_platform_only`, tenant switch `403 catalog_access_forbidden`), `PUT /api/admin/whitelabels/{whiteLabelId}/markets-enabled` `{ enabled }`.
+- Brand settings: a white-label administrator with `wl-settings.manage` reads and edits only its own brand; changing status or host is `403 whitelabel_publication_super_admin_only`, and `disable`/`enable` require the super admin. Suspending or switching off a white label cancels the active orders of its clients immediately and on every background pass.
+
+All routes below are administrator routes as described above.
 
 - CRUD commands: `POST|PUT /api/admin/categories`, `POST|PUT /api/admin/events`, `POST /api/admin/markets`
 - Media: `POST /api/admin/events/{eventId}/image` (`multipart/form-data`, field `file`, JPEG/PNG/WebP/GIF, at most 5 MiB)
@@ -288,7 +320,7 @@ All routes below require the `Admin` role. Mutations also require CSRF.
 - Admin event read models additionally report `grouping` and `seriesKey` per event
 - `GET /api/admin/events?type={hourly|forex|economic|natural|football|manual}` returns the 200 newest events of one automation family. The catalog is intentionally bounded, not paginated; without `type`, finished hourly windows crowd out every other family. `hourly` is every `PriceDirection` market whose `sourceInterval` is `1h` (crypto and Forex/CFD hour windows). `forex` is the remaining `PriceDirection` periods (`1d`, `1mo`, `1y`). `economic` is `EconomicRelease`. `natural` is `NaturalEarthquake` and `NaturalWeather`. `football` is `FootballMatch`. `manual` is `ManualBinary` and `MutuallyExclusive`. An omitted, empty or `all` `type` returns every family. An unknown value is `400 unknown_event_type`.
 - User access: `POST /api/admin/users/{userId}/block|unblock`
-- Administrator appointment: `POST /api/admin/users/{userId}/promote-admin`
+- Retired: `POST /api/admin/users/{userId}/promote-admin` returns `410 admin_promotion_retired`; administrators are created through `/api/admin/administrators`
 - White label: `GET /api/admin/whitelabels`, `GET /api/admin/whitelabels/{whiteLabelId}`, `POST /api/admin/whitelabels`, `PUT /api/admin/whitelabels/{whiteLabelId}`, `POST /api/admin/whitelabels/{whiteLabelId}/colorschemes`, `POST /api/admin/whitelabels/{whiteLabelId}/media/{logo|logo-dark|favicon}` (`multipart/form-data`, field `file`, JPEG/PNG/WebP/GIF, at most 5 MiB), `POST /api/admin/whitelabels/{whiteLabelId}/disable|enable`
 
 White-label validation rejects unknown numeric modes/statuses with `400 unknown_colorscheme_mode` / `400 unknown_whitelabel_status`. Override keys that collide after trimming and case folding return `400 colorscheme_token_invalid`, naming the second key. A draft without a host cannot be suspended (`400` domain rejection). Rejected commands leave persisted tenant/palette state unchanged.
@@ -334,7 +366,7 @@ The admin `football-odds` job is `paused` while `FootballOdds:Enabled` is false.
 
 The admin `economic-calendar` job is `paused` while `EconomicCalendar:Enabled` is false. Compose defaults the flag to true against the live scraper unless `.env` sets `ECONOMIC_CALENDAR_ENABLED=false`, so the job is `warning` until the configured provider has completed the current weekly sync epoch, and remains `warning` for sync errors, retry attempts or stalled releases. The Worker does not wait for the scraper to become healthy; a down feed retries on the next tick. It is `healthy` only after a current successful sync with no such issues; its last-run timestamp comes from the provider sync state.
 
-Manual lifecycle, user block/unblock and administrator appointment mutations require a JSON body such as:
+Manual lifecycle and user block/unblock mutations require a JSON body such as:
 
 ```json
 { "reason": "Источник проверен оператором" }
@@ -344,11 +376,7 @@ Manual lifecycle, user block/unblock and administrator appointment mutations req
 
 The reason must be meaningful and 5–500 characters. Their audit records contain authenticated actor, entity, action, reason, before/after and timestamp. Audit/jobs/dashboard distinguish `pending`, `retrying`, `success` and `dead_letter` delivery states. This is not yet a complete WORM audit contract for every admin command.
 
-`GET /api/admin/users?q=...` includes both users and administrators (up to 200 newest matching accounts), with string `role` (`User` or `Admin`) and boolean `passwordLoginEnabled` alongside the existing balance/activity fields. It never returns password hashes. The admin UI displays the role and offers appointment only for an unblocked password account.
-
-`POST /api/admin/users/{userId}/promote-admin` allows an existing active administrator to promote an existing account, including when there is only one administrator. It requires CSRF and a meaningful reason; it does not require a second admin for this bootstrap operation. It returns `{ id, role: "Admin", changed: true }`; retrying an already completed appointment returns `changed: false` without another audit record. Missing users return `404 user_not_found`, blocked users `409 user_blocked`, and accounts without password login `409 admin_password_login_required`. Promotion and its `admin.user-role-action` audit (`action: "promote-admin"`, `User -> Admin`) commit together while holding the same user-row lock used by blocking and order placement. A concurrent block and promotion cannot both succeed.
-
-The target's previous cookie has the old role and is rejected on its next request. The new administrator must sign in again with their own email/password and then has the same admin privileges, including appointing additional administrators. Google-only accounts cannot be promoted because admin Google sign-in is forbidden; account linking and password setup for those identities are separate flows. No wallet/grant is created and no password is selected by the appointing admin. Demotion and finer-grained admin roles remain outside this endpoint. The two-person rule for resolution/confirmation is unchanged.
+`GET /api/admin/users?q=...` is a platform read of client rows (up to 200 newest matching), with string `role` (`User`, or `Admin` for a legacy client row of a former administrator) and boolean `passwordLoginEnabled` alongside the existing balance/activity fields. It never returns password hashes.
 
 Admin-created markets are provisioned before schedule/open: initial complete-set inventory is fully backed by market collateral. The System MM implementation is retained for a separately approved future phase, but `MarketMaker:Enabled` defaults to `false`. Enabling a per-market config while the runtime is off returns `409 market_maker_runtime_disabled`.
 

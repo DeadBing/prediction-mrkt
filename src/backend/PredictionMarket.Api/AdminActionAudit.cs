@@ -40,6 +40,16 @@ internal static class AdminActionAudit
         Create("admin.user-role-action", actorId, "user", userId, "promote-admin",
             nameof(UserRole.User), nameof(UserRole.Admin), reason, timestamp);
 
+    internal static OutboxMessage Administration(Guid actorId, string entityType, Guid entityId, string action,
+        string before, string after, DateTimeOffset timestamp) =>
+        Create("admin.administration-action", actorId, entityType, entityId, action, before, after,
+            "Administrator management", timestamp);
+
+    internal static OutboxMessage WhiteLabelAccess(Guid actorId, Guid whiteLabelId, string action, string before, string after,
+        DateTimeOffset timestamp) =>
+        Create("admin.white-label-access-action", actorId, "white-label", whiteLabelId, action, before, after,
+            "White label catalog access", timestamp);
+
     internal static AdminAuditMetadata? ReadMetadata(string payloadJson)
     {
         try

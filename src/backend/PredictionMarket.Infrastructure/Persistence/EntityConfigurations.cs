@@ -16,16 +16,39 @@ internal sealed class UserConfiguration : IEntityTypeConfiguration<User>
 {
     public void Configure(EntityTypeBuilder<User> b)
     {
-        b.ToTable("users", table => table.HasCheckConstraint(
-            "ck_users_password_credential",
-            "\"PasswordLoginEnabled\" = (\"PasswordHash\" IS NOT NULL)"));
+        // Credentials moved to accounts (ADR 0004). The legacy PasswordHash column stays in the table, unmapped and
+        // no longer written, so binaries of the previous release keep reading it during the rollout.
+        b.ToTable("users");
         b.HasKey(x => x.Id); b.Property(x => x.Email).HasMaxLength(320).IsRequired();
         b.Property(x => x.NormalizedEmail).HasMaxLength(320).IsRequired();
-        b.HasIndex(x => x.NormalizedEmail).IsUnique().HasFilter("\"PasswordLoginEnabled\"");
+        b.HasIndex(x => x.NormalizedEmail);
         b.Property(x => x.PasswordLoginEnabled).IsRequired();
         b.Property(x => x.IsSuperAdmin).HasDefaultValue(false);
-        b.Property(x => x.PasswordHash).HasMaxLength(512); b.Property(x => x.Role).HasConversion<string>().HasMaxLength(20);
+        b.Property(x => x.Role).HasConversion<string>().HasMaxLength(20);
         b.HasOne(x => x.Profile).WithOne().HasForeignKey<UserProfile>(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+        // One client per account per white label; a client never moves between accounts or white labels.
+        b.HasIndex(x => new { x.AccountId, x.WhiteLabelId }).IsUnique();
+        b.HasIndex(x => new { x.WhiteLabelId, x.CreatedAt });
+        b.HasOne(x => x.Account).WithMany().HasForeignKey(x => x.AccountId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<PredictionMarket.Domain.Branding.WhiteLabel>().WithMany().HasForeignKey(x => x.WhiteLabelId).OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
+internal sealed class AccountConfiguration : IEntityTypeConfiguration<Account>
+{
+    public void Configure(EntityTypeBuilder<Account> b)
+    {
+        b.ToTable("accounts", table => table.HasCheckConstraint(
+            "ck_accounts_password_credential",
+            "\"PasswordLoginEnabled\" = (\"PasswordHash\" IS NOT NULL)"));
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Email).HasMaxLength(Account.MaximumEmailLength).IsRequired();
+        b.Property(x => x.NormalizedEmail).HasMaxLength(Account.MaximumEmailLength).IsRequired();
+        // Same rule the users table used to enforce: one password login per email. An external-only account may
+        // share an email with a password account, exactly as before the split.
+        b.HasIndex(x => x.NormalizedEmail).IsUnique().HasFilter("\"PasswordLoginEnabled\"");
+        b.Property(x => x.PasswordHash).HasMaxLength(Account.MaximumPasswordHashLength);
+        b.Property(x => x.IsBlocked).HasDefaultValue(false);
     }
 }
 
@@ -47,7 +70,9 @@ internal sealed class UserProfileConfiguration : IEntityTypeConfiguration<UserPr
     public void Configure(EntityTypeBuilder<UserProfile> b)
     {
         b.ToTable("user_profiles"); b.HasKey(x => x.UserId); b.Property(x => x.DisplayName).HasMaxLength(40).IsRequired();
-        b.Property(x => x.Handle).HasMaxLength(24).IsRequired(); b.HasIndex(x => x.Handle).IsUnique();
+        b.Property(x => x.Handle).HasMaxLength(24).IsRequired();
+        // A handle is unique within one white label; the same person may use the same handle on every brand.
+        b.HasIndex(x => new { x.WhiteLabelId, x.Handle }).IsUnique();
         b.Property(x => x.AvatarUrl).HasMaxLength(2048); b.Property(x => x.Bio).HasMaxLength(500);
     }
 }

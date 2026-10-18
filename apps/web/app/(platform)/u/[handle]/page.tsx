@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import { SiteLink as Link } from "@/components/site-link";
 import { notFound } from "next/navigation";
 import { ArrowUpRight, CalendarDays, CheckCircle2, Layers3, Share2, TrendingUp } from "lucide-react";
 import { LocalDateTime } from "@/components/local-date-time";

@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { SiteLink as Link } from "@/components/site-link";
 import { formatContractPrice, formatContractPriceNumber } from "@/lib/format";
 import { marketOutcomeHref } from "@/lib/grouped-market-copy";
 import { binaryYesNoOutcomes, displayOutcomeTitle } from "@/lib/outcome-copy";

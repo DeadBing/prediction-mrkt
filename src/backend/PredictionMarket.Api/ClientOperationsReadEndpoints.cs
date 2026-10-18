@@ -14,6 +14,8 @@ public sealed class ClientQuery
     public Guid? AccountId { get; init; }
     public Guid? MarketId { get; init; }
     public Guid? OperatorId { get; init; }
+    /// <summary>A platform administrator's white-label filter; ignored for a white-label administrator.</summary>
+    public Guid? WhiteLabelId { get; init; }
     public string? Q { get; init; }
     public string? Email { get; init; }
     public string? Name { get; init; }
@@ -84,9 +86,9 @@ public static partial class ClientOperationsEndpoints
         var total = await query.CountAsync(ct);
         return Results.Ok(new { items = await query.Skip((f.Number - 1) * f.Size).Take(f.Size).ToListAsync(ct), total, page = f.Number, pageSize = f.Size, observedAt = now });
     }
-    private static Task<IResult> UsersAsync([AsParameters] ClientQuery f, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
+    private static Task<IResult> UsersAsync([AsParameters] ClientQuery f, System.Security.Claims.ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
-        var query = FilterUsers(ClientReadModels.Users(db, clock.GetUtcNow()), f);
+        var query = FilterUsers(ClientReadModels.Users(db, clock.GetUtcNow(), Scope(principal, f.WhiteLabelId)), f);
         if (!string.IsNullOrEmpty(f.Status))
         {
             if (f.Status is not ("active" or "blocked")) throw new DomainException("operations_invalid_filter");
@@ -94,9 +96,9 @@ public static partial class ClientOperationsEndpoints
         }
         return PageAsync(query.OrderByDescending(x => x.JoinedAt).ThenBy(x => x.Id), f, clock.GetUtcNow(), ct);
     }
-    private static Task<IResult> DocumentsAsync([AsParameters] ClientQuery f, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
+    private static Task<IResult> DocumentsAsync([AsParameters] ClientQuery f, System.Security.Claims.ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
-        var now = clock.GetUtcNow(); var users = FilterUsers(ClientReadModels.Users(db, now), f);
+        var now = clock.GetUtcNow(); var users = FilterUsers(ClientReadModels.Users(db, now, Scope(principal, f.WhiteLabelId)), f);
         var query = from d in db.VerificationDocuments.AsNoTracking() join u in users on d.UserId equals u.Id
             select new { d.Id, User = u, d.Number, d.Type, d.Country, d.UploadedAt, d.ExpiresAt, d.ReviewReason, d.Revision,
                 Status = d.ExpiresAt <= now ? DocumentStatus.Expired : d.Status };
@@ -107,9 +109,9 @@ public static partial class ClientOperationsEndpoints
         if (f.To.HasValue) query = query.Where(x => x.UploadedAt < f.To.Value);
         return PageAsync(query.OrderByDescending(x => x.UploadedAt).ThenBy(x => x.Id), f, now, ct);
     }
-    private static Task<IResult> PaymentsAsync([AsParameters] ClientQuery f, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
+    private static Task<IResult> PaymentsAsync([AsParameters] ClientQuery f, System.Security.Claims.ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
-        var now = clock.GetUtcNow(); var users = FilterUsers(ClientReadModels.Users(db, now), f);
+        var now = clock.GetUtcNow(); var users = FilterUsers(ClientReadModels.Users(db, now, Scope(principal, f.WhiteLabelId)), f);
         var query = from p in db.ClientPayments.AsNoTracking() join u in users on p.UserId equals u.Id
             select new { p.Id, User = u, p.Direction, p.Status, p.Method, p.PaymentAccount, p.TransactionReference,
                 p.AmountAtoms, p.Currency, p.CreatedAt, p.UpdatedAt, p.Reason, p.Revision };
@@ -121,11 +123,12 @@ public static partial class ClientOperationsEndpoints
         if (f.To.HasValue) query = query.Where(x => x.CreatedAt < f.To.Value);
         return PageAsync(query.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id), f, now, ct);
     }
-    private static Task<IResult> ConversationsAsync([AsParameters] ClientQuery f, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
+    private static Task<IResult> ConversationsAsync([AsParameters] ClientQuery f, System.Security.Claims.ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
-        var now = clock.GetUtcNow(); var users = FilterUsers(ClientReadModels.Users(db, now), f);
+        var now = clock.GetUtcNow(); var users = FilterUsers(ClientReadModels.Users(db, now, Scope(principal, f.WhiteLabelId)), f);
         var query = from c in db.SupportConversations.AsNoTracking() join u in users on c.UserId equals u.Id
-            select new { c.Id, User = u, c.Subject, c.ManagerId, Manager = db.UserProfiles.Where(p => p.UserId == c.ManagerId).Select(p => p.DisplayName).FirstOrDefault(),
+            select new { c.Id, User = u, c.Subject, c.ManagerId, Manager = db.AdminAccounts.Where(a => a.Id == c.ManagerId).Select(a => a.DisplayName).FirstOrDefault()
+                ?? db.UserProfiles.Where(p => p.UserId == c.ManagerId).Select(p => p.DisplayName).FirstOrDefault(),
                 c.Status, c.StartedAt, c.AnsweredAt, c.LastMessageAt, c.FinishedAt, c.Revision };
         if (f.History == false) query = query.Where(x => x.Status != SupportStatus.Closed);
         if (f.OperatorId.HasValue) query = query.Where(x => x.ManagerId == f.OperatorId.Value);
@@ -134,9 +137,9 @@ public static partial class ClientOperationsEndpoints
         if (f.To.HasValue) query = query.Where(x => x.StartedAt < f.To.Value);
         return PageAsync(query.OrderByDescending(x => x.LastMessageAt).ThenBy(x => x.Id), f, now, ct);
     }
-    private static Task<IResult> SessionsAsync([AsParameters] ClientQuery f, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
+    private static Task<IResult> SessionsAsync([AsParameters] ClientQuery f, System.Security.Claims.ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
-        var now = clock.GetUtcNow(); var users = FilterUsers(ClientReadModels.Users(db, now), f);
+        var now = clock.GetUtcNow(); var users = FilterUsers(ClientReadModels.Users(db, now, Scope(principal, f.WhiteLabelId)), f);
         var sessions = db.ClientSessions.AsNoTracking();
         if (f.Online == true)
         {
@@ -155,14 +158,16 @@ public static partial class ClientOperationsEndpoints
             select new { s.Id, User = u, s.Ip, s.Type, s.Device, s.Browser, s.UserAgent, s.LastActiveAt, s.ExpiresAt, s.RevokedAt };
         return PageAsync(query.OrderByDescending(x => x.LastActiveAt).ThenBy(x => x.Id), f, now, ct);
     }
-    private static Task<IResult> LoginsAsync([AsParameters] ClientQuery f, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
+    private static Task<IResult> LoginsAsync([AsParameters] ClientQuery f, System.Security.Claims.ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var now = clock.GetUtcNow(); f.Validate();
         var query = from l in db.ClientLogins.AsNoTracking()
-            join u in ClientReadModels.Users(db, now) on l.UserId equals u.Id into users
+            join u in ClientReadModels.Users(db, now, Scope(principal, f.WhiteLabelId)) on l.UserId equals u.Id into users
             from u in users.DefaultIfEmpty()
             select new { l.Id, User = u, l.UserId, l.Ip, l.Device, l.Browser, l.Succeeded, l.CreatedAt };
         if (f.UserId.HasValue) query = query.Where(x => x.UserId == f.UserId.Value);
+        // An attempt that matched no client cannot be attributed to a white label, so only the platform sees it.
+        if (Scope(principal, f.WhiteLabelId) is not null) query = query.Where(x => x.User != null);
         if (!string.IsNullOrEmpty(f.Country)) { var country = OperationsInput.Country(f.Country); query = query.Where(x => x.User != null && x.User.Country == country); }
         if (!string.IsNullOrEmpty(f.Status))
         {
@@ -176,14 +181,14 @@ public static partial class ClientOperationsEndpoints
         if (f.To.HasValue) query = query.Where(x => x.CreatedAt < f.To.Value);
         return PageAsync(query.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id), f, now, ct);
     }
-    private static async Task<IResult> CrossesAsync([AsParameters] ClientQuery f, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
+    private static async Task<IResult> CrossesAsync([AsParameters] ClientQuery f, System.Security.Claims.ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
         f.Validate(); var now = clock.GetUtcNow();
         if (!f.UserId.HasValue) return Results.Ok(new { items = Array.Empty<object>(), total = 0, page = f.Number, pageSize = f.Size, observedAt = now });
         var id = f.UserId.Value;
-        if (!await UserExists(db, id, ct)) return Results.NotFound();
+        if (!await ClientInScopeAsync(db, principal, id, ct)) return Results.NotFound();
         var own = db.ClientSessions.Where(x => x.UserId == id);
-        var users = ClientReadModels.Users(db, now).Where(x => x.Id != id);
+        var users = ClientReadModels.Users(db, now, Scope(principal, f.WhiteLabelId)).Where(x => x.Id != id);
         var ipMatches = from s in db.ClientSessions.AsNoTracking()
             where s.UserId != id && s.Ip != "unknown" && own.Any(o => o.Ip == s.Ip)
             group s by new { s.UserId, Value = s.Ip } into g
@@ -197,14 +202,18 @@ public static partial class ClientOperationsEndpoints
         var phoneMatches = from d in db.ClientDetails join u in db.Users on d.UserId equals u.Id
             where d.UserId != id && d.Phone != null && db.ClientDetails.Any(o => o.UserId == id && o.Phone == d.Phone)
             select new CrossMatch { UserId = d.UserId, MatchType = "Phone", MatchValue = d.Phone!, FirstSeen = u.CreatedAt, LastSeen = u.UpdatedAt };
-        var matches = ipMatches.Concat(deviceMatches).Concat(emailMatches).Concat(phoneMatches);
+        // The same person's clients on other white labels. They are joined with the scoped client set below, so only
+        // a platform administrator sees clients of another white label.
+        var accountMatches = db.Users.Where(x => x.Id != id && db.Users.Any(o => o.Id == id && o.AccountId == x.AccountId))
+            .Select(x => new CrossMatch { UserId = x.Id, MatchType = "Account", MatchValue = x.Email, FirstSeen = x.CreatedAt, LastSeen = x.UpdatedAt });
+        var matches = ipMatches.Concat(deviceMatches).Concat(emailMatches).Concat(phoneMatches).Concat(accountMatches);
         var query = from m in matches join u in users on m.UserId equals u.Id
             select new { User = u, m.MatchType, m.MatchValue, m.FirstSeen, m.LastSeen };
         return await PageAsync(query.OrderByDescending(x => x.LastSeen).ThenBy(x => x.User.Id).ThenBy(x => x.MatchType).ThenBy(x => x.MatchValue), f, now, ct);
     }
-    private static Task<IResult> RiskAsync([AsParameters] ClientQuery f, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
+    private static Task<IResult> RiskAsync([AsParameters] ClientQuery f, System.Security.Claims.ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
-        var now = clock.GetUtcNow(); var users = FilterUsers(ClientReadModels.Users(db, now), f);
+        var now = clock.GetUtcNow(); var users = FilterUsers(ClientReadModels.Users(db, now, Scope(principal, f.WhiteLabelId)), f);
         var query = from a in db.ClientRiskAlerts.AsNoTracking() join u in users on a.UserId equals u.Id
             select new { a.Id, User = u, a.RuleCode, a.Evidence, a.Status, a.Severity, a.CreatedAt, a.LastSeenAt, a.ReviewReason, a.Revision };
         if (!string.IsNullOrEmpty(f.RiskType)) query = query.Where(x => x.RuleCode == f.RiskType);

@@ -17,19 +17,25 @@ public sealed class UserExternalLoginConfigurationTests
 
         var model = db.GetService<IDesignTimeModel>().Model;
         var user = model.FindEntityType(typeof(User))!;
+        var account = model.FindEntityType(typeof(Account))!;
         var login = model.FindEntityType(typeof(UserExternalLogin))!;
 
-        Assert.True(user.FindProperty(nameof(User.PasswordHash))!.IsNullable);
-        Assert.False(user.FindProperty(nameof(User.PasswordLoginEnabled))!.IsNullable);
-        var passwordEmail = user.GetIndexes().Single(index =>
-            index.Properties.Select(property => property.Name).SequenceEqual([nameof(User.NormalizedEmail)]));
+        // Credentials live on the account since ADR 0004; a client keeps a copy of the email for listings only.
+        Assert.True(account.FindProperty(nameof(Account.PasswordHash))!.IsNullable);
+        Assert.False(account.FindProperty(nameof(Account.PasswordLoginEnabled))!.IsNullable);
+        Assert.Null(user.FindProperty("PasswordHash"));
+        var passwordEmail = account.GetIndexes().Single(index =>
+            index.Properties.Select(property => property.Name).SequenceEqual([nameof(Account.NormalizedEmail)]));
         Assert.True(passwordEmail.IsUnique);
         Assert.Equal("\"PasswordLoginEnabled\"", passwordEmail.GetFilter());
-        var passwordCredentialConstraint = Assert.Single(user.GetCheckConstraints(), constraint =>
-            constraint.Name == "ck_users_password_credential");
+        var passwordCredentialConstraint = Assert.Single(account.GetCheckConstraints(), constraint =>
+            constraint.Name == "ck_accounts_password_credential");
         Assert.Equal(
             "\"PasswordLoginEnabled\" = (\"PasswordHash\" IS NOT NULL)",
             passwordCredentialConstraint.Sql);
+        var clientPerWhiteLabel = user.GetIndexes().Single(index =>
+            index.Properties.Select(property => property.Name).SequenceEqual([nameof(User.AccountId), nameof(User.WhiteLabelId)]));
+        Assert.True(clientPerWhiteLabel.IsUnique);
         Assert.Equal("user_external_logins", login.GetTableName());
         Assert.Equal(
             [nameof(UserExternalLogin.Provider), nameof(UserExternalLogin.ProviderSubject)],

@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { SiteLink as Link } from "@/components/site-link";
 import { ArrowUpRight, Clock3, Layers, UsersRound } from "lucide-react";
 import { formatCompactPoints } from "@/lib/format";
 import { groupTotals } from "@/lib/discovery-grouping";

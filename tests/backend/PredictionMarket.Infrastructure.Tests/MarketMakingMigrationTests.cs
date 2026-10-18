@@ -50,8 +50,9 @@ public sealed class MarketMakingMigrationTests
         {
             await using var old = new OldSchemaContext(new DbContextOptionsBuilder<OldSchemaContext>().UseNpgsql(database.ConnectionString).Options);
             var now = new DateTimeOffset(2026, 10, 9, 10, 0, 0, TimeSpan.Zero);
-            var admin = User.RegisterExternal("legacy-admin@example.test", "Legacy administrator", now); admin.PromoteToAdmin(now);
-            var checker = User.RegisterExternal("legacy-checker@example.test", "Legacy checker", now); checker.PromoteToAdmin(now);
+            // The previous release stored administrators as client rows with the Admin role.
+            var admin = User.RegisterExternal("legacy-admin@example.test", "Legacy administrator", now);
+            var checker = User.RegisterExternal("legacy-checker@example.test", "Legacy checker", now);
             var category = Category.Create("legacy-mm", "Legacy MM");
             var occurrence = PredictionEvent.Create(category.Id, "legacy-mm", "Legacy MM", null, now);
             var market = Market.Create(occurrence.Id, "legacy-mm", "Legacy MM", "Immutable legacy rules", MarketTemplate.ManualBinary,
@@ -69,6 +70,7 @@ public sealed class MarketMakingMigrationTests
             journal.EnsureBalanced();
             old.AddRange(admin, checker, category, occurrence, market, treasury, risk, proposal, capital, config, order, journal);
             await old.SaveChangesAsync(); orderId = order.Id; capitalMarketId = market.Id; adminId = admin.Id;
+            await TenancyTestModel.PromoteLegacyAdminsAsync(old, admin.Id, checker.Id);
         }
         await using (var db = database.Context())
         {
@@ -79,6 +81,8 @@ public sealed class MarketMakingMigrationTests
             if (upgrade)
             {
                 Assert.False((await db.Users.SingleAsync(x => x.Id == adminId)).IsSuperAdmin);
+                // The tenancy upgrade keeps the legacy administrator, with its ID, as a platform administrator.
+                Assert.False((await db.AdminAccounts.SingleAsync(x => x.Id == adminId)).IsSuperAdmin);
                 var capital = await db.MarketMakerCapitals.SingleAsync(x => x.MarketId == capitalMarketId);
                 Assert.Equal(0, capital.PnlBasisVersion); Assert.Equal(100_000, capital.FundedAtoms);
                 Assert.False((await db.MarketMakerConfigs.SingleAsync()).Enabled);
@@ -102,6 +106,7 @@ public sealed class MarketMakingMigrationTests
             modelBuilder.Ignore<MarketMakingCategorySettings>(); modelBuilder.Ignore<MarketMakingSettingsHistory>();
             modelBuilder.Entity<User>().Ignore(x => x.IsSuperAdmin);
             modelBuilder.Entity<MarketMakerCapital>().Ignore(x => x.PnlBasisVersion);
+            TenancyTestModel.IgnoreTenancy(modelBuilder);
         }
     }
 

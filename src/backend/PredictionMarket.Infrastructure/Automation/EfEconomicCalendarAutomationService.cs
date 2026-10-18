@@ -1,3 +1,4 @@
+using PredictionMarket.Infrastructure.Administration;
 using System.Data;
 using System.Globalization;
 using System.Text.Json;
@@ -818,8 +819,7 @@ internal sealed class EfEconomicCalendarAutomationService(
             .ToListAsync(cancellationToken);
         if (due.Count == 0) return new ResolutionPassResult(0, 0, 0);
 
-        var adminId = await db.Users.AsNoTracking().Where(x => x.Role == UserRole.Admin && !x.IsBlocked)
-            .OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(cancellationToken);
+        var adminId = await AdminActors.FindAutomationActorAsync(db, cancellationToken);
         var resolved = 0;
         var retried = 0;
         var failed = 0;
@@ -899,7 +899,7 @@ internal sealed class EfEconomicCalendarAutomationService(
                 return ResolutionOutcome.Retry;
             }
 
-            if (!await db.Users.AnyAsync(x => x.Id == adminId && x.Role == UserRole.Admin && !x.IsBlocked, cancellationToken))
+            if (!await AdminActors.IsActivePlatformAdminAsync(db, adminId, cancellationToken))
             {
                 release.ScheduleRetry("The configured automation actor is no longer an active administrator.",
                     now.Add(settings.RetryDelay), now);

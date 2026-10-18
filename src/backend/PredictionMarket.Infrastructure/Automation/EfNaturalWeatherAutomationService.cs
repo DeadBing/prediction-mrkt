@@ -1,3 +1,4 @@
+using PredictionMarket.Infrastructure.Administration;
 using System.Data;
 using System.Globalization;
 using System.Text.Json;
@@ -540,7 +541,7 @@ internal sealed class EfNaturalWeatherAutomationService(
                 return await ScheduleRetryInTransactionAsync(occurrence, transaction,
                     "The settlement reading does not describe the traded target date.", settings, now, cancellationToken);
 
-            if (!await db.Users.AnyAsync(x => x.Id == adminId && x.Role == UserRole.Admin && !x.IsBlocked, cancellationToken))
+            if (!await AdminActors.IsActivePlatformAdminAsync(db, adminId, cancellationToken))
                 return await ScheduleRetryInTransactionAsync(occurrence, transaction,
                     "The configured automation actor is no longer an active administrator.", settings, now, cancellationToken);
 

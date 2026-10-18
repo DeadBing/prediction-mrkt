@@ -885,8 +885,8 @@ public sealed class NaturalEarthquakeAutomationTests
         clock.Set(AfterMonthEnd);
         await CreateService(db, catalogue, clock).RunMarketCycleAsync();
 
-        var admin = await db.Users.SingleAsync(x => x.Role == UserRole.Admin);
-        admin.Block(clock.GetUtcNow());
+        var admin = await db.AdminAccounts.SingleAsync();
+        admin.Disable(clock.GetUtcNow());
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
 
@@ -908,9 +908,8 @@ public sealed class NaturalEarthquakeAutomationTests
 
     private static async Task SeedPlatformAsync(PredictionMarketDbContext db, bool japanActive = true)
     {
-        var admin = User.Register("admin@premarex.test", "Admin", JustAfterMonthStart);
-        admin.PromoteToAdmin(JustAfterMonthStart);
-        db.Users.Add(admin);
+        var admin = TestAdmins.Platform("admin@premarex.test", "Admin", JustAfterMonthStart);
+        db.AdminAccounts.Add(admin);
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "System MM", JustAfterMonthStart));
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.Treasury, "Treasury", JustAfterMonthStart));
         db.NaturalEarthquakeCountries.Add(NaturalEarthquakeCountry.Create("JP", "Japan", "Япония", "в Японии", japanActive,

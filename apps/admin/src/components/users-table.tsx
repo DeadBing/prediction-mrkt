@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { AdminClientApiError, changeUserBlock, promoteUserToAdmin } from "@/lib/admin-client-api";
+import { AdminClientApiError, changeUserBlock } from "@/lib/admin-client-api";
 import type { UserSummary } from "@/lib/admin-types";
 import { formatVusdFromAtoms } from "@/lib/format";
 import { useAdminI18n } from "@/i18n/provider";
@@ -22,7 +22,7 @@ export function UsersTable({ initialUsers, initialQuery = "", mockMode }: { init
   const [users, setUsers] = useState(initialUsers);
   const [statusFilter, setStatusFilter] = useState<"all" | UserSummary["status"]>("all");
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editingAction, setEditingAction] = useState<"block" | "unblock" | "promote-admin">("block");
+  const [editingAction, setEditingAction] = useState<"block" | "unblock">("block");
   const [reason, setReason] = useState("");
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Record<string, { tone: "success" | "error"; text: string }>>({});
@@ -56,21 +56,18 @@ export function UsersTable({ initialUsers, initialQuery = "", mockMode }: { init
       return;
     }
     if (action === "block" && !window.confirm(t("Заблокировать {email}? Активные cookie-сессии будут отозваны.", { email: user.email }))) return;
-    if (action === "promote-admin" && !window.confirm(t("Назначить {email} администратором? Он получит полный доступ к админке и сможет назначать других администраторов.", { email: user.email }))) return;
     setPendingId(user.id);
     setFeedback((current) => { const next = { ...current }; delete next[user.id]; return next; });
     try {
       if (mockMode) await new Promise((resolve) => window.setTimeout(resolve, 350));
-      else if (action === "promote-admin") await promoteUserToAdmin(user.id, { reason: normalizedReason });
+
       else await changeUserBlock(user.id, action, { reason: normalizedReason });
       setUsers((current) => current.map((item) => item.id === user.id
-        ? action === "promote-admin" ? { ...item, role: "Admin" } : { ...item, status: action === "block" ? "blocked" : "active" }
+        ? { ...item, status: action === "block" ? "blocked" : "active" }
         : item));
       setEditingId(null);
       setReason("");
-      setFeedback((current) => ({ ...current, [user.id]: { tone: "success", text: t(action === "promote-admin"
-        ? "Администратор назначен. Для входа в админку ему нужно заново войти с email и паролем."
-        : action === "block" ? "Заблокирован" : "Разблокирован") } }));
+      setFeedback((current) => ({ ...current, [user.id]: { tone: "success", text: t(action === "block" ? "Заблокирован" : "Разблокирован") } }));
     } catch (error) {
       setFeedback((current) => ({ ...current, [user.id]: { tone: "error", text: t(error instanceof AdminClientApiError ? error.message : "Ошибка операции") } }));
     } finally {
@@ -93,9 +90,7 @@ export function UsersTable({ initialUsers, initialQuery = "", mockMode }: { init
           const rowFeedback = feedback[user.id];
           const editing = editingId === user.id;
           const admin = user.role === "Admin";
-          const canPromote = user.role === "User" && user.passwordLoginEnabled && user.status !== "blocked";
-          const actionLabel = editing && editingAction === "promote-admin" ? "Назначить администратором"
-            : user.status === "blocked" ? "Разблокировать" : "Блокировать";
+          const actionLabel = user.status === "blocked" ? "Разблокировать" : "Блокировать";
           return <tr key={user.id}>
             <td><div className="user-cell"><span className="avatar">{user.initials}</span><span><strong>{user.displayName}</strong><small>{user.email} · {user.id}</small></span></div></td>
             <td><Badge tone={admin ? "info" : "neutral"}>{t(admin ? "Администратор" : "Пользователь")}</Badge></td>
@@ -111,7 +106,6 @@ export function UsersTable({ initialUsers, initialQuery = "", mockMode }: { init
                   <button className={editingAction === "block" ? "button button--danger" : "button button--secondary"} type="button" onClick={() => void changeAccess(user)} disabled={pendingId !== null || reason.trim().length < 5}>{pendingId === user.id ? "…" : t("Подтвердить")}</button></div>
               </div> : !admin ? <>
                 <button className={user.status === "blocked" ? "button button--secondary" : "button button--danger"} type="button" onClick={() => beginAccessChange(user.id, user.status === "blocked" ? "unblock" : "block")} disabled={pendingId !== null || editingId !== null}><Icon name={user.status === "blocked" ? "play" : "lock"} width={14} height={14} /> {t(actionLabel)}</button>
-                <button className="button button--secondary" type="button" onClick={() => beginAccessChange(user.id, "promote-admin")} disabled={!canPromote || pendingId !== null || editingId !== null} title={!user.passwordLoginEnabled ? t("Для назначения нужен аккаунт с email и паролем. Вход администраторов через Google недоступен.") : user.status === "blocked" ? t("Перед назначением администратора разблокируйте пользователя") : undefined}>{t("Назначить администратором")}</button>
               </> : null}
               {rowFeedback ? <small className={"inline-feedback inline-feedback--" + rowFeedback.tone} role="status">{rowFeedback.text}</small> : null}
             </div></td>

@@ -1,5 +1,6 @@
 export type ClientUser = {
-  id: string; accountId: string; displayName: string; email: string; role: "User" | "Admin";
+  id: string; accountId: string; loginAccountId?: string; whiteLabelId?: string; whiteLabelName?: string;
+  displayName: string; email: string; role: "User" | "Admin";
   passwordLoginEnabled: boolean; status: string; country: string | null; phone: string | null;
   isPartner: boolean; partnerSince: string | null; note: string | null; revision: number;
   joinedAt: string; lastVisit: string | null; lastTrade: string | null; verificationStatus: string;
@@ -52,7 +53,7 @@ export const operationModules: Record<string, OperationModule> = {
       f("status", "Статус", "select", ["active", "blocked"]), f("verificationStatus", "Верификация", "select", verificationStatuses), countryFilter,
       f("hasDeposit", "Депозит", "select", ["true", "false"]), f("hasWithdrawal", "Есть вывод", "select", ["true", "false"]),
       f("hasOpenPositions", "Есть позиции", "select", ["true", "false"]), f("hasTradingActivity", "Есть сделки", "select", ["true", "false"]), f("partner", "Партнёр", "select", ["true", "false"])],
-    columns: [user, c("joinedAt", "Регистрация", "date"), c("lastVisit", "Последний визит", "date"), c("country", "Страна", "country"), c("verificationStatus", "Верификация", "status"), status,
+    columns: [user, c("whiteLabelName", "White Label"), c("joinedAt", "Регистрация", "date"), c("lastVisit", "Последний визит", "date"), c("country", "Страна", "country"), c("verificationStatus", "Верификация", "status"), status,
       c("balanceAtoms", "Баланс", "money"), c("equityAtoms", "Equity", "money"), c("lastTrade", "Последняя сделка", "date")] },
   "users/documents": { title: "Документы", group: "Пользователи", description: "Проверка документов и статуса верификации.", endpoint: "documents", create: "document",
     filters: [userId, f("verificationStatus", "Верификация", "select", verificationStatuses), f("status", "Статус", "select", verificationStatuses.slice(1)), f("type", "Тип документа", "select", documentTypes), f("expired", "Истёк срок", "select", ["true", "false"]), ...fromTo],

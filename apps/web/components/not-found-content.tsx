@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { SiteLink as Link } from "@/components/site-link";
 import { ArrowLeft } from "lucide-react";
 import { pick } from "@/lib/locale";
 import { getServerLocale } from "@/lib/server-locale";

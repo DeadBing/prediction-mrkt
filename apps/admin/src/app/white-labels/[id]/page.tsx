@@ -5,7 +5,7 @@ import { Badge, ButtonLink, PageHeader } from "@/components/ui";
 import { WhiteLabelSettings } from "@/components/white-label-settings";
 import { WhiteLabelVisibilityControl } from "@/components/white-label-visibility-control";
 import { getAdminI18n } from "@/i18n/server";
-import { getAdminApi, isAdminMockMode } from "@/lib/admin-api";
+import { getAdminApi, getAdminSession, isAdminMockMode } from "@/lib/admin-api";
 import type { Tone, WhiteLabelStatus } from "@/lib/admin-types";
 
 export const dynamic = "force-dynamic";
@@ -26,6 +26,10 @@ export default async function WhiteLabelSettingsPage({ params }: { params: Promi
   const { t } = await getAdminI18n();
   const brand = await getAdminApi().getWhiteLabel(id);
   if (!brand) notFound();
+  // The site switch and publication decide whether a white label exists for its clients: super admin only (ADR 0004).
+  const session = await getAdminSession();
+  const superAdmin = session?.isSuperAdmin === true;
+  const platform = session?.isPlatform === true;
 
   const statusLabel: Record<WhiteLabelStatus, string> = {
     Active: t("Опубликован"),
@@ -41,7 +45,7 @@ export default async function WhiteLabelSettingsPage({ params }: { params: Promi
         description={t("Статус на сайте и Branding: название, логотипы, favicon и цветовая схема бренда.")}
         actions={(
           <>
-            <ButtonLink href="/white-labels" icon="arrow-left" variant="secondary">{t("Назад к брендам")}</ButtonLink>
+            {platform ? <ButtonLink href="/white-labels" icon="arrow-left" variant="secondary">{t("Назад к брендам")}</ButtonLink> : null}
             {/* The brand page lives in the public application, so this leaves the admin router on purpose. */}
             <a className="button button--ghost" href={brand.previewPath} target="_blank" rel="noreferrer">{t("Открыть страницу")}</a>
           </>
@@ -56,7 +60,7 @@ export default async function WhiteLabelSettingsPage({ params }: { params: Promi
         <div><span>{t("Обновлён")}</span><LocalDateTime value={brand.updatedAt} /></div>
       </section>
 
-      <WhiteLabelVisibilityControl brand={brand} mockMode={isAdminMockMode()} />
+      {superAdmin ? <WhiteLabelVisibilityControl brand={brand} mockMode={isAdminMockMode()} /> : null}
 
       <WhiteLabelSettings brand={brand} mockMode={isAdminMockMode()} />
     </div>

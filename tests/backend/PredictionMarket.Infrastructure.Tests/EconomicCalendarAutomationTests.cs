@@ -798,7 +798,7 @@ public sealed class EconomicCalendarAutomationTests
         db.ChangeTracker.Clear();
 
         var outcome = await CreateService(db, provider, clock)
-            .PersistResolutionAsync(release.Id, (await db.Users.AsNoTracking().FirstAsync(x => x.Role == UserRole.Admin)).Id,
+            .PersistResolutionAsync(release.Id, (await db.AdminAccounts.AsNoTracking().FirstAsync()).Id,
                 EconomicCalendarSettings.Read(Configuration(true)), CancellationToken.None);
 
         Assert.Equal(EfEconomicCalendarAutomationService.ResolutionOutcome.Retry, outcome);
@@ -806,7 +806,7 @@ public sealed class EconomicCalendarAutomationTests
         Assert.Contains("must be closed", (await db.EconomicReleases.AsNoTracking().SingleAsync()).LastError, StringComparison.Ordinal);
 
         var deferred = await CreateService(db, provider, clock)
-            .PersistResolutionAsync(release.Id, (await db.Users.AsNoTracking().FirstAsync(x => x.Role == UserRole.Admin)).Id,
+            .PersistResolutionAsync(release.Id, (await db.AdminAccounts.AsNoTracking().FirstAsync()).Id,
                 EconomicCalendarSettings.Read(Configuration(true)), CancellationToken.None);
 
         Assert.Equal(EfEconomicCalendarAutomationService.ResolutionOutcome.AlreadyDone, deferred);
@@ -896,9 +896,8 @@ public sealed class EconomicCalendarAutomationTests
 
     private static async Task SeedPlatformAsync(PredictionMarketDbContext db)
     {
-        var admin = User.Register("admin@premarex.test", "Admin", BeforePublish);
-        admin.PromoteToAdmin(BeforePublish);
-        db.Users.Add(admin);
+        var admin = TestAdmins.Platform("admin@premarex.test", "Admin", BeforePublish);
+        db.AdminAccounts.Add(admin);
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "System MM", BeforePublish));
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.Treasury, "Treasury", BeforePublish));
         if (!await db.PlatformSafetyStates.AnyAsync()) db.PlatformSafetyStates.Add(PlatformSafetyState.CreateOperational(BeforePublish));

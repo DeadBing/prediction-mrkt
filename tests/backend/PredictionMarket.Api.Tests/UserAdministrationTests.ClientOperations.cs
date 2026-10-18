@@ -33,7 +33,7 @@ public sealed partial class UserAdministrationTests
         foreach (var resource in new[] { "users", "documents", "payments", "support", "sessions", "logins", "crosses", "risk", "risk/rules", "dashboard", "statistics" })
         {
             Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync($"{Clients}/{resource}")).StatusCode);
-            Assert.Equal(HttpStatusCode.Forbidden, (await participant.GetAsync($"{Clients}/{resource}")).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await participant.GetAsync($"{Clients}/{resource}")).StatusCode);
             await JsonOk(await client.GetAsync($"{Clients}/{resource}"));
         }
         await using (var scope = host.Factory.Services.CreateAsyncScope())

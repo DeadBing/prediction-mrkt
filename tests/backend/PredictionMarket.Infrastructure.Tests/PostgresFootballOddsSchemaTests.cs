@@ -400,10 +400,9 @@ public sealed class PostgresFootballOddsSchemaTests
 
     private static async Task SeedAutomationPlatformAsync(PredictionMarketDbContext db)
     {
-        var admin = User.Register("admin@premarex.test", "Admin", Now);
+        var admin = TestAdmins.Platform("admin@premarex.test", "Admin", Now);
         admin.SetPasswordHash("test-password-hash", Now);
-        admin.PromoteToAdmin(Now);
-        db.Users.Add(admin);
+        db.AdminAccounts.Add(admin);
         db.WalletAccounts.Add(WalletAccount.CreateSystem(
             WalletAccountKind.SystemMarketMaker, "Football odds test MM", Now));
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.Treasury, "Treasury", Now));

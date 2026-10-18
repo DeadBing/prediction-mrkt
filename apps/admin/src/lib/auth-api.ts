@@ -1,12 +1,21 @@
+/**
+ * Administrator session (ADR 0004). Administrators are separate accounts that sign in through `/api/admin/auth`
+ * into their own cookie; a client session of the public site never opens this panel. The session carries the
+ * administrator's white label, role and effective permissions, which the shell uses to show only permitted sections.
+ */
 export interface AdminSession {
   id: string;
   email: string;
   displayName: string;
   role: string | number;
   isSuperAdmin?: boolean;
-  walletId: string;
-  availableAtoms: number;
-  reservedAtoms: number;
+  whiteLabelId?: string;
+  whiteLabelName?: string;
+  isPlatform?: boolean;
+  adminRoleId?: string;
+  adminRoleKey?: string | null;
+  adminRoleName?: string;
+  permissions?: string[];
 }
 
 interface CsrfResponse {
@@ -14,8 +23,10 @@ interface CsrfResponse {
   header: string;
 }
 
-async function getCsrf(): Promise<CsrfResponse> {
-  const response = await fetch("/api/auth/csrf", {
+export const adminAuthBase = "/api/admin/auth";
+
+export async function getAdminCsrf(): Promise<CsrfResponse> {
+  const response = await fetch(`${adminAuthBase}/csrf`, {
     credentials: "include",
     headers: { Accept: "application/json" },
     cache: "no-store",
@@ -38,21 +49,12 @@ export class AuthRequestError extends Error {
 
 const authErrorMessages: Record<string, string> = {
   csrf_validation_failed: "Сессия формы устарела. Обновите страницу и повторите действие.",
-  email_already_registered: "Email уже зарегистрирован",
-  handle_already_registered: "Имя пользователя уже занято",
-};
-
-const authDetailMessages: Record<string, string> = {
-  "Registration is temporarily unavailable": "Регистрация временно недоступна",
-  "Welcome grant treasury is not funded.": "Регистрация временно недоступна",
 };
 
 const readError = async (response: Response, fallback: string) => {
   try {
     const body = (await response.json()) as { title?: string; detail?: string; error?: string };
     if (body.error && authErrorMessages[body.error]) return authErrorMessages[body.error];
-    if (body.detail && authDetailMessages[body.detail]) return authDetailMessages[body.detail];
-    if (body.title && authDetailMessages[body.title]) return authDetailMessages[body.title];
     return fallback;
   } catch {
     return fallback;
@@ -62,8 +64,12 @@ const readError = async (response: Response, fallback: string) => {
 export const isAdminSession = (session: AdminSession) =>
   session.role === "Admin" || session.role === "ADMIN" || session.role === 1;
 
+/** Whether the session holds a permission. A super admin holds every permission. */
+export const hasPermission = (session: AdminSession | null | undefined, permission: string) =>
+  !!session && (session.isSuperAdmin === true || (session.permissions ?? []).includes(permission));
+
 export async function getCurrentAdmin(): Promise<AdminSession> {
-  const response = await fetch("/api/auth/me", {
+  const response = await fetch(`${adminAuthBase}/me`, {
     credentials: "include",
     headers: { Accept: "application/json" },
     cache: "no-store",
@@ -82,8 +88,8 @@ export async function getCurrentAdmin(): Promise<AdminSession> {
 }
 
 export async function loginAdmin(email: string, password: string): Promise<AdminSession> {
-  const csrf = await getCsrf();
-  const response = await fetch("/api/auth/login", {
+  const csrf = await getAdminCsrf();
+  const response = await fetch(`${adminAuthBase}/login`, {
     method: "POST",
     credentials: "include",
     headers: {
@@ -110,8 +116,8 @@ export async function loginAdmin(email: string, password: string): Promise<Admin
 }
 
 export async function logoutAdmin(): Promise<void> {
-  const csrf = await getCsrf();
-  const response = await fetch("/api/auth/logout", {
+  const csrf = await getAdminCsrf();
+  const response = await fetch(`${adminAuthBase}/logout`, {
     method: "POST",
     credentials: "include",
     headers: { Accept: "application/json", [csrf.header || "X-CSRF-TOKEN"]: csrf.token },

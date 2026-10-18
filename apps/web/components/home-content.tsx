@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { SiteLink as Link } from "@/components/site-link";
 import { ArrowRight, Clock3, Flame } from "lucide-react";
 import { HomeDiscovery } from "@/components/home-discovery";
 import { OpenMarketsCount } from "@/components/market-trading-status";

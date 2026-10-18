@@ -82,7 +82,7 @@ public sealed class WhiteLabelConfigurationTests
 
         var servingHost = Assert.Single(whiteLabel.GetCheckConstraints(),
             constraint => constraint.Name == "ck_whitelabels_serving_host");
-        Assert.Equal("\"Status\" = 'Draft' OR \"Host\" IS NOT NULL", servingHost.Sql);
+        Assert.Equal($"\"Status\" = 'Draft' OR \"Host\" IS NOT NULL OR \"Id\" = '{PredictionMarket.Domain.Branding.WhiteLabel.PlatformId}'", servingHost.Sql);
         Assert.Contains(whiteLabel.GetCheckConstraints(), constraint => constraint.Name == "ck_whitelabels_slug");
         Assert.Contains(whiteLabel.GetCheckConstraints(), constraint => constraint.Name == "ck_whitelabels_host");
         Assert.Contains(whiteLabel.GetCheckConstraints(), constraint => constraint.Name == "ck_whitelabels_locale");

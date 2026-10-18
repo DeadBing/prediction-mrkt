@@ -38,7 +38,7 @@ internal sealed class MarketMakerCapitalProposalConfiguration : IEntityTypeConfi
         b.Property(x => x.RequestJson).HasMaxLength(4000).IsRequired();
         b.HasIndex(x => x.MarketId).IsUnique().HasFilter("\"ConfirmedAt\" IS NULL AND \"CancelledAt\" IS NULL");
         b.HasOne<Market>().WithMany().HasForeignKey(x => x.MarketId).OnDelete(DeleteBehavior.Restrict);
-        b.HasOne<User>().WithMany().HasForeignKey(x => x.ProposedBy).OnDelete(DeleteBehavior.Restrict);
-        b.HasOne<User>().WithMany().HasForeignKey(x => x.ConfirmedBy).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<PredictionMarket.Domain.Administration.AdminAccount>().WithMany().HasForeignKey(x => x.ProposedBy).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<PredictionMarket.Domain.Administration.AdminAccount>().WithMany().HasForeignKey(x => x.ConfirmedBy).OnDelete(DeleteBehavior.Restrict);
     }
 }

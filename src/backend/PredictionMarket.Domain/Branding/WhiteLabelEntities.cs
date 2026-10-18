@@ -5,17 +5,26 @@ namespace PredictionMarket.Domain.Branding;
 /// <summary>
 /// One white-label tenant: the stable identity a request is resolved to and the branding shown to its visitors.
 /// <para>
-/// A white label owns its colour schemes and nothing else yet. Markets, wallets and journals stay platform-wide, so
-/// this entity is presentation identity only and must not be read as a partition of economic state.
+/// Every client (<c>users</c> row) belongs to exactly one white label and every white-label administrator is scoped
+/// to one (ADR 0004). Markets, order books, collateral and settlement stay platform-wide; a white label only narrows
+/// which of them its site shows.
 /// </para>
 /// <para>
 /// <c>Slug</c> is the stable key configuration and support refer to; <c>Host</c> is the mutable public binding. A
 /// tenant may live without a host while it is <c>Draft</c>, but activation requires one, because an active tenant
-/// with no host is unreachable.
+/// with no host is unreachable. The platform tenant is the exception: it is served by the platform's own routes.
 /// </para>
 /// </summary>
 public sealed class WhiteLabel
 {
+    /// <summary>
+    /// The Premarex platform tenant. Clients who register through the plain platform routes belong to it, and the
+    /// platform administrators are scoped to it. The schema upgrade inserts it with this fixed identifier.
+    /// </summary>
+    public static readonly Guid PlatformId = new("6f1b8c9e-0000-4000-8000-000000000001");
+    public const string PlatformSlug = "premarex";
+    public const string PlatformName = "Premarex";
+
     public const int MaximumSlugLength = 63;
     public const int MaximumNameLength = 120;
     public const int MaximumHostLength = 253;
@@ -68,6 +77,24 @@ public sealed class WhiteLabel
 
     public bool IsDisabled => DisabledAt is not null;
 
+    /// <summary>Whether this is the platform tenant. It can be neither suspended nor switched off.</summary>
+    public bool IsPlatform => Id == PlatformId;
+
+    /// <summary>
+    /// Platform-level permission for this white label to show markets at all. Off hides the whole catalog on its
+    /// site; existing positions, cancellation and settlement are unaffected.
+    /// </summary>
+    public bool MarketsEnabled { get; private set; } = true;
+
+    /// <summary>
+    /// A suspended or switched-off white label does not exist for its visitors, clients or administrators: the site
+    /// is not served, nobody signs in, and the active orders of its clients are cancelled.
+    /// </summary>
+    public bool IsDeactivated => Status == WhiteLabelStatus.Suspended || IsDisabled;
+
+    public static bool IsDeactivatedState(WhiteLabelStatus status, DateTimeOffset? disabledAt) =>
+        status == WhiteLabelStatus.Suspended || disabledAt is not null;
+
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
     public List<ColorScheme> ColorSchemes { get; private set; } = [];
@@ -97,7 +124,7 @@ public sealed class WhiteLabel
     public void SetHost(string? host, DateTimeOffset now)
     {
         var normalized = NormalizeHost(host);
-        if (normalized is null && Status != WhiteLabelStatus.Draft)
+        if (normalized is null && Status != WhiteLabelStatus.Draft && !IsPlatform)
             throw new DomainException("A published white label must keep a host.");
         Host = normalized;
         UpdatedAt = now;
@@ -125,13 +152,20 @@ public sealed class WhiteLabel
 
     public void Activate(DateTimeOffset now)
     {
-        if (Host is null) throw new DomainException("A white label cannot be activated without a host.");
+        if (Host is null && !IsPlatform) throw new DomainException("A white label cannot be activated without a host.");
         Status = WhiteLabelStatus.Active;
+        UpdatedAt = now;
+    }
+
+    public void SetMarketsEnabled(bool enabled, DateTimeOffset now)
+    {
+        MarketsEnabled = enabled;
         UpdatedAt = now;
     }
 
     public void Suspend(DateTimeOffset now)
     {
+        if (IsPlatform) throw new DomainException("The platform white label cannot be suspended.");
         if (IsDefault) throw new DomainException("The default white label cannot be suspended while it is the fallback tenant.");
         if (Host is null) throw new DomainException("A white label cannot be suspended without a host.");
         Status = WhiteLabelStatus.Suspended;
@@ -151,6 +185,7 @@ public sealed class WhiteLabel
     public void Disable(DateTimeOffset now)
     {
         if (IsDisabled) return;
+        if (IsPlatform) throw new DomainException("The platform white label cannot be switched off.");
         if (IsDefault) throw new DomainException("The default white label cannot be disabled while it is the fallback tenant.");
         DisabledAt = now;
         UpdatedAt = now;

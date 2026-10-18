@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { SiteLink as Link } from "@/components/site-link";
 import { ArrowLeft, CalendarClock, ChevronRight, CircleDollarSign, Clock3, ShieldCheck, UsersRound } from "lucide-react";
 import { formatCompactPoints, formatContractPrice } from "@/lib/format";
 import { localeTag, pick } from "@/lib/locale";

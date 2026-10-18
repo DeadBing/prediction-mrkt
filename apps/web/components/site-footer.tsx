@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { SiteLink as Link } from "@/components/site-link";
 import { BrandLogo, BrandWord } from "@/components/brand-logo";
 import type { BrandChrome } from "@/lib/white-label-chrome";
 import { brandName } from "@/lib/brand";

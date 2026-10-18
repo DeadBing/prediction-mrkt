@@ -9,12 +9,18 @@ public static class PublicCatalogEndpoints
     public static IEndpointRouteBuilder MapPublicCatalogEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var catalog = endpoints.MapGroup("/api/catalog").WithTags("Catalog");
-        catalog.MapGet("/categories", async (PredictionMarketDbContext db, CancellationToken ct) => Results.Ok(
-            await db.Categories.AsNoTracking().Where(x => x.IsActive).OrderBy(x => x.SortOrder).ThenBy(x => x.Title)
-                .Select(x => new { x.Id, x.Slug, x.Title }).ToListAsync(ct)));
-        catalog.MapGet("/events", async (Guid? categoryId, PredictionMarketDbContext db, CancellationToken ct) =>
+        // The catalog is shared, but each white label shows only what it allows (ADR 0004). Lists are filtered for
+        // the requested white label; a market reached by its ID stays readable so a holder can always exit.
+        catalog.MapGet("/categories", async (HttpContext context, PredictionMarketDbContext db, CancellationToken ct) =>
         {
-            var query = db.Events.AsNoTracking().AsQueryable();
+            var hidden = WhiteLabelContext.HiddenCategoryIds(db, WhiteLabelContext.Effective(context));
+            return Results.Ok(await db.Categories.AsNoTracking().Where(x => x.IsActive && !hidden.Contains(x.Id))
+                .OrderBy(x => x.SortOrder).ThenBy(x => x.Title).Select(x => new { x.Id, x.Slug, x.Title }).ToListAsync(ct));
+        });
+        catalog.MapGet("/events", async (Guid? categoryId, HttpContext context, PredictionMarketDbContext db, CancellationToken ct) =>
+        {
+            var hiddenEvents = WhiteLabelContext.HiddenEventIds(db, WhiteLabelContext.Effective(context));
+            var query = db.Events.AsNoTracking().Where(x => !hiddenEvents.Contains(x.Id));
             if (categoryId.HasValue) query = query.Where(x => x.CategoryId == categoryId.Value);
 
             var discoverableStatuses = new[]
@@ -55,10 +61,13 @@ public static class PublicCatalogEndpoints
                     MarketCount = db.Markets.Count(market => market.EventId == x.Id && market.Status != MarketStatus.Draft)
                 }).ToListAsync(ct));
         });
-        endpoints.MapGet("/api/home", async (PredictionMarketDbContext db, CancellationToken ct) =>
+        endpoints.MapGet("/api/home", async (HttpContext context, PredictionMarketDbContext db, CancellationToken ct) =>
         {
-            var categories = await db.Categories.AsNoTracking().Where(x => x.IsActive).OrderBy(x => x.SortOrder).Take(10).Select(x => new { x.Id, x.Slug, x.Title }).ToListAsync(ct);
-            var markets = await db.Markets.AsNoTracking().Where(x => x.Status == MarketStatus.Open).OrderBy(x => x.ClosesAt).Take(12)
+            var whiteLabelId = WhiteLabelContext.Effective(context);
+            var hiddenCategories = WhiteLabelContext.HiddenCategoryIds(db, whiteLabelId);
+            var hiddenEvents = WhiteLabelContext.HiddenEventIds(db, whiteLabelId);
+            var categories = await db.Categories.AsNoTracking().Where(x => x.IsActive && !hiddenCategories.Contains(x.Id)).OrderBy(x => x.SortOrder).Take(10).Select(x => new { x.Id, x.Slug, x.Title }).ToListAsync(ct);
+            var markets = await db.Markets.AsNoTracking().Where(x => x.Status == MarketStatus.Open && !hiddenEvents.Contains(x.EventId)).OrderBy(x => x.ClosesAt).Take(12)
                 .Select(x => new { x.Id, x.EventId, x.Slug, x.Title, x.Template, x.ClosesAt, x.BookVersion }).ToListAsync(ct);
             return Results.Ok(new { Categories = categories, FeaturedMarkets = markets });
         }).WithTags("Home");

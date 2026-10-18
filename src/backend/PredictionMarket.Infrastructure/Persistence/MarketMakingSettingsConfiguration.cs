@@ -40,7 +40,7 @@ internal sealed class RiskProfileConfiguration : IEntityTypeConfiguration<RiskPr
         b.HasIndex(x => new { x.CategoryId, x.Version }).IsUnique();
         b.HasIndex(x => x.Version).IsUnique().HasFilter("\"CategoryId\" IS NULL");
         b.HasOne<Category>().WithMany().HasForeignKey(x => x.CategoryId).OnDelete(DeleteBehavior.Restrict);
-        b.HasOne<User>().WithMany().HasForeignKey(x => x.CreatedBy).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<PredictionMarket.Domain.Administration.AdminAccount>().WithMany().HasForeignKey(x => x.CreatedBy).OnDelete(DeleteBehavior.Restrict);
     }
 }
 
@@ -65,6 +65,6 @@ internal sealed class MarketMakingSettingsHistoryConfiguration : IEntityTypeConf
         b.HasIndex(x => x.Revision).IsUnique();
         b.Property(x => x.Reason).HasMaxLength(500).IsRequired();
         b.Property(x => x.BeforeJson).IsRequired(); b.Property(x => x.AfterJson).IsRequired();
-        b.HasOne<User>().WithMany().HasForeignKey(x => x.ActorId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<PredictionMarket.Domain.Administration.AdminAccount>().WithMany().HasForeignKey(x => x.ActorId).OnDelete(DeleteBehavior.Restrict);
     }
 }

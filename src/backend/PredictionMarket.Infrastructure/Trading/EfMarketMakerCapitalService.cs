@@ -7,6 +7,7 @@ using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Integration;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
+using PredictionMarket.Infrastructure.Administration;
 using PredictionMarket.Infrastructure.Persistence;
 using PredictionMarket.Infrastructure.Safety;
 
@@ -280,10 +281,8 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
     {
         foreach (var id in adminIds.Distinct().Order())
         {
-            var user = db.Database.IsNpgsql()
-                ? await db.Users.FromSqlInterpolated($"SELECT * FROM users WHERE \"Id\" = {id} FOR UPDATE").SingleOrDefaultAsync(ct)
-                : await db.Users.SingleOrDefaultAsync(x => x.Id == id, ct);
-            if (user is null || user.Role != UserRole.Admin || !user.IsSuperAdmin || user.IsBlocked) throw new DomainException("mm_super_admin_required");
+            var admin = await AdminActors.LockAsync(db, id, ct);
+            if (!AdminActors.IsActiveSuperAdmin(admin)) throw new DomainException("mm_super_admin_required");
         }
     }
 

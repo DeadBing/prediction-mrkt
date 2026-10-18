@@ -10,8 +10,8 @@ import { getWhiteLabelPreview } from "@/lib/white-label-request";
 
 export const dynamic = "force-dynamic";
 
-export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
-  const { id } = await params;
+export async function generateMetadata({ params }: { params: Promise<{ brandId: string }> }): Promise<Metadata> {
+  const { brandId: id } = await params;
   const locale = await getServerLocale();
   const brand = await getWhiteLabelPreview(id);
   if (!brand) {
@@ -53,8 +53,8 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
  * preview banner: a brand page is the product as its visitors will see it, and an unpublished draft is told apart
  * by its status in the operator catalog, not by a notice on the brand's own home page.
  */
-export default async function WhiteLabelHomePage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
+export default async function WhiteLabelHomePage({ params }: { params: Promise<{ brandId: string }> }) {
+  const { brandId: id } = await params;
   const locale = await getServerLocale();
   const brand = await getWhiteLabelPreview(id);
   if (!brand) notFound();

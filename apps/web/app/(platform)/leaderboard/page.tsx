@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import { SiteLink as Link } from "@/components/site-link";
 import { CalendarDays, Crown, Flame, Medal, Trophy } from "lucide-react";
 import { LocalDateTime } from "@/components/local-date-time";
 import { UserAvatar } from "@/components/user-avatar";

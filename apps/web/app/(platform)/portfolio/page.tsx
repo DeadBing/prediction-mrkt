@@ -4,6 +4,7 @@ import { PortfolioView } from "@/components/portfolio-view";
 import { BackendApiError, isLiveApiConfigured, predictionMarketApi } from "@/lib/api";
 import { pick } from "@/lib/locale";
 import { getServerLocale } from "@/lib/server-locale";
+import { serverSitePath } from "@/lib/server-white-label";
 import type { PortfolioSnapshot } from "@/lib/types";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -17,7 +18,7 @@ export default async function PortfolioPage() {
   try {
     portfolio = await predictionMarketApi.getPortfolio();
   } catch (error) {
-    if (error instanceof BackendApiError && error.status === 401) redirect("/login");
+    if (error instanceof BackendApiError && error.status === 401) redirect(await serverSitePath("/login"));
     throw error;
   }
   const snapshotKey = [

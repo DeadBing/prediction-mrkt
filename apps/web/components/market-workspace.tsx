@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { useSitePath } from "@/components/site-link";
 import { ArrowDown, ArrowUp, Check, ChevronDown, Info, Minus, Plus, Radio, RotateCcw, Zap } from "lucide-react";
 import { BrowserApiError, getAccountPositionCosts, placeOrder } from "@/lib/browser-api";
 import { formatAtomAmount, formatContractPrice, formatProbability } from "@/lib/format";
@@ -149,6 +150,7 @@ function OrderTicket({ outcome, marketId, book, tradingFees, liveMode, onOrderPl
 }) {
   const { locale, t } = useI18n();
   const router = useRouter();
+  const sitePath = useSitePath();
   const [mode, setMode] = useState<TicketMode>("quick");
   const [side, setSide] = useState<OrderSide>("buy");
   const [limitPrice, setLimitPrice] = useState(outcome.probability / 100);
@@ -301,7 +303,7 @@ function OrderTicket({ outcome, marketId, book, tradingFees, liveMode, onOrderPl
       if (error instanceof BrowserApiError && error.status === 401) {
         retryIntentRef.current = null;
         setNotice(t("Для размещения заявки нужно войти в аккаунт.", "Sign in to place an order."));
-        router.push("/login");
+        router.push(sitePath("/login"));
       } else if (error instanceof BrowserApiError) {
         if (error.status >= 400 && error.status < 500) retryIntentRef.current = null;
         setNotice(error.message);

@@ -414,8 +414,9 @@ public sealed class GoogleAuthenticationBoundaryTests : IClassFixture<WebApplica
         var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
         var now = new DateTimeOffset(2026, 8, 11, 12, 0, 0, TimeSpan.Zero);
         var user = User.RegisterExternal("oauth-user@example.com", "OAuth User", now);
-        if (promoteToAdmin) user.PromoteToAdmin(now);
         db.Users.Add(user);
+        // A client row of the previous release that held the administrator role (ADR 0004 keeps it on the row).
+        if (promoteToAdmin) db.Entry(user).Property(x => x.Role).CurrentValue = UserRole.Admin;
         db.UserExternalLogins.Add(UserExternalLogin.Create(user.Id, AuthEndpoints.GoogleProvider, "google-subject", now));
         db.WalletAccounts.Add(WalletAccount.CreateUser(user.Id, now));
         await db.SaveChangesAsync();

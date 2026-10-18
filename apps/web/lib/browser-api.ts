@@ -1,6 +1,7 @@
 import type { OrderSide, OrderTimeInForce } from "./types";
 import { pick, readPrefixedCookie, readStoredLocale, type Locale } from "./locale";
 import type { WhiteLabelMode, WhiteLabelPalette } from "./white-label";
+import { brandBasePath, brandIdFromPath, whiteLabelHeader, whiteLabelToken, withBrandPath } from "./white-label-path";
 
 const browserApiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL?.trim() || "/api").replace(/\/+$/, "");
 
@@ -25,6 +26,7 @@ export interface AuthenticatedUser {
   isPublic?: boolean;
   role: "User" | "Admin";
   isSuperAdmin?: boolean;
+  whiteLabelId?: string | null;
   walletId: string;
   availableAtoms: number;
   reservedAtoms: number;
@@ -146,10 +148,28 @@ function localizedServerCode(code: string | undefined, locale: Locale): string |
     colorscheme_token_invalid: ["Один из цветов задан неверно. Используйте значение вида #1a2b3c.", "One of the colours is invalid. Use a value such as #1a2b3c."],
     colorscheme_too_many_tokens: ["Слишком много дополнительных цветов.", "Too many additional colours."],
     unknown_colorscheme_mode: ["Неизвестная тема оформления.", "Unknown colour theme."],
+    account_exists_join_required: ["У вас уже есть аккаунт с этой почтой. Подтвердите пароль, чтобы открыть счёт на этом сайте.", "You already have an account with this email. Confirm your password to open an account on this site."],
+    white_label_join_required: ["У вас ещё нет счёта на этом сайте. Подтвердите вход, чтобы открыть его.", "You do not have an account on this site yet. Confirm to open one."],
+    white_label_unavailable: ["Этот сайт сейчас недоступен.", "This site is currently unavailable."],
+    market_not_available: ["Этот рынок недоступен для покупки на этом сайте.", "This market is not available for buying on this site."],
     csrf_validation_failed: ["Сессия формы устарела. Обновите страницу и повторите действие.", "The form session has expired. Reload the page and try again."],
   };
   const translation = code ? translations[code] : undefined;
   return translation ? pick(locale, translation[0], translation[1]) : undefined;
+}
+
+function currentBrandId(): string | null {
+  return typeof window === "undefined" ? null : brandIdFromPath(window.location.pathname);
+}
+
+/**
+ * Every browser request names the white label of the page it is made from (ADR 0004). The API uses it to register a
+ * visitor on that white label and to treat a session of another white label as anonymous here.
+ */
+function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.set(whiteLabelHeader, whiteLabelToken(currentBrandId()));
+  return fetch(input, { ...init, headers });
 }
 
 export function browserApiPath(path: string): string {
@@ -157,7 +177,9 @@ export function browserApiPath(path: string): string {
 }
 
 export function googleOAuthStartPath(source: "login" | "register"): string {
-  const query = new URLSearchParams({ returnUrl: "/portfolio", source });
+  const brandId = currentBrandId();
+  const query = new URLSearchParams({ returnUrl: withBrandPath(brandBasePath(brandId), "/portfolio"), source });
+  if (brandId) query.set("whiteLabel", brandId);
   return browserApiPath(`/auth/google/start?${query.toString()}`);
 }
 
@@ -180,7 +202,7 @@ async function readError(response: Response): Promise<BrowserApiError> {
 }
 
 export async function getCsrfToken(): Promise<CsrfResponse> {
-  const response = await fetch(browserApiPath("/auth/csrf"), {
+  const response = await apiFetch(browserApiPath("/auth/csrf"), {
     method: "GET",
     credentials: "include",
     cache: "no-store",
@@ -191,7 +213,7 @@ export async function getCsrfToken(): Promise<CsrfResponse> {
 }
 
 export async function getCurrentUser(): Promise<AuthenticatedUser> {
-  const response = await fetch(browserApiPath("/auth/me"), {
+  const response = await apiFetch(browserApiPath("/auth/me"), {
     method: "GET",
     credentials: "include",
     cache: "no-store",
@@ -208,7 +230,7 @@ async function requestWithCsrf<T>(method: "POST" | "PUT" | "DELETE", path: strin
     [csrf.header]: csrf.token,
   };
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const response = await fetch(browserApiPath(path), {
+  const response = await apiFetch(browserApiPath(path), {
     method,
     credentials: "include",
     cache: "no-store",
@@ -233,6 +255,11 @@ export function register(input: { email: string; handle: string; displayName: st
   return postWithCsrf<AuthenticatedUser>("/auth/register", input);
 }
 
+/** Adds a client on the current white label to an existing account; the account password proves ownership. */
+export function joinWhiteLabel(input: { email: string; password: string; handle?: string; displayName?: string }): Promise<AuthenticatedUser> {
+  return postWithCsrf<AuthenticatedUser>("/auth/join", input);
+}
+
 export function logout(): Promise<void> {
   return requestWithCsrf<void>("POST", "/auth/logout");
 }
@@ -245,7 +272,7 @@ export async function uploadAccountAvatar(file: File): Promise<UploadAvatarRespo
   const csrf = await getCsrfToken();
   const form = new FormData();
   form.append("file", file);
-  const response = await fetch(browserApiPath("/account/avatar"), {
+  const response = await apiFetch(browserApiPath("/account/avatar"), {
     method: "POST",
     credentials: "include",
     cache: "no-store",
@@ -270,7 +297,7 @@ export async function uploadWhiteLabelDraftMedia(
   const csrf = await getCsrfToken();
   const form = new FormData();
   form.append("file", file);
-  const response = await fetch(browserApiPath(`/whitelabels/drafts/${encodeURIComponent(draftId)}/media/${asset}`), {
+  const response = await apiFetch(browserApiPath(`/whitelabels/drafts/${encodeURIComponent(draftId)}/media/${asset}`), {
     method: "POST",
     credentials: "include",
     cache: "no-store",
@@ -356,7 +383,7 @@ export interface AccountPositionCost {
 }
 
 export async function getAccountPositionCosts(signal?: AbortSignal): Promise<AccountPositionCost[]> {
-  const response = await fetch(browserApiPath("/account/portfolio"), {
+  const response = await apiFetch(browserApiPath("/account/portfolio"), {
     credentials: "include",
     cache: "no-store",
     headers: { Accept: "application/json" },
@@ -367,7 +394,7 @@ export async function getAccountPositionCosts(signal?: AbortSignal): Promise<Acc
 }
 
 export async function getDisputeEligibility(marketId: string): Promise<DisputeEligibilityResponse> {
-  const response = await fetch(browserApiPath(`/markets/${encodeURIComponent(marketId)}/dispute-eligibility`), {
+  const response = await apiFetch(browserApiPath(`/markets/${encodeURIComponent(marketId)}/dispute-eligibility`), {
     method: "GET",
     credentials: "include",
     cache: "no-store",
@@ -378,7 +405,7 @@ export async function getDisputeEligibility(marketId: string): Promise<DisputeEl
 }
 
 export async function getAccountDisputes(): Promise<AccountDisputeSummary[]> {
-  const response = await fetch(browserApiPath("/account/disputes?take=100"), {
+  const response = await apiFetch(browserApiPath("/account/disputes?take=100"), {
     method: "GET",
     credentials: "include",
     cache: "no-store",

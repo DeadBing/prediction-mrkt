@@ -53,7 +53,9 @@ public static class AdminEndpoints
 
     public static IEndpointRouteBuilder MapAdminEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var admin = endpoints.MapGroup("/api/admin").WithTags("Admin").RequireAuthorization(AuthPolicies.Admin);
+        // Market, resolution, safety, market-making and automation commands are platform operations (ADR 0004).
+        var admin = endpoints.MapGroup("/api/admin").WithTags("Admin").RequireAuthorization(AuthPolicies.Admin)
+            .RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.PlatformMarkets);
 
         admin.MapPost("/categories", async (CategoryRequest request, PredictionMarketDbContext db, CancellationToken ct) =>
         {

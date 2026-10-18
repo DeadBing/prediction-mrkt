@@ -613,8 +613,8 @@ public sealed class NaturalWeatherAutomationTests
         clock.Set(LocalDayEnd.AddMinutes(1));
         await CreateService(db, provider, clock).RunMarketCycleAsync();
 
-        var admin = await db.Users.SingleAsync(x => x.Role == UserRole.Admin);
-        admin.Block(clock.GetUtcNow());
+        var admin = await db.AdminAccounts.SingleAsync();
+        admin.Disable(clock.GetUtcNow());
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
 
@@ -695,9 +695,8 @@ public sealed class NaturalWeatherAutomationTests
 
     private static async Task SeedPlatformAsync(PredictionMarketDbContext db, bool tokyoActive = true)
     {
-        var admin = User.Register("admin@premarex.test", "Admin", CreationInstant);
-        admin.PromoteToAdmin(CreationInstant);
-        db.Users.Add(admin);
+        var admin = TestAdmins.Platform("admin@premarex.test", "Admin", CreationInstant);
+        db.AdminAccounts.Add(admin);
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "System MM", CreationInstant));
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.Treasury, "Treasury", CreationInstant));
         db.NaturalWeatherCities.Add(NaturalWeatherCity.Create("tokyo", "Tokyo", "Токио", "в Токио", "Japan", "Япония", "JP",

@@ -2,6 +2,8 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+using PredictionMarket.Domain.Administration;
+using PredictionMarket.Domain.Branding;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Identity;
 using PredictionMarket.Domain.Wallet;
@@ -67,9 +69,11 @@ public sealed class LaunchEconomicsTests
         await seeder.SeedAsync();
         await seeder.SeedAsync();
 
-        Assert.Equal(2, await db.Users.CountAsync());
-        Assert.Equal(4, await db.WalletAccounts.CountAsync());
-        Assert.Equal(3, await db.LedgerJournals.CountAsync());
+        // The bootstrap administrator is an admin account with no wallet (ADR 0004); the demo trader is the only client.
+        Assert.Equal(1, await db.Users.CountAsync());
+        Assert.Single(await db.AdminAccounts.ToListAsync());
+        Assert.Equal(3, await db.WalletAccounts.CountAsync());
+        Assert.Equal(2, await db.LedgerJournals.CountAsync());
         var category = Assert.Single(await db.Categories.ToListAsync());
         Assert.Equal("crypto", category.Slug);
         Assert.Empty(await db.Events.ToListAsync());
@@ -78,7 +82,7 @@ public sealed class LaunchEconomicsTests
         Assert.Empty(await db.MarketMakerStates.ToListAsync());
 
         var treasury = await db.WalletAccounts.SingleAsync(x => x.Kind == WalletAccountKind.Treasury);
-        Assert.Equal(9_700_000_000, treasury.AvailableAtoms);
+        Assert.Equal(9_800_000_000, treasury.AvailableAtoms);
     }
 
     [Fact]
@@ -177,21 +181,29 @@ public sealed class LaunchEconomicsTests
     }
 
     [Fact]
-    public async Task Seeder_refuses_to_promote_an_admin_email_already_used_by_an_external_identity()
+    public async Task Seeder_creates_the_admin_as_a_separate_account_when_a_client_uses_the_same_email()
     {
         await using var db = CreateDb();
-        db.Users.Add(User.RegisterExternal("admin@prediction.local", "External Admin", DateTimeOffset.UtcNow));
+        var client = User.RegisterExternal("admin@prediction.local", "External Admin", DateTimeOffset.UtcNow);
+        db.Users.Add(client);
         await db.SaveChangesAsync();
         var seeder = CreateSeeder(db, new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Seed:Enabled"] = "true"
         }).Build());
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => seeder.SeedAsync());
+        await seeder.SeedAsync();
+
+        // Administrators are their own accounts (ADR 0004): the client keeps its identity and gains no privilege.
+        var admin = await db.AdminAccounts.SingleAsync(x => x.NormalizedEmail == "ADMIN@PREDICTION.LOCAL");
+        Assert.Equal(WhiteLabel.PlatformId, admin.WhiteLabelId);
+        Assert.Equal(AdminPermissions.PlatformAdminRoleId, admin.RoleId);
+        Assert.NotEqual(client.Id, admin.Id);
+        Assert.Equal(UserRole.User, (await db.Users.SingleAsync(x => x.Id == client.Id)).Role);
     }
 
     [Fact]
-    public async Task Seeder_refuses_to_take_over_a_non_admin_password_account_by_email()
+    public async Task Seeder_never_changes_a_client_password_that_shares_the_admin_email()
     {
         await using var db = CreateDb();
         var now = DateTimeOffset.UtcNow;
@@ -204,8 +216,10 @@ public sealed class LaunchEconomicsTests
             ["Seed:Enabled"] = "true"
         }).Build());
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => seeder.SeedAsync());
+        await seeder.SeedAsync();
+
         Assert.Equal(UserRole.User, user.Role);
+        Assert.Equal("existing-password-hash", (await db.Accounts.SingleAsync(x => x.Id == user.AccountId)).PasswordHash);
     }
 
     [Fact]
@@ -218,8 +232,8 @@ public sealed class LaunchEconomicsTests
             ["Seed:AdminPassword"] = "First-Admin-Secret-947!"
         }).Build();
         await CreateSeeder(db, firstConfiguration).SeedAsync();
-        var admin = await db.Users.SingleAsync(user => user.Role == UserRole.Admin);
-        var hasher = new PasswordHasher<User>();
+        var admin = await db.AdminAccounts.SingleAsync();
+        var hasher = new PasswordHasher<AdminAccount>();
         Assert.Equal(PasswordVerificationResult.Success,
             hasher.VerifyHashedPassword(admin, admin.PasswordHash!, "First-Admin-Secret-947!"));
 
@@ -230,6 +244,7 @@ public sealed class LaunchEconomicsTests
         }).Build();
         await CreateSeeder(db, rotatedConfiguration).SeedAsync();
 
+        Assert.Single(await db.AdminAccounts.ToListAsync());
         Assert.Equal(PasswordVerificationResult.Failed,
             hasher.VerifyHashedPassword(admin, admin.PasswordHash!, "First-Admin-Secret-947!"));
         Assert.Equal(PasswordVerificationResult.Success,
@@ -237,15 +252,15 @@ public sealed class LaunchEconomicsTests
     }
 
     [Fact]
-    public async Task Demo_seed_path_never_replaces_an_existing_admin_password()
+    public async Task Demo_seed_path_refuses_a_legacy_administrator_client_row()
     {
         await using var db = CreateDb();
         var now = DateTimeOffset.UtcNow;
         var existingAdmin = User.Register("existing-admin@example.test", "existing_admin", "Existing Admin", now);
-        existingAdmin.PromoteToAdmin(now);
-        var hasher = new PasswordHasher<User>();
-        existingAdmin.SetPasswordHash(hasher.HashPassword(existingAdmin, "Existing-Admin-Secret-947!"), now);
+        var hasher = new PasswordHasher<Account>();
+        existingAdmin.SetPasswordHash(hasher.HashPassword(existingAdmin.Account!, "Existing-Admin-Secret-947!"), now);
         db.Users.Add(existingAdmin);
+        db.Entry(existingAdmin).Property(x => x.Role).CurrentValue = UserRole.Admin;
         await db.SaveChangesAsync();
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -256,11 +271,11 @@ public sealed class LaunchEconomicsTests
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => CreateSeeder(db, configuration).SeedAsync());
 
-        Assert.Equal(UserRole.Admin, existingAdmin.Role);
+        var account = existingAdmin.Account!;
         Assert.Equal(PasswordVerificationResult.Success,
-            hasher.VerifyHashedPassword(existingAdmin, existingAdmin.PasswordHash!, "Existing-Admin-Secret-947!"));
+            hasher.VerifyHashedPassword(account, account.PasswordHash!, "Existing-Admin-Secret-947!"));
         Assert.Equal(PasswordVerificationResult.Failed,
-            hasher.VerifyHashedPassword(existingAdmin, existingAdmin.PasswordHash!, "Demo-Test-Secret-581!"));
+            hasher.VerifyHashedPassword(account, account.PasswordHash!, "Demo-Test-Secret-581!"));
     }
 
     private static PredictionMarketDbContext CreateDb() => new(
@@ -277,7 +292,7 @@ public sealed class LaunchEconomicsTests
             })
             .AddConfiguration(configuration)
             .Build();
-        return new DemoDataSeeder(db, testConfiguration, new PasswordHasher<User>(), TimeProvider.System,
-            NullLogger<DemoDataSeeder>.Instance);
+        return new DemoDataSeeder(db, testConfiguration, new PasswordHasher<Account>(), new PasswordHasher<AdminAccount>(),
+            TimeProvider.System, NullLogger<DemoDataSeeder>.Instance);
     }
 }

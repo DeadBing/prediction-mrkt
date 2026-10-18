@@ -302,28 +302,34 @@ public sealed partial class PostgresTradingRaceTests
         var user = User.RegisterExternal($"mm-user-{Guid.NewGuid():N}@example.test", "Participant", Now);
         var participant = WalletAccount.CreateUser(user.Id, Now);
         participant.Credit(100_000, Now);
-        var admin = User.RegisterExternal($"mm-admin-{Guid.NewGuid():N}@example.test", "Admin", Now);
-        admin.PromoteToSuperAdmin(Now);
-        var approver = User.RegisterExternal($"mm-approver-{Guid.NewGuid():N}@example.test", "Approver", Now);
-        approver.PromoteToSuperAdmin(Now);
+        // A pre-tenancy schema stored administrators as client rows; the upgrade adopts them with the same IDs.
+        object admin = legacySchema
+            ? User.RegisterExternal($"mm-admin-{Guid.NewGuid():N}@example.test", "Admin", Now)
+            : TestAdmins.Platform($"mm-admin-{Guid.NewGuid():N}@example.test", "Admin", Now, superAdmin: true);
+        object approver = legacySchema
+            ? User.RegisterExternal($"mm-approver-{Guid.NewGuid():N}@example.test", "Approver", Now)
+            : TestAdmins.Platform($"mm-approver-{Guid.NewGuid():N}@example.test", "Approver", Now, superAdmin: true);
+        var adminId = admin is User legacyAdmin ? legacyAdmin.Id : ((PredictionMarket.Domain.Administration.AdminAccount)admin).Id;
+        var approverId = approver is User legacyApprover ? legacyApprover.Id : ((PredictionMarket.Domain.Administration.AdminAccount)approver).Id;
         db.AddRange(category, predictionEvent, market, mm, user, participant, admin,
             approver, MarketMakerConfig.Create(market.Id, mm.Id, Now));
         if (!legacySchema) await TradingFeeTestModel.UseZeroFeesAsync(db, Now);
         await db.SaveChangesAsync();
-        if (!legacySchema) await EnableCentralMmFixtureAsync(db, category.Id, admin.Id, clock.GetUtcNow());
+        if (legacySchema) await TenancyTestModel.PromoteLegacyAdminsAsync(db, adminId, approverId);
+        if (!legacySchema) await EnableCentralMmFixtureAsync(db, category.Id, adminId, clock.GetUtcNow());
         var provisioning = new EfMarketProvisioningService(db, MakerRuntime, clock);
         Assert.Equal(50, (await provisioning.OpenAsync(market.Id)).CompleteSets);
         Assert.True((await provisioning.OpenAsync(market.Id)).AlreadyApplied);
-        if (!approveCapital) return new MakerMarket(market.Id, yes.Id, no.Id, mm.Id, participant.Id, admin.Id, approver.Id);
+        if (!approveCapital) return new MakerMarket(market.Id, yes.Id, no.Id, mm.Id, participant.Id, adminId, approverId);
         var capitalService = new EfMarketMakerCapitalService(db,
             new EfOrderCommandService(db, new OrderMatchingEngine(), clock, MakerRuntime), MakerRuntime, clock);
-        var proposal = await capitalService.ProposeAsync(market.Id, admin.Id,
+        var proposal = await capitalService.ProposeAsync(market.Id, adminId,
             new MarketMakerCapitalRequest(Guid.NewGuid(), 1_500_000, 600_000, 50, 200, 3, 100, 10, 400_000, 100, "Fund isolated MM fixture",
                 new MarketMakerFairValue("Independent test evidence", clock.GetUtcNow(), clock.GetUtcNow().AddMinutes(15),
                     market.Outcomes.ToDictionary(x => x.Id, x => x.InitialProbabilityBps))));
-        await capitalService.ConfirmAsync(market.Id, proposal.Id, approver.Id);
+        await capitalService.ConfirmAsync(market.Id, proposal.Id, approverId);
         var accountId = (await capitalService.GetAsync(market.Id)).Capital!.AccountId;
-        return new MakerMarket(market.Id, yes.Id, no.Id, accountId, participant.Id, admin.Id, approver.Id);
+        return new MakerMarket(market.Id, yes.Id, no.Id, accountId, participant.Id, adminId, approverId);
     }
 
     private static MarketMakerFairValue FixtureFairValue(Guid yesId, Guid noId, DateTimeOffset at) =>

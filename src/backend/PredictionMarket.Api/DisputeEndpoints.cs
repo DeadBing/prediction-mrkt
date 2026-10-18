@@ -29,10 +29,13 @@ public static class DisputeEndpoints
         endpoints.MapGet("/api/admin/disputes", GetAdminDisputesAsync)
             .WithName("GetAdminDisputes")
             .WithTags("Admin operations")
-            .RequireAuthorization(AuthPolicies.Admin);
+            .RequireAuthorization(AuthPolicies.Admin)
+            .RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.MarketsRead);
+        // Dispute decisions change a shared market's resolution: a platform operation (ADR 0004).
         var admin = endpoints.MapGroup("/api/admin/disputes")
             .WithTags("Admin operations")
-            .RequireAuthorization(AuthPolicies.Admin);
+            .RequireAuthorization(AuthPolicies.Admin)
+            .RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.PlatformMarkets);
         admin.MapPost("/{id:guid}/accept", AcceptAsync)
             .WithName("AcceptMarketDispute")
             .RequireAntiforgery();
@@ -128,6 +131,8 @@ public static class DisputeEndpoints
     private static async Task<IResult> GetAdminDisputesAsync(
         string? status,
         int? take,
+        Guid? whiteLabelId,
+        ClaimsPrincipal principal,
         PredictionMarketDbContext db,
         CancellationToken cancellationToken)
     {
@@ -147,6 +152,9 @@ public static class DisputeEndpoints
         var limit = Math.Clamp(take ?? 50, 1, 100);
         var query = db.Set<MarketDispute>().AsNoTracking();
         if (parsedStatus.HasValue) query = query.Where(x => x.Status == parsedStatus.Value);
+        // A white-label administrator sees the disputes its own clients submitted.
+        if (AdminScope.From(principal).ClientFilter(whiteLabelId) is { } scope)
+            query = query.Where(x => db.Users.Any(user => user.Id == x.SubmittedByUserId && user.WhiteLabelId == scope));
         var disputes = await query
             .OrderByDescending(x => x.SubmittedAt)
             .ThenByDescending(x => x.Id)

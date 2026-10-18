@@ -310,9 +310,8 @@ public sealed class EventGroupingProvisioningTests
 
     private static async Task SeedPlatformAsync(PredictionMarketDbContext db)
     {
-        var admin = User.RegisterExternal("admin@premarex.test", "Admin", WithinGrace);
-        admin.PromoteToAdmin(WithinGrace);
-        db.Users.Add(admin);
+        var admin = TestAdmins.Platform("admin@premarex.test", "Admin", WithinGrace);
+        db.AdminAccounts.Add(admin);
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "System MM", WithinGrace));
         if (!await db.PlatformSafetyStates.AnyAsync()) db.PlatformSafetyStates.Add(PlatformSafetyState.CreateOperational(WithinGrace));
         await db.SaveChangesAsync();

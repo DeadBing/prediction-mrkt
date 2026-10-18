@@ -30,13 +30,13 @@ public sealed partial class UserAdministrationTests
         foreach (var suffix in new[] { "/proposals", $"/proposals/{Guid.NewGuid()}/confirm" })
         {
             Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync(route + suffix, new { })).StatusCode);
-            Assert.Equal(HttpStatusCode.Forbidden, (await participant.PostAsJsonAsync(route + suffix, new { })).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await participant.PostAsJsonAsync(route + suffix, new { })).StatusCode);
             var rejected = await actor.PostAsJsonAsync(route + suffix, new { });
             Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
             Assert.Equal("csrf_validation_failed", (await rejected.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
         }
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(route)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await participant.GetAsync(route)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await participant.GetAsync(route)).StatusCode);
     }
 
     [Theory]

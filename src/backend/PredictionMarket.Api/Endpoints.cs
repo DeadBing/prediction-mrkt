@@ -15,7 +15,9 @@ public static class Endpoints
             await queries.GetEventAsync(eventId, ct) is { } predictionEvent ? Results.Ok(predictionEvent) : Results.NotFound());
 
         var markets = endpoints.MapGroup("/api/markets").WithTags("Markets");
-        markets.MapGet("/", async (IMarketQueryService queries, CancellationToken ct) => Results.Ok(await queries.GetMarketsAsync(ct)));
+        markets.MapGet("/", async (HttpContext context, PredictionMarketDbContext db, IMarketQueryService queries, CancellationToken ct) =>
+            Results.Ok(await WhiteLabelContext.FilterVisibleAsync(db, WhiteLabelContext.Effective(context),
+                await queries.GetMarketsAsync(ct), x => x.EventId, ct)));
         markets.MapGet("/by-slug/{slug}", async (string slug, IMarketQueryService queries, CancellationToken ct) =>
             await queries.GetMarketBySlugAsync(slug, ct) is { } market ? Results.Ok(market) : Results.NotFound());
         markets.MapGet("/{marketId:guid}/history", async (Guid marketId, string? range, HttpContext context, IMarketHistoryQueryService queries, CancellationToken ct) =>
@@ -58,6 +60,14 @@ public static class Endpoints
         {
             var userId = principal.GetUserId();
             var accountId = await db.WalletAccounts.Where(x => x.OwnerUserId == userId).Select(x => x.Id).SingleAsync(ct);
+            // A white label that hides a market blocks new exposure there for its clients. Selling owned inventory and
+            // cancelling stay available, so hiding never traps a position (ADR 0004).
+            if (request.Side == OrderSide.Buy)
+            {
+                var whiteLabelId = await db.Users.Where(x => x.Id == userId).Select(x => x.WhiteLabelId).SingleAsync(ct);
+                if (!await WhiteLabelContext.IsMarketVisibleAsync(db, whiteLabelId, request.MarketId, ct))
+                    return Results.Conflict(new { error = "market_not_available" });
+            }
             var source = request.TimeInForce == OrderTimeInForce.ImmediateOrCancel ? OrderSource.Quick : OrderSource.Limit;
             var result = await commands.PlaceAsync(new PlaceOrderCommand(accountId, request.MarketId, request.OutcomeId,
                 request.Side, request.TimeInForce, source, request.LimitPriceAtoms, request.Quantity, request.ClientOrderId,

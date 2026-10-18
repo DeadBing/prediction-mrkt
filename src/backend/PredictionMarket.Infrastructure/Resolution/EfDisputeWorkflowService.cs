@@ -10,6 +10,7 @@ using PredictionMarket.Domain.Integration;
 using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
+using PredictionMarket.Infrastructure.Administration;
 using PredictionMarket.Infrastructure.Persistence;
 using PredictionMarket.Infrastructure.Trading;
 
@@ -362,11 +363,13 @@ public sealed class EfDisputeWorkflowService(
             userWallet.OwnerUserId != dispute.SubmittedByUserId)
             throw Error(DisputeWorkflowErrors.BondReserveInconsistent,
                 "The reserved dispute bond is linked to an invalid wallet.");
-        var admin = await LockUserAsync(command.AdminUserId, cancellationToken)
+        // Administrators are admin_accounts since ADR 0004; the row lock keeps the position the actor's former users
+        // row lock had, after the wallet locks.
+        var admin = await AdminActors.LockAsync(db, command.AdminUserId, cancellationToken)
             ?? throw Error(DisputeWorkflowErrors.UserNotFound, "Administrator was not found.");
-        if (admin.IsBlocked)
+        if (admin.Status != PredictionMarket.Domain.Administration.AdminAccountStatus.Active)
             throw Error(DisputeWorkflowErrors.UserBlocked, "A blocked administrator cannot decide a dispute.");
-        if (admin.Role != UserRole.Admin)
+        if (!AdminActors.IsActivePlatformAdmin(admin))
             throw Error(DisputeWorkflowErrors.AdminRequired, "An administrator is required to decide a dispute.");
         if (dispute.SubmittedByUserId == command.AdminUserId)
             throw Error(DisputeWorkflowErrors.AdminDecisionConflict,

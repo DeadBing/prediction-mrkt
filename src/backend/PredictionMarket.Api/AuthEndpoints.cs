@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using PredictionMarket.Domain.Branding;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Identity;
 using PredictionMarket.Domain.Wallet;
@@ -40,14 +41,17 @@ public static class AuthEndpoints
     internal const string GoogleFlowIdProperty = "google_flow_id";
     internal const string GoogleReturnUrlProperty = "google_return_url";
     internal const string GoogleSourceProperty = "google_source";
+    internal const string GoogleWhiteLabelProperty = "google_white_label";
     internal const string CredentialVersionClaim = "premarex:credential_version";
     internal const string LegacyCredentialVersionClaim = "qanta:credential_version";
+    internal const string WhiteLabelClaim = "premarex:white-label";
     internal const string GoogleRegisterSource = "register";
     internal const string GoogleLoginSource = "login";
     internal const string LegacyGoogleIntentProperty = "google_intent";
     private const string DefaultReturnUrl = "/portfolio";
     internal const string TreasuryGrantLockSql =
         "SELECT * FROM wallet_accounts WHERE \"Kind\" = 'Treasury' ORDER BY \"Id\" FOR UPDATE";
+    internal const string AccountLockSql = "SELECT * FROM accounts WHERE \"Id\" = {0} FOR UPDATE";
     internal static string WelcomeGrantIdempotencyKey(Guid userId) => $"registration:{userId}";
 
     public static IEndpointRouteBuilder MapAuthEndpoints(this IEndpointRouteBuilder endpoints)
@@ -60,6 +64,7 @@ public static class AuthEndpoints
         });
         auth.MapPost("/register", RegisterAsync).RequireAntiforgery().RequireRateLimiting(AuthPolicies.AuthRateLimit);
         auth.MapPost("/login", LoginAsync).RequireAntiforgery().RequireRateLimiting(AuthPolicies.AuthRateLimit);
+        auth.MapPost("/join", JoinAsync).RequireAntiforgery().RequireRateLimiting(AuthPolicies.AuthRateLimit);
         auth.MapGet("/google/start", BeginGoogleAsync).RequireRateLimiting(AuthPolicies.AuthRateLimit);
         auth.MapGet("/google/complete", CompleteGoogleAsync).RequireRateLimiting(AuthPolicies.AuthRateLimit);
         auth.MapPost("/logout", async (HttpContext context) =>
@@ -80,15 +85,14 @@ public static class AuthEndpoints
     }
 
     private static async Task<IResult> RegisterAsync(RegisterRequest request, HttpContext context, PredictionMarketDbContext db,
-        IPasswordHasher<User> hasher, IConfiguration configuration, TimeProvider clock, CancellationToken cancellationToken)
+        IPasswordHasher<Account> hasher, IConfiguration configuration, TimeProvider clock, CancellationToken cancellationToken)
     {
         ValidatePassword(request.Password);
+        var whiteLabelId = WhiteLabelContext.Effective(context);
+        if (!await WhiteLabelContext.AcceptsVisitorsAsync(db, whiteLabelId, cancellationToken)) return WhiteLabelUnavailable();
         var normalized = request.Email.Trim().ToUpperInvariant();
         var handle = UserProfile.NormalizeHandle(request.Handle);
-        if (await db.Users.AnyAsync(x => x.NormalizedEmail == normalized && x.PasswordLoginEnabled, cancellationToken))
-            return Results.Conflict(new { error = "email_already_registered" });
-        if (await db.UserProfiles.AnyAsync(x => x.Handle == handle, cancellationToken))
-            return Results.Conflict(new { error = "handle_already_registered" });
+        if (await RegistrationConflictAsync(db, normalized, handle, whiteLabelId, cancellationToken) is { } conflict) return conflict;
 
         User user;
         WalletAccount wallet;
@@ -96,8 +100,9 @@ public static class AuthEndpoints
         {
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
             var now = clock.GetUtcNow();
-            user = User.Register(request.Email, handle, request.DisplayName, now);
-            user.SetPasswordHash(hasher.HashPassword(user, request.Password), now);
+            var account = Account.CreateWithPassword(request.Email, now);
+            account.SetPasswordHash(hasher.HashPassword(account, request.Password), now);
+            user = User.RegisterNew(account, whiteLabelId, handle, request.DisplayName, now);
             var registration = await StageNewUserAsync(user, null, db, configuration, now, cancellationToken);
             if (!registration.Succeeded) return RegistrationUnavailable();
             wallet = registration.Wallet!;
@@ -107,40 +112,147 @@ public static class AuthEndpoints
         catch (DbUpdateException)
         {
             db.ChangeTracker.Clear();
-            if (await db.Users.AsNoTracking().AnyAsync(
-                    x => x.NormalizedEmail == normalized && x.PasswordLoginEnabled, cancellationToken))
-                return Results.Conflict(new { error = "email_already_registered" });
-            if (await db.UserProfiles.AsNoTracking().AnyAsync(x => x.Handle == handle, cancellationToken))
-                return Results.Conflict(new { error = "handle_already_registered" });
+            if (await RegistrationConflictAsync(db, normalized, handle, whiteLabelId, cancellationToken) is { } concurrent) return concurrent;
             throw;
         }
 
-        await SignInAsync(context, user);
+        await SignInAsync(context, user, user.Account!);
         return Results.Created("/api/auth/me", ToResponse(user, wallet));
     }
 
-    private static async Task<IResult> LoginAsync(LoginRequest request, HttpContext context, PredictionMarketDbContext db,
-        IPasswordHasher<User> hasher, TimeProvider clock, CancellationToken cancellationToken)
+    private static async Task<IResult?> RegistrationConflictAsync(PredictionMarketDbContext db, string normalizedEmail, string handle,
+        Guid whiteLabelId, CancellationToken ct)
     {
-        var normalized = request.Email.Trim().ToUpperInvariant();
-        var user = await db.Users.Include(x => x.Profile).SingleOrDefaultAsync(
-            x => x.NormalizedEmail == normalized && x.PasswordLoginEnabled, cancellationToken);
-        if (user is null || user.IsBlocked) { await ClientSessionTracking.FailedAsync(context, user?.Id); return Results.Unauthorized(); }
-        var passwordHash = user.PasswordHash;
-        if (string.IsNullOrEmpty(passwordHash)) { await ClientSessionTracking.FailedAsync(context, user.Id); return Results.Unauthorized(); }
-        var result = hasher.VerifyHashedPassword(user, passwordHash, request.Password);
-        if (result == PasswordVerificationResult.Failed) { await ClientSessionTracking.FailedAsync(context, user.Id); return Results.Unauthorized(); }
-        if (result == PasswordVerificationResult.SuccessRehashNeeded)
+        var account = await db.Accounts.AsNoTracking()
+            .Where(x => x.NormalizedEmail == normalizedEmail && x.PasswordLoginEnabled).Select(x => (Guid?)x.Id).SingleOrDefaultAsync(ct);
+        if (account is { } accountId)
         {
-            user.SetPasswordHash(hasher.HashPassword(user, request.Password), clock.GetUtcNow());
-            await db.SaveChangesAsync(cancellationToken);
+            // The email already has a login. Registering again would claim it without proof; the person signs in
+            // with the existing password instead, and is offered to join this white label if they are not on it yet.
+            return await db.Users.AnyAsync(x => x.AccountId == accountId && x.WhiteLabelId == whiteLabelId, ct)
+                ? Results.Conflict(new { error = "email_already_registered" })
+                : Results.Conflict(new { error = "account_exists_join_required" });
         }
-        await SignInAsync(context, user);
+        if (await db.UserProfiles.AnyAsync(x => x.WhiteLabelId == whiteLabelId && x.Handle == handle, ct))
+            return Results.Conflict(new { error = "handle_already_registered" });
+        return null;
+    }
+
+    private static async Task<IResult> LoginAsync(LoginRequest request, HttpContext context, PredictionMarketDbContext db,
+        IPasswordHasher<Account> hasher, TimeProvider clock, CancellationToken cancellationToken)
+    {
+        var whiteLabelId = WhiteLabelContext.Effective(context);
+        if (!await WhiteLabelContext.AcceptsVisitorsAsync(db, whiteLabelId, cancellationToken)) return WhiteLabelUnavailable();
+        var verification = await VerifyPasswordAsync(request.Email, request.Password, context, db, hasher, clock, whiteLabelId, cancellationToken);
+        if (verification is null) return Results.Unauthorized();
+        var account = verification;
+        var user = await db.Users.Include(x => x.Profile)
+            .SingleOrDefaultAsync(x => x.AccountId == account.Id && x.WhiteLabelId == whiteLabelId, cancellationToken);
+        if (user is null) return Results.Conflict(new { error = "white_label_join_required" });
+        if (user.IsBlocked) { await ClientSessionTracking.FailedAsync(context, user.Id); return Results.Unauthorized(); }
+        await SignInAsync(context, user, account);
         var wallet = await db.WalletAccounts.AsNoTracking().SingleAsync(x => x.OwnerUserId == user.Id, cancellationToken);
         return Results.Ok(ToResponse(user, wallet));
     }
 
-    private static async Task<IResult> BeginGoogleAsync(string? returnUrl, string? source, string? intent,
+    /// <summary>
+    /// Adds a client on the requested white label to an existing account. The account's password is the proof of
+    /// ownership; a client already present is simply signed in, so a retried join is idempotent.
+    /// </summary>
+    private static async Task<IResult> JoinAsync(JoinRequest request, HttpContext context, PredictionMarketDbContext db,
+        IPasswordHasher<Account> hasher, IConfiguration configuration, TimeProvider clock, CancellationToken cancellationToken)
+    {
+        var whiteLabelId = WhiteLabelContext.Effective(context);
+        if (!await WhiteLabelContext.AcceptsVisitorsAsync(db, whiteLabelId, cancellationToken)) return WhiteLabelUnavailable();
+        var account = await VerifyPasswordAsync(request.Email, request.Password, context, db, hasher, clock, whiteLabelId, cancellationToken);
+        if (account is null) return Results.Unauthorized();
+        var requestedHandle = string.IsNullOrWhiteSpace(request.Handle) ? null : UserProfile.NormalizeHandle(request.Handle);
+        var result = await EnsureClientAsync(account, whiteLabelId, requestedHandle, request.DisplayName, db, configuration, clock, cancellationToken);
+        if (result.Error is not null) return result.Error;
+        if (result.User!.IsBlocked) return Results.Unauthorized();
+        await SignInAsync(context, result.User, account);
+        return Results.Created("/api/auth/me", ToResponse(result.User, result.Wallet!));
+    }
+
+    private static async Task<Account?> VerifyPasswordAsync(string email, string password, HttpContext context,
+        PredictionMarketDbContext db, IPasswordHasher<Account> hasher, TimeProvider clock, Guid whiteLabelId, CancellationToken ct)
+    {
+        var normalized = email.Trim().ToUpperInvariant();
+        var account = await db.Accounts.SingleOrDefaultAsync(x => x.NormalizedEmail == normalized && x.PasswordLoginEnabled, ct);
+        var clientId = account is null ? null : await db.Users.Where(x => x.AccountId == account.Id && x.WhiteLabelId == whiteLabelId)
+            .Select(x => (Guid?)x.Id).SingleOrDefaultAsync(ct);
+        if (account is null || account.IsBlocked || string.IsNullOrEmpty(account.PasswordHash))
+        {
+            await ClientSessionTracking.FailedAsync(context, clientId);
+            return null;
+        }
+        var result = hasher.VerifyHashedPassword(account, account.PasswordHash, password);
+        if (result == PasswordVerificationResult.Failed)
+        {
+            await ClientSessionTracking.FailedAsync(context, clientId);
+            return null;
+        }
+        if (result == PasswordVerificationResult.SuccessRehashNeeded)
+        {
+            account.SetPasswordHash(hasher.HashPassword(account, password), clock.GetUtcNow());
+            await db.SaveChangesAsync(ct);
+        }
+        return account;
+    }
+
+    private sealed record ClientResult(User? User, WalletAccount? Wallet, IResult? Error);
+
+    /// <summary>
+    /// Returns the account's client on a white label, creating it with its wallet and welcome grant when absent. The
+    /// account row lock serialises concurrent joins; the unique (account, white label) index is the final guard.
+    /// </summary>
+    private static async Task<ClientResult> EnsureClientAsync(Account account, Guid whiteLabelId, string? requestedHandle,
+        string? requestedDisplayName, PredictionMarketDbContext db, IConfiguration configuration, TimeProvider clock, CancellationToken ct)
+    {
+        async Task<ClientResult?> ExistingAsync()
+        {
+            var existing = await db.Users.Include(x => x.Profile)
+                .SingleOrDefaultAsync(x => x.AccountId == account.Id && x.WhiteLabelId == whiteLabelId, ct);
+            if (existing is null) return null;
+            return new(existing, await db.WalletAccounts.AsNoTracking().SingleAsync(x => x.OwnerUserId == existing.Id, ct), null);
+        }
+
+        if (await ExistingAsync() is { } found) return found;
+        var primary = await db.Users.AsNoTracking().Include(x => x.Profile).Where(x => x.AccountId == account.Id)
+            .OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).FirstOrDefaultAsync(ct);
+        var displayName = string.IsNullOrWhiteSpace(requestedDisplayName) ? primary?.Profile.DisplayName ?? "Trader" : requestedDisplayName;
+        var handle = requestedHandle ?? primary?.Profile.Handle;
+        if (handle is not null && await db.UserProfiles.AnyAsync(x => x.WhiteLabelId == whiteLabelId && x.Handle == handle, ct))
+        {
+            if (requestedHandle is not null) return new(null, null, Results.Conflict(new { error = "handle_already_registered" }));
+            handle = null;
+        }
+
+        try
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            if (db.Database.IsRelational())
+                await db.Accounts.FromSqlRaw(AccountLockSql, account.Id).AsNoTracking().SingleAsync(ct);
+            if (await ExistingAsync() is { } raced) return raced;
+            var now = clock.GetUtcNow();
+            var user = User.JoinWhiteLabel(account, whiteLabelId, handle ?? User.GeneratedHandle(Guid.NewGuid()), displayName, now);
+            var registration = await StageNewUserAsync(user, null, db, configuration, now, ct);
+            if (!registration.Succeeded) return new(null, null, RegistrationUnavailable());
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return new(user, registration.Wallet, null);
+        }
+        catch (DbUpdateException)
+        {
+            db.ChangeTracker.Clear();
+            if (await ExistingAsync() is { } concurrent) return concurrent;
+            if (requestedHandle is not null && await db.UserProfiles.AnyAsync(x => x.WhiteLabelId == whiteLabelId && x.Handle == requestedHandle, ct))
+                return new(null, null, Results.Conflict(new { error = "handle_already_registered" }));
+            throw;
+        }
+    }
+
+    private static async Task<IResult> BeginGoogleAsync(string? returnUrl, string? source, string? intent, string? whiteLabel,
         HttpContext context, IAuthenticationSchemeProvider schemes)
     {
         // `intent` is accepted temporarily so already-rendered clients can finish a rolling deployment.
@@ -148,11 +260,12 @@ public static class AuthEndpoints
         // whether the provider identity may sign in or register.
         var safeSource = NormalizeGoogleSource(source ?? intent);
         var isLegacyIntentRequest = source is null && intent is not null;
+        var whiteLabelId = ParseWhiteLabel(whiteLabel);
         // A previous provider callback may have left a short-lived external ticket behind. Starting a
         // new flow must never allow that ticket to satisfy this one, including after Google is disabled.
         await context.SignOutAsync(ExternalCookieScheme);
         if (await schemes.GetSchemeAsync(GoogleScheme) is null)
-            return Results.Redirect(GoogleErrorLocation("google_not_configured", safeSource));
+            return Results.Redirect(GoogleErrorLocation("google_not_configured", safeSource, whiteLabelId));
 
         var safeReturnUrl = NormalizeReturnUrl(returnUrl);
         var flowId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
@@ -162,6 +275,7 @@ public static class AuthEndpoints
         };
         properties.Items[GoogleFlowIdProperty] = flowId;
         properties.Items[GoogleReturnUrlProperty] = safeReturnUrl;
+        properties.Items[GoogleWhiteLabelProperty] = whiteLabelId.ToString();
         if (isLegacyIntentRequest)
             properties.Items[LegacyGoogleIntentProperty] = safeSource;
         else
@@ -189,9 +303,13 @@ public static class AuthEndpoints
         try
         {
             var googleSource = GetGoogleSource(externalResult.Properties);
+            var whiteLabelId = ParseWhiteLabel(GetAuthenticationProperty(externalResult.Properties, GoogleWhiteLabelProperty));
+            string Error(string code) => GoogleErrorLocation(code, googleSource, whiteLabelId);
             var ticketFlowId = GetAuthenticationProperty(externalResult.Properties, GoogleFlowIdProperty);
             if (!FlowIdsMatch(flowId, ticketFlowId))
-                return Results.Redirect(GoogleErrorLocation(OAuthFailedError, googleSource));
+                return Results.Redirect(Error(OAuthFailedError));
+            if (!await WhiteLabelContext.AcceptsVisitorsAsync(db, whiteLabelId, cancellationToken))
+                return Results.Redirect(GoogleErrorLocation("white_label_unavailable", googleSource));
 
             var principal = externalResult.Principal;
             var subject = principal.FindFirstValue(ClaimTypes.NameIdentifier)?.Trim();
@@ -199,44 +317,52 @@ public static class AuthEndpoints
             var emailVerified = bool.TryParse(principal.FindFirstValue(GoogleEmailVerifiedClaim), out var verified) && verified;
             if (string.IsNullOrWhiteSpace(subject) || subject.Length > 255 ||
                 string.IsNullOrWhiteSpace(email) || email.Length > 320 || email.IndexOf('@') <= 0)
-                return Results.Redirect(GoogleErrorLocation(OAuthFailedError, googleSource));
+                return Results.Redirect(Error(OAuthFailedError));
             if (!emailVerified)
-                return Results.Redirect(GoogleErrorLocation("email_not_verified", googleSource));
+                return Results.Redirect(Error("email_not_verified"));
 
             var normalizedEmail = email.ToUpperInvariant();
             if (await db.Users.AsNoTracking().AnyAsync(
                     x => x.NormalizedEmail == normalizedEmail && x.Role == UserRole.Admin, cancellationToken))
-                return Results.Redirect(GoogleErrorLocation("admin_link_forbidden", googleSource));
+                return Results.Redirect(Error("admin_link_forbidden"));
 
             var externalLogin = await db.UserExternalLogins.AsNoTracking()
                 .SingleOrDefaultAsync(x => x.Provider == GoogleProvider && x.ProviderSubject == subject, cancellationToken);
             User? user;
+            Account? account;
             if (externalLogin is not null)
             {
-                user = await db.Users.Include(x => x.Profile)
-                    .SingleOrDefaultAsync(x => x.Id == externalLogin.UserId, cancellationToken);
-                if (user is null)
-                    return Results.Redirect(GoogleErrorLocation(OAuthFailedError, googleSource));
+                var linked = await db.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == externalLogin.UserId, cancellationToken);
+                account = linked is null ? null : await db.Accounts.SingleOrDefaultAsync(x => x.Id == linked.AccountId, cancellationToken);
+                if (linked is null || account is null)
+                    return Results.Redirect(Error(OAuthFailedError));
+                if (account.IsBlocked) return Results.Redirect(Error("account_blocked"));
+                // The verified provider identity proves ownership of the account, so a missing client on this white
+                // label is created directly, exactly like a first Google sign-in would.
+                var ensured = await EnsureClientAsync(account, whiteLabelId, null, null, db, configuration, clock, cancellationToken);
+                if (ensured.Error is not null) return Results.Redirect(Error("registration_unavailable"));
+                user = ensured.User!;
             }
             else
             {
                 // A cached pre-universal login page promised sign-in only and did not collect the
                 // registration acknowledgement. Preserve that promise while its protected flow expires.
                 if (IsLegacyLoginOnly(externalResult.Properties))
-                    return Results.Redirect(GoogleErrorLocation("google_account_not_found", googleSource));
+                    return Results.Redirect(Error("google_account_not_found"));
 
                 try
                 {
                     await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
                     var now = clock.GetUtcNow();
-                    user = User.RegisterExternal(email, GetGoogleDisplayName(principal, email), now);
+                    account = Account.CreateExternal(email, now);
+                    user = User.RegisterNew(account, whiteLabelId, User.GeneratedHandle(account.Id), GetGoogleDisplayName(principal, email), now);
                     var picture = NormalizeGooglePicture(principal.FindFirstValue(GooglePictureClaim));
                     if (picture is not null)
                         user.Profile.Update(user.Profile.Bio, picture, user.Profile.IsPublic, now);
                     var login = UserExternalLogin.Create(user.Id, GoogleProvider, subject, now);
                     var registration = await StageNewUserAsync(user, login, db, configuration, now, cancellationToken);
                     if (!registration.Succeeded)
-                        return Results.Redirect(GoogleErrorLocation("registration_unavailable", googleSource));
+                        return Results.Redirect(Error("registration_unavailable"));
                     await db.SaveChangesAsync(cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
                 }
@@ -248,30 +374,30 @@ public static class AuthEndpoints
                     db.ChangeTracker.Clear();
                     var concurrentLogin = await db.UserExternalLogins.AsNoTracking()
                         .SingleOrDefaultAsync(x => x.Provider == GoogleProvider && x.ProviderSubject == subject, cancellationToken);
-                    if (concurrentLogin is not null)
-                    {
-                        user = await db.Users.Include(x => x.Profile)
-                            .SingleOrDefaultAsync(x => x.Id == concurrentLogin.UserId, cancellationToken);
-                        if (user is null)
-                            return Results.Redirect(GoogleErrorLocation(OAuthFailedError, googleSource));
-                    }
-                    else
+                    if (concurrentLogin is null)
                     {
                         var concurrentAdmin = await db.Users.AsNoTracking().AnyAsync(
                             x => x.NormalizedEmail == normalizedEmail && x.Role == UserRole.Admin,
                             cancellationToken);
                         if (!concurrentAdmin) throw;
-                        return Results.Redirect(GoogleErrorLocation("admin_link_forbidden", googleSource));
+                        return Results.Redirect(Error("admin_link_forbidden"));
                     }
+                    var linked = await db.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == concurrentLogin.UserId, cancellationToken);
+                    account = linked is null ? null : await db.Accounts.SingleOrDefaultAsync(x => x.Id == linked.AccountId, cancellationToken);
+                    if (linked is null || account is null)
+                        return Results.Redirect(Error(OAuthFailedError));
+                    var ensured = await EnsureClientAsync(account, whiteLabelId, null, null, db, configuration, clock, cancellationToken);
+                    if (ensured.Error is not null) return Results.Redirect(Error("registration_unavailable"));
+                    user = ensured.User!;
                 }
             }
 
             if (user.Role == UserRole.Admin)
-                return Results.Redirect(GoogleErrorLocation("admin_link_forbidden", googleSource));
-            if (user.IsBlocked)
-                return Results.Redirect(GoogleErrorLocation("account_blocked", googleSource));
+                return Results.Redirect(Error("admin_link_forbidden"));
+            if (user.IsBlocked || account.IsBlocked)
+                return Results.Redirect(Error("account_blocked"));
 
-            await SignInAsync(context, user);
+            await SignInAsync(context, user, account);
             var safeReturnUrl = GetAuthenticationProperty(externalResult.Properties, GoogleReturnUrlProperty);
             return Results.Redirect(NormalizeReturnUrl(safeReturnUrl));
         }
@@ -290,7 +416,8 @@ public static class AuthEndpoints
         if (externalLogin is not null) db.UserExternalLogins.Add(externalLogin);
 
         // Welcome grants mutate the shared treasury projection. Lock it before checking funds so concurrent
-        // registrations cannot both debit the same pre-grant balance and overwrite each other's update.
+        // registrations cannot both debit the same pre-grant balance and overwrite each other's update. Every
+        // client receives the grant, including a further client of an existing account (ADR 0004).
         var treasuryRows = db.Database.IsRelational()
             ? await db.WalletAccounts.FromSqlRaw(TreasuryGrantLockSql).ToListAsync(cancellationToken)
             : await db.WalletAccounts.Where(x => x.Kind == WalletAccountKind.Treasury).ToListAsync(cancellationToken);
@@ -314,6 +441,11 @@ public static class AuthEndpoints
         statusCode: StatusCodes.Status503ServiceUnavailable,
         title: "Registration is temporarily unavailable",
         detail: "Welcome grant treasury is not funded.");
+
+    private static IResult WhiteLabelUnavailable() => Results.NotFound(new { error = "white_label_unavailable" });
+
+    private static Guid ParseWhiteLabel(string? value) =>
+        Guid.TryParse(value, out var id) && id != Guid.Empty ? id : WhiteLabel.PlatformId;
 
     private static string GetGoogleDisplayName(ClaimsPrincipal principal, string email)
     {
@@ -361,10 +493,10 @@ public static class AuthEndpoints
             GoogleLoginSource,
             StringComparison.Ordinal);
 
-    internal static string GoogleErrorLocation(string errorCode, string? source = null)
+    internal static string GoogleErrorLocation(string errorCode, string? source = null, Guid? whiteLabelId = null)
     {
         var page = string.Equals(source, GoogleRegisterSource, StringComparison.Ordinal) ? "/register" : "/login";
-        return $"{page}?oauth_error={Uri.EscapeDataString(errorCode)}";
+        return $"{WhiteLabelContext.BrandPath(whiteLabelId ?? WhiteLabel.PlatformId, page)}?oauth_error={Uri.EscapeDataString(errorCode)}";
     }
 
     internal static bool FlowIdsMatch(string? requestFlowId, string? ticketFlowId)
@@ -382,7 +514,7 @@ public static class AuthEndpoints
     internal static string? GetAuthenticationProperty(AuthenticationProperties? properties, string key) =>
         properties is not null && properties.Items.TryGetValue(key, out var value) ? value : null;
 
-    private static async Task SignInAsync(HttpContext context, User user)
+    private static async Task SignInAsync(HttpContext context, User user, Account account)
     {
         var sessionId = await ClientSessionTracking.StartAsync(context, user);
         var claims = new[]
@@ -390,7 +522,8 @@ public static class AuthEndpoints
             new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()), new Claim(ClaimTypes.Email, user.Email),
             new Claim(ClaimTypes.Name, user.Profile.DisplayName), new Claim(ClaimTypes.Role, user.Role.ToString()),
             new Claim(AuthPolicies.SuperAdminClaim, user.IsSuperAdmin ? "true" : "false"),
-            new Claim(CredentialVersionClaim, CredentialVersion(user)),
+            new Claim(CredentialVersionClaim, CredentialVersion(account)),
+            new Claim(WhiteLabelClaim, user.WhiteLabelId.ToString()),
             new Claim(ClientSessionTracking.SessionClaim, sessionId.ToString())
         };
         var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
@@ -402,13 +535,36 @@ public static class AuthEndpoints
     {
         if (!Guid.TryParse(context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier), out var id)) { context.RejectPrincipal(); return; }
         var db = context.HttpContext.RequestServices.GetRequiredService<PredictionMarketDbContext>();
-        var user = await db.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id);
+        var row = await (from user in db.Users.AsNoTracking()
+                         join account in db.Accounts.AsNoTracking() on user.AccountId equals account.Id
+                         where user.Id == id
+                         select new
+                         {
+                             user.Id, user.Role, user.IsSuperAdmin, user.IsBlocked, user.WhiteLabelId, user.PasswordLoginEnabled,
+                             AccountId = account.Id, account.PasswordHash, AccountBlocked = account.IsBlocked
+                         }).SingleOrDefaultAsync();
         var credentialVersion = ReadCredentialVersion(context.Principal);
-        if (user is null || user.IsBlocked || context.Principal?.FindFirstValue(ClaimTypes.Role) != user.Role.ToString() ||
-            (context.Principal?.FindFirstValue(AuthPolicies.SuperAdminClaim) == "true") != user.IsSuperAdmin ||
-            !CredentialVersionMatches(user, credentialVersion))
+        var deactivated = false;
+        if (row is not null && row.WhiteLabelId != WhiteLabel.PlatformId)
+        {
+            var state = await db.WhiteLabels.AsNoTracking().Where(x => x.Id == row.WhiteLabelId)
+                .Select(x => new { x.Status, x.DisabledAt }).SingleOrDefaultAsync();
+            deactivated = state is null || WhiteLabel.IsDeactivatedState(state.Status, state.DisabledAt);
+        }
+        if (row is null || row.IsBlocked || row.AccountBlocked || deactivated ||
+            context.Principal?.FindFirstValue(ClaimTypes.Role) != row.Role.ToString() ||
+            (context.Principal?.FindFirstValue(AuthPolicies.SuperAdminClaim) == "true") != row.IsSuperAdmin ||
+            !CredentialVersionMatches(row.PasswordHash, row.AccountId, credentialVersion))
         {
             context.RejectPrincipal(); await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+            return;
+        }
+
+        // A session belongs to one white label. On a request made for another one it is ignored, not destroyed:
+        // the visitor is anonymous there and keeps the session on its own white label.
+        if (WhiteLabelContext.Requested(context.HttpContext) is { } requested && requested != row.WhiteLabelId)
+        {
+            context.RejectPrincipal();
             return;
         }
 
@@ -417,7 +573,7 @@ public static class AuthEndpoints
             context.ReplacePrincipal(adopted);
             context.ShouldRenew = true;
         }
-        if (!await ClientSessionTracking.ValidateAsync(context, user))
+        if (!await ClientSessionTracking.ValidateAsync(context, row.Id, row.PasswordLoginEnabled))
         {
             context.RejectPrincipal();
             await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
@@ -444,20 +600,29 @@ public static class AuthEndpoints
         return new ClaimsPrincipal(adopted);
     }
 
-    internal static string CredentialVersion(User user)
+    /// <summary>
+    /// A digest of the account's credentials. A password change bumps it for every client of the account. An
+    /// upgraded account keeps its client's ID, so sessions issued before the account split remain valid.
+    /// </summary>
+    internal static string CredentialVersion(Account account) => CredentialVersion(account.PasswordHash, account.Id);
+
+    internal static string CredentialVersion(string? passwordHash, Guid accountId)
     {
-        var credentialMaterial = user.PasswordHash ?? $"external:{user.Id:N}";
+        var credentialMaterial = passwordHash ?? $"external:{accountId:N}";
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(credentialMaterial)));
     }
 
-    internal static bool CredentialVersionMatches(User user, string? candidate)
+    internal static bool CredentialVersionMatches(Account account, string? candidate) =>
+        CredentialVersionMatches(account.PasswordHash, account.Id, candidate);
+
+    internal static bool CredentialVersionMatches(string? passwordHash, Guid accountId, string? candidate)
     {
-        var expected = CredentialVersion(user);
+        var expected = CredentialVersion(passwordHash, accountId);
         return candidate is { Length: 64 } && CryptographicOperations.FixedTimeEquals(
             Encoding.ASCII.GetBytes(expected), Encoding.ASCII.GetBytes(candidate));
     }
 
-    private static void ValidatePassword(string password)
+    internal static void ValidatePassword(string password)
     {
         if (password.Length < 10 || !password.Any(char.IsUpper) || !password.Any(char.IsLower) || !password.Any(char.IsDigit) || !password.Any(c => !char.IsLetterOrDigit(c)))
             throw new DomainException("Password must contain at least 10 characters, upper and lower case letters, a number and a symbol.");
@@ -469,13 +634,15 @@ public static class AuthEndpoints
     private static AuthenticatedUserResponse ToResponse(User user, WalletAccount wallet) =>
         new(user.Id, user.Email, user.Profile.Handle, user.Profile.DisplayName, user.Profile.AvatarUrl, user.Profile.Bio,
             user.Profile.IsPublic, user.Role, wallet.Id, wallet.AvailableAtoms, wallet.ReservedAtoms,
-            MarketConstants.AtomsToVusd(wallet.AvailableAtoms), MarketConstants.AtomsToVusd(wallet.ReservedAtoms), user.IsSuperAdmin);
+            MarketConstants.AtomsToVusd(wallet.AvailableAtoms), MarketConstants.AtomsToVusd(wallet.ReservedAtoms), user.IsSuperAdmin,
+            user.WhiteLabelId);
 
     private sealed record NewUserRegistration(bool Succeeded, WalletAccount? Wallet);
 }
 
 public sealed record RegisterRequest(string Email, string Handle, string DisplayName, string Password);
 public sealed record LoginRequest(string Email, string Password);
+public sealed record JoinRequest(string Email, string Password, string? Handle = null, string? DisplayName = null);
 public sealed record AuthenticatedUserResponse(Guid Id, string Email, string Handle, string DisplayName, string? AvatarUrl,
     string? Bio, bool IsPublic, UserRole Role, Guid WalletId, long AvailableAtoms, long ReservedAtoms,
-    decimal AvailableVusd, decimal ReservedVusd, bool IsSuperAdmin = false);
+    decimal AvailableVusd, decimal ReservedVusd, bool IsSuperAdmin = false, Guid? WhiteLabelId = null);

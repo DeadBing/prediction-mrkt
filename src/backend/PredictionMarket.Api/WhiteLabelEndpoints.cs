@@ -19,7 +19,7 @@ namespace PredictionMarket.Api;
 /// hydration mismatch. The behaviour contract is <c>docs/white-label-contract.md</c>.
 /// </para>
 /// </summary>
-public static class WhiteLabelEndpoints
+public static partial class WhiteLabelEndpoints
 {
     /// <summary>The tenant catalog is bounded, not paginated. The response reports the true total so a caller can see it was cut.</summary>
     internal const int MaximumListSize = 200;
@@ -50,14 +50,30 @@ public static class WhiteLabelEndpoints
         constructor.MapPost("/drafts", CreateDraftAsync).RequireAntiforgery();
         constructor.MapPut("/drafts/{id:guid}", UpdateDraftAsync).RequireAntiforgery();
 
+        // ADR 0004: platform administrators manage every brand; a white-label administrator reads and brands only its
+        // own white label. Publication status and the site switch decide whether a white label exists for its clients
+        // and administrators, so only the super admin changes them.
         var admin = endpoints.MapGroup("/api/admin").WithTags("Admin white label").RequireAuthorization(AuthPolicies.Admin);
-        admin.MapGet("/whitelabels", GetWhiteLabelsAsync);
-        admin.MapGet("/whitelabels/{id:guid}", GetAdminWhiteLabelAsync);
-        admin.MapPost("/whitelabels", CreateWhiteLabelAsync).RequireAntiforgery();
-        admin.MapPut("/whitelabels/{id:guid}", UpdateWhiteLabelAsync).RequireAntiforgery();
-        admin.MapPost("/whitelabels/{id:guid}/colorschemes", SaveColorSchemeAsync).RequireAntiforgery();
-        admin.MapPost("/whitelabels/{id:guid}/disable", DisableWhiteLabelAsync).RequireAntiforgery();
-        admin.MapPost("/whitelabels/{id:guid}/enable", EnableWhiteLabelAsync).RequireAntiforgery();
+        admin.MapGet("/whitelabels", async (ClaimsPrincipal principal, PredictionMarketDbContext db, CancellationToken ct) =>
+        {
+            var scope = AdminScope.From(principal);
+            if (scope.IsPlatform) return Results.Ok(await LoadWhiteLabelsAsync(db, ct));
+            var rows = await LoadAdminRowsAsync(db.WhiteLabels.AsNoTracking().Where(x => x.Id == scope.WhiteLabelId), db, ct);
+            return Results.Ok(new AdminWhiteLabelListResponse(rows.Count, MaximumListSize, rows));
+        });
+        admin.MapGet("/whitelabels/{id:guid}", GetAdminWhiteLabelAsync).AddEndpointFilter(OwnWhiteLabelOnly);
+        admin.MapPost("/whitelabels", CreateWhiteLabelAsync)
+            .RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.PlatformWhiteLabels).RequireAntiforgery();
+        admin.MapPut("/whitelabels/{id:guid}", UpdateWhiteLabelAsync)
+            .RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.WhiteLabelSettingsManage)
+            .AddEndpointFilter(OwnWhiteLabelOnly).AddEndpointFilter(PublicationSuperAdminOnly).RequireAntiforgery();
+        admin.MapPost("/whitelabels/{id:guid}/colorschemes", SaveColorSchemeAsync)
+            .RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.WhiteLabelSettingsManage)
+            .AddEndpointFilter(OwnWhiteLabelOnly).RequireAntiforgery();
+        admin.MapPost("/whitelabels/{id:guid}/disable", DisableWhiteLabelAsync).RequireAuthorization(AuthPolicies.SuperAdmin)
+            .AddEndpointFilter(CancelOrdersAfterDeactivation).RequireAntiforgery();
+        admin.MapPost("/whitelabels/{id:guid}/enable", EnableWhiteLabelAsync).RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
+        WhiteLabelCatalogAccessEndpoints.Map(admin);
         return endpoints;
     }
 
@@ -131,7 +147,8 @@ public static class WhiteLabelEndpoints
     {
         var whiteLabel = await db.WhiteLabels.AsNoTracking()
             .Include(x => x.ColorSchemes)
-            .SingleOrDefaultAsync(x => x.Id == id && x.DisabledAt == null, ct);
+            .SingleOrDefaultAsync(x => x.Id == id && x.DisabledAt == null && x.Status != WhiteLabelStatus.Suspended, ct);
+        // A suspended white label does not exist for visitors either (ADR 0004): its brand pages are not served.
         if (whiteLabel is null) return Results.NotFound();
 
         return Results.Ok(new WhiteLabelPreviewResponse(
@@ -333,7 +350,7 @@ public static class WhiteLabelEndpoints
         return new AdminWhiteLabelListResponse(total, MaximumListSize, rows);
     }
 
-    private static async Task<List<AdminWhiteLabelResponse>> LoadAdminRowsAsync(IQueryable<WhiteLabel> source,
+    internal static async Task<List<AdminWhiteLabelResponse>> LoadAdminRowsAsync(IQueryable<WhiteLabel> source,
         PredictionMarketDbContext db, CancellationToken ct)
     {
         var rows = await source

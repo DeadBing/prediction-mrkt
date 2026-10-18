@@ -13,10 +13,12 @@ public static partial class ClientOperationsEndpoints
     private static ClientMetric Count(string id, decimal value, string href) => new(id, value, "count", href);
     private static ClientMetric Money(string id, decimal? value, string href) => new(id, value, "atoms", href);
 
-    private static async Task<IResult> DashboardAsync(PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
+    private static async Task<IResult> DashboardAsync(Guid? whiteLabelId, System.Security.Claims.ClaimsPrincipal principal,
+        PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var now = clock.GetUtcNow(); var today = new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero);
-        var users = ClientReadModels.Users(db, now).Where(x => x.Role == UserRole.User);
+        var scoped = ClientReadModels.Users(db, now, Scope(principal, whiteLabelId));
+        var users = scoped.Where(x => x.Role == UserRole.User);
         var activeSince = now.AddDays(-30);
         var userMetrics = new List<ClientMetric>
         {
@@ -53,18 +55,18 @@ public static partial class ClientOperationsEndpoints
                     Money("floatingPnl", await users.SumAsync(x => (long?)x.FloatingPnlAtoms, ct) ?? 0, "/statistics/pnl") } },
                 new { id = "operations", metrics = new[] {
                     Count("pendingVerifications", await users.CountAsync(x => x.VerificationStatus == VerificationStatus.Pending, ct), "/users/documents?status=Pending"),
-                    Count("pendingWithdrawals", await db.ClientPayments.CountAsync(x => x.Direction == PaymentDirection.Withdrawal && (x.Status == PaymentStatus.Requested || x.Status == PaymentStatus.Pending || x.Status == PaymentStatus.Processing), ct), "/payments/withdrawals"),
-                    Count("activeChats", await db.SupportConversations.CountAsync(x => x.Status != SupportStatus.Closed, ct), "/users/support/active"),
-                    Count("riskAlerts", await db.ClientRiskAlerts.CountAsync(x => x.Status == RiskStatus.Open, ct), "/risk?status=Open") } }
+                    Count("pendingWithdrawals", await db.ClientPayments.CountAsync(x => x.Direction == PaymentDirection.Withdrawal && (x.Status == PaymentStatus.Requested || x.Status == PaymentStatus.Pending || x.Status == PaymentStatus.Processing) && scoped.Any(u => u.Id == x.UserId), ct), "/payments/withdrawals"),
+                    Count("activeChats", await db.SupportConversations.CountAsync(x => x.Status != SupportStatus.Closed && scoped.Any(u => u.Id == x.UserId), ct), "/users/support/active"),
+                    Count("riskAlerts", await db.ClientRiskAlerts.CountAsync(x => x.Status == RiskStatus.Open && scoped.Any(u => u.Id == x.UserId), ct), "/risk?status=Open") } }
             }
         });
     }
 
-    private static async Task<IResult> StatisticsAsync([AsParameters] ClientQuery f, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
+    private static async Task<IResult> StatisticsAsync([AsParameters] ClientQuery f, System.Security.Claims.ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
         f.Validate(); var now = clock.GetUtcNow(); var start = f.From?.ToUniversalTime() ?? now.AddDays(-30); var to = f.To?.ToUniversalTime() ?? now;
         if (start >= to || to - start > TimeSpan.FromDays(3660)) throw new DomainException("operations_invalid_filter");
-        var users = FilterUsers(ClientReadModels.Users(db, now), f).Where(x => x.Role == UserRole.User);
+        var users = FilterUsers(ClientReadModels.Users(db, now, Scope(principal, f.WhiteLabelId)), f).Where(x => x.Role == UserRole.User);
         var accounts = users.Select(x => x.AccountId);
         var fills = db.Fills.AsNoTracking().Where(x => x.CreatedAt >= start && x.CreatedAt < to &&
             (accounts.Contains(x.BuyerAccountId) || (x.SellerAccountId.HasValue && accounts.Contains(x.SellerAccountId.Value))));

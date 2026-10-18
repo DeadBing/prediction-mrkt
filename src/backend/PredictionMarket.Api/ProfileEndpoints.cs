@@ -33,9 +33,12 @@ public static class ProfileEndpoints
         return endpoints;
     }
 
-    private static async Task<IResult> GetLeaderboardAsync(string? period, PredictionMarketDbContext db,
+    // The leaderboard and public profiles belong to one white label (ADR 0004): only that white label's clients are
+    // ranked, and a handle is resolved within the requested white label.
+    private static async Task<IResult> GetLeaderboardAsync(string? period, HttpContext context, PredictionMarketDbContext db,
         TimeProvider clock, CancellationToken ct)
     {
+        var whiteLabelId = WhiteLabelContext.Effective(context);
         var normalizedPeriod = period?.Trim().ToLowerInvariant() switch
         {
             "week" => "week",
@@ -49,7 +52,7 @@ public static class ProfileEndpoints
             "month" => new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero),
             _ => DateTimeOffset.UnixEpoch
         };
-        var rows = await LoadPerformanceAsync(db, start, ct);
+        var rows = await LoadPerformanceAsync(db, start, whiteLabelId, ct);
         var leaders = BuildLeaders(rows, MinimumLeaderboardMarkets);
         var quarterMonth = ((now.Month - 1) / 3) * 3 + 1;
         var seasonStart = new DateTimeOffset(now.Year, quarterMonth, 1, 0, 0, 0, TimeSpan.Zero);
@@ -78,17 +81,18 @@ public static class ProfileEndpoints
         });
     }
 
-    private static async Task<IResult> GetPublicProfileAsync(string handle, PredictionMarketDbContext db,
+    private static async Task<IResult> GetPublicProfileAsync(string handle, HttpContext context, PredictionMarketDbContext db,
         CancellationToken ct)
     {
+        var whiteLabelId = WhiteLabelContext.Effective(context);
         var normalized = handle.Trim().ToLowerInvariant();
         var owner = await (from profile in db.UserProfiles.AsNoTracking()
                            join user in db.Users.AsNoTracking() on profile.UserId equals user.Id
-                           where profile.Handle == normalized && profile.IsPublic && !user.IsBlocked
+                           where profile.Handle == normalized && profile.WhiteLabelId == whiteLabelId && profile.IsPublic && !user.IsBlocked
                            select new { user, profile }).SingleOrDefaultAsync(ct);
         if (owner is null) return Results.NotFound();
 
-        var rows = await LoadPerformanceAsync(db, DateTimeOffset.UnixEpoch, ct);
+        var rows = await LoadPerformanceAsync(db, DateTimeOffset.UnixEpoch, whiteLabelId, ct);
         var allLeaders = BuildLeaders(rows, MinimumLeaderboardMarkets);
         var rank = allLeaders.FindIndex(x => x.UserId == owner.user.Id) + 1;
         var personalRows = rows.Where(x => x.UserId == owner.user.Id).ToArray();
@@ -135,9 +139,10 @@ public static class ProfileEndpoints
         // The series changes when a market settles. A cached curve would disagree with the score on the profile.
         context.Response.Headers.CacheControl = "no-store";
         var normalized = handle.Trim().ToLowerInvariant();
+        var whiteLabelId = WhiteLabelContext.Effective(context);
         var owner = await (from profile in db.UserProfiles.AsNoTracking()
                            join user in db.Users.AsNoTracking() on profile.UserId equals user.Id
-                           where profile.Handle == normalized && profile.IsPublic && !user.IsBlocked
+                           where profile.Handle == normalized && profile.WhiteLabelId == whiteLabelId && profile.IsPublic && !user.IsBlocked
                            select new { user.Id, profile.Handle, profile.DisplayName, profile.AvatarUrl, user.CreatedAt })
             .SingleOrDefaultAsync(ct);
         if (owner is null) return Results.NotFound();
@@ -165,14 +170,14 @@ public static class ProfileEndpoints
     }
 
     private static async Task<List<PerformanceRow>> LoadPerformanceAsync(PredictionMarketDbContext db,
-        DateTimeOffset start, CancellationToken ct) =>
+        DateTimeOffset start, Guid whiteLabelId, CancellationToken ct) =>
         await (from position in db.Positions.AsNoTracking()
                join outcome in db.Outcomes.AsNoTracking() on position.OutcomeId equals outcome.Id
                join market in db.Markets.AsNoTracking() on outcome.MarketId equals market.Id
                join account in db.WalletAccounts.AsNoTracking() on position.AccountId equals account.Id
                join profile in db.UserProfiles.AsNoTracking() on account.OwnerUserId equals profile.UserId
                join user in db.Users.AsNoTracking() on profile.UserId equals user.Id
-               where account.OwnerUserId != null && profile.IsPublic && !user.IsBlocked &&
+               where account.OwnerUserId != null && profile.IsPublic && !user.IsBlocked && user.WhiteLabelId == whiteLabelId &&
                      (market.Status == MarketStatus.Settled || market.Status == MarketStatus.Cancelled) && market.UpdatedAt >= start
                select new PerformanceRow(profile.UserId, profile.Handle, profile.DisplayName, profile.AvatarUrl,
                    market.Id, market.Slug, market.Title, market.UpdatedAt, outcome.Id, outcome.Title, position.RealizedPnlAtoms))

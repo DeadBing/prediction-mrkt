@@ -119,6 +119,9 @@ public sealed class PostgresNaturalMarketSchemaTests
         await using var db = database.CreateDbContext();
         await SeedPlatformAsync(db);
         await CreateOccurrenceAsync(db, database, new FixedClock(Now));
+        // The fixture administrator exists only in admin_accounts, which the later tenancy rollback refuses on its own
+        // (ADR 0004). It is not referenced by any history here, so removing it isolates the natural-market guard.
+        await db.Database.ExecuteSqlRawAsync("DELETE FROM admin_accounts");
 
         var failure = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(PreviousMigration));
 
@@ -464,12 +467,11 @@ public sealed class PostgresNaturalMarketSchemaTests
 
     private static async Task SeedPlatformAsync(PredictionMarketDbContext db)
     {
-        if (await db.Users.AnyAsync(x => x.Role == UserRole.Admin)) return;
-        var admin = User.Register("admin@premarex.test", "Admin", Now);
+        if (await db.AdminAccounts.AnyAsync()) return;
+        var admin = TestAdmins.Platform("admin@premarex.test", "Admin", Now);
         // PostgreSQL requires a credential on every local account, which the in-memory provider does not enforce.
         admin.SetPasswordHash("test-password-hash", Now);
-        admin.PromoteToAdmin(Now);
-        db.Users.Add(admin);
+        db.AdminAccounts.Add(admin);
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "System MM", Now));
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.Treasury, "Treasury", Now));
         if (!await db.PlatformSafetyStates.AnyAsync())

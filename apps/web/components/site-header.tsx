@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { SiteLink as Link, useSitePath, useSitePathname } from "@/components/site-link";
 import { usePathname, useRouter } from "next/navigation";
 import { LogOut, Menu, WalletCards, X } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -33,6 +33,9 @@ export function SiteHeader({ theme, brand = null }: { theme: Theme; brand?: Bran
   const { locale, localeTag, t } = useI18n();
   const siteName = brand?.name ?? brandName;
   const pathname = usePathname();
+  // Active links compare platform-relative paths, so a brand page highlights the same item as the platform.
+  const sitePathname = useSitePathname();
+  const sitePath = useSitePath();
   const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
   const [session, setSession] = useState<SessionState>({ status: "loading", user: null });
@@ -67,7 +70,7 @@ export function SiteHeader({ theme, brand = null }: { theme: Theme; brand?: Bran
       setSession({ status: "anonymous", user: null });
       setMenuOpen(false);
       window.dispatchEvent(new Event(sessionChangedEvent));
-      router.replace("/");
+      router.replace(sitePath("/"));
       router.refresh();
     } catch {
       // Keep the authenticated state when the server could not complete logout.
@@ -95,7 +98,7 @@ export function SiteHeader({ theme, brand = null }: { theme: Theme; brand?: Bran
 
         <nav className="desktop-nav" aria-label={t("Основная навигация", "Main navigation")}>
           {navigation.map((item) => {
-            const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+            const active = item.href === "/" ? sitePathname === "/" : sitePathname.startsWith(item.href);
             return <Link key={item.href} href={item.href} className={active ? "active" : undefined}>{item.label}</Link>;
           })}
         </nav>

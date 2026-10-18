@@ -12,6 +12,8 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
+using PredictionMarket.Domain.Administration;
+using PredictionMarket.Domain.Branding;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Identity;
 using PredictionMarket.Domain.Wallet;
@@ -24,107 +26,43 @@ public sealed partial class UserAdministrationTests
     private const string Password = "Test-only-password-943!";
     private const string Reason = "Назначение второго оператора";
     private static string Route(Guid id) => $"/api/admin/users/{id}/promote-admin";
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Promotion_is_audited_idempotent_and_requires_fresh_password_login(bool postgres)
-    {
-        await using var host = await Host.CreateAsync(postgres);
-        if (host is null) return;
-        var admin = await host.SeedUserAsync(admin: true);
-        var candidate = await host.SeedUserAsync();
-        var third = await host.SeedUserAsync();
-        using var adminClient = host.Client();
-        using var candidateClient = host.Client();
-        await LoginAsync(adminClient, admin.Email);
-        await LoginAsync(candidateClient, candidate.Email);
-
-        var response = await adminClient.PostAsJsonAsync(Route(candidate.Id), new { reason = Reason });
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal("Admin", body.GetProperty("role").GetString());
-        Assert.True(body.GetProperty("changed").GetBoolean());
-        var repeated = await adminClient.PostAsJsonAsync(Route(candidate.Id), new { reason = Reason });
-        Assert.Equal(HttpStatusCode.OK, repeated.StatusCode);
-        Assert.False((await repeated.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("changed").GetBoolean());
-
-        await using (var scope = host.Factory.Services.CreateAsyncScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
-            var audit = await db.OutboxMessages.SingleAsync(x => x.Type == "admin.user-role-action");
-            using var payload = JsonDocument.Parse(audit.PayloadJson);
-            Assert.Equal(admin.Id, payload.RootElement.GetProperty("actorId").GetGuid());
-            Assert.Equal(candidate.Id, payload.RootElement.GetProperty("entityId").GetGuid());
-            Assert.Equal("User", payload.RootElement.GetProperty("before").GetString());
-            Assert.Equal("Admin", payload.RootElement.GetProperty("after").GetString());
-            Assert.Equal(Reason, payload.RootElement.GetProperty("reason").GetString());
-        }
-        Assert.Equal(HttpStatusCode.Unauthorized, (await candidateClient.GetAsync("/api/auth/me")).StatusCode);
-        await LoginAsync(candidateClient, candidate.Email);
-        var users = await candidateClient.GetFromJsonAsync<JsonElement>("/api/admin/users");
-        var row = users.EnumerateArray().Single(x => x.GetProperty("id").GetGuid() == candidate.Id);
-        Assert.Equal("Admin", row.GetProperty("role").GetString());
-        Assert.True(row.GetProperty("passwordLoginEnabled").GetBoolean());
-        Assert.False(row.TryGetProperty("passwordHash", out _));
-        Assert.Equal(HttpStatusCode.OK, (await candidateClient.PostAsJsonAsync(Route(third.Id), new { reason = Reason })).StatusCode);
-    }
+    // Administrator sessions are separate (ADR 0004). An email seeded as an administrator signs in through the
+    // administrator endpoint, and that client then uses administrator CSRF tokens.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> AdminEmails = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<HttpClient, object> AdminClients = new();
 
     [Fact]
-    public async Task Promotion_requires_admin_authentication_and_csrf()
+    public async Task Promotion_of_a_client_is_retired_and_changes_nothing()
     {
         await using var host = await Host.CreateAsync();
         var admin = await host!.SeedUserAsync(admin: true);
         var candidate = await host.SeedUserAsync();
         using var anonymous = host.Client();
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync(Route(candidate.Id), new { reason = Reason })).StatusCode);
-        using var user = host.Client();
-        await LoginAsync(user, candidate.Email);
-        Assert.Equal(HttpStatusCode.Forbidden, (await user.PostAsJsonAsync(Route(candidate.Id), new { reason = Reason })).StatusCode);
-        using var actor = host.Client();
-        await LoginAsync(actor, admin.Email);
-        actor.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
-        var rejected = await actor.PostAsJsonAsync(Route(candidate.Id), new { reason = Reason });
-        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
-        Assert.Equal("csrf_validation_failed", (await rejected.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
-        await CsrfAsync(actor);
-        // A token for another authenticated identity must not authorize this admin's request either.
-        actor.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
-        actor.DefaultRequestHeaders.Add("X-CSRF-TOKEN", user.DefaultRequestHeaders.GetValues("X-CSRF-TOKEN"));
-        Assert.Equal(HttpStatusCode.BadRequest, (await actor.PostAsJsonAsync(Route(candidate.Id), new { reason = Reason })).StatusCode);
-        await using var scope = host.Factory.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
-        Assert.Equal(UserRole.User, (await db.Users.SingleAsync(x => x.Id == candidate.Id)).Role);
-        Assert.False(await db.OutboxMessages.AnyAsync(x => x.Type == "admin.user-role-action"));
-    }
-
-    [Theory]
-    [InlineData("blocked", HttpStatusCode.Conflict, "user_blocked")]
-    [InlineData("external", HttpStatusCode.Conflict, "admin_password_login_required")]
-    [InlineData("reason", HttpStatusCode.BadRequest, "admin_reason_required")]
-    [InlineData("missing", HttpStatusCode.NotFound, "user_not_found")]
-    public async Task Invalid_promotions_do_not_change_role_or_write_audit(string scenario, HttpStatusCode status, string error)
-    {
-        await using var host = await Host.CreateAsync();
-        var admin = await host!.SeedUserAsync(admin: true);
-        var candidate = await host.SeedUserAsync(blocked: scenario == "blocked", external: scenario == "external");
         using var client = host.Client();
         await LoginAsync(client, admin.Email);
-        var response = await client.PostAsJsonAsync(Route(scenario == "missing" ? Guid.NewGuid() : candidate.Id),
-            new { reason = scenario == "reason" ? "---" : Reason });
-        Assert.Equal(status, response.StatusCode);
-        Assert.Equal(error, (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        Assert.Equal(HttpStatusCode.Gone, (await client.PostAsJsonAsync(Route(candidate.Id), new { reason = Reason })).StatusCode);
         await using var scope = host.Factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
         Assert.Equal(UserRole.User, (await db.Users.SingleAsync(x => x.Id == candidate.Id)).Role);
-        Assert.False(await db.OutboxMessages.AnyAsync(x => x.Type == "admin.user-role-action"));
+        Assert.False(await db.AdminAccounts.AnyAsync(x => x.Id == candidate.Id));
     }
 
-    [Theory]
-    [InlineData("block")]
-    [InlineData("promote-admin")]
-    public async Task Postgres_serializes_promotion_with_block_and_duplicate_delivery(string competingAction)
+    [Fact]
+    public async Task A_client_session_never_reaches_an_administrator_endpoint()
     {
+        await using var host = await Host.CreateAsync();
+        var user = await host!.SeedUserAsync();
+        using var client = host.Client();
+        await LoginAsync(client, user.Email);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/admin/clients/users")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/admin/auth/me")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Postgres_serializes_block_with_duplicate_delivery()
+    {
+        // The block command takes a PostgreSQL row lock; EF InMemory cannot execute it.
         await using var host = await Host.CreateAsync(postgres: true);
         if (host is null) return;
         var admin = await host.SeedUserAsync(admin: true);
@@ -133,52 +71,34 @@ public sealed partial class UserAdministrationTests
         using var second = host.Client();
         await LoginAsync(first, admin.Email);
         await LoginAsync(second, admin.Email);
+        var responses = await Task.WhenAll(
+            first.PostAsJsonAsync($"/api/admin/users/{candidate.Id}/block", new { reason = Reason }),
+            second.PostAsJsonAsync($"/api/admin/users/{candidate.Id}/block", new { reason = Reason }));
+        Assert.All(responses, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
         await using var scope = host.Factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
-        await using var barrier = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-        await db.Users.FromSqlRaw(AdminReadEndpoints.BlockUserLockSql, candidate.Id).SingleAsync();
-        var promotion = first.PostAsJsonAsync(Route(candidate.Id), new { reason = Reason });
-        var competing = second.PostAsJsonAsync($"/api/admin/users/{candidate.Id}/{competingAction}", new { reason = Reason });
-        try
-        {
-            await Task.Delay(150);
-            Assert.False(promotion.IsCompleted);
-            Assert.False(competing.IsCompleted);
-        }
-        finally { await barrier.CommitAsync(); }
-        var responses = await Task.WhenAll(promotion, competing).WaitAsync(TimeSpan.FromSeconds(20));
-        db.ChangeTracker.Clear();
-        var saved = await db.Users.SingleAsync(x => x.Id == candidate.Id);
-        if (competingAction == "block")
-        {
-            Assert.Contains(responses, response => response.StatusCode == HttpStatusCode.OK);
-            Assert.Contains(responses, response => response.StatusCode == HttpStatusCode.Conflict);
-            Assert.False(saved.Role == UserRole.Admin && saved.IsBlocked);
-        }
-        else
-        {
-            Assert.All(responses, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
-            Assert.Equal(UserRole.Admin, saved.Role);
-            Assert.Equal(1, await db.OutboxMessages.CountAsync(x => x.Type == "admin.user-role-action"));
-        }
+        Assert.True((await db.Users.SingleAsync(x => x.Id == candidate.Id)).IsBlocked);
     }
 
     private static async Task LoginAsync(HttpClient client, string email)
     {
+        var admin = AdminEmails.ContainsKey(email);
+        if (admin) AdminClients.AddOrUpdate(client, new object());
         await CsrfAsync(client);
-        var response = await client.PostAsJsonAsync("/api/auth/login", new { email, password = Password });
+        var response = await client.PostAsJsonAsync(admin ? "/api/admin/auth/login" : "/api/auth/login", new { email, password = Password });
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         await CsrfAsync(client);
     }
 
     private static async Task CsrfAsync(HttpClient client)
     {
-        var token = await client.GetFromJsonAsync<JsonElement>("/api/auth/csrf");
+        var path = AdminClients.TryGetValue(client, out _) ? "/api/admin/auth/csrf" : "/api/auth/csrf";
+        var token = await client.GetFromJsonAsync<JsonElement>(path);
         client.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
         client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", token.GetProperty("token").GetString());
     }
 
-    private sealed class Host(WebApplicationFactory<Program> factory, string? adminConnection, string? databaseName) : IAsyncDisposable
+    private sealed partial class Host(WebApplicationFactory<Program> factory, string? adminConnection, string? databaseName) : IAsyncDisposable
     {
         public WebApplicationFactory<Program> Factory { get; } = factory;
         public HttpClient Client() => Factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
@@ -224,18 +144,31 @@ public sealed partial class UserAdministrationTests
             catch { await result.DisposeAsync(); throw; }
         }
 
-        public async Task<User> SeedUserAsync(bool admin = false, bool blocked = false, bool external = false, bool superAdmin = false)
+        public async Task<User> SeedUserAsync(bool admin = false, bool blocked = false, bool external = false, bool superAdmin = false,
+            Guid? whiteLabelId = null)
         {
             await using var scope = Factory.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
             var now = DateTimeOffset.UtcNow;
             var email = $"user-{Guid.NewGuid():N}@example.test";
-            var user = external ? User.RegisterExternal(email, "Test user", now) : User.Register(email, "Test user", now);
-            if (!external) user.SetPasswordHash(scope.ServiceProvider.GetRequiredService<IPasswordHasher<User>>().HashPassword(user, Password), now);
-            if (admin) user.PromoteToAdmin(now);
-            if (superAdmin) user.PromoteToSuperAdmin(now);
+            var user = whiteLabelId is { } brand
+                ? User.RegisterNew(external ? Account.CreateExternal(email, now) : Account.CreateWithPassword(email, now), brand,
+                    User.GeneratedHandle(Guid.NewGuid()), "Test user", now)
+                : external ? User.RegisterExternal(email, "Test user", now) : User.Register(email, "Test user", now);
+            if (!external) user.SetPasswordHash(scope.ServiceProvider.GetRequiredService<IPasswordHasher<Account>>().HashPassword(user.Account!, Password), now);
             if (blocked) user.Block(now);
             db.AddRange(user, WalletAccount.CreateUser(user.Id, now));
+            if (admin || superAdmin)
+            {
+                // A platform administrator with the same identifier and email, so audit actors read naturally.
+                var account = superAdmin
+                    ? AdminAccount.CreateSuperAdmin(email, "Test admin", WhiteLabel.PlatformId, AdminPermissions.PlatformAdminRoleId, now)
+                    : AdminAccount.Create(email, "Test admin", WhiteLabel.PlatformId, AdminPermissions.PlatformAdminRoleId, null, now);
+                account.SetPasswordHash(scope.ServiceProvider.GetRequiredService<IPasswordHasher<AdminAccount>>().HashPassword(account, Password), now);
+                db.AdminAccounts.Add(account);
+                db.Entry(account).Property(x => x.Id).CurrentValue = user.Id;
+                AdminEmails[email] = true;
+            }
             await db.SaveChangesAsync();
             return user;
         }

@@ -4,7 +4,7 @@ import { metricNames, type ClientMetric, type ClientUser } from "./client-operat
 // New workflows start empty in demo mode. No invented KYC, bank transactions or login evidence.
 export function mockClientData(resource: string, rawQuery: string): unknown {
   const query = new URLSearchParams(rawQuery); const now = new Date().toISOString();
-  let users: ClientUser[] = userRows.map(u => ({ id: u.id, accountId: `wallet-${u.id}`, displayName: u.displayName,
+  let users: ClientUser[] = userRows.map(u => ({ id: u.id, accountId: `wallet-${u.id}`, whiteLabelId: "6f1b8c9e-0000-4000-8000-000000000001", whiteLabelName: "Premarex", displayName: u.displayName,
     email: u.email, role: u.role, passwordLoginEnabled: u.passwordLoginEnabled, status: u.status === "blocked" ? "blocked" : "active",
     country: null, phone: null, isPartner: false, partnerSince: null, note: null, revision: 0, joinedAt: u.joinedAt,
     lastVisit: null, lastTrade: null, verificationStatus: "Unverified", balanceAtoms: u.balanceAtoms + u.reservedAtoms,

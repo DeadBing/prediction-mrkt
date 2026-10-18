@@ -402,8 +402,7 @@ public sealed partial class PostgresTradingRaceTests
             predictionEvent.Id, market.Id, "BTC-USDT", start, Now, start);
         job.MarkTrading(start);
         job.MarkAwaitingCandle(Now);
-        var admin = User.RegisterExternal("hourly-admin@example.test", "Hourly admin", start);
-        admin.PromoteToAdmin(start);
+        var admin = TestAdmins.Platform("hourly-admin@example.test", "Hourly admin", start);
         await using (var seedDb = database.CreateDbContext())
         {
             seedDb.AddRange(category, predictionEvent, market, job, admin);
@@ -566,6 +565,7 @@ public sealed partial class PostgresTradingRaceTests
             modelBuilder.Entity<PositionMovement>().Ignore(x => x.RealizedPnlAtoms);
             modelBuilder.Entity<User>().Ignore(x => x.IsSuperAdmin);
             modelBuilder.Entity<MarketMakerCapital>().Ignore(x => x.PnlBasisVersion);
+            TenancyTestModel.IgnoreTenancy(modelBuilder);
         }
     }
 
@@ -660,9 +660,7 @@ public sealed partial class PostgresTradingRaceTests
                 "2.8%", 2.8m, "2.7%", 2.7m, confirmedAt.AddHours(-4));
             release.AttachMarketGroup(predictionEvent.Id, 0.01m, confirmedAt.AddHours(-4));
 
-            var admin = User.RegisterExternal(
-                $"economic-admin-{Guid.NewGuid():N}@example.test", "economic-admin", confirmedAt.AddHours(-4));
-            admin.PromoteToAdmin(confirmedAt.AddHours(-3));
+            var admin = TestAdmins.Platform($"economic-admin-{Guid.NewGuid():N}@example.test", "economic-admin", confirmedAt.AddHours(-4));
             var user = User.RegisterExternal(
                 $"economic-user-{Guid.NewGuid():N}@example.test", "economic-user", confirmedAt.AddHours(-4));
             var userWallet = WalletAccount.CreateUser(user.Id, confirmedAt.AddHours(-4));

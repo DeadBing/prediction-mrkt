@@ -121,8 +121,7 @@ public sealed class ForexMarketAutomationTests
     public async Task Forex_resolution_uses_frozen_strike_and_equal_final_price_selects_no()
     {
         await using var db = CreateDb();
-        var admin = User.Register("forex-admin@premarex.test", "Forex Admin", YearStart);
-        admin.PromoteToAdmin(YearStart);
+        var admin = TestAdmins.Platform("forex-admin@premarex.test", "Forex Admin", YearStart);
         var eventId = Guid.NewGuid();
         var end = YearStart.AddDays(1);
         var market = Market.Create(eventId, "eur-usd-day", "EUR/USD day", "Immutable rules",
@@ -168,8 +167,7 @@ public sealed class ForexMarketAutomationTests
         var end = start.AddHours(1);
         var now = end.AddMinutes(3);
         await using var db = CreateDb();
-        var admin = User.Register("rest-stability-admin@premarex.test", "REST Stability Admin", start);
-        admin.PromoteToAdmin(start);
+        var admin = TestAdmins.Platform("rest-stability-admin@premarex.test", "REST Stability Admin", start);
         var eventId = Guid.NewGuid();
         var market = Market.Create(eventId, "eur-usd-rest-stability", "EUR/USD REST stability", "Rules",
             MarketTemplate.PriceDirection, start, end, start,
@@ -248,8 +246,7 @@ public sealed class ForexMarketAutomationTests
     public async Task Resolution_pass_still_resolves_a_materialized_pre_cutover_legacy_symbol()
     {
         await using var db = CreateDb();
-        var admin = User.Register("legacy-forex-admin@premarex.test", "Legacy Forex Admin", YearStart);
-        admin.PromoteToAdmin(YearStart);
+        var admin = TestAdmins.Platform("legacy-forex-admin@premarex.test", "Legacy Forex Admin", YearStart);
         var eventId = Guid.NewGuid();
         var end = YearStart.AddDays(1);
         var market = Market.Create(eventId, "legacy-gbp-usd-day", "GBP/USD day", "Immutable rules",

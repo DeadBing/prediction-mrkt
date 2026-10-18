@@ -14,7 +14,7 @@ public sealed class PasswordAndClaimsTests
         var hasher = new PasswordHasher<User>();
         var hash = hasher.HashPassword(user, "StrongPassword1!");
         user.SetPasswordHash(hash, now);
-        var storedHash = Assert.IsType<string>(user.PasswordHash);
+        var storedHash = Assert.IsType<string>(user.Account!.PasswordHash);
 
         Assert.NotEqual("StrongPassword1!", storedHash);
         Assert.NotEqual(PasswordVerificationResult.Failed, hasher.VerifyHashedPassword(user, storedHash, "StrongPassword1!"));
@@ -35,15 +35,15 @@ public sealed class PasswordAndClaimsTests
         var now = DateTimeOffset.UtcNow;
         var user = User.Register("admin@example.com", "admin_test", "Admin Test", now);
         user.SetPasswordHash("password-hash-before-rotation", now);
-        var cookieVersion = AuthEndpoints.CredentialVersion(user);
+        var cookieVersion = AuthEndpoints.CredentialVersion(user.Account!);
 
-        Assert.True(AuthEndpoints.CredentialVersionMatches(user, cookieVersion));
-        Assert.False(AuthEndpoints.CredentialVersionMatches(user, null));
+        Assert.True(AuthEndpoints.CredentialVersionMatches(user.Account!, cookieVersion));
+        Assert.False(AuthEndpoints.CredentialVersionMatches(user.Account!, null));
 
         user.SetPasswordHash("password-hash-after-rotation", now.AddSeconds(1));
 
-        Assert.False(AuthEndpoints.CredentialVersionMatches(user, cookieVersion));
-        Assert.True(AuthEndpoints.CredentialVersionMatches(user, AuthEndpoints.CredentialVersion(user)));
+        Assert.False(AuthEndpoints.CredentialVersionMatches(user.Account!, cookieVersion));
+        Assert.True(AuthEndpoints.CredentialVersionMatches(user.Account!, AuthEndpoints.CredentialVersion(user.Account!)));
     }
 
     [Fact]
@@ -52,13 +52,13 @@ public sealed class PasswordAndClaimsTests
         var now = DateTimeOffset.UtcNow;
         var user = User.Register("legacy@example.com", "legacy_test", "Legacy Test", now);
         user.SetPasswordHash("password-hash", now);
-        var version = AuthEndpoints.CredentialVersion(user);
-        var stale = AuthEndpoints.CredentialVersion(User.Register("other@example.com", "other", now));
+        var version = AuthEndpoints.CredentialVersion(user.Account!);
+        var stale = AuthEndpoints.CredentialVersion(User.Register("other@example.com", "other", now).Account!);
 
         var legacyOnly = new ClaimsPrincipal(new ClaimsIdentity(
             [new Claim(AuthEndpoints.LegacyCredentialVersionClaim, version)], "test"));
         Assert.Equal(version, AuthEndpoints.ReadCredentialVersion(legacyOnly));
-        Assert.True(AuthEndpoints.CredentialVersionMatches(user, AuthEndpoints.ReadCredentialVersion(legacyOnly)));
+        Assert.True(AuthEndpoints.CredentialVersionMatches(user.Account!, AuthEndpoints.ReadCredentialVersion(legacyOnly)));
 
         var both = new ClaimsPrincipal(new ClaimsIdentity(
         [
@@ -73,7 +73,7 @@ public sealed class PasswordAndClaimsTests
     [Fact]
     public void Legacy_credential_claim_is_adopted_onto_the_current_claim_type()
     {
-        var version = AuthEndpoints.CredentialVersion(User.Register("adopt@example.com", "adopt", DateTimeOffset.UtcNow));
+        var version = AuthEndpoints.CredentialVersion(User.Register("adopt@example.com", "adopt", DateTimeOffset.UtcNow).Account!);
         var legacy = new ClaimsPrincipal(new ClaimsIdentity(
         [
             new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()),

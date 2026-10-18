@@ -15,7 +15,7 @@ public static class ResolutionCorrectionEndpoints
     {
         var admin = endpoints.MapGroup("/api/admin")
             .WithTags("Admin operations")
-            .RequireAuthorization(AuthPolicies.Admin);
+            .RequireAuthorization(AuthPolicies.Admin).RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.PlatformMarkets);
         admin.MapGet("/resolution-incidents", GetIncidentsAsync)
             .WithName("GetResolutionIncidents");
         admin.MapGet("/resolution-corrections", GetCorrectionsAsync)

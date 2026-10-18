@@ -1,3 +1,4 @@
+using PredictionMarket.Infrastructure.Administration;
 using System.Data;
 using System.Security.Cryptography;
 using System.Text;
@@ -387,8 +388,7 @@ internal sealed class EfMarketMakerService(
 
     private async Task RequireSuperAdminAsync(Guid actorId, CancellationToken ct)
     {
-        if (!await db.Users.AsNoTracking().AnyAsync(x => x.Id == actorId && x.Role == UserRole.Admin &&
-                x.IsSuperAdmin && !x.IsBlocked, ct)) throw new DomainException("mm_super_admin_required");
+        if (!await AdminActors.IsActiveSuperAdminAsync(db, actorId, ct)) throw new DomainException("mm_super_admin_required");
     }
 
     private async Task<MarketMakerRefreshResult> EnforceDisabledRuntimeAsync(Guid marketId, CancellationToken cancellationToken)
@@ -497,10 +497,8 @@ internal sealed class EfMarketMakerService(
     private async Task AuditSwitchAsync(Guid marketId, Guid actorId, string reason, string before, CancellationToken ct)
     {
         // Lock the actor after cancellation's wallet locks; never invert the trading lock order.
-        var actor = db.Database.IsNpgsql()
-            ? await db.Users.FromSqlInterpolated($"SELECT * FROM users WHERE \"Id\" = {actorId} FOR UPDATE").SingleOrDefaultAsync(ct)
-            : await db.Users.SingleOrDefaultAsync(x => x.Id == actorId, ct);
-        if (actor is null || actor.Role != UserRole.Admin || actor.IsBlocked) throw new DomainException("mm_capital_admin_required");
+        var actor = await AdminActors.LockAsync(db, actorId, ct);
+        if (!AdminActors.IsActivePlatformAdmin(actor)) throw new DomainException("mm_capital_admin_required");
         var after = await db.MarketMakerConfigs.AsNoTracking().SingleAsync(x => x.MarketId == marketId, ct);
         var now = clock.GetUtcNow();
         db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.mm-switch", JsonSerializer.Serialize(new

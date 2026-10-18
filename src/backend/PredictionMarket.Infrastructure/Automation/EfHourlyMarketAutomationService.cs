@@ -1,3 +1,4 @@
+using PredictionMarket.Infrastructure.Administration;
 using System.Data;
 using System.Globalization;
 using System.Text.Json;
@@ -893,8 +894,7 @@ internal sealed class EfHourlyMarketAutomationService(
                               market.SourceProvider
                           }).Take(100).ToListAsync(cancellationToken);
         if (jobs.Count == 0) return new ResolutionPassResult(0, 0, 0);
-        var adminId = await db.Users.AsNoTracking().Where(x => x.Role == UserRole.Admin && !x.IsBlocked)
-            .OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(cancellationToken);
+        var adminId = await AdminActors.FindAutomationActorAsync(db, cancellationToken);
         var resolved = 0; var retried = 0; var failed = 0;
         foreach (var job in jobs)
         {
@@ -997,7 +997,7 @@ internal sealed class EfHourlyMarketAutomationService(
                 await db.SaveChangesAsync(cancellationToken);
                 if (transaction is not null) await transaction.CommitAsync(cancellationToken); return PersistResolutionOutcome.Retry;
             }
-            if (!await db.Users.AnyAsync(x => x.Id == adminId && x.Role == UserRole.Admin && !x.IsBlocked, cancellationToken))
+            if (!await AdminActors.IsActivePlatformAdminAsync(db, adminId, cancellationToken))
             {
                 job.ScheduleRetry("The configured automation actor is no longer an active administrator.", now.Add(retryDelay), now);
                 await db.SaveChangesAsync(cancellationToken);

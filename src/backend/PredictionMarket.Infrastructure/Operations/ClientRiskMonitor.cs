@@ -15,6 +15,8 @@ public static class ClientRiskMonitor
         var recentSessions = db.ClientSessions.Where(x => x.LastActiveAt >= month && x.LastActiveAt <= now);
         foreach (var rule in rules)
         {
+            // Shared IP, device and identity rules count distinct people (login accounts), not clients: one person
+            // registered on several white labels is not a multi-account signal by itself.
             var threshold = rule.Threshold;
             var candidates = rule.Code switch
             {
@@ -25,11 +27,11 @@ public static class ClientRiskMonitor
                 "withdrawal_ratio" => users.Where(x => x.TotalDepositsAtoms > 0 && db.ClientPayments.Any(p => p.UserId == x.Id && p.Direction == PaymentDirection.Withdrawal && p.CreatedAt >= day && p.CreatedAt <= now &&
                     (p.Status == PaymentStatus.Requested || p.Status == PaymentStatus.Pending || p.Status == PaymentStatus.Processing || p.Status == PaymentStatus.Completed) && (decimal)p.AmountAtoms * 100 >= (decimal)x.TotalDepositsAtoms * threshold)),
                 "shared_ip" => users.Where(x => recentSessions.Any(s => s.UserId == x.Id && s.Ip != "unknown" &&
-                    recentSessions.Where(o => o.Ip == s.Ip).Select(o => o.UserId).Distinct().Count() >= threshold)),
+                    recentSessions.Where(o => o.Ip == s.Ip).Join(db.Users, o => o.UserId, o => o.Id, (_, o) => o.AccountId).Distinct().Count() >= threshold)),
                 "shared_device" => users.Where(x => recentSessions.Any(s => s.UserId == x.Id &&
-                    recentSessions.Where(o => o.DeviceId == s.DeviceId).Select(o => o.UserId).Distinct().Count() >= threshold)),
-                "shared_identity" => users.Where(x => db.Users.Count(o => o.NormalizedEmail == x.Email.ToUpper()) >= threshold ||
-                    (x.Phone != null && db.ClientDetails.Count(o => o.Phone == x.Phone) >= threshold)),
+                    recentSessions.Where(o => o.DeviceId == s.DeviceId).Join(db.Users, o => o.UserId, o => o.Id, (_, o) => o.AccountId).Distinct().Count() >= threshold)),
+                "shared_identity" => users.Where(x => db.Users.Where(o => o.NormalizedEmail == x.Email.ToUpper()).Select(o => o.AccountId).Distinct().Count() >= threshold ||
+                    (x.Phone != null && db.ClientDetails.Where(o => o.Phone == x.Phone).Join(db.Users, o => o.UserId, o => o.Id, (_, o) => o.AccountId).Distinct().Count() >= threshold)),
                 "rapid_withdrawal" => users.Where(x => db.ClientPayments.Any(p => p.UserId == x.Id && p.Direction == PaymentDirection.Withdrawal && p.CreatedAt >= day && p.CreatedAt <= now &&
                     db.ClientPayments.Any(d => d.UserId == x.Id && d.Direction == PaymentDirection.Deposit && d.Status == PaymentStatus.Completed && d.UpdatedAt <= p.CreatedAt && d.UpdatedAt >= p.CreatedAt.AddMinutes(-threshold)))),
                 "trading_volume" => users.Where(x => db.Fills.Where(f => (f.BuyerAccountId == x.AccountId || f.SellerAccountId == x.AccountId) && f.CreatedAt >= day && f.CreatedAt <= now).Sum(f => (long?)f.GrossAtoms) >= threshold),

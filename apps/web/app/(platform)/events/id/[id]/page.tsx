@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
+import { serverSitePath } from "@/lib/server-white-label";
 import { EventPageContent } from "@/components/event-page-content";
 import { predictionMarketApi } from "@/lib/api";
 import { economicReleaseEventTitle } from "@/lib/economic-release-copy";
@@ -42,7 +43,7 @@ export default async function EventByIdPage({ params }: EventByIdPageProps) {
   // An event that carries a single question adds a navigation step without adding information, so it collapses
   // to that market. The same rule keeps legacy container events out of the grouped view.
   if (predictionEvent.grouping === "none" || predictionEvent.markets.length < 2) {
-    redirect(`/markets/id/${predictionEvent.markets[0].id}`);
+    redirect(await serverSitePath(`/markets/id/${predictionEvent.markets[0].id}`));
   }
 
   return <EventPageContent event={predictionEvent} />;

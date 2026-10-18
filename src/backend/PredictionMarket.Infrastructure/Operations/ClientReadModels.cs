@@ -9,6 +9,10 @@ public sealed class ClientRow
 {
     public Guid Id { get; init; }
     public Guid AccountId { get; init; }
+    /// <summary>The login account (person) owning this client; equal for one person's clients on several white labels.</summary>
+    public Guid LoginAccountId { get; init; }
+    public Guid WhiteLabelId { get; init; }
+    public string WhiteLabelName { get; init; } = "";
     public string DisplayName { get; init; } = "";
     public string Email { get; init; } = "";
     public UserRole Role { get; init; }
@@ -64,17 +68,32 @@ public static class ClientReadModels
                 .Select(f => (int?)f.PriceAtoms).FirstOrDefault() ?? o.InitialProbabilityBps)
         };
 
-    public static IQueryable<ClientRow> Users(PredictionMarketDbContext db, DateTimeOffset now)
+    /// <summary>
+    /// Client rows, optionally restricted to one white label. Every white-label administrator read goes through the
+    /// restricted form, so a client of another white label is never part of the queried set.
+    /// </summary>
+    public static IQueryable<ClientRow> Users(PredictionMarketDbContext db, DateTimeOffset now, Guid? whiteLabelId)
+    {
+        var users = db.Users.AsNoTracking();
+        if (whiteLabelId is { } scope) users = users.Where(x => x.WhiteLabelId == scope);
+        return Users(db, now, users);
+    }
+
+    public static IQueryable<ClientRow> Users(PredictionMarketDbContext db, DateTimeOffset now) => Users(db, now, db.Users.AsNoTracking());
+
+    private static IQueryable<ClientRow> Users(PredictionMarketDbContext db, DateTimeOffset now, IQueryable<PredictionMarket.Domain.Identity.User> source)
     {
         var positions = Positions(db);
-        return from u in db.Users.AsNoTracking()
+        return from u in source
                join p in db.UserProfiles.AsNoTracking() on u.Id equals p.UserId
                join w in db.WalletAccounts.AsNoTracking() on u.Id equals w.OwnerUserId
                join d in db.ClientDetails.AsNoTracking() on u.Id equals d.UserId into details
                from d in details.DefaultIfEmpty()
                select new ClientRow
                {
-                   Id = u.Id, AccountId = w.Id, DisplayName = p.DisplayName, Email = u.Email, Role = u.Role,
+                   Id = u.Id, AccountId = w.Id, LoginAccountId = u.AccountId, WhiteLabelId = u.WhiteLabelId,
+                   WhiteLabelName = db.WhiteLabels.Where(l => l.Id == u.WhiteLabelId).Select(l => l.Name).FirstOrDefault() ?? "Premarex",
+                   DisplayName = p.DisplayName, Email = u.Email, Role = u.Role,
                    PasswordLoginEnabled = u.PasswordLoginEnabled, Status = u.IsBlocked ? "blocked" : "active",
                    Country = d == null ? null : d.Country, Phone = d == null ? null : d.Phone,
                    IsPartner = d != null && d.IsPartner, PartnerSince = d == null ? null : d.PartnerSince,

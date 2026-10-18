@@ -15,6 +15,7 @@ These instructions apply to the entire repository. Keep this file concise and en
    - automated natural markets (earthquakes and daily temperature): `docs/natural-market-contract.md`;
    - automated football match-winner markets: `docs/football-odds-market-contract.md`;
    - white-label tenants and colour schemes: `docs/white-label-contract.md`;
+   - white-label tenancy of clients, administrators, permissions and market visibility: `docs/adr/0004-white-label-tenancy.md`;
    - release limitations: `docs/premarex-v2.1-audit.md`.
 3. Trace behavior end to end: domain, application contracts, infrastructure, API/worker, public web, admin, mocks, documentation, and tests. Do not fix only the first visible layer.
 4. Before implementation, consider boundary time, retry, restart, slow I/O, duplicate delivery, concurrent commands, safe-stop, existing production rows, migration upgrade, rollback, and rolling deployment.

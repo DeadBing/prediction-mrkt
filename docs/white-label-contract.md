@@ -4,6 +4,8 @@ This document is the normative contract for white-label tenants and their colour
 
 Scope boundary: a white label is **presentation identity**. It does not partition economic state. Markets, events, orders, fills, positions, collateral, wallets, journals, resolutions and settlements stay platform-wide and hold no white-label reference. Introducing one is a separate change that needs its own ADR, migration, backfill and race tests — it must not be smuggled in as a branding follow-up.
 
+[ADR 0004](adr/0004-white-label-tenancy.md) is that separate decision. It binds every client (`users` row) to a white label and scopes administrators, permissions and catalog visibility by white label, while markets, order books, collateral, resolutions and settlements stay platform-wide. Until each of its phases lands, this document describes the current behaviour; each phase updates the affected section here.
+
 ## Tables
 
 Schema history: `20260901111357_WhiteLabelBranding` created both tables; `20260908141357_WhiteLabelOwner` added the nullable `OwnerUserId`; `20261017121002_WhiteLabelVisibility` added the nullable `DisabledAt` and `ck_whitelabels_default_enabled`. All are additive, so old API and worker binaries keep working unchanged during a rolling deploy, and the upgrade adopts existing operator-created tenants as ownerless — which is exactly what they are.
@@ -99,17 +101,18 @@ Implemented in `src/backend/PredictionMarket.Api/WhiteLabelEndpoints.cs`. Reads 
 | --- | --- | --- |
 | `GET /api/whitelabels/{slug}` | public | One `Active` tenant. Branding plus one `colorSchemes` entry per stored mode, each with its `cssUrl`. |
 | `GET /api/whitelabels/{slug}/theme.css?mode=dark\|light` | public | That mode's palette as `text/css`. |
-| `GET /api/whitelabels/preview/{id}` | public | One brand by identifier, **any status**, with full palettes. |
+| `GET /api/whitelabels/preview/{id}` | public | One brand by identifier in `Draft` or `Active`, with full palettes; a suspended or switched-off brand is `404`. |
 | `POST /api/whitelabels/drafts` | User + CSRF + rate limit | Creates a `Draft` owned by the caller, brand and palettes in one request. |
 | `PUT /api/whitelabels/drafts/{id}` | User + CSRF + rate limit | Replaces an own `Draft`. |
-| `GET /api/admin/whitelabels` | Admin | Every status with full palettes and the author. Bounded by `limit`, reported next to the true `total`. |
+| `GET /api/admin/whitelabels` | Admin | Every status with full palettes and the author, bounded by `limit` next to the true `total`. A white-label administrator receives only its own brand. |
 | `GET /api/admin/whitelabels/{id}` | Admin | One tenant in any status, in exactly the catalog row shape; `404` when absent. |
 | `POST /api/admin/whitelabels` | Admin + CSRF | Creates a `Draft` tenant. |
-| `PUT /api/admin/whitelabels/{id}` | Admin + CSRF | Full mutable representation, including the target status. |
+| `PUT /api/admin/whitelabels/{id}` | `wl-settings.manage` + CSRF | Full mutable representation, including the target status. Only the super admin may change status or host; a white-label administrator reaches only its own brand. |
 | `POST /api/admin/whitelabels/{id}/colorschemes` | Admin + CSRF | Upsert of one mode's palette. |
 | `POST /api/admin/whitelabels/{id}/media/{logo\|logo-dark\|favicon}` | Admin + CSRF + rate limit | Stores one brand image and returns `{ mediaUrl }`; does not change the brand. |
-| `POST /api/admin/whitelabels/{id}/disable` | Admin + CSRF | Switches the brand off the site; returns `{ id, disabledAt }`. |
-| `POST /api/admin/whitelabels/{id}/enable` | Admin + CSRF | Puts it back on the site; returns `{ id, disabledAt: null }`. |
+| `POST /api/admin/whitelabels/{id}/disable` | Super admin + CSRF | Switches the brand off the site and cancels its clients' active orders; returns `{ id, disabledAt }`. |
+| `POST /api/admin/whitelabels/{id}/enable` | Super admin + CSRF | Puts it back on the site; returns `{ id, disabledAt: null }`. |
+| `GET/PUT /api/admin/whitelabels/{id}/catalog-access…`, `PUT …/markets-enabled` | see [ADR 0004](adr/0004-white-label-tenancy.md) | Trading Settings: which categories and events the brand shows. |
 
 Required behavior:
 
@@ -161,14 +164,14 @@ No schema migration or response-field change is needed. Old readers accept the s
 
 ## The preview read
 
-`GET /api/whitelabels/preview/{id}` serves any status, including `Draft`. The unguessable identifier is the capability, which is why the response carries no owner, no host and no fallback flag — it is a link handed to whoever built the brand, not proof of operator access. `robots: noindex` is set on the page for the same reason.
+`GET /api/whitelabels/preview/{id}` serves `Draft` and `Active` brands. A suspended brand, like a switched-off one, is `404`: a deactivated white label does not exist for its visitors (ADR 0004). The unguessable identifier is the capability, which is why the response carries no owner, no host and no fallback flag — it is a link handed to whoever built the brand, not proof of operator access. `robots: noindex` is set on the page for the same reason.
 
 ## Frontend surfaces
 
 | Surface | Path | Notes |
 | --- | --- | --- |
 | Constructor | `apps/web/app/(platform)/white-labels/constructor` | Six colour choices, brand fields, live preview, one save button. |
-| Brand home | `apps/web/app/white-labels/[id]` | **The platform's own home page**, repainted. |
+| Brand home | `apps/web/app/white-labels/[brandId]` | **The platform's own home page**, repainted, plus brand copies of register, login, portfolio, leaderboard, markets, events and profiles (ADR 0004). |
 | Operator catalog | `apps/admin/src/app/white-labels` | Every brand with status, domain, author and palette swatches. |
 | Operator settings | `apps/admin/src/app/white-labels/[id]` | Branding of one brand: name, support email, default language, logo, dark-theme logo, favicon, and both palettes with the header background. |
 

@@ -5,6 +5,7 @@ using System.Text;
 using Microsoft.EntityFrameworkCore;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Application.Automation;
+using PredictionMarket.Domain.Administration;
 using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Resolution;
@@ -23,20 +24,24 @@ public static class AdminReadEndpoints
     {
         var admin = endpoints.MapGroup("/api/admin").WithTags("Admin operations").RequireAuthorization(AuthPolicies.Admin);
 
-        admin.MapGet("/dashboard", GetDashboardAsync);
-        admin.MapGet("/events", GetEventsAsync);
-        admin.MapGet("/events/{id:guid}", GetEventAsync);
-        admin.MapGet("/markets/{id:guid}/monitor", GetMarketMonitorPageAsync);
-        admin.MapGet("/resolutions/pending", GetPendingResolutionsAsync);
-        admin.MapGet("/users", GetUsersAsync);
-        admin.MapGet("/jobs", GetJobsAsync);
-        admin.MapGet("/economic-calendar", GetEconomicCalendarAsync);
-        admin.MapGet("/football-odds", GetFootballOddsAsync);
-        admin.MapGet("/natural/earthquakes", GetNaturalEarthquakesAsync);
-        admin.MapGet("/natural/weather", GetNaturalWeatherAsync);
-        admin.MapGet("/natural/config", GetNaturalConfigAsync);
-        admin.MapGet("/audit", GetAuditAsync);
-        admin.MapPost("/users/{id:guid}/promote-admin", PromoteUserAsync).RequireAntiforgery();
+        // Markets are shared by every white label (ADR 0004): a white-label role may read them, and only clients of
+        // its own white label are identified in a market's participant rows.
+        admin.MapGet("/dashboard", GetDashboardAsync).RequirePermission(AdminPermissions.PlatformOperations);
+        admin.MapGet("/events", GetEventsAsync).RequirePermission(AdminPermissions.MarketsRead);
+        admin.MapGet("/events/{id:guid}", GetEventAsync).RequirePermission(AdminPermissions.MarketsRead);
+        admin.MapGet("/markets/{id:guid}/monitor", GetMarketMonitorPageAsync).RequirePermission(AdminPermissions.MarketsRead);
+        admin.MapGet("/resolutions/pending", GetPendingResolutionsAsync).RequirePermission(AdminPermissions.MarketsRead);
+        admin.MapGet("/users", GetUsersAsync).RequirePermission(AdminPermissions.PlatformOperations);
+        admin.MapGet("/jobs", GetJobsAsync).RequirePermission(AdminPermissions.PlatformOperations);
+        admin.MapGet("/economic-calendar", GetEconomicCalendarAsync).RequirePermission(AdminPermissions.PlatformOperations);
+        admin.MapGet("/football-odds", GetFootballOddsAsync).RequirePermission(AdminPermissions.PlatformOperations);
+        admin.MapGet("/natural/earthquakes", GetNaturalEarthquakesAsync).RequirePermission(AdminPermissions.PlatformOperations);
+        admin.MapGet("/natural/weather", GetNaturalWeatherAsync).RequirePermission(AdminPermissions.PlatformOperations);
+        admin.MapGet("/natural/config", GetNaturalConfigAsync).RequirePermission(AdminPermissions.PlatformOperations);
+        admin.MapGet("/audit", GetAuditAsync).RequirePermission(AdminPermissions.PlatformOperations);
+        // Administrators are separate accounts since ADR 0004; a client can no longer be promoted.
+        admin.MapPost("/users/{id:guid}/promote-admin", () => Results.Json(new { error = "admin_promotion_retired" },
+            statusCode: StatusCodes.Status410Gone)).RequirePermission(AdminPermissions.AdminsManage).RequireAntiforgery();
 
         admin.MapPost("/users/{id:guid}/block", async (Guid id, AdminActionRequest request, PredictionMarketDbContext db,
             IOrderCommandService orders, System.Security.Claims.ClaimsPrincipal principal, TimeProvider clock, CancellationToken ct) =>
@@ -53,7 +58,7 @@ public static class AdminReadEndpoints
             await using var blockTransaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
             var user = await db.Users.FromSqlRaw(BlockUserLockSql, id)
                 .SingleOrDefaultAsync(ct);
-            if (user is null) return Results.NotFound();
+            if (user is null || !AdminScope.From(principal).Covers(user.WhiteLabelId)) return Results.NotFound();
             if (user.Role == UserRole.Admin) return Results.Conflict(new { error = "admin_cannot_be_blocked" });
             var beforeBlocked = user.IsBlocked;
             var now = clock.GetUtcNow();
@@ -71,7 +76,7 @@ public static class AdminReadEndpoints
             db.ChangeTracker.Clear();
             user = await db.Users.SingleAsync(x => x.Id == id, ct);
             return Results.Ok(new { user.Id, user.IsBlocked, CancelledOrders = openOrderIds.Count });
-        }).RequireAntiforgery();
+        }).RequirePermission(AdminPermissions.UsersManage).RequireAntiforgery();
 
         admin.MapPost("/users/{id:guid}/unblock", async (Guid id, AdminActionRequest request, PredictionMarketDbContext db,
             System.Security.Claims.ClaimsPrincipal principal, TimeProvider clock, CancellationToken ct) =>
@@ -83,14 +88,14 @@ public static class AdminReadEndpoints
                     detail = $"Укажите содержательную причину длиной от 5 до {AdminActionAudit.MaxReasonLength} символов."
                 });
             var user = await db.Users.SingleOrDefaultAsync(x => x.Id == id, ct);
-            if (user is null) return Results.NotFound();
+            if (user is null || !AdminScope.From(principal).Covers(user.WhiteLabelId)) return Results.NotFound();
             var beforeBlocked = user.IsBlocked;
             var now = clock.GetUtcNow();
             user.Unblock(now);
             db.OutboxMessages.Add(AdminActionAudit.UserAccess(principal.GetUserId(), user.Id, "unblock", beforeBlocked, user.IsBlocked, reason, now));
             await db.SaveChangesAsync(ct);
             return Results.Ok(new { user.Id, user.IsBlocked });
-        }).RequireAntiforgery();
+        }).RequirePermission(AdminPermissions.UsersManage).RequireAntiforgery();
 
         return endpoints;
     }
@@ -186,10 +191,12 @@ public static class AdminReadEndpoints
         Guid id,
         int? openOrdersPage,
         int? openOrdersPageSize,
+        System.Security.Claims.ClaimsPrincipal principal,
         PredictionMarketDbContext db,
         IConfiguration configuration,
         CancellationToken ct) =>
-        BuildMarketMonitorAsync(id, openOrdersPage ?? 1, openOrdersPageSize ?? 50, db, configuration, ct);
+        BuildMarketMonitorAsync(id, openOrdersPage ?? 1, openOrdersPageSize ?? 50, db, configuration, ct,
+            AdminScope.From(principal).ClientFilter(null));
 
     internal static Task<IResult> GetMarketMonitorAsync(
         Guid id,
@@ -213,7 +220,8 @@ public static class AdminReadEndpoints
         int requestedOpenOrdersPageSize,
         PredictionMarketDbContext db,
         IConfiguration configuration,
-        CancellationToken ct)
+        CancellationToken ct,
+        Guid? identifiedWhiteLabelId = null)
     {
         await using var snapshotTransaction = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct)
@@ -287,7 +295,8 @@ public static class AdminReadEndpoints
         var ownerUserIds = accounts.Values.Where(x => x.OwnerUserId.HasValue).Select(x => x.OwnerUserId!.Value).Distinct().ToArray();
         var userRows = await (from user in db.Users.AsNoTracking()
                               join profile in db.UserProfiles.AsNoTracking() on user.Id equals profile.UserId
-                              where ownerUserIds.Contains(user.Id)
+                              where ownerUserIds.Contains(user.Id) &&
+                                    (identifiedWhiteLabelId == null || user.WhiteLabelId == identifiedWhiteLabelId)
                               select new AdminUserIdentityRow(user.Id, profile.DisplayName, profile.Handle, user.Email))
             .ToDictionaryAsync(x => x.Id, ct);
 
@@ -423,36 +432,6 @@ public static class AdminReadEndpoints
         TimeProvider clock,
         CancellationToken ct) =>
         Results.Ok(await LoadResolutionCandidatesAsync(db, clock.GetUtcNow(), 100, ct));
-
-    private static async Task<IResult> PromoteUserAsync(Guid id, AdminActionRequest request, PredictionMarketDbContext db,
-        System.Security.Claims.ClaimsPrincipal principal, TimeProvider clock, CancellationToken ct)
-    {
-        if (!AdminActionAudit.TryNormalizeReason(request.Reason, out var reason))
-            return Results.BadRequest(new { error = "admin_reason_required" });
-
-        await using var transaction = db.Database.IsRelational()
-            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct) : null;
-        var actorId = principal.GetUserId();
-        if (!await db.Users.AsNoTracking().AnyAsync(x => x.Id == actorId && x.Role == UserRole.Admin && !x.IsBlocked, ct))
-            return Results.Forbid();
-        // Share the existing block/order user-row lock; concurrent block and promotion cannot both succeed.
-        var user = db.Database.IsNpgsql()
-            ? await db.Users.FromSqlRaw(BlockUserLockSql, id).SingleOrDefaultAsync(ct)
-            : await db.Users.SingleOrDefaultAsync(x => x.Id == id, ct);
-        if (user is null) return Results.NotFound(new { error = "user_not_found" });
-        if (user.IsBlocked) return Results.Conflict(new { error = "user_blocked" });
-        if (user.Role == UserRole.Admin) return Results.Ok(new { user.Id, user.Role, Changed = false });
-        // Google sign-in is forbidden for admins. Never grant a role the target cannot sign in with.
-        if (!user.PasswordLoginEnabled || string.IsNullOrWhiteSpace(user.PasswordHash))
-            return Results.Conflict(new { error = "admin_password_login_required" });
-
-        var now = clock.GetUtcNow();
-        user.PromoteToAdmin(now);
-        db.OutboxMessages.Add(AdminActionAudit.UserPromotion(actorId, id, reason, now));
-        await db.SaveChangesAsync(ct);
-        if (transaction is not null) await transaction.CommitAsync(ct);
-        return Results.Ok(new { user.Id, user.Role, Changed = true });
-    }
 
     private static async Task<IResult> GetUsersAsync(string? q, PredictionMarketDbContext db, CancellationToken ct)
     {

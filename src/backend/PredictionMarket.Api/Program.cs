@@ -12,6 +12,7 @@ using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
 using PredictionMarket.Api;
 using PredictionMarket.Api.Realtime;
+using PredictionMarket.Domain.Administration;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Identity;
 using PredictionMarket.Infrastructure;
@@ -66,7 +67,34 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
     }
 });
 builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
-var authentication = builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(options =>
+builder.Services.AddScoped<IPasswordHasher<Account>, PasswordHasher<Account>>();
+builder.Services.AddScoped<IPasswordHasher<AdminAccount>, PasswordHasher<AdminAccount>>();
+// Every /api/admin request authenticates with the administrator cookie and every other request with the client
+// cookie (ADR 0004). A client session therefore never reaches an administrator endpoint, and the antiforgery token
+// of each surface is bound to its own identity.
+const string RequestScheme = "PremarexRequest";
+var authentication = builder.Services.AddAuthentication(options =>
+{
+    options.DefaultScheme = RequestScheme;
+    options.DefaultChallengeScheme = RequestScheme;
+    options.DefaultForbidScheme = RequestScheme;
+}).AddPolicyScheme(RequestScheme, "Client or administrator session", options =>
+    options.ForwardDefaultSelector = context => context.Request.Path.StartsWithSegments(AdminAuth.PathPrefix)
+        ? AdminAuth.Scheme
+        : CookieAuthenticationDefaults.AuthenticationScheme)
+.AddCookie(AdminAuth.Scheme, options =>
+{
+    options.Cookie.Name = AdminAuth.CookieName;
+    options.Cookie.HttpOnly = true;
+    options.Cookie.IsEssential = true;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+    options.ExpireTimeSpan = TimeSpan.FromHours(8);
+    options.SlidingExpiration = true;
+    options.Events.OnRedirectToLogin = context => { context.Response.StatusCode = StatusCodes.Status401Unauthorized; return Task.CompletedTask; };
+    options.Events.OnRedirectToAccessDenied = context => { context.Response.StatusCode = StatusCodes.Status403Forbidden; return Task.CompletedTask; };
+    options.Events.OnValidatePrincipal = AdminAuthEndpoints.ValidateCookieAsync;
+}).AddCookie(options =>
 {
     options.Cookie.Name = "prediction_market_session";
     options.Cookie.HttpOnly = true;
@@ -125,11 +153,14 @@ if (googleAuth.Enabled)
         };
     });
 }
-builder.Services.AddAuthorizationBuilder()
+var authorization = builder.Services.AddAuthorizationBuilder()
     .AddPolicy(AuthPolicies.User, policy => policy.RequireAuthenticatedUser().RequireRole(nameof(UserRole.User), nameof(UserRole.Admin)))
-    .AddPolicy(AuthPolicies.Admin, policy => policy.RequireAuthenticatedUser().RequireRole(nameof(UserRole.Admin)))
-    .AddPolicy(AuthPolicies.SuperAdmin, policy => policy.RequireAuthenticatedUser().RequireRole(nameof(UserRole.Admin))
+    .AddPolicy(AuthPolicies.Admin, policy => policy.RequireAuthenticatedUser().RequireClaim(AdminAuth.AdminClaim, "true"))
+    .AddPolicy(AuthPolicies.SuperAdmin, policy => policy.RequireAuthenticatedUser().RequireClaim(AdminAuth.AdminClaim, "true")
         .RequireClaim(AuthPolicies.SuperAdminClaim, "true"));
+foreach (var permission in AdminPermissions.All)
+    authorization.AddPolicy(AdminAuth.PermissionPolicy(permission), policy => policy.RequireAuthenticatedUser()
+        .RequireClaim(AdminAuth.AdminClaim, "true").RequireClaim(AdminAuth.PermissionClaim, permission));
 builder.Services.AddAntiforgery(options => { options.HeaderName = "X-CSRF-TOKEN"; options.Cookie.Name = "prediction_market_csrf"; options.Cookie.SameSite = SameSiteMode.Lax; });
 var corsEnabled = builder.Configuration.GetValue("Cors:Enabled", true);
 if (corsEnabled)
@@ -192,6 +223,7 @@ builder.Services.AddRateLimiter(options =>
 builder.Services.AddScoped<DemoDataSeeder>();
 builder.Services.AddHostedService<RealtimeOutboxPublisher>();
 builder.Services.AddHostedService<ClientRiskBackgroundService>();
+builder.Services.AddHostedService<WhiteLabelDeactivationService>();
 builder.Services.AddSingleton<ILiveReferenceQuoteSink, SignalRLiveReferenceQuoteSink>();
 builder.Services.AddHostedService<PostgresLiveReferenceQuoteListener>();
 
@@ -223,6 +255,8 @@ app.UseRateLimiter();
 app.UseAuthorization();
 app.UseAntiforgery();
 app.MapAuthEndpoints();
+app.MapAdminAuthEndpoints();
+app.MapAdministratorEndpoints();
 app.MapAccountEndpoints();
 app.MapProfileEndpoints();
 app.MapMediaEndpoints();

@@ -6,18 +6,19 @@ namespace PredictionMarket.Domain.Tests;
 public sealed class UserIdentityTests
 {
     [Fact]
-    public void Registration_normalizes_email_and_admin_promotion_is_explicit()
+    public void Registration_normalizes_email_and_keeps_credentials_on_the_account()
     {
         var now = DateTimeOffset.UtcNow;
         var user = User.Register(" Trader@Example.com ", "Trader", now);
         user.SetPasswordHash("a-real-password-hasher-output", now);
-        user.PromoteToAdmin(now);
 
         Assert.Equal("Trader@Example.com", user.Email);
         Assert.Equal("TRADER@EXAMPLE.COM", user.NormalizedEmail);
         Assert.True(user.PasswordLoginEnabled);
-        Assert.Equal(UserRole.Admin, user.Role);
-        Assert.NotEqual("", user.PasswordHash);
+        Assert.Equal(UserRole.User, user.Role);
+        Assert.Equal(user.Id, user.AccountId);
+        Assert.Equal(PredictionMarket.Domain.Branding.WhiteLabel.PlatformId, user.WhiteLabelId);
+        Assert.Equal("a-real-password-hasher-output", user.Account!.PasswordHash);
     }
 
     [Fact]
@@ -33,7 +34,7 @@ public sealed class UserIdentityTests
     {
         var user = User.RegisterExternal("oauth@example.com", "OAuth User", DateTimeOffset.UtcNow);
 
-        Assert.Null(user.PasswordHash);
+        Assert.Null(user.Account!.PasswordHash);
         Assert.False(user.PasswordLoginEnabled);
         Assert.Matches("^user_[0-9a-f]{19}$", user.Profile.Handle);
         Assert.Equal(24, user.Profile.Handle.Length);

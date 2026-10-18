@@ -74,7 +74,7 @@ public sealed partial class PostgresTradingRaceTests
         }
         await using (var db = database.CreateDbContext())
         {
-            var actor = User.RegisterExternal("fees-super@example.test", "Fee admin", Now); actor.PromoteToSuperAdmin(Now); db.Users.Add(actor);
+            var actor = TestAdmins.Platform("fees-super@example.test", "Fee admin", Now, superAdmin: true); db.AdminAccounts.Add(actor);
             await db.SaveChangesAsync();
             var category = await db.Categories.SingleAsync();
             var current = await new EfTradingFeeService(db, new FixedTimeProvider(Now)).GetSettingsAsync(actor.Id);
@@ -158,8 +158,8 @@ public sealed partial class PostgresTradingRaceTests
         Guid actorId;
         await using (var db = database.CreateDbContext())
         {
-            var actor = User.RegisterExternal("fees-race-super@example.test", "Fee administrator", Now); actor.PromoteToSuperAdmin(Now);
-            db.Users.Add(actor); await db.SaveChangesAsync(); actorId = actor.Id;
+            var actor = TestAdmins.Platform("fees-race-super@example.test", "Fee administrator", Now, superAdmin: true);
+            db.AdminAccounts.Add(actor); await db.SaveChangesAsync(); actorId = actor.Id;
             await Service(db).PlaceAsync(FeeOrder(seed.FirstWalletId, seed, seed.NoOutcomeId, OrderSide.Buy, 5000, 2));
         }
         var start = NewStartSignal();

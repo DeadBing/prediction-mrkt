@@ -1,3 +1,4 @@
+using PredictionMarket.Infrastructure.Administration;
 using System.Data;
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
@@ -65,8 +66,7 @@ internal static class NaturalMarketOperations
     }
 
     public static Task<Guid?> FindAutomationAdminAsync(PredictionMarketDbContext db, CancellationToken cancellationToken) =>
-        db.Users.AsNoTracking().Where(x => x.Role == UserRole.Admin && !x.IsBlocked)
-            .OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(cancellationToken);
+        AdminActors.FindAutomationActorAsync(db, cancellationToken);
 
     public static async Task CloseCycleConnectionAsync(PredictionMarketDbContext db)
     {

@@ -23,8 +23,7 @@ public sealed class HourlyMarketAutomationResolutionTests
     public async Task Resolves_against_the_captured_strike_not_the_candle_open()
     {
         await using var db = CreateDb();
-        var admin = User.Register("admin@premarex.test", "Admin", Start);
-        admin.PromoteToAdmin(Start);
+        var admin = TestAdmins.Platform("admin@premarex.test", "Admin", Start);
         var hourly = CreateClosedMarket(118_500m);
         db.AddRange(admin, hourly.Market, hourly.Job);
         await db.SaveChangesAsync();
@@ -52,8 +51,7 @@ public sealed class HourlyMarketAutomationResolutionTests
     public async Task Equal_final_price_is_not_up(decimal strike, decimal finalPrice, string winnerSlug)
     {
         await using var db = CreateDb();
-        var admin = User.Register("admin@premarex.test", "Admin", Start);
-        admin.PromoteToAdmin(Start);
+        var admin = TestAdmins.Platform("admin@premarex.test", "Admin", Start);
         var hourly = CreateClosedMarket(strike);
         db.AddRange(admin, hourly.Market, hourly.Job);
         await db.SaveChangesAsync();
@@ -93,8 +91,7 @@ public sealed class HourlyMarketAutomationResolutionTests
     public async Task A_slow_resolution_keeps_the_full_challenge_window_and_replay_keeps_its_confirmation()
     {
         await using var db = CreateDb();
-        var admin = User.Register("admin@premarex.test", "Admin", Start);
-        admin.PromoteToAdmin(Start);
+        var admin = TestAdmins.Platform("admin@premarex.test", "Admin", Start);
         var hourly = CreateClosedMarket(118_500m);
         db.AddRange(admin, hourly.Market, hourly.Job);
         await db.SaveChangesAsync();

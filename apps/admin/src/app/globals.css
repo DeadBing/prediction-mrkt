@@ -330,6 +330,10 @@ svg { display: block; }
 .admin-logout:disabled { cursor: wait; opacity: .6; }
 .live-indicator { display: flex; align-items: center; gap: 7px; margin-right: 5px; color: #4e586f; font-size: 10px; font-weight: 600; }
 .live-indicator span, .status-light { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
+/* White-label scope (ADR 0004): the platform filter in the top bar and permission checkboxes. */
+.white-label-filter { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; font-weight: 600; }
+.white-label-filter select { max-width: 200px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); color: var(--ink); padding: 6px 8px; font-size: 12px; }
+.checkbox-row { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: 12px; font-weight: 500; }
 .icon-button { position: relative; display: grid; width: 36px; height: 36px; place-items: center; color: #697288; background: #fff; border: 1px solid var(--line); border-radius: 9px; cursor: pointer; transition: border-color .15s, color .15s; }
 .icon-button:hover { color: var(--primary); border-color: #cacaf1; }
 .icon-button--notification > span { position: absolute; top: 7px; right: 7px; width: 5px; height: 5px; border: 1px solid #fff; border-radius: 50%; background: var(--red); }

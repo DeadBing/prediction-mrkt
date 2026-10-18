@@ -9,7 +9,7 @@ public static class MarketMakingEndpoints
 {
     public static IEndpointRouteBuilder MapMarketMakingEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var group = endpoints.MapGroup("/api/admin/market-making").RequireAuthorization(AuthPolicies.Admin).WithTags("Market Making");
+        var group = endpoints.MapGroup("/api/admin/market-making").RequireAuthorization(AuthPolicies.Admin).RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.PlatformMarketMaking).WithTags("Market Making");
         group.AddEndpointFilter(async (context, next) =>
         {
             context.HttpContext.Response.Headers.CacheControl = "no-store";

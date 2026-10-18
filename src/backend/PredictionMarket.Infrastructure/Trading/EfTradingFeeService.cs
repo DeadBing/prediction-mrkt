@@ -1,3 +1,4 @@
+using PredictionMarket.Infrastructure.Administration;
 using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -35,7 +36,7 @@ internal sealed class EfTradingFeeService(PredictionMarketDbContext db, TimeProv
         // This existing gate serializes fee changes with all financial commands without a second lock namespace.
         await PlatformSafetyGate.AcquireExclusiveAsync(db, cancellationToken);
         db.ChangeTracker.Clear();
-        if (!await db.Users.AnyAsync(x => x.Id == actorId && x.Role == UserRole.Admin && x.IsSuperAdmin && !x.IsBlocked, cancellationToken))
+        if (!await AdminActors.IsActiveSuperAdminAsync(db, actorId, cancellationToken))
             throw new DomainException("trading_fee_super_admin_required");
         var settings = await db.TradingFeeSettings.SingleOrDefaultAsync(cancellationToken) ?? TradingFeeSettings.Create();
         if (settings.Revision != request.ExpectedRevision) throw new DomainException("trading_fee_settings_revision_conflict");
@@ -80,7 +81,7 @@ internal sealed class EfTradingFeeService(PredictionMarketDbContext db, TimeProv
                 setting == null ? null : setting.TakerFeeRate, setting == null ? null : setting.MakerFeeRate,
                 setting == null ? global.TakerFeeRate : setting.TakerFeeRate ?? global.TakerFeeRate,
                 setting == null ? global.MakerFeeRate : setting.MakerFeeRate ?? global.MakerFeeRate)).ToArrayAsync(ct);
-        var canEdit = await db.Users.AsNoTracking().AnyAsync(x => x.Id == actorId && x.Role == UserRole.Admin && x.IsSuperAdmin && !x.IsBlocked, ct);
+        var canEdit = await AdminActors.IsActiveSuperAdminAsync(db, actorId, ct);
         return new(global.Revision, global.TakerFeeRate, global.MakerFeeRate, canEdit, clock.GetUtcNow(), categories);
     }
 

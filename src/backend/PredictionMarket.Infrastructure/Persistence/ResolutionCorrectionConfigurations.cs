@@ -33,9 +33,9 @@ internal sealed class ResolutionCorrectionConfiguration : IEntityTypeConfigurati
         b.HasOne<ResolutionCorrection>().WithMany().HasForeignKey(x => x.SupersedesCorrectionId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<ResolutionIncident>().WithMany().HasForeignKey(x => x.IncidentId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<Outcome>().WithMany().HasForeignKey(x => x.WinningOutcomeId).OnDelete(DeleteBehavior.Restrict);
-        b.HasOne<User>().WithMany().HasForeignKey(x => x.ProposedByUserId).OnDelete(DeleteBehavior.Restrict);
-        b.HasOne<User>().WithMany().HasForeignKey(x => x.ConfirmedByUserId).OnDelete(DeleteBehavior.Restrict);
-        b.HasOne<User>().WithMany().HasForeignKey(x => x.RejectedByUserId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<PredictionMarket.Domain.Administration.AdminAccount>().WithMany().HasForeignKey(x => x.ProposedByUserId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<PredictionMarket.Domain.Administration.AdminAccount>().WithMany().HasForeignKey(x => x.ConfirmedByUserId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<PredictionMarket.Domain.Administration.AdminAccount>().WithMany().HasForeignKey(x => x.RejectedByUserId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<LedgerJournal>().WithMany().HasForeignKey(x => x.CompensationJournalId).OnDelete(DeleteBehavior.Restrict);
         b.HasMany(x => x.Payouts).WithOne().HasForeignKey(x => x.CorrectionId).OnDelete(DeleteBehavior.Cascade);
         b.Navigation(x => x.Payouts).UsePropertyAccessMode(PropertyAccessMode.Field);

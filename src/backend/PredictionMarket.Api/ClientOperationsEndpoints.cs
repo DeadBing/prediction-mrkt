@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using PredictionMarket.Domain.Administration;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Integration;
 using PredictionMarket.Domain.Operations;
@@ -25,32 +26,38 @@ public static partial class ClientOperationsEndpoints
             catch (DbUpdateException e) when (e.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
             { return Results.Conflict(new { error = "operations_duplicate_request" }); }
         });
-        admin.MapGet("/users", UsersAsync);
-        admin.MapGet("/documents", DocumentsAsync);
-        admin.MapGet("/payments", PaymentsAsync);
-        admin.MapGet("/support", ConversationsAsync);
-        admin.MapGet("/sessions", SessionsAsync);
-        admin.MapGet("/logins", LoginsAsync);
-        admin.MapGet("/crosses", CrossesAsync);
-        admin.MapGet("/risk", RiskAsync);
-        admin.MapGet("/risk/rules", async (PredictionMarketDbContext db, CancellationToken ct) => Results.Ok(await db.ClientRiskRules.AsNoTracking().OrderBy(x => x.Code).ToListAsync(ct)));
-        admin.MapGet("/dashboard", DashboardAsync);
-        admin.MapGet("/statistics", StatisticsAsync);
-        admin.MapPut("/users/{id:guid}/details", UpdateDetailsAsync).RequireAntiforgery();
-        admin.MapPost("/documents", UploadDocumentAsync).WithMetadata(new RequestSizeLimitAttribute(6_000_000), new RequestFormLimitsAttribute { MultipartBodyLengthLimit = 6_000_000 }).RequireAntiforgery().RequireRateLimiting(AuthPolicies.MediaRateLimit);
-        admin.MapGet("/documents/{id:guid}/file", DownloadDocumentAsync);
-        admin.MapPost("/documents/{id:guid}/review", ReviewDocumentAsync).RequireAntiforgery();
-        admin.MapPost("/payments", RequestPaymentAsync).RequireAntiforgery();
-        admin.MapPost("/payments/{id:guid}/review", ReviewPaymentAsync).RequireAntiforgery();
-        admin.MapPost("/support", OpenConversationAsync).RequireAntiforgery();
-        admin.MapGet("/support/{id:guid}", ConversationAsync);
-        admin.MapPost("/support/{id:guid}/messages", ReplyAsync).RequireAntiforgery();
-        admin.MapPost("/support/{id:guid}/close", CloseConversationAsync).RequireAntiforgery();
-        admin.MapPost("/sessions/{id:guid}/revoke", RevokeSessionAsync).RequireAntiforgery();
-        admin.MapPut("/risk/rules/{code}", ConfigureRuleAsync).RequireAntiforgery();
-        admin.MapPost("/risk/{id:guid}/review", ReviewRiskAsync).RequireAntiforgery();
+        // Every client read and command is scoped to the administrator's white label (ADR 0004): lists query only
+        // that white label's clients, and a row reached by ID outside the scope is 404 exactly like a missing row.
+        admin.MapGet("/users", UsersAsync).RequirePermission(AdminPermissions.UsersRead);
+        admin.MapGet("/documents", DocumentsAsync).RequirePermission(AdminPermissions.DocumentsRead);
+        admin.MapGet("/payments", PaymentsAsync).RequirePermission(AdminPermissions.PaymentsRead);
+        admin.MapGet("/support", ConversationsAsync).RequirePermission(AdminPermissions.SupportRead);
+        admin.MapGet("/sessions", SessionsAsync).RequirePermission(AdminPermissions.SessionsRead);
+        admin.MapGet("/logins", LoginsAsync).RequirePermission(AdminPermissions.SessionsRead);
+        admin.MapGet("/crosses", CrossesAsync).RequirePermission(AdminPermissions.CrossesRead);
+        admin.MapGet("/risk", RiskAsync).RequirePermission(AdminPermissions.RiskRead);
+        admin.MapGet("/risk/rules", async (PredictionMarketDbContext db, CancellationToken ct) => Results.Ok(await db.ClientRiskRules.AsNoTracking().OrderBy(x => x.Code).ToListAsync(ct)))
+            .RequirePermission(AdminPermissions.RiskRead);
+        admin.MapGet("/dashboard", DashboardAsync).RequirePermission(AdminPermissions.DashboardRead);
+        admin.MapGet("/statistics", StatisticsAsync).RequirePermission(AdminPermissions.StatisticsRead);
+        admin.MapPut("/users/{id:guid}/details", UpdateDetailsAsync).RequirePermission(AdminPermissions.UsersManage).RequireAntiforgery();
+        admin.MapPost("/documents", UploadDocumentAsync).WithMetadata(new RequestSizeLimitAttribute(6_000_000), new RequestFormLimitsAttribute { MultipartBodyLengthLimit = 6_000_000 })
+            .RequirePermission(AdminPermissions.DocumentsManage).RequireAntiforgery().RequireRateLimiting(AuthPolicies.MediaRateLimit);
+        admin.MapGet("/documents/{id:guid}/file", DownloadDocumentAsync).RequirePermission(AdminPermissions.DocumentsRead);
+        admin.MapPost("/documents/{id:guid}/review", ReviewDocumentAsync).RequirePermission(AdminPermissions.DocumentsManage).RequireAntiforgery();
+        admin.MapPost("/payments", RequestPaymentAsync).RequirePermission(AdminPermissions.PaymentsManage).RequireAntiforgery();
+        admin.MapPost("/payments/{id:guid}/review", ReviewPaymentAsync).RequirePermission(AdminPermissions.PaymentsManage).RequireAntiforgery();
+        admin.MapPost("/support", OpenConversationAsync).RequirePermission(AdminPermissions.SupportManage).RequireAntiforgery();
+        admin.MapGet("/support/{id:guid}", ConversationAsync).RequirePermission(AdminPermissions.SupportRead);
+        admin.MapPost("/support/{id:guid}/messages", ReplyAsync).RequirePermission(AdminPermissions.SupportManage).RequireAntiforgery();
+        admin.MapPost("/support/{id:guid}/close", CloseConversationAsync).RequirePermission(AdminPermissions.SupportManage).RequireAntiforgery();
+        admin.MapPost("/sessions/{id:guid}/revoke", RevokeSessionAsync).RequirePermission(AdminPermissions.SessionsManage).RequireAntiforgery();
+        // Risk rules are platform-wide; a white label reviews the alerts of its own clients.
+        admin.MapPut("/risk/rules/{code}", ConfigureRuleAsync).RequirePermission(AdminPermissions.PlatformRiskRules).RequireAntiforgery();
+        admin.MapPost("/risk/{id:guid}/review", ReviewRiskAsync).RequirePermission(AdminPermissions.RiskManage).RequireAntiforgery();
         admin.MapPost("/risk/evaluate", async (PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct) =>
-            Results.Ok(new { evaluated = await ClientRiskMonitor.EvaluateAsync(db, clock.GetUtcNow(), ct) })).RequireAntiforgery();
+            Results.Ok(new { evaluated = await ClientRiskMonitor.EvaluateAsync(db, clock.GetUtcNow(), ct) }))
+            .RequirePermission(AdminPermissions.PlatformRiskRules).RequireAntiforgery();
 
         account.MapGet("/verification", async (ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct) =>
         {
@@ -74,7 +81,21 @@ public static partial class ClientOperationsEndpoints
         return endpoints;
     }
 
-    private static bool IsAdmin(ClaimsPrincipal principal) => principal.IsInRole(nameof(UserRole.Admin));
+    // Only an administrator session (the admin cookie on /api/admin) acts as an operator. A legacy client row with the
+    // Admin role is an ordinary client on /api/account.
+    private static bool IsAdmin(ClaimsPrincipal principal) => principal.FindFirstValue(AdminAuth.AdminClaim) == "true";
+    private static Guid? Scope(ClaimsPrincipal principal, Guid? requested) => AdminScope.From(principal).ClientFilter(requested);
+
+    /// <summary>
+    /// Whether the caller may act on this client: its own record for a client, a client of the administrator's
+    /// white label for an administrator.
+    /// </summary>
+    private static async Task<bool> ClientInScopeAsync(PredictionMarketDbContext db, ClaimsPrincipal principal, Guid id, CancellationToken ct)
+    {
+        if (!IsAdmin(principal)) return await db.Users.AnyAsync(x => x.Id == id, ct);
+        var scope = AdminScope.From(principal);
+        return await db.Users.AnyAsync(x => x.Id == id && (scope.IsPlatform || x.WhiteLabelId == scope.WhiteLabelId), ct);
+    }
     private static void Revision(long actual, long expected)
     { if (actual != expected) throw new DbUpdateConcurrencyException(); }
     private static string Reason(string? value) => AdminActionAudit.TryNormalizeReason(value, out var reason)
@@ -88,7 +109,7 @@ public static partial class ClientOperationsEndpoints
     private static async Task<IResult> UpdateDetailsAsync(Guid id, ClientDetailsRequest request, ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var reason = Reason(request.Reason);
-        if (!await UserExists(db, id, ct)) return Results.NotFound();
+        if (!await ClientInScopeAsync(db, principal, id, ct)) return Results.NotFound();
         var details = await db.ClientDetails.SingleOrDefaultAsync(x => x.UserId == id, ct);
         if (details is null) { details = ClientDetails.Create(id); db.ClientDetails.Add(details); }
         Revision(details.Revision, request.Revision);
@@ -105,7 +126,7 @@ public static partial class ClientOperationsEndpoints
         var form = await context.Request.ReadFormAsync(ct);
         var userId = context.User.GetUserId();
         if (IsAdmin(context.User) && !Guid.TryParse(form["userId"], out userId)) return Results.BadRequest(new { error = "operations_invalid_user" });
-        if (!await UserExists(db, userId, ct)) return Results.NotFound();
+        if (!await ClientInScopeAsync(db, context.User, userId, ct)) return Results.NotFound();
         var file = form.Files.GetFile("file");
         if (file is null || file.Length is < 1 or > 5_000_000) return Results.BadRequest(new { error = "operations_invalid_document" });
         var type = Parse<DocumentType>(form["type"]);
@@ -134,7 +155,10 @@ public static partial class ClientOperationsEndpoints
     private static async Task<IResult> DownloadDocumentAsync(Guid id, HttpContext context, PredictionMarketDbContext db, CancellationToken ct)
     {
         var userId = context.User.GetUserId(); var admin = IsAdmin(context.User);
-        var document = await db.VerificationDocuments.AsNoTracking().Where(x => x.Id == id && (admin || x.UserId == userId))
+        var scope = admin ? AdminScope.From(context.User) : null;
+        var document = await db.VerificationDocuments.AsNoTracking().Where(x => x.Id == id && (admin
+                ? scope!.IsPlatform || db.Users.Any(u => u.Id == x.UserId && u.WhiteLabelId == scope.WhiteLabelId)
+                : x.UserId == userId))
             .Select(x => new { x.Content, x.ContentType, x.FileName }).SingleOrDefaultAsync(ct);
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
         return document is null ? Results.NotFound() : Results.File(document.Content, document.ContentType, document.FileName);
@@ -143,7 +167,7 @@ public static partial class ClientOperationsEndpoints
     private static async Task<IResult> ReviewDocumentAsync(Guid id, ReviewRequest request, ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var reason = Reason(request.Reason); var document = await db.VerificationDocuments.SingleOrDefaultAsync(x => x.Id == id, ct);
-        if (document is null) return Results.NotFound(); Revision(document.Revision, request.Revision);
+        if (document is null || !await ClientInScopeAsync(db, principal, document.UserId, ct)) return Results.NotFound(); Revision(document.Revision, request.Revision);
         var before = document.Status.ToString(); document.Review(Parse<DocumentStatus>(request.Status), principal.GetUserId(), reason, clock.GetUtcNow());
         Audit(db, principal.GetUserId(), id, "document-review", before, document.Status.ToString(), reason, clock.GetUtcNow());
         await db.SaveChangesAsync(ct); return Results.Ok(new { document.Id, document.Status, document.Revision });
@@ -152,7 +176,7 @@ public static partial class ClientOperationsEndpoints
     private static async Task<IResult> RequestPaymentAsync(PaymentRequest request, ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var reason = Reason(request.Reason);
-        if (!await UserExists(db, request.UserId, ct)) return Results.NotFound();
+        if (!await ClientInScopeAsync(db, principal, request.UserId, ct)) return Results.NotFound();
         var payment = ClientPayment.Request(request.UserId, Parse<PaymentDirection>(request.Direction), request.AmountAtoms, request.Method, request.PaymentAccount, request.IdempotencyKey, clock.GetUtcNow());
         var existing = await db.ClientPayments.SingleOrDefaultAsync(x => x.UserId == payment.UserId && x.IdempotencyKey == payment.IdempotencyKey, ct);
         if (existing is not null)
@@ -166,7 +190,7 @@ public static partial class ClientOperationsEndpoints
     private static async Task<IResult> ReviewPaymentAsync(Guid id, ReviewRequest request, ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var reason = Reason(request.Reason); var payment = await db.ClientPayments.SingleOrDefaultAsync(x => x.Id == id, ct);
-        if (payment is null) return Results.NotFound(); Revision(payment.Revision, request.Revision);
+        if (payment is null || !await ClientInScopeAsync(db, principal, payment.UserId, ct)) return Results.NotFound(); Revision(payment.Revision, request.Revision);
         var before = payment.Status.ToString(); payment.Review(Parse<PaymentStatus>(request.Status), reason, clock.GetUtcNow());
         Audit(db, principal.GetUserId(), id, "payment-review", before, payment.Status.ToString(), reason, clock.GetUtcNow());
         await db.SaveChangesAsync(ct); return Results.Ok(new { payment.Id, payment.Status, payment.Revision });
@@ -175,7 +199,7 @@ public static partial class ClientOperationsEndpoints
     private static async Task<IResult> OpenConversationAsync(OpenChatRequest request, ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var actor = principal.GetUserId(); var userId = IsAdmin(principal) ? request.UserId ?? actor : actor;
-        if (!await UserExists(db, userId, ct)) return Results.NotFound();
+        if (!await ClientInScopeAsync(db, principal, userId, ct)) return Results.NotFound();
         var previous = await db.SupportMessages.AsNoTracking().SingleOrDefaultAsync(x => x.AuthorId == actor && x.IdempotencyKey == request.IdempotencyKey, ct);
         if (previous is not null)
         {
@@ -195,7 +219,7 @@ public static partial class ClientOperationsEndpoints
     {
         var actor = principal.GetUserId(); var admin = IsAdmin(principal);
         var chat = await db.SupportConversations.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && (admin || x.UserId == actor), ct);
-        if (chat is null) return Results.NotFound();
+        if (chat is null || (admin && !await ClientInScopeAsync(db, principal, chat.UserId, ct))) return Results.NotFound();
         var query = db.SupportMessages.AsNoTracking().Where(x => x.ConversationId == id);
         if (before.HasValue)
         {
@@ -211,7 +235,7 @@ public static partial class ClientOperationsEndpoints
     {
         var actor = principal.GetUserId(); var admin = IsAdmin(principal);
         var chat = await db.SupportConversations.SingleOrDefaultAsync(x => x.Id == id && (admin || x.UserId == actor), ct);
-        if (chat is null) return Results.NotFound();
+        if (chat is null || (admin && !await ClientInScopeAsync(db, principal, chat.UserId, ct))) return Results.NotFound();
         var existing = await db.SupportMessages.AsNoTracking().SingleOrDefaultAsync(x => x.AuthorId == actor && x.IdempotencyKey == request.IdempotencyKey, ct);
         if (existing is not null) return existing.ConversationId == id && existing.Text == request.Text.Trim()
             ? Results.Ok(new { existing.Id }) : Results.Conflict(new { error = "operations_duplicate_request" });
@@ -224,7 +248,8 @@ public static partial class ClientOperationsEndpoints
     {
         var actor = principal.GetUserId(); var admin = IsAdmin(principal); var reason = Reason(request.Reason);
         var chat = await db.SupportConversations.SingleOrDefaultAsync(x => x.Id == id && (admin || x.UserId == actor), ct);
-        if (chat is null) return Results.NotFound(); Revision(chat.Revision, request.Revision);
+        if (chat is null || (admin && !await ClientInScopeAsync(db, principal, chat.UserId, ct))) return Results.NotFound();
+        Revision(chat.Revision, request.Revision);
         var before = chat.Status.ToString(); chat.Close(clock.GetUtcNow());
         Audit(db, actor, id, "support-close", before, chat.Status.ToString(), reason, clock.GetUtcNow());
         await db.SaveChangesAsync(ct); return Results.Ok(new { chat.Id, chat.Status });
@@ -233,7 +258,7 @@ public static partial class ClientOperationsEndpoints
     private static async Task<IResult> RevokeSessionAsync(Guid id, ReviewRequest request, ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var reason = Reason(request.Reason); var session = await db.ClientSessions.SingleOrDefaultAsync(x => x.Id == id, ct);
-        if (session is null) return Results.NotFound();
+        if (session is null || !await ClientInScopeAsync(db, principal, session.UserId, ct)) return Results.NotFound();
         if (session.RevokedAt is null)
         {
             session.Revoke(clock.GetUtcNow()); Audit(db, principal.GetUserId(), id, "session-revoke", "Active", "Revoked", reason, clock.GetUtcNow());
@@ -254,7 +279,7 @@ public static partial class ClientOperationsEndpoints
     private static async Task<IResult> ReviewRiskAsync(Guid id, ReviewRequest request, ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var reason = Reason(request.Reason); var alert = await db.ClientRiskAlerts.SingleOrDefaultAsync(x => x.Id == id, ct);
-        if (alert is null) return Results.NotFound(); Revision(alert.Revision, request.Revision);
+        if (alert is null || !await ClientInScopeAsync(db, principal, alert.UserId, ct)) return Results.NotFound(); Revision(alert.Revision, request.Revision);
         var before = alert.Status.ToString(); alert.Review(Parse<RiskStatus>(request.Status), principal.GetUserId(), reason);
         Audit(db, principal.GetUserId(), id, "risk-review", before, alert.Status.ToString(), reason, clock.GetUtcNow());
         await db.SaveChangesAsync(ct); return Results.Ok(new { alert.Id, alert.Status, alert.Revision });

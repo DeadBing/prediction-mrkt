@@ -75,7 +75,7 @@ public sealed partial class UserAdministrationTests
         await LoginAsync(regular, admin.Email); await LoginAsync(privileged, super.Email); await LoginAsync(participant, user.Email);
         const string route = "/api/admin/trading-fees";
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(route)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await participant.GetAsync(route)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await participant.GetAsync(route)).StatusCode);
         var read = await regular.GetAsync(route);
         Assert.Equal("no-store", read.Headers.CacheControl!.ToString());
         var initial = await read.Content.ReadFromJsonAsync<JsonElement>();

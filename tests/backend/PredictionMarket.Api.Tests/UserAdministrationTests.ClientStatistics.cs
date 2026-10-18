@@ -101,6 +101,9 @@ public sealed partial class UserAdministrationTests
         using var client = host.Client(); await LoginAsync(client, admin.Email);
         var stats = await JsonOk(await client.GetAsync($"{Clients}/statistics")); Assert.False(stats.GetProperty("pnlHistoryComplete").GetBoolean());
         Assert.Equal(JsonValueKind.Null, stats.GetProperty("metrics").EnumerateArray().Single(x => x.GetProperty("id").GetString() == "netPnl").GetProperty("value").ValueKind);
+        // The legacy client signs in with its original password after the account split (ADR 0004); that client session is
+        // the history the client-operations rollback guard protects. Administrator sign-ins are not client sessions.
+        using (var participant = host.Client()) await LoginAsync(participant, user.Email);
         await using (var scope = host.Factory.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
@@ -118,11 +121,10 @@ public sealed partial class UserAdministrationTests
         var now = DateTimeOffset.UtcNow;
         var user = User.Register($"legacy-statistics-{Guid.NewGuid():N}@example.test", "Legacy statistics user", now);
         user.SetPasswordHash(scope.ServiceProvider.GetRequiredService<IPasswordHasher<User>>().HashPassword(user, Password), now);
-        if (admin) user.PromoteToAdmin(now);
         // The previous schema deliberately lacks IsSuperAdmin; write only its original identity columns.
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO users ("Id", "Email", "NormalizedEmail", "PasswordLoginEnabled", "PasswordHash", "Role", "IsBlocked", "CreatedAt", "UpdatedAt")
-            VALUES ({user.Id}, {user.Email}, {user.NormalizedEmail}, {user.PasswordLoginEnabled}, {user.PasswordHash}, {user.Role.ToString()}, {user.IsBlocked}, {user.CreatedAt}, {user.UpdatedAt})
+            VALUES ({user.Id}, {user.Email}, {user.NormalizedEmail}, {user.PasswordLoginEnabled}, {user.Account!.PasswordHash}, {(admin ? "Admin" : user.Role.ToString())}, {user.IsBlocked}, {user.CreatedAt}, {user.UpdatedAt})
             """);
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO user_profiles ("UserId", "Handle", "DisplayName", "IsPublic", "CreatedAt", "UpdatedAt")
@@ -131,6 +133,9 @@ public sealed partial class UserAdministrationTests
         db.WalletAccounts.Add(WalletAccount.CreateUser(user.Id, now));
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
+        // The tenancy upgrade moves a legacy administrator to admin_accounts with the same ID and credentials, and it
+        // then signs in through the administrator endpoint (ADR 0004).
+        if (admin) AdminEmails[user.Email] = true;
         return user;
     }
 }

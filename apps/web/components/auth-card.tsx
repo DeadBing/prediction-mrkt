@@ -1,10 +1,10 @@
 "use client";
 
-import Link from "next/link";
+import { SiteLink as Link, useSitePath } from "@/components/site-link";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Check, Eye, EyeOff, LockKeyhole, Mail, UserRound } from "lucide-react";
 import { FormEvent, useRef, useState } from "react";
-import { BrowserApiError, googleOAuthStartPath, login, register as registerUser } from "@/lib/browser-api";
+import { BrowserApiError, googleOAuthStartPath, joinWhiteLabel, login, register as registerUser } from "@/lib/browser-api";
 import { brandName, sessionChangedEvent } from "@/lib/brand";
 import { useI18n } from "./i18n-provider";
 
@@ -34,12 +34,15 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
   const { t } = useI18n();
   const isRegister = mode === "register";
   const router = useRouter();
+  const sitePath = useSitePath();
   const consentRef = useRef<HTMLInputElement>(null);
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [vusdAcknowledged, setVusdAcknowledged] = useState(false);
   const [consentError, setConsentError] = useState(false);
   const [message, setMessage] = useState("");
   const [pending, setPending] = useState(false);
+  // An existing account without a client on this white label may join it by confirming its password (ADR 0004).
+  const [joinOffer, setJoinOffer] = useState<{ email: string; password: string; handle?: string; displayName?: string } | null>(null);
   const oauthErrorMessages: Record<string, string> = {
     google_not_configured: t("Вход через Google пока не настроен. Войдите по электронной почте.", "Google sign-in is not configured yet. Sign in with email."),
     oauth_failed: t("Google не завершил вход. Попробуйте ещё раз или войдите по электронной почте.", "Google did not complete sign-in. Try again or sign in with email."),
@@ -47,6 +50,7 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
     email_not_verified: t("Google не подтвердил электронную почту этого аккаунта.", "Google has not verified this account’s email address."),
     account_blocked: t("Этот аккаунт заблокирован.", "This account is blocked."),
     admin_link_forbidden: t("Для аккаунта администратора публичный вход через Google отключён.", "Public Google sign-in is disabled for administrator accounts."),
+    white_label_unavailable: t("Этот сайт сейчас недоступен.", "This site is currently unavailable."),
     registration_unavailable: t("Регистрация временно недоступна. Попробуйте ещё раз позже.", "Registration is temporarily unavailable. Try again later."),
   };
   const oauthErrorMessage = oauthError
@@ -65,6 +69,29 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
   function startGoogleAuthentication() {
     if (!requireVusdAcknowledgement()) return;
     window.location.assign(googleOAuthStartPath(mode));
+  }
+
+  async function completeSignIn() {
+    window.dispatchEvent(new Event(sessionChangedEvent));
+    router.replace(sitePath("/portfolio"));
+    router.refresh();
+  }
+
+  async function join() {
+    if (!joinOffer || pending) return;
+    setPending(true);
+    setMessage("");
+    try {
+      await joinWhiteLabel(joinOffer);
+      setJoinOffer(null);
+      await completeSignIn();
+    } catch (error) {
+      setMessage(error instanceof BrowserApiError
+        ? (error.status === 401 ? t("Неверная электронная почта или пароль.", "Incorrect email or password.") : error.message)
+        : t("Не удалось связаться с сервером. Попробуйте ещё раз.", "Could not reach the server. Try again."));
+    } finally {
+      setPending(false);
+    }
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -99,11 +126,12 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
     try {
       if (isRegister) await registerUser({ email, handle, displayName, password });
       else await login({ email, password });
-      window.dispatchEvent(new Event(sessionChangedEvent));
-      router.replace("/portfolio");
-      router.refresh();
+      await completeSignIn();
     } catch (error) {
-      if (error instanceof BrowserApiError && error.code === "email_already_registered") {
+      if (error instanceof BrowserApiError && (error.code === "account_exists_join_required" || error.code === "white_label_join_required")) {
+        setJoinOffer({ email, password, ...(isRegister ? { handle, displayName } : {}) });
+        setMessage(error.message);
+      } else if (error instanceof BrowserApiError && error.code === "email_already_registered") {
         setMessage(t("Аккаунт с такой электронной почтой уже существует.", "An account with this email already exists."));
       } else if (error instanceof BrowserApiError && error.code === "handle_already_registered") {
         setMessage(t("Этот никнейм уже занят. Попробуйте другой.", "This handle is already taken. Try another one."));
@@ -187,6 +215,11 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
 
         <button className="button button-primary auth-submit" type="submit" disabled={pending}>{pending ? t("Подключаем…", "Connecting…") : isRegister ? t("Создать аккаунт", "Create account") : t("Войти", "Sign in")}<ArrowRight size={18} /></button>
         <div role="alert" aria-live="polite" className={message ? "auth-message visible error" : "auth-message"}>{message}</div>
+        {joinOffer ? (
+          <button className="button button-secondary auth-submit" type="button" disabled={pending} onClick={() => void join()}>
+            {t("Открыть счёт на этом сайте", "Open an account on this site")}<ArrowRight size={18} />
+          </button>
+        ) : null}
       </form>
 
       <p className="auth-switch">

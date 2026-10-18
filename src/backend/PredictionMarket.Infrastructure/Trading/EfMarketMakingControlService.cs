@@ -1,3 +1,4 @@
+using PredictionMarket.Infrastructure.Administration;
 using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -36,7 +37,7 @@ internal sealed class EfMarketMakingControlService(PredictionMarketDbContext db,
         await MarketMakingControlReadModel.AcquireExecutionLockAsync(db, cancellationToken,
             allowMissing: request.Mode == SystemTradingSettings.ExchangeOnly);
         db.ChangeTracker.Clear();
-        if (!await db.Users.AnyAsync(x => x.Id == actorId && x.Role == UserRole.Admin && x.IsSuperAdmin && !x.IsBlocked, cancellationToken))
+        if (!await AdminActors.IsActiveSuperAdminAsync(db, actorId, cancellationToken))
             throw new DomainException("mm_super_admin_required");
         var settings = await db.SystemTradingSettings.SingleOrDefaultAsync(x => x.Id == SystemTradingSettings.SingletonId, cancellationToken);
         if ((settings?.Revision ?? 0) != request.ExpectedRevision) throw new DomainException("mm_settings_revision_conflict");
@@ -160,7 +161,7 @@ internal sealed class EfMarketMakingControlService(PredictionMarketDbContext db,
         if (metrics.Status == "ON" && blockers.Any(x => x is "mm_worker_heartbeat_stale" or "mm_fair_value_expired" or "mm_fair_value_required"))
             metrics = metrics with { Status = "STALE" };
         if (settings?.DailyPausedUntil > now) blockers.Add("mm_daily_pause_active");
-        var canManage = await db.Users.AsNoTracking().AnyAsync(x => x.Id == actorId && x.Role == UserRole.Admin && x.IsSuperAdmin && !x.IsBlocked, ct);
+        var canManage = await AdminActors.IsActiveSuperAdminAsync(db, actorId, ct);
         return new(view, metrics, categoryViews, blockers.Distinct().ToArray(), runtime.Enabled, canManage, now);
     }
 

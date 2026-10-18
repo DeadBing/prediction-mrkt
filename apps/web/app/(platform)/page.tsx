@@ -4,7 +4,7 @@ import { brandName } from "@/lib/brand";
 import { getServerLocale } from "@/lib/server-locale";
 import { jsonLd, pageMetadata, websiteSchema } from "@/lib/seo";
 import { pick } from "@/lib/locale";
-import Link from "next/link";
+import { SiteLink as Link } from "@/components/site-link";
 
 export async function generateMetadata() {
   const locale = await getServerLocale();
