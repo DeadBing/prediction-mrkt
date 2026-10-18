@@ -20,8 +20,8 @@ test.beforeAll(async () => {
   server = createServer((request, response) => {
     response.setHeader("Content-Type", "application/json");
     const url = new URL(request.url ?? "/", apiUrl);
-    if (url.pathname === "/api/auth/me") return response.end(JSON.stringify({ id: chatId, email: "qa@example.test", displayName: "QA admin", role: "Admin", walletId: chatId, availableAtoms: 0, reservedAtoms: 0 }));
-    if (url.pathname === "/api/auth/csrf") return response.end(JSON.stringify({ token: "test", header: "X-CSRF-TOKEN" }));
+    if (url.pathname === "/api/admin/auth/me") return response.end(JSON.stringify({ id: chatId, email: "qa@example.test", displayName: "QA admin", role: "Admin", isPlatform: true, permissions: ["support.read", "support.manage"] }));
+    if (url.pathname === "/api/admin/auth/csrf") return response.end(JSON.stringify({ token: "test", header: "X-CSRF-TOKEN" }));
     if (url.pathname.endsWith("/messages") && request.method === "POST") {
       let body = "";
       request.on("data", chunk => { body += chunk; });

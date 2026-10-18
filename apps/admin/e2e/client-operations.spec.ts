@@ -46,7 +46,7 @@ test("navigation groups toggle exclusively with mouse and keyboard", async ({ pa
   await page.goto("/admin");
   const nav = page.getByRole("navigation", { name: "Основная навигация" });
   const groups = nav.locator("details");
-  await expect(groups.locator("summary")).toHaveCount(6);
+  await expect(groups.locator("summary")).toHaveCount(7);
   await expect(nav.locator("details[open]")).toHaveCount(1);
   await expect(groups.first()).toHaveJSProperty("open", true);
   await expect(nav.getByRole("link", { name: "Панель управления", exact: true })).toHaveAttribute("aria-current", "page");

@@ -11,7 +11,19 @@ test("brand paint and chrome follow client navigation, back and reload", async (
   await expect(page.getByRole("banner").getByRole("link", { name: "Solaris Markets — на главную" })).toBeVisible();
   await expect(page.locator('meta[property="og:site_name"]')).toHaveAttribute("content", "Solaris Markets");
 
-  await page.getByRole("navigation", { name: "Основная навигация", exact: true }).getByRole("link", { name: "Рынки", exact: true }).click();
+  // Navigation inside a brand keeps the visitor on that white label (ADR 0004): its links carry the brand prefix.
+  const navigation = page.getByRole("navigation", { name: "Основная навигация", exact: true });
+  await navigation.getByRole("link", { name: "Рейтинг", exact: true }).click();
+  await expect(page).toHaveURL(`${solarisPath}/leaderboard`);
+  await expect(document).toHaveAttribute("data-brand", "solaris");
+  await expect(document).toHaveCSS("color", "rgb(241, 244, 237)");
+  await expect(page.getByRole("banner").getByRole("link", { name: "Solaris Markets — на главную" })).toBeVisible();
+  await navigation.getByRole("link", { name: "Рынки", exact: true }).click();
+  await expect(page).toHaveURL(solarisPath);
+  await expect(document).toHaveAttribute("data-brand", "solaris");
+
+  // The platform is a separate site: entering it shows the platform frame, and history returns to the brand.
+  await page.goto("/");
   await expect(page).toHaveURL("/");
   await expect(page.getByRole("banner").getByRole("link", { name: "Premarex — на главную" })).toBeVisible();
   await expect(document).not.toHaveAttribute("data-brand");

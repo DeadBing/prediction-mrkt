@@ -32,8 +32,9 @@ test.beforeAll(async () => {
   server = createServer((request, response) => {
     response.setHeader("Content-Type", "application/json");
     const path = new URL(request.url ?? "/", apiUrl).pathname;
-    if (path === "/api/auth/me") return response.end(JSON.stringify({ id: "admin", email: "qa@example.test", displayName: "QA admin", role: "Admin", isSuperAdmin: snapshot.canManage, walletId: "wallet", availableAtoms: 0, reservedAtoms: 0 }));
-    if (path === "/api/auth/csrf") return response.end(JSON.stringify({ token: "mm-test-csrf", header: "X-CSRF-TOKEN" }));
+    // Administrators sign in through their own endpoint (ADR 0004); a normal platform administrator reads these sections by permission.
+    if (path === "/api/admin/auth/me") return response.end(JSON.stringify({ id: "admin", email: "qa@example.test", displayName: "QA admin", role: "Admin", isSuperAdmin: snapshot.canManage, isPlatform: true, permissions: ["dashboard.read", "markets.read", "platform.market-making"] }));
+    if (path === "/api/admin/auth/csrf") return response.end(JSON.stringify({ token: "mm-test-csrf", header: "X-CSRF-TOKEN" }));
     if (path === "/api/admin/market-making" && request.method === "GET") return response.end(JSON.stringify(snapshot));
     if (path === "/api/admin/trading-fees" && request.method === "GET") return response.end(JSON.stringify(feeSnapshot));
     if (path === "/api/admin/trading-fees" && request.method === "PUT") {
