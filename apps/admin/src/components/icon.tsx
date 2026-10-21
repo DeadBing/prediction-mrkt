@@ -91,10 +91,11 @@ const paths: Record<IconName, React.ReactNode> = {
   zap: <><path d="M13 2 4 14h7l-1 8 9-12h-7z" /></>,
 };
 
-export function Icon({ name, ...props }: { name: IconName } & SVGProps<SVGSVGElement>) {
+export function Icon({ name, className, ...props }: { name: IconName } & SVGProps<SVGSVGElement>) {
   return (
     <svg
       aria-hidden="true"
+      className={className ? `icon ${className}` : "icon"}
       fill="none"
       viewBox="0 0 24 24"
       stroke="currentColor"
