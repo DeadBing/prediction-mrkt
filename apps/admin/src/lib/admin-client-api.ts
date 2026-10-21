@@ -395,6 +395,10 @@ export const getMarketMaker = (marketId: string) =>
 export const marketMakerErrorMessage = (code: string) => mmErrorMessages[code] ?? adminErrorMessages[code] ?? "Настройки сохранены, но котирование остановлено с ошибкой.";
 export const getMarketMakerCapital = (marketId: string) =>
   request<MarketMakerCapitalSnapshot>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker/capital`);
+export const previewMarketMakerValuation = (marketId: string) =>
+  csrfRequest<import("./admin-types").MarketMakerValuationPreview>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker/valuation`, {
+    method: "POST", body: "{}",
+  });
 export const proposeMarketMakerCapital = (marketId: string, input: MarketMakerCapitalRequest) =>
   csrfRequest<MarketMakerCapitalProposal>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker/capital/proposals`, {
     method: "POST", body: JSON.stringify(input),

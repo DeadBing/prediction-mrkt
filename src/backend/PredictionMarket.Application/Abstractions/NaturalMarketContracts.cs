@@ -94,7 +94,8 @@ public sealed record NaturalTemperatureFetchResult(
 public sealed record NaturalEnsembleFetchResult(
     IReadOnlyList<NaturalEnsembleMember>? Members,
     string? SourceUrl,
-    string? RetryableError)
+    string? RetryableError,
+    NaturalWeatherLocation? ResolvedLocation = null)
 {
     public bool IsAvailable => Members is not null;
 
@@ -121,7 +122,7 @@ public interface INaturalWeatherProvider
     Task<NaturalTemperatureFetchResult> FetchForecastAsync(NaturalWeatherLocation location, DateOnly targetDate,
         CancellationToken cancellationToken = default);
 
-    /// <summary>The ensemble members for the target date, used only to derive the initial probability.</summary>
+    /// <summary>The ensemble members for the target date; MM requires exact resolved location metadata.</summary>
     Task<NaturalEnsembleFetchResult> FetchEnsembleAsync(NaturalWeatherLocation location, DateOnly targetDate,
         string ensembleModel, CancellationToken cancellationToken = default);
 

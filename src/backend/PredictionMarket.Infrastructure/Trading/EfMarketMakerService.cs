@@ -24,7 +24,8 @@ internal sealed class EfMarketMakerService(
     TimeProvider clock,
     ILogger<EfMarketMakerService> logger,
     IMarketMakerCapitalService capitalService,
-    IPlatformSafetyService? platformSafety = null) : IMarketMakerService
+    IPlatformSafetyService? platformSafety = null,
+    IMarketMakerValuationService? valuations = null) : IMarketMakerService
 {
     public async Task<MarketMakerRefreshResult> ConfigureMarketAsync(Guid marketId, MarketMakerConfiguration request, Guid actorId, CancellationToken cancellationToken = default)
     {
@@ -113,6 +114,7 @@ internal sealed class EfMarketMakerService(
             return await EnforceDisabledRuntimeAsync(marketId, cancellationToken);
         try
         {
+            if (valuations is not null) await valuations.RefreshApprovedAsync(marketId, cancellationToken);
             return await RefreshLockedAsync(marketId, cancellationToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)

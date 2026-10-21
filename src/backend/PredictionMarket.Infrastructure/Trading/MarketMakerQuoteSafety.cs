@@ -26,13 +26,31 @@ public static class MarketMakerQuoteSafety
         if (now >= value.ValidUntil) throw new DomainException("mm_fair_value_expired");
     }
 
-    public static async Task<MarketMakerFairValue?> ReadAsync(PredictionMarketDbContext db, Guid marketId, CancellationToken ct)
+    public static async Task<MarketMakerFairValue?> ReadAsync(PredictionMarketDbContext db, Guid marketId, CancellationToken ct) =>
+        (await ReadWithEvidenceAsync(db, marketId, ct)).FairValue;
+
+    internal static async Task<(MarketMakerFairValue? FairValue, PredictionMarket.Domain.Trading.MarketMakerValuation? Valuation)>
+        ReadWithEvidenceAsync(PredictionMarketDbContext db, Guid marketId, CancellationToken ct)
     {
         var json = await (from capital in db.MarketMakerCapitals.AsNoTracking()
                           join proposal in db.MarketMakerCapitalProposals.AsNoTracking() on capital.ApprovedProposalId equals proposal.Id
                           where capital.MarketId == marketId && capital.ReturnedAt == null && proposal.MarketId == marketId &&
                               proposal.ConfirmedAt != null && proposal.CancelledAt == null
                           select proposal.RequestJson).SingleOrDefaultAsync(ct);
-        return json is null ? null : JsonSerializer.Deserialize<MarketMakerCapitalRequest>(json)?.FairValue;
+        if (json is null) return (null, null);
+        var request = JsonSerializer.Deserialize<MarketMakerCapitalRequest>(json)!;
+        if (request.AutomaticModel is null) return (request.ValuationId is null ? request.FairValue : null, null);
+        try
+        {
+            var initial = await EfMarketMakerValuationService.ValidateApprovalAsync(db, marketId, request,
+                DateTimeOffset.MinValue, ct, requireFresh: false);
+            var approvalId = await db.MarketMakerCapitals.Where(x => x.MarketId == marketId).Select(x => x.ApprovedProposalId).SingleAsync(ct);
+            var latest = await db.MarketMakerValuations.AsNoTracking().Where(x => x.MarketId == marketId &&
+                x.ApprovedProposalId == approvalId && x.Model == request.AutomaticModel && x.BindingHash == initial.BindingHash)
+                .OrderByDescending(x => x.ObservedAt).ThenByDescending(x => x.CreatedAt).FirstOrDefaultAsync(ct);
+            var evidence = latest ?? initial;
+            return (JsonSerializer.Deserialize<MarketMakerFairValue>(evidence.FairValueJson), evidence);
+        }
+        catch (DomainException) { return (null, null); }
     }
 }

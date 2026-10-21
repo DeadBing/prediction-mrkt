@@ -206,6 +206,12 @@ public static class AdminEndpoints
                     ConfiguredMarkets = db.MarketMakerConfigs.Count(config => config.SystemAccountId == x.Id)
                 }).ToListAsync(ct)));
         admin.MapGet("/markets/{id:guid}/market-maker", GetMarketMakerAsync);
+        admin.MapPost("/markets/{id:guid}/market-maker/valuation", async (Guid id, HttpContext context,
+            IMarketMakerValuationService service, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(await service.PreviewAsync(id, ct));
+        }).RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
         admin.MapGet("/markets/{id:guid}/market-maker/capital", async (Guid id, HttpContext context,
             PredictionMarketDbContext db, IMarketMakerCapitalService service, CancellationToken ct) =>
         {

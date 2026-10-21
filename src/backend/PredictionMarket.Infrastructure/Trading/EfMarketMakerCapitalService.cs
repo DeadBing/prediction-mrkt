@@ -26,9 +26,10 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
         {
             var wallet = await db.WalletAccounts.AsNoTracking().SingleAsync(x => x.Id == capital.AccountId, cancellationToken);
             var risk = await EfMarketMakerRisk.ReadAsync(db, capital, checked(wallet.AvailableAtoms + wallet.ReservedAtoms), cancellationToken);
+            var evidence = await MarketMakerQuoteSafety.ReadWithEvidenceAsync(db, marketId, cancellationToken);
             view = new(capital.AccountId, capital.FundedAtoms, capital.MaxLossAtoms, capital.ReservedRiskAtoms, capital.Revision,
                 capital.ApprovedProposalId, wallet.AvailableAtoms, wallet.ReservedAtoms, capital.ReturnedAtoms, capital.FinalLossAtoms, capital.ReturnedAt, risk,
-                await MarketMakerQuoteSafety.ReadAsync(db, marketId, cancellationToken));
+                evidence.FairValue, evidence.Valuation is null ? null : EfMarketMakerValuationService.View(evidence.Valuation));
         }
         var pending = await db.MarketMakerCapitalProposals.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == marketId &&
             x.ConfirmedAt == null && x.CancelledAt == null, cancellationToken);
@@ -63,6 +64,8 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
         if (capital?.ReturnedAt is not null || request.CapitalAtoms < (capital?.FundedAtoms ?? 0))
             throw new DomainException("mm_capital_cannot_withdraw");
         var now = clock.GetUtcNow();
+        if (request.AutomaticModel is not null || request.ValuationId is not null)
+            await EfMarketMakerValuationService.ValidateApprovalAsync(db, marketId, request, now, cancellationToken);
         if (request.FairValue is not null)
             MarketMakerQuoteSafety.ValidateFairValue(market,
                 await db.Outcomes.Where(x => x.MarketId == marketId).Select(x => x.Id).ToArrayAsync(cancellationToken), request.FairValue, now);
@@ -179,6 +182,8 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
         var delta = checked(request.CapitalAtoms - previousFunded);
         var mintAtoms = checked(request.CompleteSets * MarketConstants.PayoutAtoms);
         var mintFairValue = request.FairValue ?? await MarketMakerQuoteSafety.ReadAsync(db, marketId, cancellationToken);
+        if (request.AutomaticModel is not null || request.ValuationId is not null)
+            await EfMarketMakerValuationService.ValidateApprovalAsync(db, marketId, request, clock.GetUtcNow(), cancellationToken);
         if (mintAtoms > 0)
             MarketMakerQuoteSafety.ValidateFairValue(market,
                 await db.Outcomes.Where(x => x.MarketId == marketId).Select(x => x.Id).ToArrayAsync(cancellationToken), mintFairValue, clock.GetUtcNow());

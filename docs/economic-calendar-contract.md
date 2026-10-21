@@ -1,5 +1,7 @@
 # Economic-calendar market contract
 
+The optional MM model in [ADR 0005](adr/0005-automatic-market-maker-valuations.md) does not reuse heuristic initial probabilities. It combines a fresh identified forecast with errors from at least 30 strictly earlier confirmed releases of the same exact indicator/provider/country/currency/type, using this occurrence's frozen previous value, epsilon and shared resolution predicate. Missing history, actuals or provider drift stop pricing. New model estimates do not revise the published question or resolution evidence.
+
 This document is the normative behavior contract for automated `EconomicRelease` markets built from the ForexFactory economic calendar. Implementation detail belongs in code; changes to the behavior below require matching tests and documentation updates.
 
 The source requirement document is «ТЗ — Экономический календарь и автоматическое создание рынков по экономическим событиям». Where that document conflicts with `AGENTS.md`, `docs/adr/0001-trading-and-collateral.md` or `docs/api-contract.md`, the deviation is recorded in «Deviations from the source requirement» below and the platform invariant wins.

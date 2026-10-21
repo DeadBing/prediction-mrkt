@@ -1,5 +1,7 @@
 # Natural market contract
 
+Optional automatic MM valuations follow [ADR 0005](adr/0005-automatic-market-maker-valuations.md), separately from publication probabilities. Weather needs at least 20 distinct valid members and provider-returned grid/time-zone/elevation metadata matching the frozen location; pricing stops at local observation-day start. Earthquakes need at least 36 frozen history months, the exact published GeoVersion and a fresh complete current-period catalogue. Already met conditions stop quotes. Publication fallback probabilities never feed MM. The baseline forecasts are not claimed to be calibrated and preserve the settlement rules below.
+
 This document is the normative behavior contract for the automated `NaturalEarthquake` and `NaturalWeather` market families. Implementation detail belongs in code; changes to the behavior below require matching tests and documentation updates.
 
 The source requirement document is «ТЗ — Natural Markets». Where that document conflicts with `AGENTS.md`, `docs/adr/0001-trading-and-collateral.md` or `docs/api-contract.md`, the deviation is recorded in «Deviations from the source requirement» below and the platform invariant wins.

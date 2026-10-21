@@ -267,9 +267,20 @@ public sealed class OpenMeteoWeatherProvider(
             var payload = await ReadAsync(ensembleClient, "ensemble", relativeUrl, cancellationToken);
             if (payload.Error is not null) return NaturalEnsembleFetchResult.Retryable(payload.Error);
             var members = ParseEnsemble(payload.Json!, targetDate);
-            return members.Error is null
-                ? NaturalEnsembleFetchResult.Available(members.Members!, sourceUrl)
-                : NaturalEnsembleFetchResult.Retryable($"Ensemble reading is not usable: {members.Error}");
+            if (members.Error is not null)
+                return NaturalEnsembleFetchResult.Retryable($"Ensemble reading is not usable: {members.Error}");
+            using var document = JsonDocument.Parse(payload.Json!);
+            var root = document.RootElement;
+            var celsius = root.TryGetProperty("daily_units", out var units) && units.ValueKind == JsonValueKind.Object &&
+                units.EnumerateObject().Any(x => x.Name.StartsWith("temperature_2m_", StringComparison.Ordinal)) &&
+                units.EnumerateObject().Where(x => x.Name.StartsWith("temperature_2m_", StringComparison.Ordinal))
+                    .All(x => x.Value.ValueKind == JsonValueKind.String && x.Value.GetString() == "°C");
+            var resolved = celsius && root.TryGetProperty("latitude", out var lat) && lat.ValueKind == JsonValueKind.Number && lat.TryGetDecimal(out var latitude) &&
+                root.TryGetProperty("longitude", out var lon) && lon.ValueKind == JsonValueKind.Number && lon.TryGetDecimal(out var longitude) &&
+                root.TryGetProperty("elevation", out var height) && height.ValueKind == JsonValueKind.Number && height.TryGetDecimal(out var elevation) &&
+                root.TryGetProperty("timezone", out var zone) && zone.ValueKind == JsonValueKind.String
+                ? new NaturalWeatherLocation(latitude, longitude, elevation, zone.GetString()!, location.CellSelection) : null;
+            return NaturalEnsembleFetchResult.Available(members.Members!, sourceUrl) with { ResolvedLocation = resolved };
         }
         catch (JsonException exception)
         {

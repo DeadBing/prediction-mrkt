@@ -18,7 +18,8 @@ public sealed record FootballOddsQuoteEntry(
     string Bookmaker,
     string OutcomeName,
     decimal Price,
-    DateTimeOffset LastUpdate);
+    DateTimeOffset LastUpdate,
+    DateTimeOffset? MarketLastUpdate = null);
 
 /// <summary>A completed or in-progress score reading. Resolution requires <see cref="Completed"/>.</summary>
 public sealed record FootballScoreEntry(

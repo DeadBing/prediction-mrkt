@@ -1,5 +1,7 @@
 # Forex and CFD automated market contract
 
+Optional automatic MM valuations follow [ADR 0005](adr/0005-automatic-market-maker-valuations.md): independent final candle history and a fresh provider WS price (or completed REST minute) feed the versioned lognormal baseline. Display ticks, the participant book and initial probabilities are not inputs. Approval/funding remains per occurrence; stale quotes, gaps, unavailable history and non-tradeable windows fail closed. Existing strike, lifecycle and settlement rules are unchanged.
+
 This document is the normative behavior contract for automated `PriceDirection` markets sourced from Twelve Data. It extends the lifecycle, settlement, and economic invariants in `docs/api-contract.md` and reuses the existing automation job path described in `docs/hourly-market-contract.md`.
 
 ## Instruments, periods, and identity

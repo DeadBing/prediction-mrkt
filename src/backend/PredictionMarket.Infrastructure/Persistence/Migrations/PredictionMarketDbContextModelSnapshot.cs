@@ -4158,6 +4158,63 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("PredictionMarket.Domain.Trading.MarketMakerValuation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ApprovedProposalId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("BindingHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("EvidenceJson")
+                        .IsRequired()
+                        .HasMaxLength(262144)
+                        .HasColumnType("character varying(262144)");
+
+                    b.Property<string>("FairValueJson")
+                        .IsRequired()
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<string>("InputHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("MarketId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Model")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<DateTimeOffset>("ObservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("ValidUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ApprovedProposalId");
+
+                    b.HasIndex("MarketId", "ApprovedProposalId", "ObservedAt", "CreatedAt");
+
+                    b.ToTable("market_maker_valuations", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_mm_valuation_time", "\"ObservedAt\" <= \"CreatedAt\" AND \"ValidUntil\" > \"CreatedAt\" AND \"ValidUntil\" <= \"ObservedAt\" + interval '15 minutes'");
+                        });
+                });
+
             modelBuilder.Entity("PredictionMarket.Domain.Trading.MarketMakingCategorySettings", b =>
                 {
                     b.Property<Guid>("CategoryId")
@@ -5376,6 +5433,20 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .WithOne()
                         .HasForeignKey("PredictionMarket.Domain.Trading.MarketMakerState", "MarketId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Trading.MarketMakerValuation", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Trading.MarketMakerCapitalProposal", null)
+                        .WithMany()
+                        .HasForeignKey("ApprovedProposalId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PredictionMarket.Domain.Catalog.Market", null)
+                        .WithMany()
+                        .HasForeignKey("MarketId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 

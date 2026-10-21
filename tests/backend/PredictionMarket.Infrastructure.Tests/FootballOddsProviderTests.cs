@@ -107,6 +107,16 @@ public sealed class FootballOddsProviderTests
         Assert.All(quotes, quote => Assert.Equal("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01", quote.ExternalEventId));
         Assert.Equal(1.95m, quotes.Single(quote => quote.OutcomeName == "Bayern Munich").Price);
         Assert.DoesNotContain(quotes, quote => quote.OutcomeName == "Over");
+        Assert.All(quotes, quote => Assert.Equal(new DateTimeOffset(2026, 9, 11, 10, 5, 0, TimeSpan.Zero), quote.MarketLastUpdate));
+    }
+
+    [Fact]
+    public void Bookmaker_only_timestamps_remain_distinguishable_from_market_level_MM_evidence()
+    {
+        using var document = JsonDocument.Parse(OddsPayload.Replace("\"last_update\": \"2026-09-11T10:05:00Z\",", ""));
+        var quotes = OddsApiFootballOddsProvider.ParseOdds(document.RootElement, "soccer_germany_bundesliga")!;
+        Assert.Equal(3, quotes.Count);
+        Assert.All(quotes, quote => { Assert.Null(quote.MarketLastUpdate); Assert.Equal(new DateTimeOffset(2026, 9, 11, 10, 0, 0, TimeSpan.Zero), quote.LastUpdate); });
     }
 
     [Fact]

@@ -54,6 +54,8 @@ public static class DependencyInjection
         services.AddScoped<IPlatformSafetyService, EfPlatformSafetyService>();
         services.AddScoped<IMarketMakerService, EfMarketMakerService>();
         services.AddScoped<IMarketMakerCapitalService, EfMarketMakerCapitalService>();
+        services.AddScoped<MarketMakerPriceData>();
+        services.AddScoped<IMarketMakerValuationService, EfMarketMakerValuationService>();
         services.AddScoped<IMarketMakingControlService, EfMarketMakingControlService>();
         services.AddScoped<IMarketProvisioningService, EfMarketProvisioningService>();
         services.AddSingleton<IMinioClient>(provider =>

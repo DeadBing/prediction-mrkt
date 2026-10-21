@@ -215,7 +215,8 @@ internal sealed class OddsApiFootballOddsProvider(
                         marketKey.ValueKind != JsonValueKind.String ||
                         !string.Equals(marketKey.GetString(), "h2h", StringComparison.OrdinalIgnoreCase))
                         continue;
-                    if (TryReadTime(market, "last_update", out var marketUpdate)) lastUpdate = marketUpdate;
+                    DateTimeOffset? marketObservedAt = TryReadTime(market, "last_update", out var marketUpdate) ? marketUpdate : null;
+                    var quoteUpdate = marketObservedAt ?? lastUpdate;
                     if (!market.TryGetProperty("outcomes", out var outcomes) || outcomes.ValueKind != JsonValueKind.Array)
                         continue;
                     foreach (var outcome in outcomes.EnumerateArray())
@@ -225,7 +226,7 @@ internal sealed class OddsApiFootballOddsProvider(
                             !TryReadDecimal(priceElement, out var price) ||
                             price <= 0)
                             continue;
-                        quotes.Add(new FootballOddsQuoteEntry(id, bookmakerKey, name, price, lastUpdate));
+                        quotes.Add(new FootballOddsQuoteEntry(id, bookmakerKey, name, price, quoteUpdate, marketObservedAt));
                     }
                 }
             }

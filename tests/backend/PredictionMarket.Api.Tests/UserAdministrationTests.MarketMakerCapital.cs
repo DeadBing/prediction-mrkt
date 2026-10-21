@@ -15,6 +15,29 @@ namespace PredictionMarket.Api.Tests;
 public sealed partial class UserAdministrationTests
 {
     [Fact]
+    public async Task Mm_model_preview_requires_super_admin_and_csrf_and_returns_explicit_unavailability()
+    {
+        await using var host = await Host.CreateAsync();
+        var super = await host!.SeedUserAsync(admin: true, superAdmin: true);
+        var ordinary = await host.SeedUserAsync(admin: true);
+        using var anonymous = host.Client(); using var actor = host.Client(); using var limited = host.Client();
+        await LoginAsync(actor, super.Email); await LoginAsync(limited, ordinary.Email);
+        var route = $"/api/admin/markets/{Guid.NewGuid()}/market-maker/valuation";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync(route, new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await limited.PostAsJsonAsync(route, new { })).StatusCode);
+        actor.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
+        Assert.Equal(HttpStatusCode.BadRequest, (await actor.PostAsJsonAsync(route, new { })).StatusCode);
+        await LoginAsync(actor, super.Email);
+        var response = await actor.PostAsJsonAsync(route, new { });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("no-store", response.Headers.CacheControl!.ToString());
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(json.GetProperty("available").GetBoolean());
+        Assert.Equal("mm_model_market_not_found", json.GetProperty("error").GetString());
+        Assert.Equal(JsonValueKind.Null, json.GetProperty("valuation").ValueKind);
+    }
+
+    [Fact]
     public async Task Mm_capital_routes_require_admin_and_csrf_before_mutations()
     {
         await using var host = await Host.CreateAsync();

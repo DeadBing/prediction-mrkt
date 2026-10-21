@@ -23,6 +23,23 @@ export const writeAdminLocaleCookie = (locale: AdminLocale) => {
 export const localeTag = (locale: AdminLocale) => locale === "en" ? "en-US" : "ru-RU";
 
 const english: Record<string, string> = {
+  "Автоматическое обновление оценки": "Automatic valuation renewal",
+  "Рассчитать независимую оценку": "Calculate independent valuation",
+  "Расчёт оценки…": "Calculating valuation…",
+  "Данные и допущения модели": "Model data and assumptions",
+  "Не удалось рассчитать оценку MM": "Could not calculate the MM valuation",
+  "Сначала рассчитайте действующую оценку модели": "Calculate a valid model valuation first",
+  "Модель обновляет только оценку этого рынка после согласования. Недостаток данных останавливает котирование. Базовые модели ещё не прошли статистическую калибровку.": "After approval, the model renews only this market's valuation. Insufficient data stops quoting. These baseline models have not yet undergone statistical calibration.",
+  "Для этого рынка нет поддерживаемой модели MM": "This market has no supported MM model",
+  "Рынок для оценки MM не найден": "The market for MM valuation was not found",
+  "Недостаточно независимых данных для оценки MM": "Insufficient independent data for MM valuation",
+  "Источник данных модели MM недоступен или не прошёл проверку": "The MM model source is unavailable or failed validation",
+  "Данные источника модели MM устарели": "The MM model source data is stale",
+  "Наблюдение уже началось или результат известен: оценка MM запрещена": "Observation has started or the result is known: MM valuation is prohibited",
+  "Оценка модели за пределами 1–99%: котирование остановлено": "The model estimate is outside 1–99%: quoting stopped",
+  "Нужна действующая оценка и согласованная версия модели MM": "A valid valuation and an approved MM model version are required",
+  "Вопрос или источник рынка изменился: согласуйте модель MM заново": "The market question or source changed: approve the MM model again",
+  "Доказательства оценки MM не прошли проверку": "MM valuation evidence failed validation",
   // White-label tenancy: administrators, permissions and trading settings (ADR 0004).
   "White Label": "White Label",
   "Настройки торговли": "Trading settings",

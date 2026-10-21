@@ -1,5 +1,16 @@
 import { expect, test } from "@playwright/test";
 
+test("MM model preview fails closed without independent provider data", async ({ page }) => {
+  await page.goto("/admin/markets/btc-hourly-current");
+  const panel = page.locator(".mm-panel");
+  await panel.getByRole("button", { name: "Предложить капитал и параметры", exact: true }).click();
+  await panel.getByRole("checkbox", { name: "Автоматическое обновление оценки", exact: true }).check();
+  await panel.getByRole("button", { name: "Рассчитать независимую оценку", exact: true }).click();
+  await expect(panel.getByRole("status")).toHaveText("Недостаточно независимых данных для оценки MM");
+  await expect(panel.getByRole("heading", { name: "Ожидает подтверждения SUPER_ADMIN", exact: true })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Запустить утверждённые котировки", exact: true })).toBeDisabled();
+});
+
 test("MM accepts an individually reviewed proposal for a PriceDirection market", async ({ page }) => {
   await page.goto("/admin/markets/btc-hourly-current");
   const panel = page.locator(".mm-panel");

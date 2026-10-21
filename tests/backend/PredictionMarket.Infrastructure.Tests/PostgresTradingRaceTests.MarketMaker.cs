@@ -282,13 +282,22 @@ public sealed partial class PostgresTradingRaceTests
             MakerRuntime, clock, NullLogger<EfMarketMakerService>.Instance,
             new EfMarketMakerCapitalService(db, new EfOrderCommandService(db, new OrderMatchingEngine(), clock, MakerRuntime), MakerRuntime, clock));
 
-    private static async Task<MakerMarket> SeedMakerAsync(RaceDatabase database, MutableTimeProvider clock, bool approveCapital = true, bool legacySchema = false, int outcomeCount = 2)
+    private static async Task<MakerMarket> SeedMakerAsync(RaceDatabase database, MutableTimeProvider clock, bool approveCapital = true, bool legacySchema = false, int outcomeCount = 2, bool automaticFootball = false)
     {
         await using var db = database.CreateDbContext(legacySchema: legacySchema);
         var category = Category.Create($"mm-{Guid.NewGuid():N}", "MM test");
         var predictionEvent = PredictionEvent.Create(category.Id, $"mm-{Guid.NewGuid():N}", "MM event", null, Now);
         var market = Market.Create(predictionEvent.Id, $"mm-{Guid.NewGuid():N}", "MM test market", "Immutable MM test rules",
-            outcomeCount == 2 ? MarketTemplate.ManualBinary : MarketTemplate.MutuallyExclusive, Now.AddHours(-1), Now.AddHours(1), Now.AddHours(-2));
+            automaticFootball ? MarketTemplate.FootballMatch : outcomeCount == 2 ? MarketTemplate.ManualBinary : MarketTemplate.MutuallyExclusive, Now.AddHours(-1), Now.AddHours(1), Now.AddHours(-2));
+        if (automaticFootball)
+        {
+            var fixture = PredictionMarket.Domain.Automation.FootballMatch.Create("oddsapi", Guid.NewGuid().ToString("N"),
+                "soccer_test", "Test League", "Home", "Away", Now.AddHours(1), Now);
+            fixture.AttachMarketGroup(predictionEvent.Id, FootballProbabilitySource.ConsensusOdds, Now);
+            market.ConfigureFootballMatch("oddsapi", fixture.ExternalEventId, Now.AddHours(3));
+            db.FootballMatches.Add(fixture);
+            db.FootballMatchMarkets.Add(PredictionMarket.Domain.Automation.FootballMatchMarket.Create(fixture.Id, market.Id, FootballMatchWinner.Home, Now));
+        }
         var probability = 10_000 / outcomeCount;
         var yes = market.AddOutcome("yes", "Yes", probability + 10_000 % outcomeCount, 0);
         var no = market.AddOutcome("no", "No", probability, 1);

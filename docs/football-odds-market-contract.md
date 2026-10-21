@@ -1,5 +1,7 @@
 # Football Odds market contract
 
+Automatic MM evidence is independent of the initial publication probability: [ADR 0005](adr/0005-automatic-market-maker-valuations.md) requires a fresh matching fixture and two complete three-way bookmaker keys, removes margin within each book, then averages. The model requires explicit market-level update times; legacy bookmaker-level fallback timestamps remain usable for initial publication only. Worker batches odds per league. Missing/stale quotes never become MM fallback probabilities.
+
 This document is the normative behavior contract for automated `FootballMatch` markets built from The Odds API. Implementation detail belongs in code; changes to the behavior below require matching tests and documentation updates.
 
 The source requirement document is «ТЗ — подключение спортивных событий Football». Where that document conflicts with `AGENTS.md`, `docs/adr/0001-trading-and-collateral.md` or `docs/api-contract.md`, the deviation is recorded in «Deviations from the source requirement» below and the platform invariant wins.

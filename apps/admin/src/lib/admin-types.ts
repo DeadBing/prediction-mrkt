@@ -494,11 +494,24 @@ export interface MarketMakerFairValue {
 
 export interface MarketMakerCapitalRequest extends Omit<MarketMakerConfigInput, "systemAccountId" | "enabled"> {
   fairValue?: MarketMakerFairValue | null;
+  automaticModel?: string | null;
+  valuationId?: string | null;
   id: string;
   capitalAtoms: number;
   maxLossAtoms: number;
   completeSets: number;
   reason: string;
+}
+
+export interface MarketMakerValuationPreview {
+  available: boolean;
+  error: string | null;
+  valuation: MarketMakerValuationView | null;
+}
+
+export interface MarketMakerValuationView {
+    id: string; marketId: string; model: string; bindingHash: string; inputHash: string;
+    evidenceJson: string; fairValue: MarketMakerFairValue; createdAt: string;
 }
 
 export interface MarketMakerCapitalProposal {
@@ -525,6 +538,7 @@ export interface MarketMakerCapitalSnapshot {
     revision: number;
     approvedProposalId: string;
     fairValue: MarketMakerFairValue | null;
+    valuation: MarketMakerValuationView | null;
     availableAtoms: number;
     reservedAtoms: number;
     returnedAtoms: number;

@@ -1,5 +1,7 @@
 # Hourly price-direction market contract
 
+Optional MM pricing is separate from publication and resolution: [ADR 0005](adr/0005-automatic-market-maker-valuations.md) uses fresh independent final price observations, contiguous return history, this occurrence's fixed strike and observation end. Initial 50/50 weights are not MM evidence. Missing data/expired estimates stop quotes; cutoff and resolution rules below remain authoritative.
+
 This document is the normative behavior contract for automated `PriceDirection` markets on `BTC-USDT` and `ETH-USDT`. Implementation detail belongs in code; changes to the behavior below require matching tests and documentation updates.
 
 ## Timeline and boundaries

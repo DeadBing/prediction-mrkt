@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AdminClientApiError, confirmMarketMakerCapital, getMarketMaker, getMarketMakerCapital, marketMakerErrorMessage,
-  proposeMarketMakerCapital, setMarketMakerKillSwitch, updateMarketMaker } from "@/lib/admin-client-api";
+  previewMarketMakerValuation, proposeMarketMakerCapital, setMarketMakerKillSwitch, updateMarketMaker } from "@/lib/admin-client-api";
+import { mockMarketMakerValuation } from "@/lib/mock-mm-valuation";
 import { getCurrentAdmin } from "@/lib/auth-api";
-import type { MarketMakerCapitalRequest, MarketMakerCapitalSnapshot, MarketMakerConfigInput, MarketMakerResponse, MarketMonitor } from "@/lib/admin-types";
+import type { MarketMakerCapitalRequest, MarketMakerCapitalSnapshot, MarketMakerConfigInput, MarketMakerResponse, MarketMakerValuationPreview, MarketMonitor } from "@/lib/admin-types";
 import { marketMakerStatus, savedMarketMakerConfig } from "@/lib/mm-state";
 import { formatNumber, formatVusdFromAtoms } from "@/lib/format";
 import { useAdminI18n } from "@/i18n/provider";
@@ -43,6 +44,9 @@ export function MmControl({ marketId, initial, mockMode }: {
   } : null);
   const [draft, setDraft] = useState({ capitalAtoms: 0, maxLossAtoms: 0, completeSets: 0, reason: "" });
   const [fairDraft, setFairDraft] = useState({ source: "", observedAt: "", validUntil: "", probabilitiesBps: {} as Record<string, number> });
+  const [automatic, setAutomatic] = useState(false);
+  const [modelPreview, setModelPreview] = useState<MarketMakerValuationPreview | null>(null);
+  const [calculating, setCalculating] = useState(false);
   const [switchReason, setSwitchReason] = useState("");
   const [adminId, setAdminId] = useState(mockMode ? "mock-admin" : "");
   const [isSuperAdmin, setIsSuperAdmin] = useState(mockMode);
@@ -95,6 +99,19 @@ export function MmControl({ marketId, initial, mockMode }: {
 
   const inventories = snapshot?.inventories ?? initial.inventories ?? [];
 
+  const calculateModel = async () => {
+    if (busy.current || !isSuperAdmin) return;
+    busy.current = true; ++version.current; setCalculating(true); setFeedback(null);
+    try {
+      const result = mockMode ? mockMarketMakerValuation() : await previewMarketMakerValuation(marketId);
+      setModelPreview(result);
+      if (!result.available) setFeedback({ error: true, text: marketMakerErrorMessage(result.error ?? "mm_model_source_unavailable") });
+    } catch (error) {
+      setModelPreview(null);
+      setFeedback({ error: true, text: error instanceof AdminClientApiError ? error.message : "Не удалось рассчитать оценку MM" });
+    } finally { setCalculating(false); busy.current = false; }
+  };
+
   const mutate = async (requested: Action) => {
     if (busy.current) return;
     if (!isSuperAdmin) { setFeedback({ error: true, text: "Изменять Market Making может только SUPER_ADMIN." }); return; }
@@ -103,11 +120,15 @@ export function MmControl({ marketId, initial, mockMode }: {
     }
     let proposal: MarketMakerCapitalRequest | null = null;
     if (requested === "propose") {
-      const observedAt = Date.parse(fairDraft.observedAt), validUntil = Date.parse(fairDraft.validUntil);
-      const probabilities = Object.values(fairDraft.probabilitiesBps);
-      if (fairDraft.source.trim().length < 5 || !Number.isFinite(observedAt) || !Number.isFinite(validUntil) ||
+      const selectedFair = automatic ? modelPreview?.valuation?.fairValue : fairDraft;
+      if (!selectedFair || (automatic && !modelPreview?.available)) {
+        setFeedback({ error: true, text: "Сначала рассчитайте действующую оценку модели" }); return;
+      }
+      const observedAt = Date.parse(selectedFair.observedAt), validUntil = Date.parse(selectedFair.validUntil);
+      const probabilities = Object.values(selectedFair.probabilitiesBps);
+      if (selectedFair.source.trim().length < 5 || !Number.isFinite(observedAt) || !Number.isFinite(validUntil) ||
           observedAt > Date.now() || validUntil <= Date.now() || validUntil - observedAt > 900_000 ||
-          inventories.length < 2 || inventories.length > 10 || inventories.some((x) => !Number.isInteger(fairDraft.probabilitiesBps[x.outcomeId])) ||
+          inventories.length < 2 || inventories.length > 10 || inventories.some((x) => !Number.isInteger(selectedFair.probabilitiesBps[x.outcomeId])) ||
           probabilities.length !== inventories.length || probabilities.some((x) => x < 100 || x > 9900) || probabilities.reduce((a, b) => a + b, 0) !== 10_000) {
         setFeedback({ error: true, text: "Укажите источник, вероятности и срок оценки до 15 минут" }); return;
       }
@@ -119,7 +140,8 @@ export function MmControl({ marketId, initial, mockMode }: {
           config.quoteSize <= 0 || config.maxCashBudgetAtoms <= 0 || config.maxInventoryPerOutcome <= 0) {
         setFeedback({ error: true, text: "Проверьте капитал, лимит потерь, полные наборы и причину" }); return;
       }
-      const fields = { ...draft, fairValue: { ...fairDraft, source: fairDraft.source.trim(), observedAt: new Date(observedAt).toISOString(), validUntil: new Date(validUntil).toISOString() },
+      const fields = { ...draft, fairValue: { ...selectedFair, source: selectedFair.source.trim(), observedAt: new Date(observedAt).toISOString(), validUntil: new Date(validUntil).toISOString() },
+        ...(automatic ? { automaticModel: modelPreview!.valuation!.model, valuationId: modelPreview!.valuation!.id } : {}),
         reason: draft.reason.trim(), spreadAtoms: config.spreadAtoms, levels: config.levels,
         levelSpacingAtoms: config.levelSpacingAtoms, quoteSize: config.quoteSize,
         maxCashBudgetAtoms: config.maxCashBudgetAtoms, maxInventoryPerOutcome: config.maxInventoryPerOutcome };
@@ -199,6 +221,8 @@ export function MmControl({ marketId, initial, mockMode }: {
     })}</div>}
     <p className="inline-feedback">{t("MM доступен для всех типов рынков")}. {t("Оценка действует до")} · <LocalDateTime value={capital?.fairValue?.validUntil ?? null} /></p>
     {capital?.fairValue ? <p className="inline-feedback">{capital.fairValue.source}</p> : null}
+    {capital?.valuation ? <details><summary>{t("Данные и допущения модели")} · {capital.valuation.model}</summary>
+      <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{capital.valuation.evidenceJson}</pre></details> : null}
     <label className="mm-capital-reason">{t("Причина переключения MM")}<textarea maxLength={1000} value={switchReason}
       onChange={(event) => setSwitchReason(event.target.value)} /></label>
     <div className="mm-actions">
@@ -218,6 +242,7 @@ export function MmControl({ marketId, initial, mockMode }: {
         <dt>{t("Добавить полных наборов")}</dt><dd>{formatNumber(pending.request.completeSets, locale)}</dd>
         {quoteFields.map(([key, label]) => <div key={key}><dt>{t(label)}</dt><dd>{formatNumber(pending.request[key], locale)}</dd></div>)}</dl>
       <p>{pending.request.reason}</p>
+      {pending.request.automaticModel ? <p>{t("Автоматическое обновление оценки")} · {pending.request.automaticModel}</p> : null}
       {pending.request.fairValue ? <><p>{pending.request.fairValue.source}</p>
         <p>{t("Время оценки")} · <LocalDateTime value={pending.request.fairValue.observedAt} /> · {t("Оценка действует до")} · <LocalDateTime value={pending.request.fairValue.validUntil} /></p>
         <dl>{inventories.map((item) => <div key={item.outcomeId}><dt>{t(item.title)}</dt><dd>{formatNumber((pending.request.fairValue!.probabilitiesBps[item.outcomeId] ?? 0) / 100, locale)}%</dd></div>)}</dl></> : null}
@@ -228,7 +253,7 @@ export function MmControl({ marketId, initial, mockMode }: {
     </div> : null}
     {!terminal ? <>
       <button className="button button--secondary" type="button" onClick={() => setExpanded(!expanded)}>{t(expanded ? "Скрыть параметры" : "Предложить капитал и параметры")}</button>
-      {expanded ? <fieldset className="mm-capital-form" disabled={!isSuperAdmin || !!action}>
+      {expanded ? <fieldset className="mm-capital-form" disabled={!isSuperAdmin || !!action || calculating}>
         <p>{t("Суммы в атомах: 10 000 атомов = 1 VUSD. Капитал — итоговая сумма выделения; наборы добавляются один раз при подтверждении.")}</p>
         <div className="mm-settings">
           {([["capitalAtoms", "Капитал, атомы"], ["maxLossAtoms", "Лимит потерь, атомы"], ["completeSets", "Добавить полных наборов"]] as const).map(([key, label]) =>
@@ -236,6 +261,16 @@ export function MmControl({ marketId, initial, mockMode }: {
           {quoteFields.map(([key, label]) => <label key={key}>{t(label)}<div><input type="number" min="1" step="1" value={config[key]}
             onChange={(event) => setConfig((previous) => ({ ...previous, [key]: Number(event.target.value) }))} /></div></label>)}
         </div>
+        <label><input type="checkbox" checked={automatic} onChange={(event) => setAutomatic(event.target.checked)} /> {t("Автоматическое обновление оценки")}</label>
+        {automatic ? <>
+          <p>{t("Модель обновляет только оценку этого рынка после согласования. Недостаток данных останавливает котирование. Базовые модели ещё не прошли статистическую калибровку.")}</p>
+          <button className="button button--secondary" type="button" onClick={() => void calculateModel()}>{t(calculating ? "Расчёт оценки…" : "Рассчитать независимую оценку")}</button>
+          {modelPreview?.valuation ? <div>
+            <p>{modelPreview.valuation.model} · {t("Оценка действует до")} · <LocalDateTime value={modelPreview.valuation.fairValue.validUntil} /></p>
+            <dl>{inventories.map((item) => <div key={item.outcomeId}><dt>{t(item.title)}</dt><dd>{formatNumber((modelPreview.valuation!.fairValue.probabilitiesBps[item.outcomeId] ?? 0) / 100, locale)}%</dd></div>)}</dl>
+            <details><summary>{t("Данные и допущения модели")}</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{modelPreview.valuation.evidenceJson}</pre></details>
+          </div> : null}
+        </> : <>
         <p>{t("Оценка рынка: независимый источник, все исходы с суммой 10 000 bps, срок до 15 минут. При известном результате остановите MM.")}</p>
         <label className="mm-capital-reason">{t("Источник оценки")}<textarea maxLength={1000} value={fairDraft.source}
           onChange={(event) => setFairDraft((previous) => ({ ...previous, source: event.target.value }))} /></label>
@@ -246,6 +281,7 @@ export function MmControl({ marketId, initial, mockMode }: {
             value={fairDraft.probabilitiesBps[item.outcomeId] ?? ""} onChange={(event) => setFairDraft((previous) => ({ ...previous,
               probabilitiesBps: { ...previous.probabilitiesBps, [item.outcomeId]: Number(event.target.value) } }))} /></div></label>)}
         </div>
+        </>}
         <label className="mm-capital-reason">{t("Причина")}<textarea maxLength={1000} value={draft.reason} onChange={(event) => setDraft((previous) => ({ ...previous, reason: event.target.value }))} /></label>
         <p>{t("Новое предложение заменяет прежнее согласование. Финансирование само по себе не запускает котировки.")}</p>
         <button className="button button--primary" type="button" disabled={!fresh} onClick={() => void mutate("propose")}>{t("Отправить на согласование")}</button>

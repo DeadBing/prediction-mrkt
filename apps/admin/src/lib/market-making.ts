@@ -15,6 +15,16 @@ export type MmAtomLimits = { [K in MmLimitKey as `${K}Atoms`]: number };
 export type MmAtomOverrides = { [K in MmLimitKey as `${K}Atoms`]: number | null };
 export type MmMode = "EXCHANGE_ONLY" | "EXCHANGE_WITH_MM";
 export const mmErrorMessages: Record<string, string> = {
+  mm_model_unsupported: "Для этого рынка нет поддерживаемой модели MM",
+  mm_model_market_not_found: "Рынок для оценки MM не найден",
+  mm_model_insufficient_data: "Недостаточно независимых данных для оценки MM",
+  mm_model_source_unavailable: "Источник данных модели MM недоступен или не прошёл проверку",
+  mm_model_stale_source: "Данные источника модели MM устарели",
+  mm_model_result_known: "Наблюдение уже началось или результат известен: оценка MM запрещена",
+  mm_model_extreme_probability: "Оценка модели за пределами 1–99%: котирование остановлено",
+  mm_model_approval_required: "Нужна действующая оценка и согласованная версия модели MM",
+  mm_model_binding_changed: "Вопрос или источник рынка изменился: согласуйте модель MM заново",
+  mm_model_invalid_evidence: "Доказательства оценки MM не прошли проверку",
   mm_settings_invalid: "Проверьте лимиты, категории и параметры котировок.",
   mm_settings_revision_conflict: "Настройки изменены другим администратором. Обновите данные.",
   mm_super_admin_required: "Изменять Market Making может только SUPER_ADMIN.",
