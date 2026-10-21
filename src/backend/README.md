@@ -2,6 +2,8 @@
 
 Automatic MM valuations are specified in [ADR 0005](../../docs/adr/0005-automatic-market-maker-valuations.md). The SUPER_ADMIN preview endpoint saves independent model evidence without funding or enabling quotes. Optional `automaticModel`/`valuationId` capital fields approve renewal for that exact market; manual proposals keep their original expiry. Provider I/O precedes locks, evidence is append-only, and unknown/stale/extreme inputs use the existing stop path. Keep central MM OFF while applying `20261021202516_AutomaticMarketMakerValuations` and replacing every API/Worker binary. Baseline formula tests do not establish predictive calibration.
 
+API model previews need the same `TWELVE_DATA_API_KEY` and `ODDS_API_KEY` as Worker. Compose passes both to API/migrator without enabling Forex automation there. Existing durable provider credit ledgers/budgets remain shared; do not log or duplicate these secrets into source. An unconfigured football source returns model unavailability before network I/O or credit reservation.
+
 Local development requires .NET SDK `10.0.204` or a newer .NET 10 feature band. `global.json` rolls forward to the newest compatible installed feature band; CI and the backend Docker build intentionally install `10.0.302` explicitly.
 
 ## Trading fees

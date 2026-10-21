@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Application.Automation;
 using PredictionMarket.Application.Trading;
@@ -18,7 +19,8 @@ namespace PredictionMarket.Infrastructure.Trading;
 
 internal sealed partial class EfMarketMakerValuationService(PredictionMarketDbContext db, TimeProvider clock,
     MarketMakerPriceData priceData, INaturalWeatherProvider weather, INaturalEarthquakeProvider earthquakes,
-    INaturalCountryLocator countries, IFootballOddsProvider football, IEconomicCalendarProvider economy) : IMarketMakerValuationService
+    INaturalCountryLocator countries, IFootballOddsProvider football, IEconomicCalendarProvider economy,
+    IConfiguration? configuration = null) : IMarketMakerValuationService
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
     private sealed record Question(Market Market, string Model, string BindingHash, object Family);

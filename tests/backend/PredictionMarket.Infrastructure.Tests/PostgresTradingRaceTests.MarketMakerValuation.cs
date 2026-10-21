@@ -7,6 +7,7 @@ using PredictionMarket.Application.Trading;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Infrastructure.Tests;
@@ -15,6 +16,31 @@ public sealed partial class PostgresTradingRaceTests
 {
     private static EfMarketMakerValuationService Valuations(PredictionMarketDbContext db, MutableTimeProvider clock, ValuationOdds odds) =>
         new(db, clock, null!, null!, null!, null!, odds, null!);
+
+    [Fact]
+    public async Task Automatic_mm_missing_api_provider_key_is_unavailable_without_network_or_credits()
+    {
+        await using var database = await RaceDatabase.TryCreateAsync(); if (database is null) return;
+        var clock = new MutableTimeProvider(Now);
+        var seed = await SeedMakerAsync(database, clock, approveCapital: false, automaticFootball: true);
+        await using var db = database.CreateDbContext();
+        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build();
+        using var client = new HttpClient(new RejectNetwork()) { BaseAddress = new Uri("https://odds.test/") };
+        var odds = new OddsApiFootballOddsProvider(client, new OddsApiCreditLedger(db, clock), db, clock, config);
+        var service = new EfMarketMakerValuationService(db, clock, null!, null!, null!, null!, odds, null!, config);
+        var result = await service.PreviewAsync(seed.MarketId);
+        Assert.False(result.Available);
+        Assert.Equal("mm_model_source_unavailable", result.Error);
+        Assert.Empty(await db.FootballOddsMonthlyCreditUsages.ToArrayAsync());
+        Assert.Empty(await db.FootballOddsApiRequestLogs.ToArrayAsync());
+        Assert.Empty(await db.MarketMakerValuations.ToArrayAsync());
+    }
+
+    private sealed class RejectNetwork : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("An unconfigured model must not access the provider.");
+    }
 
     [Fact]
     public async Task Automatic_mm_preview_is_nonfinancial_and_approval_renews_only_from_fresh_source_evidence()

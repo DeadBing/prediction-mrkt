@@ -29,6 +29,8 @@ internal sealed partial class EfMarketMakerValuationService
 
     private async Task<Calculation> FootballAsync(FootballQuestion q, CancellationToken ct)
     {
+        if (football is Automation.OddsApiFootballOddsProvider && string.IsNullOrWhiteSpace(configuration?["FootballOdds:ApiKey"]))
+            throw new DomainException("mm_model_source_unavailable");
         if (football.Name != q.Match.Provider || football.GetType().Name.StartsWith("Mock", StringComparison.Ordinal))
             throw new DomainException("mm_model_source_unavailable");
         if (!oddsBatch.TryGetValue(q.Match.SportKey, out var fetch))
