@@ -312,7 +312,7 @@ All routes below are administrator routes as described above.
 - Media: `POST /api/admin/events/{eventId}/image` (`multipart/form-data`, field `file`, JPEG/PNG/WebP/GIF, at most 5 MiB)
 - Lifecycle: `POST /api/admin/markets/{marketId}/lifecycle/{schedule|open|suspend|resume|close}`
 - Resolution: preview and second-admin confirmation described above
-- Reconciliation: `GET /api/admin/markets/{marketId}/reconciliation`
+- Reconciliation: `GET /api/admin/markets/{marketId}/reconciliation` retains its existing result and diagnostics. Platform safety scans use the same validator with six batch projection reads for the whole published scope (excluding `Draft` and `Closing`), under the unchanged exclusive safety gate and transaction; see [ADR 0006](adr/0006-batched-safety-reconciliation.md). Recovery still rechecks every eligible market before clearing a stop.
 - Platform safe-stop: `GET /api/admin/platform-safety`, `POST /api/admin/platform-safety/recover`
 - Future market maker controls: eligible accounts, per-market config, state and kill switch under `/api/admin/market-maker` and `/api/admin/markets/{marketId}/market-maker`
 - Natural market coverage: `PUT /api/admin/natural/countries/{code}`, `PUT /api/admin/natural/cities/{code}`

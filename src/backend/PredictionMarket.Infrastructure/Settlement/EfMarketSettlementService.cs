@@ -16,11 +16,11 @@ using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Infrastructure.Settlement;
 
-internal sealed class EfMarketSettlementService(
+internal sealed partial class EfMarketSettlementService(
     PredictionMarketDbContext db,
     IOrderCommandService orderCommands,
     TimeProvider clock,
-    ILogger<EfMarketSettlementService> logger) : IMarketSettlementService
+    ILogger<EfMarketSettlementService> logger) : IMarketSettlementService, ISettlementReconciliationBatch
 {
     public async Task<SettlementExecutionResult> SettleAsync(Guid marketId, CancellationToken cancellationToken = default)
     {
@@ -220,37 +220,6 @@ internal sealed class EfMarketSettlementService(
     {
         if (market.ExpectedResolutionAt is { } expectedResolutionAt && now < expectedResolutionAt)
             throw new DomainException("Market expected resolution time has not been reached.");
-    }
-
-    public async Task<SettlementReconciliationResult> ReconcileAsync(Guid marketId, CancellationToken cancellationToken = default)
-    {
-        var errors = new List<string>();
-        var market = await db.Markets.AsNoTracking().SingleOrDefaultAsync(x => x.Id == marketId, cancellationToken)
-            ?? throw new DomainException("Market was not found.");
-        var collateral = await db.MarketCollaterals.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == marketId, cancellationToken);
-        if (collateral is null) return new SettlementReconciliationResult(marketId, false, 0, 0, 0, ["Collateral record is missing."]);
-        var expected = checked(collateral.OutstandingSets * MarketConstants.PayoutAtoms);
-        if (collateral.LockedAtoms != expected) errors.Add("Locked collateral differs from outstanding complete sets.");
-        var collateralWallet = await db.WalletAccounts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == collateral.AccountId, cancellationToken);
-        if (collateralWallet is null || collateralWallet.AvailableAtoms != collateral.LockedAtoms || collateralWallet.ReservedAtoms != 0)
-            errors.Add("Collateral wallet projection is inconsistent.");
-        var outcomeIds = await db.Outcomes.AsNoTracking().Where(x => x.MarketId == marketId).Select(x => x.Id).ToListAsync(cancellationToken);
-        var supplies = await db.Positions.AsNoTracking().Where(x => outcomeIds.Contains(x.OutcomeId)).GroupBy(x => x.OutcomeId)
-            .Select(x => new { OutcomeId = x.Key, Quantity = x.Sum(p => p.Quantity), Reserved = x.Sum(p => p.ReservedQuantity) }).ToListAsync(cancellationToken);
-        foreach (var outcomeId in outcomeIds)
-        {
-            var supply = supplies.SingleOrDefault(x => x.OutcomeId == outcomeId);
-            if ((supply?.Quantity ?? 0) != collateral.OutstandingSets) errors.Add($"Outcome {outcomeId} supply differs from outstanding sets.");
-            if ((supply?.Reserved ?? 0) != 0 && market.Status is MarketStatus.Resolving or MarketStatus.Settling or MarketStatus.Settled or MarketStatus.Cancelled)
-                errors.Add($"Outcome {outcomeId} retains settlement-blocking holds.");
-        }
-        if (market.Status is not (MarketStatus.Open or MarketStatus.Suspended) &&
-            await db.Orders.AsNoTracking().AnyAsync(x => x.MarketId == marketId &&
-                (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled), cancellationToken))
-            errors.Add("Open orders remain in a non-tradeable market.");
-        if (market.Status is MarketStatus.Settled or MarketStatus.Cancelled && (collateral.OutstandingSets != 0 || collateral.LockedAtoms != 0))
-            errors.Add("Terminal market still has collateral or outstanding sets.");
-        return new SettlementReconciliationResult(marketId, errors.Count == 0, collateral.OutstandingSets, collateral.LockedAtoms, expected, errors);
     }
 
     private async Task<List<Position>> LockPositionsAsync(Guid[] outcomeIds, CancellationToken cancellationToken)

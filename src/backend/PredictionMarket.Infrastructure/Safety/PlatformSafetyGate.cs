@@ -8,6 +8,7 @@ using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Integration;
 using PredictionMarket.Domain.Safety;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Settlement;
 
 namespace PredictionMarket.Infrastructure.Safety;
 
@@ -184,6 +185,12 @@ internal sealed class EfPlatformSafetyService(
             .Select(x => x.Id)
             .ToListAsync(cancellationToken);
         var results = new List<(Guid, SettlementReconciliationResult)>(marketIds.Count);
+        if (settlements is ISettlementReconciliationBatch batch)
+        {
+            foreach (var result in await batch.ReconcileBatchAsync(marketIds, cancellationToken))
+                results.Add((result.MarketId, result));
+            return results;
+        }
         foreach (var marketId in marketIds)
             results.Add((marketId, await settlements.ReconcileAsync(marketId, cancellationToken)));
         return results;
