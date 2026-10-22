@@ -496,6 +496,7 @@ export interface MarketMakerCapitalRequest extends Omit<MarketMakerConfigInput, 
   fairValue?: MarketMakerFairValue | null;
   automaticModel?: string | null;
   valuationId?: string | null;
+  replacesProposalId?: string | null;
   id: string;
   capitalAtoms: number;
   maxLossAtoms: number;

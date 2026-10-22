@@ -9,6 +9,7 @@ using PredictionMarket.Domain.Trading;
 using PredictionMarket.Infrastructure.Persistence;
 using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Trading;
+using PredictionMarket.Infrastructure.Safety;
 
 namespace PredictionMarket.Infrastructure.Tests;
 
@@ -16,6 +17,78 @@ public sealed partial class PostgresTradingRaceTests
 {
     private static EfMarketMakerValuationService Valuations(PredictionMarketDbContext db, MutableTimeProvider clock, ValuationOdds odds) =>
         new(db, clock, null!, null!, null!, null!, odds, null!);
+
+    [Fact]
+    public async Task Pending_automatic_valuation_refresh_preserves_financial_fields_and_is_nonfinancial_idempotent()
+    {
+        await using var database = await RaceDatabase.TryCreateAsync(); if (database is null) return;
+        var clock = new MutableTimeProvider(Now);
+        var seed = await SeedMakerAsync(database, clock, approveCapital: false, automaticFootball: true);
+        await using var db = database.CreateDbContext();
+        var preview = (await Valuations(db, clock, new ValuationOdds(clock, db)).PreviewAsync(seed.MarketId)).Valuation!;
+        var service = CapitalService(db, clock);
+        var original = await service.ProposeAsync(seed.MarketId, seed.AdminId, CapitalRequest() with {
+            FairValue = preview.FairValue, ValuationId = preview.Id, AutomaticModel = preview.Model });
+        var journals = await db.LedgerJournals.CountAsync();
+        var wallets = await db.WalletAccounts.SumAsync(x => x.AvailableAtoms + x.ReservedAtoms);
+        clock.SetUtcNow(Now.AddMinutes(15));
+        var fresh = (await Valuations(db, clock, new ValuationOdds(clock, db)).PreviewAsync(seed.MarketId)).Valuation!;
+        var renewed = original.Request with { Id = Guid.NewGuid(), FairValue = fresh.FairValue,
+            ValuationId = fresh.Id, ReplacesProposalId = original.Id };
+        var changedMoney = renewed with { CapitalAtoms = renewed.CapitalAtoms + 1 };
+        Assert.Equal("mm_capital_invalid_proposal", (await Assert.ThrowsAsync<DomainException>(() =>
+            service.ProposeAsync(seed.MarketId, seed.AdminId, changedMoney))).Message);
+        Assert.Null((await db.MarketMakerCapitalProposals.AsNoTracking().SingleAsync(x => x.Id == original.Id)).CancelledAt);
+        var replacement = await service.ProposeAsync(seed.MarketId, seed.AdminId, renewed);
+        Assert.Equal(renewed.Id, (await service.ProposeAsync(seed.MarketId, seed.AdminId, renewed)).Id);
+        Assert.Equal(original.Id, replacement.Request.ReplacesProposalId);
+        Assert.Equal(original.Request.CapitalAtoms, replacement.Request.CapitalAtoms);
+        Assert.Equal(original.Request.CompleteSets, replacement.Request.CompleteSets);
+        Assert.NotNull((await db.MarketMakerCapitalProposals.AsNoTracking().SingleAsync(x => x.Id == original.Id)).CancelledAt);
+        Assert.Equal(2, await db.MarketMakerCapitalProposals.CountAsync());
+        Assert.Empty(await db.MarketMakerCapitals.ToArrayAsync());
+        Assert.Equal(journals, await db.LedgerJournals.CountAsync());
+        Assert.Equal(wallets, await db.WalletAccounts.SumAsync(x => x.AvailableAtoms + x.ReservedAtoms));
+        Assert.False((await db.MarketMakerConfigs.SingleAsync()).Enabled);
+    }
+
+    [Fact]
+    public async Task Concurrent_confirmation_prevents_stale_valuation_refresh_from_reminting_additional_sets()
+    {
+        await using var database = await RaceDatabase.TryCreateAsync(); if (database is null) return;
+        var clock = new MutableTimeProvider(Now);
+        var seed = await SeedMakerAsync(database, clock, approveCapital: false, automaticFootball: true);
+        await using var setup = database.CreateDbContext();
+        var preview = (await Valuations(setup, clock, new ValuationOdds(clock, setup)).PreviewAsync(seed.MarketId)).Valuation!;
+        var original = await CapitalService(setup, clock).ProposeAsync(seed.MarketId, seed.AdminId, CapitalRequest() with {
+            FairValue = preview.FairValue, ValuationId = preview.Id, AutomaticModel = preview.Model });
+        var fresh = (await Valuations(setup, clock, new ValuationOdds(clock, setup)).PreviewAsync(seed.MarketId)).Valuation!;
+        var request = original.Request with { Id = Guid.NewGuid(), FairValue = fresh.FairValue,
+            ValuationId = fresh.Id, ReplacesProposalId = original.Id };
+        await using var blocker = database.CreateDbContext();
+        await using var tx = await blocker.Database.BeginTransactionAsync();
+        await PlatformSafetyGate.AcquireSharedAsync(blocker, default);
+        await MarketTransactionLock.AcquireAsync(blocker, seed.MarketId, default);
+        await using var confirming = database.CreateDbContext("mm-renew-confirm");
+        await using var refreshing = database.CreateDbContext("mm-renew-replace");
+        Task<MarketMakerCapitalProposalView>? confirm = null, replace = null;
+        try
+        {
+            confirm = CapitalService(confirming, clock).ConfirmAsync(seed.MarketId, original.Id, seed.AdminId);
+            Assert.True(await WaitForDatabaseWaitAsync(database.ConnectionString, "mm-renew-confirm", "Lock", null));
+            replace = CapitalService(refreshing, clock).ProposeAsync(seed.MarketId, seed.AdminId, request);
+            Assert.True(await WaitForDatabaseWaitAsync(database.ConnectionString, "mm-renew-replace", "Lock", null));
+        }
+        finally { await tx.CommitAsync(); }
+        await confirm!.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal("mm_capital_proposal_stale", (await Assert.ThrowsAsync<DomainException>(() => replace!)).Message);
+        await using var verify = database.CreateDbContext();
+        Assert.Single(await verify.MarketMakerCapitals.ToArrayAsync());
+        Assert.Equal(original.Request.CapitalAtoms, (await verify.MarketMakerCapitals.SingleAsync()).FundedAtoms);
+        Assert.Equal(50 + original.Request.CompleteSets, (await verify.MarketCollaterals.SingleAsync()).OutstandingSets);
+        Assert.False(await verify.MarketMakerCapitalProposals.AnyAsync(x => x.Id == request.Id));
+        await AssertBalancedJournalsAsync(verify);
+    }
 
     [Fact]
     public async Task Automatic_mm_missing_api_provider_key_is_unavailable_without_network_or_credits()

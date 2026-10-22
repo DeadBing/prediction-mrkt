@@ -43,17 +43,21 @@ public sealed partial class UserAdministrationTests
         await using var host = await Host.CreateAsync();
         var admin = await host!.SeedUserAsync(admin: true, superAdmin: true);
         var user = await host.SeedUserAsync();
+        var limited = await host.SeedUserAsync(admin: true);
         var route = $"/api/admin/markets/{Guid.NewGuid()}/market-maker/capital";
         using var anonymous = host.Client();
         using var participant = host.Client();
         using var actor = host.Client();
+        using var ordinaryAdmin = host.Client();
         await LoginAsync(participant, user.Email);
         await LoginAsync(actor, admin.Email);
+        await LoginAsync(ordinaryAdmin, limited.Email);
         actor.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
-        foreach (var suffix in new[] { "/proposals", $"/proposals/{Guid.NewGuid()}/confirm" })
+        foreach (var suffix in new[] { "/proposals", $"/proposals/{Guid.NewGuid()}/confirm", $"/proposals/{Guid.NewGuid()}/valuation" })
         {
             Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync(route + suffix, new { })).StatusCode);
             Assert.Equal(HttpStatusCode.Unauthorized, (await participant.PostAsJsonAsync(route + suffix, new { })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await ordinaryAdmin.PostAsJsonAsync(route + suffix, new { })).StatusCode);
             var rejected = await actor.PostAsJsonAsync(route + suffix, new { });
             Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
             Assert.Equal("csrf_validation_failed", (await rejected.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
@@ -112,7 +116,18 @@ public sealed partial class UserAdministrationTests
         Assert.Equal(proposer.Id, body.GetProperty("proposedBy").GetGuid());
         Assert.Equal(0, body.GetProperty("expectedRevision").GetInt64());
         Assert.Equal(1_000_000, body.GetProperty("request").GetProperty("capitalAtoms").GetInt64());
+        Assert.False(body.GetProperty("request").TryGetProperty("replacesProposalId", out _));
         Assert.Equal(TimeSpan.Zero, body.GetProperty("createdAt").GetDateTimeOffset().Offset);
+        if (template == MarketTemplate.ManualBinary)
+        {
+            var refresh = await first.PostAsJsonAsync(route + $"/proposals/{request.Id}/valuation", request with { Id = Guid.NewGuid() });
+            Assert.Equal(HttpStatusCode.BadRequest, refresh.StatusCode);
+            Assert.True(refresh.Headers.CacheControl!.NoStore);
+            Assert.Equal("mm_capital_invalid_proposal", (await refresh.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
+            var unchanged = await first.GetFromJsonAsync<JsonElement>(route);
+            Assert.Equal(request.Id, unchanged.GetProperty("pendingProposal").GetProperty("id").GetGuid());
+            Assert.Equal(JsonValueKind.Null, unchanged.GetProperty("capital").ValueKind);
+        }
         var confirm = route + $"/proposals/{request.Id}/confirm";
         var selfApproval = await first.PostAsJsonAsync(confirm, new { });
         Assert.Equal(HttpStatusCode.OK, selfApproval.StatusCode);

@@ -224,6 +224,13 @@ public static class AdminEndpoints
         admin.MapPost("/markets/{id:guid}/market-maker/capital/proposals/{proposalId:guid}/confirm", async (Guid id, Guid proposalId,
             System.Security.Claims.ClaimsPrincipal principal, IMarketMakerCapitalService service, CancellationToken ct) =>
             Results.Ok(await service.ConfirmAsync(id, proposalId, principal.GetUserId(), ct))).RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
+        admin.MapPost("/markets/{id:guid}/market-maker/capital/proposals/{proposalId:guid}/valuation", async (Guid id, Guid proposalId,
+            MarketMakerCapitalRequest request, HttpContext context, System.Security.Claims.ClaimsPrincipal principal,
+            IMarketMakerCapitalService service, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(await service.ProposeAsync(id, principal.GetUserId(), request with { ReplacesProposalId = proposalId }, ct));
+        }).RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
         admin.MapPut("/markets/{id:guid}/market-maker", async (Guid id, MarketMakerConfiguration request, PredictionMarketDbContext db,
             IMarketMakerService service, IConfiguration configuration, System.Security.Claims.ClaimsPrincipal principal, CancellationToken ct) =>
         {

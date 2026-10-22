@@ -8,6 +8,8 @@ Keep the existing quote planner, matching, collateral, fee, scenario-risk and st
 
 Automatic renewal is opt-in **per exact capital approval**, including a reviewed model version and an initial immutable valuation. Manual approvals retain their original expiry. A preview neither transfers money nor enables quoting. Missing data, unsupported identities, known results, extreme probabilities, expired evidence or a changed question binding prevent new quotes. Existing latched stops require manual recovery.
 
+An unconfirmed automatic proposal may receive an operator-requested evidence refresh through the conditional valuation route documented in the API contract. It replaces the exact still-pending proposal under the existing market lock, keeps all financial and quote parameters unchanged, and requires a separate review/confirmation. Provider failure, concurrent funding or replacement cannot turn a refresh into an additional mint or allocation. Short price-evidence leases remain unchanged; the admin can refresh them immediately before confirming.
+
 Evidence snapshots are append-only and contain the exact market/outcome binding, input values and source times, model version, probabilities and expiry. Worker calculations and provider I/O occur before economic locks. Publishing a renewal takes the existing safety gate then market/group lock, rechecks the exact current approval and question binding and inserts one snapshot. A stale calculation cannot renew a replacement approval. Quotes and fills read evidence for the current approval only; no automatic capital allocation or future-market enrollment is introduced.
 
 The first model versions are conservative baselines:

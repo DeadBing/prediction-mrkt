@@ -71,6 +71,18 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
                 await db.Outcomes.Where(x => x.MarketId == marketId).Select(x => x.Id).ToArrayAsync(cancellationToken), request.FairValue, now);
         var pending = await db.MarketMakerCapitalProposals.SingleOrDefaultAsync(x => x.MarketId == marketId &&
             x.ConfirmedAt == null && x.CancelledAt == null, cancellationToken);
+        if (request.ReplacesProposalId is { } replacesId)
+        {
+            // Re-read under the existing market lock: a concurrent confirmation must never turn
+            // an evidence refresh into a second request to mint the same additional complete sets.
+            if (pending?.Id != replacesId || pending.ExpectedRevision != (capital?.Revision ?? 0))
+                throw new DomainException("mm_capital_proposal_stale");
+            var previous = View(pending).Request;
+            var comparable = request with { Id = previous.Id, FairValue = previous.FairValue,
+                ValuationId = previous.ValuationId, ReplacesProposalId = previous.ReplacesProposalId };
+            if (previous.AutomaticModel is null || comparable != previous)
+                throw new DomainException("mm_capital_invalid_proposal");
+        }
         pending?.Cancel(now);
         await db.SaveChangesAsync(cancellationToken);
         var proposal = MarketMakerCapitalProposal.Create(request.Id, marketId, adminId, capital?.Revision ?? 0, json, now);

@@ -408,6 +408,11 @@ export const confirmMarketMakerCapital = (marketId: string, proposalId: string) 
     method: "POST", body: "{}",
   });
 
+export const refreshMarketMakerProposalValuation = (marketId: string, proposalId: string, input: MarketMakerCapitalRequest) =>
+  csrfRequest<MarketMakerCapitalProposal>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker/capital/proposals/${encodeURIComponent(proposalId)}/valuation`, {
+    method: "POST", body: JSON.stringify(input),
+  });
+
 export const updateMarketMaker = (marketId: string, input: MarketMakerConfigInput) =>
   csrfRequest<MarketMakerRefreshResult>(`/api/admin/markets/${encodeURIComponent(marketId)}/market-maker`, {
     method: "PUT",

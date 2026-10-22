@@ -1,5 +1,12 @@
 import type { MarketMakerConfigInput, MarketMakerResponse } from "./admin-types";
 
+export function marketMakerValuationExpired(validUntil: string | null | undefined, nowMilliseconds: number): boolean {
+  // SSR and the first client render share the same unset clock. The existing poll supplies UTC time.
+  if (!validUntil || nowMilliseconds <= 0) return false;
+  const expiresAt = Date.parse(validUntil);
+  return !Number.isFinite(expiresAt) || nowMilliseconds >= expiresAt;
+}
+
 export function savedMarketMakerConfig(remote: MarketMakerResponse["config"]): MarketMakerConfigInput {
   return {
     systemAccountId: remote.systemAccountId, enabled: remote.enabled, spreadAtoms: remote.spreadAtoms,

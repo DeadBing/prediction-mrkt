@@ -2,11 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AdminClientApiError, confirmMarketMakerCapital, getMarketMaker, getMarketMakerCapital, marketMakerErrorMessage,
-  previewMarketMakerValuation, proposeMarketMakerCapital, setMarketMakerKillSwitch, updateMarketMaker } from "@/lib/admin-client-api";
+  previewMarketMakerValuation, proposeMarketMakerCapital, refreshMarketMakerProposalValuation, setMarketMakerKillSwitch, updateMarketMaker } from "@/lib/admin-client-api";
 import { mockMarketMakerValuation } from "@/lib/mock-mm-valuation";
 import { getCurrentAdmin } from "@/lib/auth-api";
 import type { MarketMakerCapitalRequest, MarketMakerCapitalSnapshot, MarketMakerConfigInput, MarketMakerResponse, MarketMakerValuationPreview, MarketMonitor } from "@/lib/admin-types";
-import { marketMakerStatus, savedMarketMakerConfig } from "@/lib/mm-state";
+import { marketMakerStatus, marketMakerValuationExpired, savedMarketMakerConfig } from "@/lib/mm-state";
 import { formatNumber, formatVusdFromAtoms } from "@/lib/format";
 import { useAdminI18n } from "@/i18n/provider";
 import { Badge } from "./ui";
@@ -26,7 +26,7 @@ const configFromInitial = (initial: MarketMonitor["mm"]): MarketMakerConfigInput
   maxInventoryPerOutcome: initial.maxInventoryPerOutcome ?? initial.maxInventory,
 });
 
-type Action = "start" | "stop" | "kill" | "propose" | "confirm";
+type Action = "start" | "stop" | "kill" | "propose" | "confirm" | "renew";
 export function MmControl({ marketId, initial, mockMode }: {
   marketId: string; initial: MarketMonitor["mm"]; mockMode: boolean;
 }) {
@@ -59,12 +59,14 @@ export function MmControl({ marketId, initial, mockMode }: {
   const busy = useRef(false);
   const version = useRef(0);
   const proposalRetry = useRef<{ body: string; id: string } | null>(null);
+  const renewalRetry = useRef<{ pendingId: string; request: MarketMakerCapitalRequest } | null>(null);
   const capital = budget?.capital;
   const pending = budget?.pendingProposal;
   const runtime = snapshot?.runtimeEnabled && budget?.runtimeEnabled;
   const killSwitch = snapshot?.config.killSwitch ?? initial.killSwitch ?? false;
   const saved = snapshot ? savedMarketMakerConfig(snapshot.config) : configFromInitial(initial);
   const amount = (atoms: number) => formatVusdFromAtoms(atoms, false, locale);
+  const pendingExpired = marketMakerValuationExpired(pending?.request.fairValue?.validUntil, now);
 
   useEffect(() => {
     if (mockMode) return;
@@ -112,13 +114,50 @@ export function MmControl({ marketId, initial, mockMode }: {
     } finally { setCalculating(false); busy.current = false; }
   };
 
-  const mutate = async (requested: Action) => {
+  const renewPending = async () => {
+    if (busy.current || !isSuperAdmin || !fresh || !pending?.request.automaticModel) return;
+    busy.current = true; const current = ++version.current; setAction("renew"); setFeedback(null);
+    try {
+      let request = renewalRetry.current?.pendingId === pending.id ? renewalRetry.current.request : null;
+      if (!request || marketMakerValuationExpired(request.fairValue?.validUntil, Date.now())) {
+        const result = mockMode ? mockMarketMakerValuation() : await previewMarketMakerValuation(marketId);
+        if (!result.available || !result.valuation) {
+          setFeedback({ error: true, text: marketMakerErrorMessage(result.error ?? "mm_model_source_unavailable") }); return;
+        }
+        if (result.valuation.marketId !== marketId || result.valuation.model !== pending.request.automaticModel) {
+          setFeedback({ error: true, text: marketMakerErrorMessage("mm_model_binding_changed") }); return;
+        }
+        request = { ...pending.request, id: crypto.randomUUID(), automaticModel: result.valuation.model,
+          valuationId: result.valuation.id, fairValue: result.valuation.fairValue };
+        renewalRetry.current = { pendingId: pending.id, request };
+      }
+      // Refresh only the displayed proposal's evidence. Never confirm funding, mint or start quotes here.
+      const latest = await getMarketMakerCapital(marketId);
+      if (latest.pendingProposal?.id !== pending.id || (latest.capital?.revision ?? 0) !== pending.expectedRevision) {
+        renewalRetry.current = null; setBudget(latest);
+        setFeedback({ error: true, text: "Предложение изменилось. Обновите страницу и проверьте параметры." }); return;
+      }
+      await refreshMarketMakerProposalValuation(marketId, pending.id, request);
+      const [remote, remoteBudget] = await Promise.all([getMarketMaker(marketId), getMarketMakerCapital(marketId)]);
+      if (current !== version.current) return;
+      renewalRetry.current = null; setSnapshot(remote); setBudget(remoteBudget); setFresh(true); setNow(Date.now());
+      setFeedback({ error: false, text: "Оценка предложения обновлена. Проверьте новые вероятности и подтвердите выделение средств." });
+    } catch (error) {
+      if (current === version.current) setFeedback({ error: true,
+        text: error instanceof AdminClientApiError ? error.message : "Не удалось обновить оценку предложения" });
+    } finally { if (current === version.current) setAction(null); busy.current = false; }
+  };
+
+  const mutate = async (requested: Exclude<Action, "renew">) => {
     if (busy.current) return;
     if (!isSuperAdmin) { setFeedback({ error: true, text: "Изменять Market Making может только SUPER_ADMIN." }); return; }
     if ((requested === "start" || (requested === "kill" && killSwitch)) && switchReason.trim().length < 5) {
       setFeedback({ error: true, text: "Укажите причину переключения MM: от 5 до 1000 символов" }); return;
     }
     let proposal: MarketMakerCapitalRequest | null = null;
+    if (requested === "confirm" && marketMakerValuationExpired(pending?.request.fairValue?.validUntil, Date.now())) {
+      setNow(Date.now()); setFeedback({ error: true, text: "Срок оценки предложения истёк. Обновите оценку перед подтверждением." }); return;
+    }
     if (requested === "propose") {
       const selectedFair = automatic ? modelPreview?.valuation?.fairValue : fairDraft;
       if (!selectedFair || (automatic && !modelPreview?.available)) {
@@ -246,8 +285,12 @@ export function MmControl({ marketId, initial, mockMode }: {
       {pending.request.fairValue ? <><p>{pending.request.fairValue.source}</p>
         <p>{t("Время оценки")} · <LocalDateTime value={pending.request.fairValue.observedAt} /> · {t("Оценка действует до")} · <LocalDateTime value={pending.request.fairValue.validUntil} /></p>
         <dl>{inventories.map((item) => <div key={item.outcomeId}><dt>{t(item.title)}</dt><dd>{formatNumber((pending.request.fairValue!.probabilitiesBps[item.outcomeId] ?? 0) / 100, locale)}%</dd></div>)}</dl></> : null}
+      {pendingExpired ? <p className="inline-feedback inline-feedback--error">{t("Срок оценки предложения истёк. Обновите оценку перед подтверждением.")}</p> : null}
+      {pending.request.automaticModel ? <button className="button button--secondary" type="button" onClick={() => void renewPending()}
+        disabled={!isSuperAdmin || !!action || !fresh || !runtime || !snapshot?.acceptsOrders || terminal || pending.expectedRevision !== (capital?.revision ?? 0)}>
+        {t(action === "renew" ? "Обновление оценки…" : "Обновить оценку предложения")}</button> : null}
       <button className="button button--primary" type="button" onClick={() => void mutate("confirm")}
-        disabled={!isSuperAdmin || !!action || !fresh || !runtime || !adminId || !snapshot?.acceptsOrders || terminal || pending.expectedRevision !== (capital?.revision ?? 0)}>
+        disabled={!isSuperAdmin || !!action || !fresh || !runtime || !adminId || !snapshot?.acceptsOrders || terminal || pendingExpired || pending.expectedRevision !== (capital?.revision ?? 0)}>
         {t("Подтвердить параметры и выделить средства")}</button>
       <p>{t("Подтвердить может тот же SUPER_ADMIN. Второй администратор и дополнительная 2FA не требуются.")}</p>
     </div> : null}

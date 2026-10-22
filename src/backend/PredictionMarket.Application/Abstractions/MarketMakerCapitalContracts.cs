@@ -8,7 +8,8 @@ public sealed record MarketMakerCapitalRequest(Guid Id, long CapitalAtoms, long 
     long MaxInventoryPerOutcome, string Reason,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MarketMakerFairValue? FairValue = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AutomaticModel = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? ValuationId = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? ValuationId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? ReplacesProposalId = null);
 public sealed record MarketMakerFairValue(string Source, DateTimeOffset ObservedAt, DateTimeOffset ValidUntil,
     IReadOnlyDictionary<Guid, int> ProbabilitiesBps);
 public sealed record MarketMakerCapitalProposalView(Guid Id, Guid ProposedBy, Guid? ConfirmedBy, long ExpectedRevision,

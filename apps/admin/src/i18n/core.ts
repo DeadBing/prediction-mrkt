@@ -23,6 +23,12 @@ export const writeAdminLocaleCookie = (locale: AdminLocale) => {
 export const localeTag = (locale: AdminLocale) => locale === "en" ? "en-US" : "ru-RU";
 
 const english: Record<string, string> = {
+  "Обновить оценку предложения": "Refresh proposal valuation",
+  "Обновление оценки…": "Refreshing valuation…",
+  "Оценка предложения обновлена. Проверьте новые вероятности и подтвердите выделение средств.": "Proposal valuation refreshed. Review the new probabilities and confirm funding.",
+  "Срок оценки предложения истёк. Обновите оценку перед подтверждением.": "The proposal valuation has expired. Refresh it before confirming.",
+  "Предложение изменилось. Обновите страницу и проверьте параметры.": "The proposal changed. Reload the page and review the parameters.",
+  "Не удалось обновить оценку предложения": "Could not refresh the proposal valuation",
   "Автоматическое обновление оценки": "Automatic valuation renewal",
   "Рассчитать независимую оценку": "Calculate independent valuation",
   "Расчёт оценки…": "Calculating valuation…",

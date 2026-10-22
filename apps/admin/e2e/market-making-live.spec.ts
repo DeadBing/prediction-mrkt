@@ -4,6 +4,8 @@ import { expect, test } from "@playwright/test";
 import { mmLimitFields, type BackendMarketMakingSnapshot, type MarketMakingUpdate, type MmAtomOverrides } from "../src/lib/market-making";
 import { createMockTradingFeeSnapshot, applyMockTradingFeeUpdate } from "../src/lib/trading-fees-mock";
 import type { TradingFeeSnapshot, TradingFeeUpdate } from "../src/lib/trading-fees";
+import type { MarketMakerCapitalRequest, MarketMakerCapitalSnapshot, MarketMakerResponse } from "../src/lib/admin-types";
+import { marketMonitor } from "../src/lib/mock-data";
 
 const apiUrl = "http://127.0.0.1:5590";
 const previewUrl = "http://127.0.0.1:3220";
@@ -15,6 +17,13 @@ let csrfHeader: string | undefined;
 let saveError = "";
 let feeSnapshot: TradingFeeSnapshot;
 let feeReceived: TradingFeeUpdate | null;
+let capitalBudget: MarketMakerCapitalSnapshot;
+let refreshedProposal: MarketMakerCapitalRequest | null;
+let valuationError: string | null;
+let valuationModel: string;
+let replacePendingOnPreview: boolean;
+let mmMutations: { path: string; csrf: string | undefined }[];
+const mmBase = `/api/admin/markets/${marketMonitor.market.id}`;
 
 function reset() {
   const limits = { capitalAtoms: 5_000_000, globalRiskLimitAtoms: 2_000_000, eventRiskLimitAtoms: 500_000, dailyVolumeLimitAtoms: 10_000_000, monthlyVolumeLimitAtoms: 100_000_000, maxOrderSizeAtoms: 100_000, dailyStopLossAtoms: 300_000, monthlyStopLossAtoms: 1_000_000 };
@@ -26,6 +35,17 @@ function reset() {
     activationBlockers: [], runtimeEnabled: true, canManage: true, updatedAt: "2026-10-09T23:59:59Z" };
   received = null; csrfHeader = undefined; saveError = "";
   feeSnapshot = createMockTradingFeeSnapshot(); feeReceived = null;
+  capitalBudget = { runtimeEnabled: true, pilotMaxLossAtoms: 500_000_000, pilotUsedRiskAtoms: 0, capital: null,
+    pendingProposal: { id: "original-proposal", proposedBy: "admin", confirmedBy: null, expectedRevision: 0,
+      createdAt: new Date().toISOString(), confirmedAt: null, cancelledAt: null,
+      request: { id: "original-proposal", capitalAtoms: 100_000_000, maxLossAtoms: 100_000_000, completeSets: 500,
+        spreadAtoms: 200, levels: 3, levelSpacingAtoms: 100, quoteSize: 4, maxCashBudgetAtoms: 10_000_000,
+        maxInventoryPerOutcome: 1000, reason: "Approved initial allocation", automaticModel: "price-lognormal-v1",
+        valuationId: "old-valuation", fairValue: { source: "Independent expired evidence",
+          observedAt: new Date(Date.now() - 180_000).toISOString(), validUntil: new Date(Date.now() - 60_000).toISOString(),
+          probabilitiesBps: { out_btc_up: 5000, out_btc_not_up: 5000 } } } } };
+  refreshedProposal = null; valuationError = null; valuationModel = "price-lognormal-v1";
+  replacePendingOnPreview = false; mmMutations = [];
 }
 
 test.beforeAll(async () => {
@@ -35,6 +55,37 @@ test.beforeAll(async () => {
     // Administrators sign in through their own endpoint (ADR 0004); a normal platform administrator reads these sections by permission.
     if (path === "/api/admin/auth/me") return response.end(JSON.stringify({ id: "admin", email: "qa@example.test", displayName: "QA admin", role: "Admin", isSuperAdmin: snapshot.canManage, isPlatform: true, permissions: ["dashboard.read", "markets.read", "platform.market-making"] }));
     if (path === "/api/admin/auth/csrf") return response.end(JSON.stringify({ token: "mm-test-csrf", header: "X-CSRF-TOKEN" }));
+    if (path === `${mmBase}/monitor`) return response.end(JSON.stringify(marketMonitor));
+    if (path === `${mmBase}/market-maker` && request.method === "GET") {
+      const monitor: MarketMakerResponse = { runtimeEnabled: true, refreshSeconds: 5, activeQuotes: 0,
+        reservedQuoteAtoms: 0, fairValueValidUntil: null, acceptsOrders: true, observedAt: new Date().toISOString(),
+        inventories: marketMonitor.mm.inventories!, state: null,
+        config: { systemAccountId: "dormant-mm", enabled: false, killSwitch: false, spreadAtoms: 200,
+          levels: 3, levelSpacingAtoms: 100, quoteSize: 4, maxCashBudgetAtoms: 10_000_000, maxInventoryPerOutcome: 1000 } };
+      return response.end(JSON.stringify(monitor));
+    }
+    if (path === `${mmBase}/market-maker/capital`) return response.end(JSON.stringify(capitalBudget));
+    if (path.startsWith(`${mmBase}/market-maker/`) && request.method === "POST")
+      mmMutations.push({ path, csrf: request.headers["x-csrf-token"] as string | undefined });
+    if (path === `${mmBase}/market-maker/valuation`) {
+      if (valuationError) return response.end(JSON.stringify({ available: false, error: valuationError, valuation: null }));
+      if (replacePendingOnPreview) capitalBudget.pendingProposal = { ...capitalBudget.pendingProposal!, id: "another-admin-proposal" };
+      return response.end(JSON.stringify({ available: true, error: null, valuation: {
+        id: "fresh-valuation", marketId: marketMonitor.market.id, model: valuationModel, bindingHash: "test-binding",
+        inputHash: "test-inputs", evidenceJson: "{}", createdAt: new Date().toISOString(),
+        fairValue: { source: "Fresh independent evidence", observedAt: new Date().toISOString(),
+          validUntil: new Date(Date.now() + 120_000).toISOString(), probabilitiesBps: { out_btc_up: 6000, out_btc_not_up: 4000 } }
+      } }));
+    }
+    if (path === `${mmBase}/market-maker/capital/proposals/${capitalBudget.pendingProposal?.id}/valuation` && request.method === "POST") {
+      let body = ""; request.on("data", chunk => { body += chunk; });
+      request.on("end", () => {
+        refreshedProposal = { ...JSON.parse(body), replacesProposalId: capitalBudget.pendingProposal!.id } as MarketMakerCapitalRequest;
+        capitalBudget.pendingProposal = { ...capitalBudget.pendingProposal!, id: refreshedProposal.id, request: refreshedProposal };
+        response.end(JSON.stringify(capitalBudget.pendingProposal));
+      });
+      return;
+    }
     if (path === "/api/admin/market-making" && request.method === "GET") return response.end(JSON.stringify(snapshot));
     if (path === "/api/admin/trading-fees" && request.method === "GET") return response.end(JSON.stringify(feeSnapshot));
     if (path === "/api/admin/trading-fees" && request.method === "PUT") {
@@ -156,4 +207,56 @@ test("a smaller limit saves exact atoms through one CSRF protected request", asy
   expect(received!.confirmActivation).toBe(false);
   expect(csrfHeader).toBe("mm-test-csrf");
   await expect(page.getByLabel("Максимальный размер заявки", { exact: true })).toHaveValue("9.0001");
+});
+
+test("expired automatic proposal refresh preserves all financial fields and never confirms funding", async ({ page }) => {
+  const original = structuredClone(capitalBudget.pendingProposal!.request);
+  await page.goto(`${previewUrl}/admin/markets/${marketMonitor.market.id}`);
+  const panel = page.locator(".mm-panel");
+  await expect(panel.getByRole("button", { name: "Подтвердить параметры и выделить средства", exact: true })).toBeDisabled();
+  await panel.getByRole("button", { name: "Обновить оценку предложения", exact: true }).click();
+  await expect(panel.getByRole("status")).toHaveText("Оценка предложения обновлена. Проверьте новые вероятности и подтвердите выделение средств.");
+  await expect(panel.getByRole("button", { name: "Подтвердить параметры и выделить средства", exact: true })).toBeEnabled();
+  expect(refreshedProposal).not.toBeNull();
+  for (const key of ["capitalAtoms", "maxLossAtoms", "completeSets", "spreadAtoms", "levels", "levelSpacingAtoms", "quoteSize", "maxCashBudgetAtoms", "maxInventoryPerOutcome", "reason", "automaticModel"] as const)
+    expect(refreshedProposal![key]).toEqual(original[key]);
+  expect(refreshedProposal!.id).not.toBe(original.id);
+  expect(refreshedProposal!.valuationId).toBe("fresh-valuation");
+  expect(refreshedProposal!.fairValue!.probabilitiesBps).toEqual({ out_btc_up: 6000, out_btc_not_up: 4000 });
+  expect(mmMutations.map(x => x.path)).toEqual([`${mmBase}/market-maker/valuation`, `${mmBase}/market-maker/capital/proposals/original-proposal/valuation`]);
+  expect(mmMutations.every(x => x.csrf === "mm-test-csrf")).toBe(true);
+  expect(capitalBudget.capital).toBeNull();
+});
+
+test("proposal refresh fails closed on unavailable evidence with English feedback", async ({ page }) => {
+  valuationError = "mm_model_source_unavailable";
+  await page.context().addCookies([{ name: "premarex_locale", value: "en", domain: "127.0.0.1", path: "/" }]);
+  await page.goto(`${previewUrl}/admin/markets/${marketMonitor.market.id}`);
+  const panel = page.locator(".mm-panel");
+  await panel.getByRole("button", { name: "Refresh proposal valuation", exact: true }).click();
+  await expect(panel.getByRole("status")).toHaveText("The MM model source is unavailable or failed validation");
+  expect(refreshedProposal).toBeNull();
+  expect(capitalBudget.pendingProposal!.id).toBe("original-proposal");
+  expect(mmMutations).toHaveLength(1);
+});
+
+test("proposal refresh refuses a different model version", async ({ page }) => {
+  valuationModel = "football-no-vig-v1";
+  await page.goto(`${previewUrl}/admin/markets/${marketMonitor.market.id}`);
+  const panel = page.locator(".mm-panel");
+  await panel.getByRole("button", { name: "Обновить оценку предложения", exact: true }).click();
+  await expect(panel.getByRole("status")).toHaveText("Вопрос или источник рынка изменился: согласуйте модель MM заново");
+  expect(refreshedProposal).toBeNull();
+  expect(mmMutations).toHaveLength(1);
+});
+
+test("a concurrent replacement is shown without overwriting its financial parameters", async ({ page }) => {
+  replacePendingOnPreview = true;
+  await page.goto(`${previewUrl}/admin/markets/${marketMonitor.market.id}`);
+  const panel = page.locator(".mm-panel");
+  await panel.getByRole("button", { name: "Обновить оценку предложения", exact: true }).click();
+  await expect(panel.getByRole("status")).toHaveText("Предложение изменилось. Обновите страницу и проверьте параметры.");
+  expect(capitalBudget.pendingProposal!.id).toBe("another-admin-proposal");
+  expect(refreshedProposal).toBeNull();
+  expect(mmMutations).toHaveLength(1);
 });

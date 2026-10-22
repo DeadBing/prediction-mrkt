@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
-import { marketMakerStatus, savedMarketMakerConfig } from "./mm-state.ts";
+import { marketMakerStatus, marketMakerValuationExpired, savedMarketMakerConfig } from "./mm-state.ts";
 
 const now = Date.parse("2026-09-09T12:00:00Z");
+assert.equal(marketMakerValuationExpired(new Date(now).toISOString(), now - 1), false);
+assert.equal(marketMakerValuationExpired(new Date(now).toISOString(), now), true);
+assert.equal(marketMakerValuationExpired(new Date(now).toISOString(), now + 1), true);
+assert.equal(marketMakerValuationExpired(new Date(now).toISOString(), 0), false);
+assert.equal(marketMakerValuationExpired(undefined, now), false);
+assert.equal(marketMakerValuationExpired("invalid", now), true);
 const snapshot = {
   config: { systemAccountId: "mm", enabled: true, killSwitch: false, spreadAtoms: 200,
     levels: 3, levelSpacingAtoms: 100, quoteSize: 10, maxCashBudgetAtoms: 100000, maxInventoryPerOutcome: 100 },
