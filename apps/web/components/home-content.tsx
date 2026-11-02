@@ -1,5 +1,5 @@
 import { SiteLink as Link } from "@/components/site-link";
-import { ArrowRight, Clock3, Flame } from "lucide-react";
+import { Activity, ArrowRight, Clock3 } from "lucide-react";
 import { HomeDiscovery } from "@/components/home-discovery";
 import { OpenMarketsCount } from "@/components/market-trading-status";
 import { UserAvatar } from "@/components/user-avatar";
@@ -29,7 +29,7 @@ export function HomeContent({
     <>
       <section className="market-pulse" aria-label={pick(locale, `Текущие оценки ${brandName}`, `Current ${brandName} estimates`)}>
         <div className="shell pulse-inner">
-          <span className="pulse-title"><Flame size={17} /> {pick(locale, `Сейчас в ${brandName}`, `Now on ${brandName}`)}</span>
+          <span className="pulse-title"><Activity size={16} aria-hidden="true" /> {pick(locale, `Сейчас в ${brandName}`, `Now on ${brandName}`)}</span>
           <div className="pulse-items">
             {data.pulse.map((item) => (
               <Link href={`/markets/id/${item.id}`} key={item.id}>
@@ -45,9 +45,9 @@ export function HomeContent({
       <section className="shell onboarding-strip" aria-labelledby="onboarding-title">
         <div><span className="section-kicker">{pick(locale, "Как это работает", "How it works")}</span><h2 id="onboarding-title">{pick(locale, "Заявка — ещё не сделка", "An order is not a trade yet")}</h2></div>
         <ol>
-          <li><span>01</span><div><strong>{pick(locale, "Выберите исход", "Choose an outcome")}</strong><p>{pick(locale, "«Да» выигрывает, только если итоговая цена строго выше зафиксированной цены открытия; равенство означает «Нет».", "Yes wins only when the final price is strictly above the frozen opening price; a tie means No.")}</p></div></li>
-          <li><span>02</span><div><strong>{pick(locale, "Подтвердите цену", "Confirm the price")}</strong><p>{pick(locale, "Покупка идёт от лучшей заявки. Защита цены ограничивает максимальное списание.", "A purchase uses the best available order. Price protection caps the maximum debit.")}</p></div></li>
-          <li><span>03</span><div><strong>{pick(locale, "Дождитесь исполнения", "Wait for execution")}</strong><p>{pick(locale, "Заявка может исполниться полностью, частично или не исполниться. Позиция появляется только после сделки.", "An order may fill fully, partially, or not at all. A position appears only after a trade.")}</p></div></li>
+          <li><span>01</span><div><strong>{pick(locale, "Выберите исход", "Choose an outcome")}</strong><p>{pick(locale, "Итог выше зафиксированной цены открытия — «Да». Иначе — «Нет».", "Final price above the frozen opening price means Yes. Otherwise, No.")}</p></div></li>
+          <li><span>02</span><div><strong>{pick(locale, "Подтвердите цену", "Confirm the price")}</strong><p>{pick(locale, "Покупка — по лучшим доступным заявкам. Защита цены ограничивает списание.", "Buy from the best available orders. Price protection caps the debit.")}</p></div></li>
+          <li><span>03</span><div><strong>{pick(locale, "Дождитесь исполнения", "Wait for execution")}</strong><p>{pick(locale, "Полное, частичное или нулевое исполнение. Позиция — только после сделки.", "An order may fill fully, partly, or not at all. A position requires a trade.")}</p></div></li>
         </ol>
         <div className="onboarding-payout"><Clock3 size={18} /><span><strong>{pick(locale, "1 контракт → 1 VUSD при победе", "1 winning contract → 1 VUSD")}</strong><small>{pick(locale, "Торговая комиссия видна до подтверждения", "Trading fees are shown before confirmation")}</small></span></div>
       </section>
@@ -81,7 +81,6 @@ export function HomeContent({
             </section>
 
             <section className="sidebar-panel principle-panel">
-              <span className="principle-number">01</span>
               <h2>{pick(locale, "Цена — это мнение, которое можно проверить.", "A price is an opinion you can test.")}</h2>
               <p>{pick(locale, "Контракт по 0,64 VUSD означает рыночную оценку около 64%. Это мнение участников, а не гарантия результата.", "A contract at 0.64 VUSD implies a market estimate of about 64%. It is participants’ opinion, not a guaranteed outcome.")}</p>
               <Link href="/register">{pick(locale, "Как начать", "How to start")} <ArrowRight size={16} /></Link>

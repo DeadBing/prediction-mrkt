@@ -148,7 +148,6 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
   return (
     <div className="auth-card">
       <div className="auth-card-heading">
-        <span className="section-kicker">{isRegister ? t("Новый участник", "New participant") : t("С возвращением", "Welcome back")}</span>
         <h1>{isRegister ? t("Начните с 10 000 VUSD", "Start with 10,000 VUSD") : t(`Войдите в ${brandName}`, `Sign in to ${brandName}`)}</h1>
         <p>{isRegister ? t("Один стартовый виртуальный грант. VUSD не имеет денежной стоимости.", "One starting virtual grant. VUSD has no cash value.") : t("Ваши позиции, заявки, сделки и история баланса уже ждут.", "Your positions, orders, trades, and balance history are waiting.")}</p>
       </div>
