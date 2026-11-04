@@ -121,7 +121,9 @@ internal sealed class EfMarketMakerService(
             if (valuations is not null) await valuations.RefreshApprovedAsync(marketId, cancellationToken);
             return await RefreshLockedAsync(marketId, cancellationToken);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        // HttpClient reports its own timeout as TaskCanceledException. Only cancellation requested by our caller
+        // propagates; a provider timeout is a refresh failure of this market and must not abort the whole batch.
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             logger.LogError(exception, "Market maker refresh failed for {MarketId}; activating kill switch", marketId);
             try

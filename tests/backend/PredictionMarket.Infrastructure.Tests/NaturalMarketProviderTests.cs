@@ -93,10 +93,11 @@ public sealed class NaturalMarketProviderTests
 
     /// <summary>
     /// A page may contain a boundary event the inclusive request rounded in. The half-open window is authoritative, so
-    /// such a row is reported rather than silently counted.
+    /// such a row is not counted. It was read and belongs to the neighbouring window, so it is not reported as
+    /// unreadable either: an unreadable row blocks resolution because it may have counted.
     /// </summary>
     [Fact]
-    public void A_reading_outside_the_half_open_window_is_reported_as_unreadable()
+    public void A_reading_outside_the_half_open_window_is_ignored_without_being_called_unreadable()
     {
         var json = Catalogue(
             Feature("before", 5m, WindowStart.AddMilliseconds(-1), 139.5m, 35.5m, 10m, "before"),
@@ -107,7 +108,7 @@ public sealed class NaturalMarketProviderTests
 
         Assert.Single(result.Readings!);
         Assert.Equal("start", result.Readings![0].ExternalId);
-        Assert.Equal(2, result.UnreadableRows);
+        Assert.Equal(0, result.UnreadableRows);
     }
 
     [Fact]

@@ -121,6 +121,7 @@ public static class AdministratorEndpoints
         var target = await db.AdminAccounts.SingleOrDefaultAsync(x => x.Id == id, ct);
         if (target is null || !scope.Covers(target.WhiteLabelId)) return Results.NotFound();
         if (CheckManageTarget(scope, target) is { } refused) return refused;
+        if (await CheckTargetPrivilegeAsync(scope, target, db, ct) is { } privileged) return privileged;
         var before = JsonSerializer.Serialize(new { target.DisplayName, target.RoleId, Status = target.Status.ToString() });
         var now = clock.GetUtcNow();
         if (request.RoleId is { } roleId && roleId != target.RoleId)
@@ -151,6 +152,7 @@ public static class AdministratorEndpoints
         var target = await db.AdminAccounts.SingleOrDefaultAsync(x => x.Id == id, ct);
         if (target is null || !scope.Covers(target.WhiteLabelId)) return Results.NotFound();
         if (target.Id != scope.AdminId && CheckManageTarget(scope, target) is { } refused) return refused;
+        if (await CheckTargetPrivilegeAsync(scope, target, db, ct) is { } privileged) return privileged;
         try { AuthEndpoints.ValidatePassword(request.Password ?? string.Empty); }
         catch (DomainException) { return Results.BadRequest(new { error = "admin_password_weak" }); }
         var now = clock.GetUtcNow();
@@ -270,6 +272,22 @@ public static class AdministratorEndpoints
         if (target.RoleId == AdminPermissions.OwnerRoleId && !scope.IsSuperAdmin && target.Id != scope.AdminId)
             return Results.Json(new { error = "admin_owner_super_admin_only" }, statusCode: StatusCodes.Status403Forbidden);
         return null;
+    }
+
+    /// <summary>
+    /// Resetting the password of, disabling, renaming or re-roling another administrator must not let the actor reach
+    /// permissions it does not hold itself; otherwise a password reset bypasses the role-assignment escalation check.
+    /// The target's permissions are compared as it actually holds them on its own white label.
+    /// </summary>
+    private static async Task<IResult?> CheckTargetPrivilegeAsync(AdminScope scope, AdminAccount target,
+        PredictionMarketDbContext db, CancellationToken ct)
+    {
+        if (target.Id == scope.AdminId || scope.IsSuperAdmin) return null;
+        var role = await FindRoleAsync(db, target.RoleId, ct);
+        var held = AdminPermissions.Effective(target.IsSuperAdmin, target.WhiteLabelId, role?.GrantedPermissions ?? []);
+        return Escalates(scope, held)
+            ? Results.Json(new { error = "admin_target_more_privileged" }, statusCode: StatusCodes.Status403Forbidden)
+            : null;
     }
 
     private static bool Escalates(AdminScope scope, IEnumerable<string>? permissions) =>
