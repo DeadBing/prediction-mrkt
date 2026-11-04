@@ -7,7 +7,6 @@ export function AuthScene({ register = false }: { register?: boolean }) {
   const { t } = useI18n();
   return (
     <aside className="auth-scene" aria-label={t("Как работает Premarex", "How Premarex works")}>
-      <div className="auth-scene-orbit orbit-one" /><div className="auth-scene-orbit orbit-two" />
       <div className="auth-scene-content">
         <span className="auth-scene-tag"><ShieldCheck size={15} /> {t("виртуальная торговля", "virtual trading")}</span>
         <h2>{register ? t("Прогноз — это не угадывание. Это позиция, у которой есть цена.", "A forecast is not a guess. It is a position with a price.") : t("Рынок меняется. Хороший прогноз меняется вместе с ним.", "Markets change. A good forecast changes with them.")}</h2>
