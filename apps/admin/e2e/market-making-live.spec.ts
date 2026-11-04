@@ -7,11 +7,16 @@ import type { TradingFeeSnapshot, TradingFeeUpdate } from "../src/lib/trading-fe
 import type { MarketMakerCapitalRequest, MarketMakerCapitalSnapshot, MarketMakerResponse } from "../src/lib/admin-types";
 import { marketMonitor } from "../src/lib/mock-data";
 
+import { createMockAutomaticSnapshot, applyMockAutomaticSettings } from "../src/lib/automatic-market-making-mock";
+import type { AutomaticSettingsRequest, AutomaticSnapshot } from "../src/lib/automatic-market-making";
+
 const apiUrl = "http://127.0.0.1:5590";
 const previewUrl = "http://127.0.0.1:3220";
 let server: Server;
 let preview: ChildProcess;
 let snapshot: BackendMarketMakingSnapshot;
+let automaticSnapshot: AutomaticSnapshot;
+let automaticReceived: AutomaticSettingsRequest | null;
 let received: MarketMakingUpdate | null;
 let csrfHeader: string | undefined;
 let saveError = "";
@@ -26,6 +31,7 @@ let mmMutations: { path: string; csrf: string | undefined }[];
 const mmBase = `/api/admin/markets/${marketMonitor.market.id}`;
 
 function reset() {
+  automaticSnapshot = createMockAutomaticSnapshot(); automaticReceived = null;
   const limits = { capitalAtoms: 5_000_000, globalRiskLimitAtoms: 2_000_000, eventRiskLimitAtoms: 500_000, dailyVolumeLimitAtoms: 10_000_000, monthlyVolumeLimitAtoms: 100_000_000, maxOrderSizeAtoms: 100_000, dailyStopLossAtoms: 300_000, monthlyStopLossAtoms: 1_000_000 };
   snapshot = { settings: { mode: "EXCHANGE_ONLY", revision: 4, limits, quoteLevels: 3, baseQuoteSize: 4 },
     metrics: { status: "OFF", availableCapitalAtoms: 4_999_999, currentRiskAtoms: 10_000, dailyVolumeAtoms: 0, monthlyVolumeAtoms: 0, dailyPnlAtoms: -1, monthlyPnlAtoms: -1, activeMmOrders: 0, dailyPeriodStart: "2026-10-09T00:00:00Z", monthlyPeriodStart: "2026-10-01T00:00:00Z" },
@@ -86,6 +92,16 @@ test.beforeAll(async () => {
       });
       return;
     }
+    if (path === "/api/admin/automatic-market-making" && request.method === "GET") return response.end(JSON.stringify({ ...automaticSnapshot, canManage: snapshot.canManage }));
+    if (path === "/api/admin/automatic-market-making/history") return response.end(JSON.stringify({ items: [], total: 0, offset: 0, limit: 50 }));
+    if (path === "/api/admin/automatic-market-making" && request.method === "PUT") {
+      let body = ""; request.on("data", chunk => { body += chunk; });
+      request.on("end", () => {
+        automaticReceived = JSON.parse(body) as AutomaticSettingsRequest; csrfHeader = request.headers["x-csrf-token"] as string | undefined;
+        try { automaticSnapshot = applyMockAutomaticSettings({ ...automaticSnapshot, canManage: snapshot.canManage }, automaticReceived); response.end(JSON.stringify(automaticSnapshot)); }
+        catch { response.statusCode = 409; response.end(JSON.stringify({ error: "automatic_settings_revision_conflict" })); }
+      }); return;
+    }
     if (path === "/api/admin/market-making" && request.method === "GET") return response.end(JSON.stringify(snapshot));
     if (path === "/api/admin/trading-fees" && request.method === "GET") return response.end(JSON.stringify(feeSnapshot));
     if (path === "/api/admin/trading-fees" && request.method === "PUT") {
@@ -126,9 +142,53 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/**", async (route) => { const url = new URL(route.request().url()); const response = await route.fetch({ url: `${apiUrl}${url.pathname}${url.search}` }); await route.fulfill({ response }); });
 });
 
+test("Automatic live settings send atoms, explicit inheritance and the administrator CSRF token", async ({ page }) => {
+  await page.goto(`${previewUrl}/admin/market-making`);
+  await page.getByRole("button", { name: "Настройки Automatic", exact: true }).click();
+  const limit = page.locator(".amm-field").filter({ has: page.getByLabel("Лимит MM на одну заявку", { exact: true }) });
+  await limit.getByLabel("Наследовать", { exact: true }).uncheck();
+  await page.getByLabel("Лимит MM на одну заявку", { exact: true }).fill("100.0001");
+  await page.getByLabel("Причина изменения Automatic").fill("Review exact live atom limit");
+  await page.getByRole("button", { name: "Проверить и сохранить", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Подтверждаю", exact: true }).click();
+  await expect(page.getByRole("status")).toHaveText("Настройки Automatic сохранены.");
+  expect(automaticReceived).toMatchObject({ expectedRevision: 0, scope: "Global", scopeId: null, confirmActivation: true,
+    overrides: { maxMmFillPerOrderAtoms: 1_000_001, automaticEnabled: null, tradingMode: null } });
+  expect(csrfHeader).toBe("mm-test-csrf");
+});
+
+test("Automatic live read-only admins cannot edit or fund markets", async ({ page }) => {
+  snapshot.canManage = false;
+  await page.goto(`${previewUrl}/admin/market-making`);
+  await page.getByRole("button", { name: "Настройки Automatic", exact: true }).click();
+  await expect(page.getByLabel("Режим исполнения", { exact: true })).toBeDisabled();
+  await expect(page.getByLabel("Automatic включён", { exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Проверить и сохранить", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Мониторинг риска", exact: true }).click();
+  await expect(page.getByLabel("Общий выделенный капитал (VUSD)", { exact: true })).toBeDisabled();
+  expect(automaticReceived).toBeNull();
+});
+
+test("Automatic polling preserves drafts and reports stale revision on save", async ({ page }) => {
+  await page.goto(`${previewUrl}/admin/market-making`);
+  await page.getByRole("button", { name: "Настройки Automatic", exact: true }).click();
+  const curve = page.locator(".amm-field").filter({ has: page.getByLabel("LMSR b", { exact: true }) });
+  await curve.getByLabel("Наследовать", { exact: true }).uncheck();
+  await page.getByLabel("LMSR b", { exact: true }).fill("700");
+  automaticSnapshot.revision = 2;
+  await expect(page.getByText("Настройки Automatic изменены другим администратором. Обновите данные.", { exact: true })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByLabel("LMSR b", { exact: true })).toHaveValue("700");
+  await page.getByLabel("Причина изменения Automatic").fill("Review stale curve draft");
+  await page.getByRole("button", { name: "Проверить и сохранить", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Подтверждаю", exact: true }).click();
+  await expect(page.getByRole("dialog").getByRole("alert")).toContainText("Настройки Automatic изменены другим администратором");
+  expect(automaticReceived?.expectedRevision).toBe(0);
+});
+
 test("normal admins monitor exact live metrics with all mutations disabled", async ({ page }) => {
   snapshot.canManage = false;
   await page.goto(`${previewUrl}/admin/market-making`);
+  await page.getByRole("button", { name: "Classic MM", exact: true }).click();
   await expect(page.getByRole("switch", { name: "Режим MM" })).toBeDisabled();
   await expect(page.getByLabel("Капитал MM", { exact: true })).toBeDisabled();
   await expect(page.getByRole("checkbox", { name: "Криптовалюты", exact: true })).toBeDisabled();
@@ -167,6 +227,7 @@ test("Trading Fees sends a CSRF protected revision and preserves drafts on stale
 
 test("live polling preserves an unsaved draft and rejects a stale settings revision", async ({ page }) => {
   await page.goto(`${previewUrl}/admin/market-making`);
+  await page.getByRole("button", { name: "Classic MM", exact: true }).click();
   await page.getByLabel("Глобальный лимит риска", { exact: true }).fill("250.0001");
   snapshot.metrics.dailyVolumeAtoms = 1_234_567; snapshot.settings.revision = 5;
   await expect(page.locator("[data-mm-metric=dailyVolume]")).toContainText("123,4567 VUSD", { timeout: 12_000 });
@@ -184,6 +245,7 @@ test("activation errors retain every concrete reason in English", async ({ page 
   await page.context().addCookies([{ name: "premarex_locale", value: "en", domain: "127.0.0.1", path: "/" }]);
   saveError = "mm_capital_insufficient_funds; mm_components_unhealthy";
   await page.goto(`${previewUrl}/admin/market-making`);
+  await page.getByRole("button", { name: "Classic MM", exact: true }).click();
   await page.getByLabel("Change reason", { exact: true }).fill("Activate selected category");
   await page.getByRole("switch", { name: "MM mode" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Confirm", exact: true }).click();
@@ -197,6 +259,7 @@ test("activation errors retain every concrete reason in English", async ({ page 
 
 test("a smaller limit saves exact atoms through one CSRF protected request", async ({ page }) => {
   await page.goto(`${previewUrl}/admin/market-making`);
+  await page.getByRole("button", { name: "Classic MM", exact: true }).click();
   await page.getByLabel("Максимальный размер заявки", { exact: true }).fill("9.0001");
   await page.getByLabel("Причина изменения", { exact: true }).fill("Reduce new order exposure");
   await page.getByRole("button", { name: "Проверить и сохранить", exact: true }).click();

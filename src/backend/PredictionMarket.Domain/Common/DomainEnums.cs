@@ -28,7 +28,7 @@ public enum MarketStatus { Draft, Scheduled, Open, Suspended, Closing, Closed, R
 /// </summary>
 public enum MarketGrouping { None, Independent, MutuallyExclusive }
 public enum OrderSide { Buy, Sell }
-public enum OrderTimeInForce { GoodTillCancelled, ImmediateOrCancel }
+public enum OrderTimeInForce { GoodTillCancelled, ImmediateOrCancel, FillOrKill }
 public enum OrderSource { Limit, Quick, MarketMaker }
 public enum OrderStatus { Open, PartiallyFilled, Filled, Cancelled, Rejected, Expired }
 public enum FillKind { Trade, CompleteSetMint }

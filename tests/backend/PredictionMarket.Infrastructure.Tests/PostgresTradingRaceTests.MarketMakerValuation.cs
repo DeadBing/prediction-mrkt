@@ -229,9 +229,12 @@ public sealed partial class PostgresTradingRaceTests
     {
         await using var database = await RaceDatabase.TryCreateAsync(applyMigrations: false); if (database is null) return;
         await using var db = database.CreateDbContext();
-        await db.Database.MigrateAsync("20261018121120_WhiteLabelTenancy");
+        // Seed legacy-compatible rows through the current model, then restore the actual old schema.
+        // The newer simple-fee columns are absent there and must not be queried by the fixture writer.
+        await db.Database.MigrateAsync();
         var clock = new MutableTimeProvider(Now);
         var seed = await SeedMakerAsync(database, clock, automaticFootball: true);
+        await db.Database.MigrateAsync("20261018121120_WhiteLabelTenancy");
         var before = await db.MarketMakerCapitals.AsNoTracking().SingleAsync();
         var journals = await db.LedgerJournals.Select(x => x.Id).ToArrayAsync();
         await db.Database.MigrateAsync();

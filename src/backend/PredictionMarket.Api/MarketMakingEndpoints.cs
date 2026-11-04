@@ -24,6 +24,29 @@ public static class MarketMakingEndpoints
         group.MapPut("", async (MarketMakingSettingsRequest request, ClaimsPrincipal principal,
             IMarketMakingControlService service, CancellationToken ct) => Results.Ok(await service.SaveAsync(principal.GetUserId(), request, ct)))
             .RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
+        var automatic = endpoints.MapGroup("/api/admin/automatic-market-making")
+            .RequireAuthorization(AuthPolicies.Admin)
+            .RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.PlatformMarketMaking)
+            .WithTags("Market Making");
+        automatic.AddEndpointFilter(async (context, next) =>
+        {
+            context.HttpContext.Response.Headers.CacheControl = "no-store";
+            try { return await next(context); }
+            catch (DomainException error) { return Results.Conflict(new { error = error.Message }); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(new { error = "automatic_settings_revision_conflict" }); }
+        });
+        automatic.MapGet("", async (ClaimsPrincipal principal, IAutomaticTradingControlService service, CancellationToken ct) =>
+            Results.Ok(await service.GetAsync(principal.GetUserId(), ct)));
+        automatic.MapPut("", async (AutomaticTradingSettingsRequest request, ClaimsPrincipal principal,
+            IAutomaticTradingControlService service, CancellationToken ct) => Results.Ok(await service.SaveAsync(principal.GetUserId(), request, ct)))
+            .RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
+        automatic.MapPost("/markets/{marketId:guid}/fund", async (Guid marketId, AutomaticTradingFundingRequest request,
+            ClaimsPrincipal principal, IAutomaticTradingControlService service, CancellationToken ct) =>
+            Results.Ok(await service.FundAsync(principal.GetUserId(), marketId, request, ct)))
+            .RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
+        automatic.MapGet("/history", async (ClaimsPrincipal principal, IAutomaticTradingControlService service,
+            Guid? marketId, string? source, int? offset, int? limit, CancellationToken ct) =>
+            Results.Ok(await service.HistoryAsync(principal.GetUserId(), marketId, source, offset ?? 0, limit ?? 50, ct)));
         return endpoints;
     }
 }

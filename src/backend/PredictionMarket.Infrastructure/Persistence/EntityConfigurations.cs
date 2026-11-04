@@ -319,9 +319,13 @@ internal sealed class OrderConfiguration : IEntityTypeConfiguration<Order>
             t.HasCheckConstraint("ck_orders_quantity", "\"Quantity\" > 0 AND \"FilledQuantity\" >= 0 AND \"FilledQuantity\" <= \"Quantity\"");
             t.HasCheckConstraint("ck_orders_sequence", "\"BookSequence\" > 0");
             t.HasCheckConstraint("ck_orders_reservation", "\"ReservedAtoms\" IS NULL OR \"ReservedAtoms\" >= 0");
+            t.HasCheckConstraint("ck_orders_fee_snapshot", "(\"FeeProfileId\" IS NULL AND \"FeeProfileRevision\" IS NULL AND \"FeeModel\" IS NULL AND \"SnapshotTakerFeeRate\" IS NULL AND \"SnapshotMakerFeeRate\" IS NULL) OR (\"FeeProfileId\" IS NOT NULL AND \"FeeProfileRevision\" IS NOT NULL AND \"FeeModel\" IS NOT NULL AND \"SnapshotTakerFeeRate\" IS NOT NULL AND \"SnapshotMakerFeeRate\" IS NOT NULL AND \"SnapshotTakerFeeRate\" BETWEEN 0 AND 1 AND \"SnapshotMakerFeeRate\" BETWEEN 0 AND 1)");
         });
         b.HasKey(x => x.Id); b.Property(x => x.Side).HasConversion<string>().HasMaxLength(10); b.Property(x => x.TimeInForce).HasConversion<string>().HasMaxLength(30);
         b.Property(x => x.Source).HasConversion<string>().HasMaxLength(20); b.Property(x => x.Status).HasConversion<string>().HasMaxLength(30);
+        b.Property(x => x.FeeModel).HasConversion<string>().HasMaxLength(30);
+        b.Property(x => x.SnapshotTakerFeeRate).HasPrecision(7, 6); b.Property(x => x.SnapshotMakerFeeRate).HasPrecision(7, 6);
+        b.HasOne<TradingFeeProfile>().WithMany().HasForeignKey(x => x.FeeProfileId).OnDelete(DeleteBehavior.Restrict);
         b.Ignore(x => x.RemainingQuantity); b.Ignore(x => x.IsOpen); b.HasIndex(x => new { x.AccountId, x.ClientOrderId }).IsUnique();
         b.HasIndex(x => new { x.OutcomeId, x.BookSequence }).IsUnique();
         b.HasIndex(x => new { x.OutcomeId, x.Side, x.Status, x.LimitPriceAtoms, x.BookSequence });
@@ -348,6 +352,11 @@ internal sealed class FillConfiguration : IEntityTypeConfiguration<Fill>
         b.Property(x => x.BuyerFeeAtoms).HasDefaultValue(0L); b.Property(x => x.SellerFeeAtoms).HasDefaultValue(0L);
         b.Property(x => x.FeeProfileRevision).HasDefaultValue(0L);
         b.HasOne<TradingFeeProfile>().WithMany().HasForeignKey(x => x.FeeProfileId).OnDelete(DeleteBehavior.Restrict);
+        b.Property(x => x.BuyerFeeModel).HasConversion<string>().HasMaxLength(30);
+        b.Property(x => x.SellerFeeModel).HasConversion<string>().HasMaxLength(30);
+        b.Property(x => x.BuyerAppliedFeeRate).HasPrecision(7, 6); b.Property(x => x.SellerAppliedFeeRate).HasPrecision(7, 6);
+        b.HasOne<TradingFeeProfile>().WithMany().HasForeignKey(x => x.BuyerFeeProfileId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<TradingFeeProfile>().WithMany().HasForeignKey(x => x.SellerFeeProfileId).OnDelete(DeleteBehavior.Restrict);
         b.HasIndex(x => new { x.OutcomeId, x.CreatedAt, x.MatchSequence, x.ExecutionIndex });
         b.HasIndex(x => new { x.MarketId, x.CreatedAt, x.MatchSequence, x.ExecutionIndex });
         b.HasIndex(x => x.ExecutionGroupId); b.HasIndex(x => x.TakerOrderId);

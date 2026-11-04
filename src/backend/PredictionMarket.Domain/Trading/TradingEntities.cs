@@ -33,6 +33,28 @@ public sealed class Order
     public DateTimeOffset? ClosedAt { get; private set; }
     // Null belongs to legacy writers, whose BUY holds contain only the remaining limit notional.
     public long? ReservedAtoms { get; private set; }
+    public Guid? FeeProfileId { get; private set; }
+    public long? FeeProfileRevision { get; private set; }
+    public TradingFeeModel? FeeModel { get; private set; }
+    public decimal? SnapshotTakerFeeRate { get; private set; }
+    public decimal? SnapshotMakerFeeRate { get; private set; }
+    public void SnapshotFees(TradingFeeProfile profile)
+    {
+        if (FeeProfileId.HasValue) throw new DomainException("Order fee policy is immutable.");
+        FeeProfileId = profile.Id; FeeProfileRevision = profile.Revision; FeeModel = profile.Model;
+        SnapshotTakerFeeRate = profile.TakerFeeRate; SnapshotMakerFeeRate = profile.MakerFeeRate;
+    }
+    public TradingFeePolicy EffectiveFees(TradingFeeProfile legacyFallback)
+    {
+        var policy = FeeProfileId.HasValue
+            ? new TradingFeePolicy(FeeProfileId.Value, FeeProfileRevision!.Value, FeeModel!.Value,
+                SnapshotTakerFeeRate!.Value, SnapshotMakerFeeRate!.Value)
+            : legacyFallback.ToPolicy();
+        // The Smart MM wallet and the fee revenue wallet belong to the same company.
+        // Only the participant side pays the simple fee; Classic MM retains its original policy.
+        return Source == OrderSource.MarketMaker && policy.Model == TradingFeeModel.ExecutedNotional
+            ? policy with { TakerRate = 0, MakerRate = 0 } : policy;
+    }
     public void SetReservedAtoms(long atoms)
     {
         if (atoms < 0 || Side != OrderSide.Buy) throw new DomainException("Invalid order reservation.");
@@ -40,6 +62,8 @@ public sealed class Order
     }
     public long RemainingQuantity => Quantity - FilledQuantity;
     public bool IsOpen => Status is OrderStatus.Open or OrderStatus.PartiallyFilled;
+    // Detached economic simulation for atomic FOK planning; identities and immutable terms are preserved.
+    public Order CopyForMatching() => (Order)MemberwiseClone();
 
     public static Order Create(Guid accountId, Guid marketId, Guid outcomeId, OrderSide side, OrderTimeInForce timeInForce,
         OrderSource source, int limitPriceAtoms, long quantity, Guid clientOrderId, long bookSequence, DateTimeOffset now) =>
@@ -121,14 +145,41 @@ public sealed class Fill
     public decimal TakerFeeRate { get; private set; }
     public long BuyerFeeAtoms { get; private set; }
     public long SellerFeeAtoms { get; private set; }
+    public Guid? BuyerFeeProfileId { get; private set; }
+    public long? BuyerFeeProfileRevision { get; private set; }
+    public TradingFeeModel? BuyerFeeModel { get; private set; }
+    public decimal? BuyerAppliedFeeRate { get; private set; }
+    public Guid? SellerFeeProfileId { get; private set; }
+    public long? SellerFeeProfileRevision { get; private set; }
+    public TradingFeeModel? SellerFeeModel { get; private set; }
+    public decimal? SellerAppliedFeeRate { get; private set; }
     public void ApplyFees(TradingFeeProfile profile)
     {
+        ApplyPolicies(profile.ToPolicy(), profile.ToPolicy());
+    }
+    public void ApplyFees(TradingFeeProfile legacyFallback, Order maker, Order taker)
+    {
+        if (maker.Id != MakerOrderId || taker.Id != TakerOrderId)
+            throw new DomainException("Fill fee orders do not match.");
+        ApplyPolicies(maker.EffectiveFees(legacyFallback), taker.EffectiveFees(legacyFallback));
+    }
+    private void ApplyPolicies(TradingFeePolicy maker, TradingFeePolicy taker)
+    {
         if (FeeProfileId.HasValue) throw new DomainException("Fill fees are immutable.");
-        FeeProfileId = profile.Id; FeeProfileRevision = profile.Revision;
-        MakerFeeRate = profile.MakerFeeRate; TakerFeeRate = profile.TakerFeeRate;
-        BuyerFeeAtoms = TradingFeeCalculator.Calculate(PriceAtoms, Quantity, BuyOrderId == MakerOrderId ? MakerFeeRate : TakerFeeRate);
-        SellerFeeAtoms = SellOrderId.HasValue
-            ? TradingFeeCalculator.Calculate(PriceAtoms, Quantity, SellOrderId == MakerOrderId ? MakerFeeRate : TakerFeeRate) : 0;
+        var buyer = BuyOrderId == MakerOrderId ? maker : taker;
+        var seller = SellOrderId == MakerOrderId ? maker : taker;
+        // Preserve the original fields for old consumers; side-specific fields are authoritative.
+        FeeProfileId = taker.ProfileId; FeeProfileRevision = taker.Revision;
+        MakerFeeRate = maker.MakerRate; TakerFeeRate = taker.TakerRate;
+        BuyerFeeProfileId = buyer.ProfileId; BuyerFeeProfileRevision = buyer.Revision; BuyerFeeModel = buyer.Model;
+        BuyerAppliedFeeRate = BuyOrderId == MakerOrderId ? buyer.MakerRate : buyer.TakerRate;
+        BuyerFeeAtoms = TradingFeeCalculator.Calculate(PriceAtoms, Quantity, BuyerAppliedFeeRate.Value, buyer.Model);
+        if (SellOrderId.HasValue)
+        {
+            SellerFeeProfileId = seller.ProfileId; SellerFeeProfileRevision = seller.Revision; SellerFeeModel = seller.Model;
+            SellerAppliedFeeRate = SellOrderId == MakerOrderId ? seller.MakerRate : seller.TakerRate;
+            SellerFeeAtoms = TradingFeeCalculator.Calculate(PriceAtoms, Quantity, SellerAppliedFeeRate.Value, seller.Model);
+        }
     }
 
     public static Fill Create(Order maker, Order taker, long quantity, DateTimeOffset now, int executionIndex = 0)

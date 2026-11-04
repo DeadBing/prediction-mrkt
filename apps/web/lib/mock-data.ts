@@ -123,7 +123,8 @@ const marketDetails: Record<string, MarketDetail> = Object.fromEntries(marketSum
   const upHistory = [49, 52, 51, 50, 54, 53, 56, up.probability];
   const detail: MarketDetail = {
     ...market,
-    tradingFees: { profileId: "df66000d-7404-4b4f-a000-000000000001", revision: 0, takerFeeRate: 0.04, makerFeeRate: 0 },
+    tradingFees: { profileId: "df66000d-7404-4b4f-a000-000000000001", revision: 0, takerFeeRate: 0.04, makerFeeRate: 0, feeModel: "ProbabilityWeighted", tradingFeeRate: null },
+    tradingMode: "ClassicMm", minimumOrderAtoms: 100, maximumOrderAtoms: 250_000, priceTickAtoms: 1,
     eventTitle: `${seed.symbol}/USDT · часовой рынок`,
     description: `Цена ${seed.symbol}/USDT фиксируется в момент создания маркета и не изменяется. Контракт «Да / UP» выигрывает, только если итоговая цена Binance Spot строго выше ${seed.strike.toLocaleString("ru-RU")} USDT; при равенстве или более низкой цене выигрывает «Нет / NOT_UP». Приём ставок закрывается после 70% периода.`,
     rules: [
@@ -317,7 +318,8 @@ const economicDetails: Record<string, MarketDetail> = Object.fromEntries(economi
   const no = market.outcomes[1];
   const detail: MarketDetail = {
     ...market,
-    tradingFees: { profileId: "df66000d-7404-4b4f-a000-000000000001", revision: 0, takerFeeRate: 0.04, makerFeeRate: 0 },
+    tradingFees: { profileId: "df66000d-7404-4b4f-a000-000000000001", revision: 0, takerFeeRate: 0.04, makerFeeRate: 0, feeModel: "ProbabilityWeighted", tradingFeeRate: null },
+    tradingMode: "ClassicMm", minimumOrderAtoms: 100, maximumOrderAtoms: 250_000, priceTickAtoms: 1,
     eventTitle: economicReleaseEventTitle(facts, "ru"),
     description: economicReleaseDescription(facts, "ru"),
     rules: economicReleaseRules(facts, market.closesAt, "ru"),
@@ -546,7 +548,8 @@ const naturalDetails: Record<string, MarketDetail> = Object.fromEntries(naturalS
   const winner = weather ? (weather.result ? yes : no) : null;
   const detail: MarketDetail = {
     ...market,
-    tradingFees: { profileId: "df66000d-7404-4b4f-a000-000000000001", revision: 0, takerFeeRate: 0.04, makerFeeRate: 0 },
+    tradingFees: { profileId: "df66000d-7404-4b4f-a000-000000000001", revision: 0, takerFeeRate: 0.04, makerFeeRate: 0, feeModel: "ProbabilityWeighted", tradingFeeRate: null },
+    tradingMode: "ClassicMm", minimumOrderAtoms: 100, maximumOrderAtoms: 250_000, priceTickAtoms: 1,
     eventTitle: earthquake
       ? naturalEarthquakeEventTitle(earthquake, "ru")
       : naturalWeatherEventTitle(weather!, "ru"),
@@ -696,7 +699,8 @@ const footballDetails: Record<string, MarketDetail> = Object.fromEntries(footbal
   const resolvedAt = isoAt(footballResolvedMs);
   const detail: MarketDetail = {
     ...market,
-    tradingFees: { profileId: "df66000d-7404-4b4f-a000-000000000001", revision: 0, takerFeeRate: 0.04, makerFeeRate: 0 },
+    tradingFees: { profileId: "df66000d-7404-4b4f-a000-000000000001", revision: 0, takerFeeRate: 0.04, makerFeeRate: 0, feeModel: "ProbabilityWeighted", tradingFeeRate: null },
+    tradingMode: "ClassicMm", minimumOrderAtoms: 100, maximumOrderAtoms: 250_000, priceTickAtoms: 1,
     eventTitle: footballEventTitle(facts, "ru"),
     description: footballDescription(facts, "ru"),
     rules: footballRules(facts, market.tradingClosesAt, resolvedAt, "ru"),

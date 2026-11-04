@@ -148,6 +148,10 @@ public sealed record NaturalWeatherMarketDto(
     decimal? ActualCelsius,
     bool? Result);
 
+// Marginal LMSR prices describe the curve; they are not executable orders or depth.
+public sealed record SmartMmQuoteDto(Guid YesOutcomeId, Guid NoOutcomeId,
+    int YesMarginalPriceAtoms, int NoMarginalPriceAtoms, DateTimeOffset UpdatedAt);
+
 public sealed record MarketSummaryDto(
     Guid Id,
     Guid EventId,
@@ -175,7 +179,12 @@ public sealed record MarketSummaryDto(
     NaturalEarthquakeMarketDto? NaturalEarthquake = null,
     NaturalWeatherMarketDto? NaturalWeather = null,
     FootballMatchMarketDto? FootballMatch = null,
-    TradingFeeProfileDto? TradingFees = null);
+    TradingFeeProfileDto? TradingFees = null,
+    string TradingMode = "ClassicMm",
+    long MinimumOrderAtoms = 100,
+    long MaximumOrderAtoms = 250_000,
+    int PriceTickAtoms = 1,
+    SmartMmQuoteDto? SmartMmQuote = null);
 
 public interface IMarketQueryService
 {

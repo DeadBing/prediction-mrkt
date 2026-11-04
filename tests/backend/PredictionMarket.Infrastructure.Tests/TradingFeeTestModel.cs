@@ -23,8 +23,15 @@ internal static class TradingFeeTestModel
     {
         model.Ignore<TradingFeeProfile>(); model.Ignore<TradingFeeSettings>(); model.Ignore<TradingFeeCategorySettings>();
         model.Entity<Order>().Ignore(x => x.ReservedAtoms);
+        model.Entity<Order>().Ignore(x => x.FeeProfileId); model.Entity<Order>().Ignore(x => x.FeeProfileRevision);
+        model.Entity<Order>().Ignore(x => x.FeeModel); model.Entity<Order>().Ignore(x => x.SnapshotTakerFeeRate);
+        model.Entity<Order>().Ignore(x => x.SnapshotMakerFeeRate);
         model.Entity<Fill>().Ignore(x => x.FeeProfileId); model.Entity<Fill>().Ignore(x => x.FeeProfileRevision);
         model.Entity<Fill>().Ignore(x => x.MakerFeeRate); model.Entity<Fill>().Ignore(x => x.TakerFeeRate);
         model.Entity<Fill>().Ignore(x => x.BuyerFeeAtoms); model.Entity<Fill>().Ignore(x => x.SellerFeeAtoms);
+        model.Entity<Fill>().Ignore(x => x.BuyerFeeProfileId); model.Entity<Fill>().Ignore(x => x.BuyerFeeProfileRevision);
+        model.Entity<Fill>().Ignore(x => x.BuyerFeeModel); model.Entity<Fill>().Ignore(x => x.BuyerAppliedFeeRate);
+        model.Entity<Fill>().Ignore(x => x.SellerFeeProfileId); model.Entity<Fill>().Ignore(x => x.SellerFeeProfileRevision);
+        model.Entity<Fill>().Ignore(x => x.SellerFeeModel); model.Entity<Fill>().Ignore(x => x.SellerAppliedFeeRate);
     }
 }

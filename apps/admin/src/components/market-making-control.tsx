@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAdminI18n } from "@/i18n/provider";
 import { getMarketMaking, updateMarketMaking } from "@/lib/admin-client-api";
 import { applyMockMarketMakingUpdate } from "@/lib/market-making-mock";
@@ -9,20 +9,12 @@ import { changedMmParameters, increasesMmRisk, marketMakingDraft, marketMakingUp
 import { Badge, PageHeader } from "./ui";
 import { Icon } from "./icon";
 
-export function MmInfo({ label, tip }: { label: string; tip: string }) {
-  const { t } = useAdminI18n();
-  const id = useId();
-  const [open, setOpen] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
-  return <span className={`mm-info ${open ? "mm-info--open" : ""} ${dismissed ? "mm-info--dismissed" : ""}`} onMouseLeave={() => { setOpen(false); setDismissed(false); }}>
-    <button type="button" aria-label={t("Информация: {label}", { label })} aria-describedby={id} aria-expanded={open} onFocus={() => setDismissed(false)} onClick={() => { setDismissed(false); setOpen((current) => !current); }} onBlur={() => setOpen(false)} onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false); setDismissed(true); event.currentTarget.blur(); } }}>ⓘ</button>
-    <span id={id} role="tooltip">{t(tip)}</span>
-  </span>;
-}
+import { MmInfo } from "./mm-info";
+export { MmInfo } from "./mm-info";
 
 const categoryNames: Record<string, string> = { crypto: "Криптовалюты", sports: "Спорт", politics: "Политика", economics: "Экономика", weather: "Погода", science: "Наука" };
 
-export function MarketMakingControl({ initial, mockMode }: { initial: MarketMakingSnapshot; mockMode: boolean }) {
+export function MarketMakingControl({ initial, mockMode, embedded = false }: { initial: MarketMakingSnapshot; mockMode: boolean; embedded?: boolean }) {
   const { t, locale } = useAdminI18n();
   const [snapshot, setSnapshot] = useState(initial);
   const [baseline, setBaseline] = useState(initial);
@@ -113,7 +105,7 @@ export function MarketMakingControl({ initial, mockMode }: { initial: MarketMaki
   const changeValue = (value: string, label: string) => value === "" ? t("Глобальный лимит") : value === "true" ? t("Включено") : value === "false" ? t("Отключено") : value === "EXCHANGE_ONLY" ? "OFF · Exchange Only" : value === "EXCHANGE_WITH_MM" ? "ON · Exchange + Market Maker" : mmLimitFields.some((item) => item.label === label) ? `${value} VUSD` : value;
 
   return <div className="mm-workspace">
-    <PageHeader eyebrow={t("Собственная ликвидность")} title="Market Making" description={t("Premarex дополняет ликвидность участников в пределах капитала и сценарного риска.")} actions={<button type="button" className="button button--secondary" disabled={pending} onClick={() => void refresh()}><Icon name="refresh" width={16} height={16} />{t("Обновить")}</button>} />
+    {!embedded && <PageHeader eyebrow={t("Собственная ликвидность")} title="Market Making" description={t("Premarex дополняет ликвидность участников в пределах капитала и сценарного риска.")} actions={<button type="button" className="button button--secondary" disabled={pending} onClick={() => void refresh()}><Icon name="refresh" width={16} height={16} />{t("Обновить")}</button>} />}
     <section className="mm-mode-panel" aria-label={t("Режим MM")}>
       <div><span className="eyebrow">{t("Режим торговли")}</span><h2>{active ? "ON · Exchange + Market Maker" : "OFF · Exchange Only"}</h2><p>{t(active ? "Premarex может исполнять заявки в пределах утверждённых лимитов." : "Сделки исполняются между участниками и внешними поставщиками ликвидности.")}</p></div>
       <button type="button" role="switch" aria-checked={active} aria-label={t("Режим MM")} className={`mm-mode-switch ${active ? "mm-mode-switch--on" : ""}`} disabled={!snapshot.canManage || pending} onClick={() => review({ ...(active ? marketMakingDraft(baseline) : draft), mode: active ? "EXCHANGE_ONLY" : "EXCHANGE_WITH_MM" })}><span /><strong>{active ? "ON" : "OFF"}</strong></button>

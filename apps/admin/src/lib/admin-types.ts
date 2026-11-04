@@ -956,6 +956,7 @@ export interface FootballOddsDashboard {
 }
 
 export interface AdminApi {
+  getAutomaticMarketMaking(): Promise<import("./automatic-market-making").AutomaticSnapshot>;
   getTradingFees(): Promise<import("./trading-fees").TradingFeeSnapshot>;
   getMarketMaking(): Promise<import("./market-making").MarketMakingSnapshot>;
   getDashboard(): Promise<DashboardData>;

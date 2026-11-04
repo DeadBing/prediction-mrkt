@@ -15,6 +15,10 @@ namespace PredictionMarket.Infrastructure.Persistence;
 
 public sealed class PredictionMarketDbContext(DbContextOptions<PredictionMarketDbContext> options) : DbContext(options)
 {
+    public DbSet<AutomaticTradingProfile> AutomaticTradingProfiles => Set<AutomaticTradingProfile>();
+    public DbSet<AutomaticTradingSettingsHistory> AutomaticTradingSettingsHistories => Set<AutomaticTradingSettingsHistory>();
+    public DbSet<AutomaticMarketState> AutomaticMarketStates => Set<AutomaticMarketState>();
+    public DbSet<AutomaticExecutionRecord> AutomaticExecutionRecords => Set<AutomaticExecutionRecord>();
     public DbSet<MarketMakerValuation> MarketMakerValuations => Set<MarketMakerValuation>();
     public DbSet<User> Users => Set<User>();
     public DbSet<Account> Accounts => Set<Account>();

@@ -188,6 +188,7 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
         var currentRisk = newWallet is null
             ? (await EfMarketMakerRisk.ReadAsync(db, capital, wallet.AvailableAtoms, cancellationToken)).WorstLossAtoms : 0;
         var reserved = Math.Max(request.MaxLossAtoms, currentRisk);
+        await AutomaticMarketPolicy.EnsureClassicFundingWithinSharedLimitsAsync(db, market, request.CapitalAtoms, reserved, cancellationToken);
         var used = await UsedRiskAsync(cancellationToken);
         if (checked(used - capital.ReservedRiskAtoms + reserved) > runtime.MaxPilotLossAtoms)
             throw new DomainException("mm_capital_pilot_limit_exceeded");

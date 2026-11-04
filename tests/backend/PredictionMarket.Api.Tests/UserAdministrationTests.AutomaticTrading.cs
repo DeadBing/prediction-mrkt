@@ -1,0 +1,52 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Infrastructure.Persistence;
+
+namespace PredictionMarket.Api.Tests;
+
+public sealed partial class UserAdministrationTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Automatic_configuration_is_off_revisioned_audited_and_requires_super_admin_and_csrf(bool postgres)
+    {
+        await using var host = await Host.CreateAsync(postgres);
+        if (host is null) return;
+        var plain = await host.SeedUserAsync(admin: true);
+        var super = await host.SeedUserAsync(admin: true, superAdmin: true);
+        using var regular = host.Client(); using var privileged = host.Client(); using var anonymous = host.Client();
+        await LoginAsync(regular, plain.Email); await LoginAsync(privileged, super.Email);
+        const string route = "/api/admin/automatic-market-making";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(route)).StatusCode);
+        var initial = await privileged.GetFromJsonAsync<AutomaticTradingSnapshot>(route);
+        Assert.NotNull(initial); Assert.False(initial.RuntimeEnabled); Assert.False(initial.Defaults.AutomaticEnabled);
+        Assert.Equal(200, initial.Defaults.LmsrB); Assert.Equal(100, initial.Defaults.MinimumPriceAtoms); Assert.Equal(9900, initial.Defaults.MaximumPriceAtoms);
+        Assert.False((await regular.GetFromJsonAsync<AutomaticTradingSnapshot>(route))!.CanManage);
+        var request = new AutomaticTradingSettingsRequest(initial.Revision, "Global", null,
+            new Dictionary<string, JsonElement> { ["lmsrB"] = JsonSerializer.SerializeToElement(400) }, false,
+            "Review LMSR before explicit activation");
+        Assert.Equal(HttpStatusCode.Forbidden, (await regular.PutAsJsonAsync(route, request)).StatusCode);
+        privileged.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
+        Assert.Equal(HttpStatusCode.BadRequest, (await privileged.PutAsJsonAsync(route, request)).StatusCode);
+        await LoginAsync(privileged, super.Email);
+        var response = await privileged.PutAsJsonAsync(route, request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode); Assert.Equal("no-store", response.Headers.CacheControl!.ToString());
+        var saved = await response.Content.ReadFromJsonAsync<AutomaticTradingSnapshot>();
+        Assert.Equal(initial.Revision + 1, saved!.Revision);
+        Assert.Equal(400, saved.Profiles.Single(x => x.Scope == "Global").Effective.LmsrB);
+        Assert.Equal(HttpStatusCode.Conflict, (await privileged.PutAsJsonAsync(route, request)).StatusCode);
+        var invalid = request with { ExpectedRevision = saved.Revision, Overrides = new Dictionary<string, JsonElement>
+            { ["lmsrB"] = JsonSerializer.SerializeToElement(0) } };
+        Assert.Equal(HttpStatusCode.Conflict, (await privileged.PutAsJsonAsync(route, invalid)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await privileged.GetAsync(route + "/history?limit=1000")).StatusCode);
+        await using var auditScope = host.Factory.Services.CreateAsyncScope();
+        var db = auditScope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+        Assert.Single(await db.AutomaticTradingSettingsHistories.ToListAsync());
+        Assert.Single(await db.OutboxMessages.Where(x => x.Type == "admin.automatic-trading-settings").ToListAsync());
+    }
+}

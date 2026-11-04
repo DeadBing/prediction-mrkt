@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
 using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Application.Trading;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Resolution;
+using PredictionMarket.Domain.Trading;
 using PredictionMarket.Infrastructure.Persistence;
 using PredictionMarket.Infrastructure.Trading;
 
@@ -90,6 +92,14 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
         var markets = await db.Markets.AsNoTracking().Where(x => marketIds.Contains(x.Id) && x.Status != MarketStatus.Draft).ToListAsync(cancellationToken);
         var ids = markets.Select(x => x.Id).ToArray();
         var globalFee = await EfTradingFeeService.GlobalAsync(db, cancellationToken);
+        var automaticProfiles = await db.AutomaticTradingProfiles.AsNoTracking().ToArrayAsync(cancellationToken);
+        var automaticBaseline = await AutomaticMarketPolicy.ReadBaselineAsync(db, cancellationToken);
+        var automaticStates = await db.AutomaticMarketStates.AsNoTracking().Where(x => ids.Contains(x.MarketId))
+            .ToDictionaryAsync(x => x.MarketId, cancellationToken);
+        var marketCategories = await (from market in db.Markets.AsNoTracking()
+            join occurrence in db.Events.AsNoTracking() on market.EventId equals occurrence.Id
+            where ids.Contains(market.Id) select new { market.Id, occurrence.CategoryId })
+            .ToDictionaryAsync(x => x.Id, x => x.CategoryId, cancellationToken);
         var categoryFees = await (from market in db.Markets.AsNoTracking()
             join occurrence in db.Events.AsNoTracking() on market.EventId equals occurrence.Id
             join settings in db.TradingFeeCategorySettings.AsNoTracking() on occurrence.CategoryId equals settings.CategoryId
@@ -269,14 +279,26 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
             var football = footballMatches.TryGetValue(market.Id, out var footballProjection)
                 ? footballProjection.ToDto()
                 : null;
+            var automatic = AutomaticMarketPolicy.Resolve(automaticBaseline, automaticProfiles, marketCategories.GetValueOrDefault(market.Id), market.Id);
+            SmartMmQuoteDto? smartQuote = null;
+            if (automatic.Options.TradingMode == "Automatic" && automaticStates.TryGetValue(market.Id, out var state))
+            {
+                var yesPrice = (int)Math.Round(10000 * LmsrQuoteEngine.YesProbability(state.B,
+                    state.InitialYesPriceBps, state.NetYesContracts, state.NetNoContracts));
+                smartQuote = new(state.YesOutcomeId, state.NoOutcomeId, yesPrice, 10000 - yesPrice, state.UpdatedAt);
+            }
+            var feeProfile = automatic.IsConfigured && automatic.Options.TradingMode != "ClassicMm"
+                ? TradingFeeProfile.ForExecutedNotional(market.Id, automatic.Revision,
+                    automatic.Options.FeeEnabled ? automatic.Options.TradingFeeRate : 0)
+                : categoryFees.GetValueOrDefault(market.Id) ?? globalFee;
             return new MarketSummaryDto(market.Id, market.EventId, market.Slug, market.Title, market.Rules, market.Template,
                 market.Status, market.OpensAt, market.ClosesAt, market.TradingClosesAt, market.ExpectedResolutionAt, market.SourceProvider,
                 market.SourceSymbol, market.SourceInterval, market.StrikePrice, market.BookVersion, books, volume, traders, liquidity, recent,
                 publicResolution, economicRelease, earthquake, weather, football,
-                new TradingFeeProfileDto((categoryFees.GetValueOrDefault(market.Id) ?? globalFee).Id,
-                    (categoryFees.GetValueOrDefault(market.Id) ?? globalFee).Revision,
-                    (categoryFees.GetValueOrDefault(market.Id) ?? globalFee).TakerFeeRate,
-                    (categoryFees.GetValueOrDefault(market.Id) ?? globalFee).MakerFeeRate));
+                EfTradingFeeService.ToDto(feeProfile), automatic.Options.TradingMode,
+                automatic.Options.TradingMode == "ClassicMm" ? 100 : automatic.Options.MinimumOrderAtoms,
+                automatic.Options.TradingMode == "ClassicMm" ? MarketConstants.MaxUserOrderNotionalAtoms : automatic.Options.MaximumOrderAtoms,
+                automatic.Options.TradingMode == "ClassicMm" ? 1 : automatic.Options.PriceTickAtoms, smartQuote);
         }).ToArray();
     }
 

@@ -258,3 +258,9 @@ Useful overrides: `FOOTBALL_ODDS_ENABLED`, `FOOTBALL_ODDS_MODE`, `FOOTBALL_ODDS_
 Manual market lifecycle changes and user block/unblock require a meaningful reason between 5 and 500 characters. Their system outbox audit payload records authenticated actor, entity, action, reason, before/after and timestamp. Resolution confirmation records both proposer and confirmer. Admin read models distinguish pending/retrying/success/dead-letter delivery.
 
 This is not a complete production audit system: not every admin mutation uses the same reason envelope, the lifecycle action and its audit record are not always one atomic transaction, role separation is coarse, and no WORM sink exists.
+
+## Automatic (Smart MM + P2P)
+
+`AutomaticMarketMaking:Enabled` / `AUTOMATIC_MARKET_MAKING_ENABLED` defaults to false. The separate saved `automaticEnabled` also defaults to false. Use the existing Market Making administration page to configure Global → Category → Market, select a mode and explicitly fund a binary market. LMSR is independent from Classic valuation providers. Existing complete-set collateral, wallets, journals, safety and settlement services remain authoritative. See [the Automatic contract](../../docs/automatic-market-making-contract.md) and [ADR 0007](../../docs/adr/0007-smart-automatic-trading.md).
+
+Deploy migration `20261104182518_SmartAutomaticTrading` with new modes/FOK disabled and drain all older API/Worker binaries before enabling. New history is immutable and rollback fails closed after use. Do not enable production flags as part of a code deployment without the operator's explicit activation decision.

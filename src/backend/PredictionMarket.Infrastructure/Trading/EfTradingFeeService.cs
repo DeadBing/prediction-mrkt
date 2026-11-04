@@ -93,6 +93,26 @@ internal sealed class EfTradingFeeService(PredictionMarketDbContext db, TimeProv
     }
     internal static async Task<TradingFeeProfile> ProfileAsync(PredictionMarketDbContext db, Guid marketId, CancellationToken ct)
     {
+        var policy = await AutomaticMarketPolicy.LoadAsync(db, marketId, ct);
+        if (policy.IsConfigured && policy.Options.TradingMode != "ClassicMm")
+            return TradingFeeProfile.ForExecutedNotional(marketId, policy.Revision,
+                policy.Options.FeeEnabled ? policy.Options.TradingFeeRate : 0);
+        return await LegacyProfileAsync(db, marketId, ct);
+    }
+
+    internal static async Task EnsurePersistedAsync(PredictionMarketDbContext db, TradingFeeProfile profile, CancellationToken ct)
+    {
+        // Caller holds the market transaction lock. Replays use the saved profile, not current settings.
+        if (!db.TradingFeeProfiles.Local.Any(x => x.Id == profile.Id) &&
+            !await db.TradingFeeProfiles.AnyAsync(x => x.Id == profile.Id, ct)) db.TradingFeeProfiles.Add(profile);
+    }
+
+    internal static TradingFeeProfileDto ToDto(TradingFeeProfile profile) =>
+        new(profile.Id, profile.Revision, profile.TakerFeeRate, profile.MakerFeeRate, profile.Model.ToString(),
+            profile.Model == TradingFeeModel.ExecutedNotional ? profile.TakerFeeRate : null);
+
+    internal static async Task<TradingFeeProfile> LegacyProfileAsync(PredictionMarketDbContext db, Guid marketId, CancellationToken ct)
+    {
         var profile = await (from market in db.Markets.AsNoTracking()
             join occurrence in db.Events.AsNoTracking() on market.EventId equals occurrence.Id
             join setting in db.TradingFeeCategorySettings.AsNoTracking() on occurrence.CategoryId equals setting.CategoryId
@@ -104,7 +124,7 @@ internal sealed class EfTradingFeeService(PredictionMarketDbContext db, TimeProv
     {
         if (!await db.Markets.AsNoTracking().AnyAsync(x => x.Id == marketId, cancellationToken)) return null;
         var profile = await ProfileAsync(db, marketId, cancellationToken);
-        return new(profile.Id, profile.Revision, profile.TakerFeeRate, profile.MakerFeeRate);
+        return ToDto(profile);
     }
 
     public async Task<TradingFeeRevenueDto> GetRevenueAsync(CancellationToken cancellationToken = default)

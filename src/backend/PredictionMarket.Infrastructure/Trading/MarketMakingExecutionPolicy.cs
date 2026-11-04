@@ -55,6 +55,7 @@ internal sealed class MarketMakingExecutionPolicy
         var profiles = await db.RiskProfiles.AsNoTracking().Where(x => x.Id == (settings == null ? null : settings.RiskProfileId) ||
             x.Id == (categorySettings == null ? null : (Guid?)categorySettings.RiskProfileId)).ToListAsync(ct);
         var global = MarketMakingControlReadModel.Limits(profiles.SingleOrDefault(x => x.Id == settings?.RiskProfileId));
+        global = await AutomaticMarketPolicy.SharedClassicGlobalLimitsAsync(db, global, ct);
         var category = MarketMakingControlReadModel.Effective(global,
             MarketMakingControlReadModel.Overrides(profiles.SingleOrDefault(x => x.Id == categorySettings?.RiskProfileId)));
         var usage = await MarketMakingControlReadModel.ReadUsageAsync(db, now, ct);

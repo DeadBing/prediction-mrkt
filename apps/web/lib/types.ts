@@ -26,7 +26,7 @@ export type MarketKind =
 /** How the markets of one event relate to each other. `none` means the event is a plain container. */
 export type MarketGroupingKind = "none" | "independent" | "mutually_exclusive";
 export type OrderSide = "buy" | "sell";
-export type OrderTimeInForce = "GTC" | "IOC";
+export type OrderTimeInForce = "GTC" | "IOC" | "FOK";
 export type LeaderboardPeriod = "week" | "month" | "all";
 
 export interface Category {
@@ -174,6 +174,18 @@ export interface MarketSummary {
 
 export interface MarketDetail extends MarketSummary {
   tradingFees: TradingFeeProfile | null;
+  tradingMode?: "ClassicMm" | "P2POnly" | "Automatic";
+  minimumOrderAtoms?: number;
+  maximumOrderAtoms?: number;
+  priceTickAtoms?: number;
+  /** Marginal LMSR prices, not executable quotes or resting book depth. */
+  smartMmQuote?: {
+    yesOutcomeId: string;
+    noOutcomeId: string;
+    yesMarginalPriceAtoms: number;
+    noMarginalPriceAtoms: number;
+    updatedAt: string;
+  } | null;
   eventTitle: string;
   description: string;
   rules: string[];
@@ -269,6 +281,7 @@ export interface AccountTrade {
   appliedFeeRate: number | null;
   feeProfileId: string | null;
   feeProfileRevision: number | null;
+  feeModel?: "ProbabilityWeighted" | "ExecutedNotional" | null;
   createdAt: string;
 }
 
@@ -277,6 +290,8 @@ export interface TradingFeeProfile {
   revision: number;
   takerFeeRate: number;
   makerFeeRate: number;
+  feeModel?: "ProbabilityWeighted" | "ExecutedNotional";
+  tradingFeeRate?: number | null;
 }
 
 export interface AccountOrderFill {
@@ -287,6 +302,7 @@ export interface AccountOrderFill {
   appliedFeeRate: number;
   feeProfileId: string | null;
   feeProfileRevision: number;
+  feeModel?: "ProbabilityWeighted" | "ExecutedNotional" | null;
   isMaker: boolean;
   createdAt: string;
 }

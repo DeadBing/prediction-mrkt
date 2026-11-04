@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 test("MM configuration confirms category risk changes and mode without a second administrator", async ({ page }) => {
   const errors: string[] = []; page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("/admin/market-making");
+  await page.getByRole("button", { name: "Classic MM", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Market Making" })).toBeVisible();
   await expect(page.locator(".sidebar__nav [aria-current=page]")).toHaveText("Market Making");
   await expect(page.locator("[data-mm-metric]")).toHaveCount(8);
@@ -43,6 +44,7 @@ test("MM tooltips work on mobile and all monetary settings use bilingual labels"
   await page.setViewportSize({ width: 390, height: 844 });
   await page.context().addCookies([{ name: "premarex_locale", value: "en", domain: "127.0.0.1", path: "/" }]);
   await page.goto("/admin/market-making");
+  await page.getByRole("button", { name: "Classic MM", exact: true }).click();
   await expect(page.getByLabel("MM Capital", { exact: true })).toHaveValue("500");
   const tooltip = page.getByRole("button", { name: "Information: Available Capital", exact: true });
   await tooltip.click();

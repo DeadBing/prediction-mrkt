@@ -13,8 +13,10 @@ internal sealed class TradingFeeProfileConfiguration : IEntityTypeConfiguration<
         b.ToTable("trading_fee_profiles", t => t.HasCheckConstraint("ck_trading_fee_profile_rates",
             "\"TakerFeeRate\" BETWEEN 0 AND 1 AND \"MakerFeeRate\" BETWEEN 0 AND 1"));
         b.HasKey(x => x.Id); b.Property(x => x.TakerFeeRate).HasPrecision(7, 6); b.Property(x => x.MakerFeeRate).HasPrecision(7, 6);
+        b.Property(x => x.Model).HasConversion<string>().HasMaxLength(30).HasDefaultValue(TradingFeeModel.ProbabilityWeighted);
         b.HasIndex(x => new { x.Revision, x.CategoryId });
         b.HasOne<Category>().WithMany().HasForeignKey(x => x.CategoryId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<Market>().WithMany().HasForeignKey(x => x.MarketId).OnDelete(DeleteBehavior.Restrict);
         b.HasData(TradingFeeProfile.Default());
     }
 }

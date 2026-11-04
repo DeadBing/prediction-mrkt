@@ -1,6 +1,13 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using PredictionMarket.Domain.Common;
 
 namespace PredictionMarket.Domain.Trading;
+
+public enum TradingFeeModel { ProbabilityWeighted, ExecutedNotional }
+
+public sealed record TradingFeePolicy(Guid ProfileId, long Revision, TradingFeeModel Model, decimal TakerRate, decimal MakerRate);
 
 public static class TradingFeeCalculator
 {
@@ -11,17 +18,28 @@ public static class TradingFeeCalculator
             throw new DomainException("trading_fee_rate_invalid");
     }
 
-    public static long Calculate(int priceAtoms, long quantity, decimal rate)
+    public static long Calculate(int priceAtoms, long quantity, decimal rate, TradingFeeModel model = TradingFeeModel.ProbabilityWeighted)
     {
         ValidateRate(rate);
         if (priceAtoms < MarketConstants.MinContractPriceAtoms || priceAtoms > MarketConstants.MaxContractPriceAtoms || quantity <= 0)
             throw new DomainException("Invalid fee price or quantity.");
-        return checked((long)decimal.Ceiling((decimal)quantity * rate * priceAtoms * (MarketConstants.PayoutAtoms - priceAtoms) / MarketConstants.PayoutAtoms));
+        if (!Enum.IsDefined(model)) throw new DomainException("trading_fee_model_invalid");
+        var grossFee = (decimal)quantity * rate * priceAtoms;
+        return checked((long)decimal.Ceiling(model == TradingFeeModel.ExecutedNotional ? grossFee :
+            grossFee * (MarketConstants.PayoutAtoms - priceAtoms) / MarketConstants.PayoutAtoms));
     }
 
     // The per-contract ceiling also covers a remainder fragmented into single-contract executions.
-    public static long MaximumPerContract(int limitPriceAtoms, decimal takerRate, decimal makerRate) =>
-        Calculate(Math.Min(limitPriceAtoms, MarketConstants.PayoutAtoms / 2), 1, Math.Max(takerRate, makerRate));
+    public static long MaximumPerContract(int limitPriceAtoms, decimal takerRate, decimal makerRate,
+        TradingFeeModel model = TradingFeeModel.ProbabilityWeighted) =>
+        Calculate(model == TradingFeeModel.ExecutedNotional ? limitPriceAtoms : Math.Min(limitPriceAtoms, MarketConstants.PayoutAtoms / 2),
+            1, Math.Max(takerRate, makerRate), model);
+
+    public static long MaximumPerContract(Order order, TradingFeeProfile legacyFallback, bool makerOnly = false)
+    {
+        var policy = order.EffectiveFees(legacyFallback);
+        return MaximumPerContract(order.LimitPriceAtoms, makerOnly ? policy.MakerRate : policy.TakerRate, policy.MakerRate, policy.Model);
+    }
 }
 
 public sealed class TradingFeeProfile
@@ -30,6 +48,8 @@ public sealed class TradingFeeProfile
     private TradingFeeProfile() { }
     public Guid Id { get; private set; }
     public Guid? CategoryId { get; private set; }
+    public Guid? MarketId { get; private set; }
+    public TradingFeeModel Model { get; private set; }
     public long Revision { get; private set; }
     public decimal TakerFeeRate { get; private set; }
     public decimal MakerFeeRate { get; private set; }
@@ -43,6 +63,20 @@ public sealed class TradingFeeProfile
     }
     public static TradingFeeProfile Default() => new() { Id = DefaultId, Revision = 0,
         TakerFeeRate = TradingFeeCalculator.DefaultTakerRate, CreatedAt = DateTimeOffset.UnixEpoch };
+
+    // The same preview and locked submission must identify the same immutable market policy.
+    // Market scope prevents two concurrent markets from trying to insert the same profile row.
+    public static TradingFeeProfile ForExecutedNotional(Guid marketId, long revision, decimal rate, DateTimeOffset? createdAt = null)
+    {
+        TradingFeeCalculator.ValidateRate(rate);
+        if (marketId == Guid.Empty || revision < 0) throw new DomainException("trading_fee_profile_invalid");
+        var key = $"premarex:executed-notional:v1:{marketId:D}:{revision.ToString(CultureInfo.InvariantCulture)}:{rate.ToString("0.######", CultureInfo.InvariantCulture)}";
+        var id = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(key)).AsSpan(0, 16));
+        return new() { Id = id, MarketId = marketId, Revision = revision, Model = TradingFeeModel.ExecutedNotional,
+            TakerFeeRate = rate, MakerFeeRate = rate, CreatedAt = createdAt ?? DateTimeOffset.UtcNow };
+    }
+
+    public TradingFeePolicy ToPolicy() => new(Id, Revision, Model, TakerFeeRate, MakerFeeRate);
 }
 
 public sealed class TradingFeeSettings

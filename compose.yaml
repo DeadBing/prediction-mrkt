@@ -16,6 +16,7 @@ x-dotnet-environment: &dotnet-environment
   Seed__TreasuryBootstrapVusd: ${TREASURY_BOOTSTRAP_VUSD:-1000000}
   Seed__SystemCollateralBootstrapVusd: ${SYSTEM_COLLATERAL_BOOTSTRAP_VUSD:-10000}
   MarketMaker__Enabled: ${MARKET_MAKER_ENABLED:-false}
+  AutomaticMarketMaking__Enabled: ${AUTOMATIC_MARKET_MAKING_ENABLED:-false}
   MarketMaker__MaxPilotLossAtoms: ${MARKET_MAKER_MAX_PILOT_LOSS_ATOMS:-0}
   Media__Endpoint: ${MINIO_ENDPOINT:-http://minio:9000}
   Media__AccessKey: ${MINIO_ROOT_USER:-prediction_market}

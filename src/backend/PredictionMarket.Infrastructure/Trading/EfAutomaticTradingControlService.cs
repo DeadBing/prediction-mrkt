@@ -1,0 +1,262 @@
+using System.Data;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Application.Trading;
+using PredictionMarket.Domain.Catalog;
+using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Integration;
+using PredictionMarket.Domain.Safety;
+using PredictionMarket.Domain.Trading;
+using PredictionMarket.Domain.Wallet;
+using PredictionMarket.Infrastructure.Administration;
+using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Safety;
+
+namespace PredictionMarket.Infrastructure.Trading;
+
+internal sealed partial class EfAutomaticTradingControlService(PredictionMarketDbContext db,
+    IOrderCommandService orders, IConfiguration configuration, TimeProvider clock) : IAutomaticTradingControlService
+{
+    private bool RuntimeEnabled => configuration.GetValue<bool>("AutomaticMarketMaking:Enabled");
+
+    public async Task<AutomaticTradingSnapshot> GetAsync(Guid actorId, CancellationToken cancellationToken = default)
+    {
+        await RequireReaderAsync(actorId, cancellationToken);
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken) : null;
+        var result = await SnapshotAsync(actorId, cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    public async Task<AutomaticTradingSnapshot> SaveAsync(Guid actorId, AutomaticTradingSettingsRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var ct = cancellationToken;
+        if (request.Scope is not ("Global" or "Category" or "Market") ||
+            (request.Scope == "Global") != (request.ScopeId is null) || request.ScopeId == Guid.Empty ||
+            request.Overrides is null || string.IsNullOrWhiteSpace(request.Reason) || request.Reason.Trim().Length is < 5 or > 1000)
+            throw new DomainException("automatic_settings_invalid");
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
+        await PlatformSafetyGate.AcquireExclusiveAsync(db, ct);
+        await MarketMakingControlReadModel.AcquireExecutionLockAsync(db, ct);
+        db.ChangeTracker.Clear();
+        if (!AdminActors.IsActiveSuperAdmin(await AdminActors.LockAsync(db, actorId, ct)))
+            throw new DomainException("mm_super_admin_required");
+        var profiles = await db.AutomaticTradingProfiles.ToListAsync(ct);
+        var global = profiles.SingleOrDefault(x => x.Scope == "Global");
+        if ((global?.Revision ?? 0) != request.ExpectedRevision) throw new DomainException("automatic_settings_revision_conflict");
+        if (request.Scope == "Category" && !await db.Categories.AnyAsync(x => x.Id == request.ScopeId, ct) ||
+            request.Scope == "Market" && !await db.Markets.AnyAsync(x => x.Id == request.ScopeId, ct))
+            throw new DomainException("automatic_scope_not_found");
+        var baseline = await AutomaticMarketPolicy.ReadBaselineAsync(db, ct); var defaults = baseline.Defaults;
+        var markets = await (from m in db.Markets join e in db.Events on m.EventId equals e.Id
+                             where request.Scope == "Global" || request.Scope == "Category" && e.CategoryId == request.ScopeId ||
+                                 request.Scope == "Market" && m.Id == request.ScopeId
+                             select new { Market = m, e.CategoryId }).ToArrayAsync(ct);
+        var beforeOptions = markets.ToDictionary(x => x.Market.Id,
+            x => AutomaticMarketPolicy.Resolve(baseline, profiles, x.CategoryId, x.Market.Id).Options);
+        var scopeCategory = request.Scope == "Category" ? request.ScopeId!.Value : request.Scope == "Market" ? markets.Single().CategoryId : Guid.Empty;
+        var beforeScopePolicy = AutomaticMarketPolicy.Resolve(baseline, profiles, scopeCategory, request.Scope == "Market" ? request.ScopeId!.Value : Guid.Empty);
+        var beforeScope = request.Scope == "Global" ? beforeScopePolicy.GlobalOptions : request.Scope == "Category" ? beforeScopePolicy.CategoryOptions : beforeScopePolicy.Options;
+        global ??= AutomaticTradingProfile.Create("Global", null);
+        if (db.Entry(global).State == EntityState.Detached) { db.AutomaticTradingProfiles.Add(global); profiles.Add(global); }
+        var key = AutomaticTradingProfile.Key(request.Scope, request.ScopeId);
+        var current = profiles.SingleOrDefault(x => x.ScopeKey == key) ?? AutomaticTradingProfile.Create(request.Scope, request.ScopeId);
+        if (db.Entry(current).State == EntityState.Detached) { db.AutomaticTradingProfiles.Add(current); profiles.Add(current); }
+        var before = current.OverridesJson;
+        var normalized = request.Overrides.Where(x => x.Value.ValueKind != JsonValueKind.Null).ToDictionary(x => x.Key, x => x.Value);
+        _ = AutomaticMarketPolicy.Merge(defaults, normalized);
+        var revision = checked(request.ExpectedRevision + 1); var now = clock.GetUtcNow();
+        current.Update(JsonSerializer.Serialize(normalized, AutomaticMarketPolicy.Json), revision, now);
+        global.Update(global.OverridesJson, revision, now);
+        var scopePolicy = AutomaticMarketPolicy.Resolve(baseline, profiles, scopeCategory, request.Scope == "Market" ? request.ScopeId!.Value : Guid.Empty);
+        var scopeOptions = request.Scope == "Global" ? scopePolicy.GlobalOptions : request.Scope == "Category" ? scopePolicy.CategoryOptions : scopePolicy.Options;
+        AutomaticMarketPolicy.Validate(scopeOptions);
+        foreach (var category in profiles.Where(x => x.Scope == "Category"))
+            AutomaticMarketPolicy.Validate(AutomaticMarketPolicy.Resolve(baseline, profiles, category.ScopeId!.Value, Guid.Empty).CategoryOptions);
+        var affectedIds = markets.Select(x => x.Market.Id).ToArray();
+        var states = await db.AutomaticMarketStates.Where(x => affectedIds.Contains(x.MarketId)).ToDictionaryAsync(x => x.MarketId, ct);
+        var activating = NeedsConfirmation(beforeScope, scopeOptions);
+        foreach (var row in markets)
+        {
+            var options = AutomaticMarketPolicy.Resolve(baseline, profiles, row.CategoryId, row.Market.Id).Options;
+            AutomaticMarketPolicy.Validate(options);
+            if (options.TradingMode == "Automatic" && await db.Outcomes.CountAsync(x => x.MarketId == row.Market.Id, ct) != 2)
+                throw new DomainException("automatic_binary_market_required");
+            var old = beforeOptions[row.Market.Id];
+            activating |= NeedsConfirmation(old, options);
+            if (states.TryGetValue(row.Market.Id, out var state))
+            {
+                if (state.B != options.LmsrB || state.InitialYesPriceBps != options.InitialYesPriceAtoms)
+                {
+                    var ownsPositions = await (from capital in db.MarketMakerCapitals join p in db.Positions on capital.AccountId equals p.AccountId
+                                               where capital.MarketId == row.Market.Id && p.Quantity != 0 select p.Id).AnyAsync(ct);
+                    if (ownsPositions) throw new DomainException("automatic_lmsr_state_in_use");
+                    state.Reconfigure(options.LmsrB, options.InitialYesPriceAtoms, now);
+                }
+                if (options.TradingMode != "Automatic" || !options.AutomaticEnabled)
+                    state.SetStatus("Disabled", "automatic_disabled", now);
+                else if ((old.TradingMode != "Automatic" || !old.AutomaticEnabled) && options.AutoMmActivation)
+                    state.SetStatus("Active", null, now);
+            }
+        }
+        if (activating)
+        {
+            if (!request.ConfirmActivation) throw new DomainException("automatic_activation_confirmation_required");
+            await PlatformSafetyGate.AcquireSharedAndEnsureOperationalAsync(db, ct);
+        }
+        db.AutomaticTradingSettingsHistories.Add(AutomaticTradingSettingsHistory.Create(revision, actorId, key,
+            request.Reason.Trim(), before, current.OverridesJson, now));
+        db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.automatic-trading-settings",
+            JsonSerializer.Serialize(new { actorId, scope = request.Scope, request.ScopeId, revision, reason = request.Reason.Trim(), timestamp = now }), now));
+        await db.SaveChangesAsync(ct);
+        // Only obsolete company quotes are cancelled. Participant GTCs and all positions survive mode changes.
+        var obsolete = await db.Orders.AsNoTracking().Where(x => affectedIds.Contains(x.MarketId) && x.Source == OrderSource.MarketMaker &&
+            (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled)).OrderBy(x => x.MarketId).ThenBy(x => x.Id)
+            .Select(x => new { x.Id, x.AccountId }).ToArrayAsync(ct);
+        foreach (var order in obsolete) await orders.CancelAsync(order.AccountId, order.Id, ct);
+        var result = await SnapshotAsync(actorId, ct);
+        if (tx is not null) await tx.CommitAsync(ct);
+        return result;
+    }
+
+    public async Task<AutomaticTradingHistoryPage> HistoryAsync(Guid actorId, Guid? marketId, string? source,
+        int offset, int limit, CancellationToken cancellationToken = default)
+    {
+        await RequireReaderAsync(actorId, cancellationToken);
+        if (offset < 0 || limit is < 1 or > 200 || source is not (null or "" or "P2P" or "SmartMM" or "None"))
+            throw new DomainException("automatic_history_filter_invalid");
+        var query = db.AutomaticExecutionRecords.AsNoTracking().Where(x => (!marketId.HasValue || x.MarketId == marketId) &&
+            (source == null || source == "" || x.LiquiditySource == source));
+        var total = await query.CountAsync(cancellationToken);
+        var rows = await query.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id).Skip(offset).Take(limit).ToArrayAsync(cancellationToken);
+        var outcomeIds = rows.Select(x => x.OutcomeId).Distinct().ToArray();
+        var labels = await db.Outcomes.AsNoTracking().Where(x => outcomeIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.Title, cancellationToken);
+        var accountIds = rows.Select(x => x.AccountId).Distinct().ToArray();
+        var owners = await db.WalletAccounts.AsNoTracking().Where(x => accountIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.OwnerUserId, cancellationToken);
+        return new(rows.Select(x => new AutomaticTradingHistoryView(x.Id, x.MarketId, x.OrderId, x.AccountId, x.FillId,
+            x.LiquiditySource, x.OutcomeId, x.Side.ToString(), x.Quantity, x.PriceAtoms, x.GrossAtoms, x.FeeAtoms,
+            x.YesPriceBeforeAtoms, x.YesPriceAfterAtoms, x.RiskBeforeAtoms, x.RiskAfterAtoms, x.Reason, x.MmStatus, x.CreatedAt,
+            labels.GetValueOrDefault(x.OutcomeId) ?? "", owners.GetValueOrDefault(x.AccountId))).ToArray(),
+            total, offset, limit);
+    }
+
+    private async Task RequireReaderAsync(Guid actorId, CancellationToken ct)
+    {
+        if (!await AdminActors.IsActivePlatformAdminAsync(db, actorId, ct)) throw new DomainException("mm_super_admin_required");
+    }
+
+    private static bool NeedsConfirmation(AutomaticTradingOptions before, AutomaticTradingOptions after) =>
+        after.TradingMode == "Automatic" && after.AutomaticEnabled && before != after;
+
+    private async Task<AutomaticTradingSnapshot> SnapshotAsync(Guid actorId, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow(); var day = MarketMakingControlReadModel.DayStart(now); var month = MarketMakingControlReadModel.MonthStart(now);
+        var baseline = await AutomaticMarketPolicy.ReadBaselineAsync(db, ct); var defaults = baseline.Defaults;
+        var profiles = await db.AutomaticTradingProfiles.AsNoTracking().ToArrayAsync(ct);
+        var categoryRows = await db.Categories.AsNoTracking().OrderBy(x => x.SortOrder).ToArrayAsync(ct);
+        var categories = categoryRows.Select(x => new AutomaticTradingCategoryView(x.Id, x.Slug, x.Title)).ToArray();
+        categories = categories.Select(c => c with { InheritedOverrides = CategoryInheritance(baseline.CategoryOverrides.GetValueOrDefault(c.Id)) }).ToArray();
+        var markets = await (from m in db.Markets.AsNoTracking() join e in db.Events on m.EventId equals e.Id
+                             orderby m.CreatedAt descending select new { Market = m, e.CategoryId }).ToArrayAsync(ct);
+        var states = await db.AutomaticMarketStates.AsNoTracking().ToDictionaryAsync(x => x.MarketId, ct);
+        var capitals = await db.MarketMakerCapitals.AsNoTracking().ToDictionaryAsync(x => x.MarketId, ct);
+        var capitalCash = await (from c in db.MarketMakerCapitals.AsNoTracking() join w in db.WalletAccounts on c.AccountId equals w.Id
+                                 select new { c.MarketId, Cash = w.AvailableAtoms + w.ReservedAtoms + c.ReturnedAtoms })
+            .ToDictionaryAsync(x => x.MarketId, x => x.Cash, ct);
+        var positionsInUse = await (from capital in db.MarketMakerCapitals.AsNoTracking()
+                                    join p in db.Positions on capital.AccountId equals p.AccountId
+                                    where p.Quantity != 0 select capital.MarketId).Distinct().ToArrayAsync(ct);
+        var risks = (await MarketMakingControlReadModel.ReadRisksAsync(db, ct)).ToDictionary(x => x.MarketId);
+        var outcomes = await db.Outcomes.AsNoTracking().OrderBy(x => x.SortOrder).ToArrayAsync(ct);
+        var safety = await db.PlatformSafetyStates.AsNoTracking().SingleOrDefaultAsync(x => x.Id == PlatformSafetyState.SingletonId, ct);
+        var classicSettings = await db.SystemTradingSettings.AsNoTracking().SingleOrDefaultAsync(x => x.Id == 1, ct);
+        var classicConfigs = await db.MarketMakerConfigs.AsNoTracking().ToDictionaryAsync(x => x.MarketId, ct);
+        var classicStates = await db.MarketMakerStates.AsNoTracking().ToDictionaryAsync(x => x.MarketId, ct);
+        var classicCategories = await db.MarketMakingCategorySettings.AsNoTracking().ToDictionaryAsync(x => x.CategoryId, ct);
+        var classicRuntime = MarketMakerRuntimeOptions.Read(configuration);
+        var volumes = db.Fills.AsNoTracking().Where(x => x.CreatedAt <= now).Select(x => new
+        { x.MarketId, x.GrossAtoms, x.CreatedAt, Fees = x.BuyerFeeAtoms + x.SellerFeeAtoms,
+          Mm = db.Orders.Any(o => (o.Id == x.MakerOrderId || o.Id == x.TakerOrderId) && o.Source == OrderSource.MarketMaker) });
+        var usage = await volumes.GroupBy(x => x.MarketId).Select(x => new
+        { MarketId = x.Key, Daily = x.Sum(v => v.CreatedAt >= day ? v.GrossAtoms : 0),
+          Monthly = x.Sum(v => v.CreatedAt >= month ? v.GrossAtoms : 0),
+          Mm = x.Sum(v => v.Mm ? v.GrossAtoms : 0), P2p = x.Sum(v => !v.Mm ? v.GrossAtoms : 0), Fees = x.Sum(v => v.Fees) })
+            .ToDictionaryAsync(x => x.MarketId, ct);
+        var pnl = await (from movement in db.PositionMovements.AsNoTracking()
+                         join wallet in db.WalletAccounts on movement.FromAccountId equals (Guid?)wallet.Id
+                         join outcome in db.Outcomes on movement.OutcomeId equals outcome.Id
+                         where wallet.Kind == WalletAccountKind.MarketMakerRisk && movement.CreatedAt <= now
+                         group movement by outcome.MarketId into g
+                         select new { MarketId = g.Key, Pnl = g.Sum(x => x.RealizedPnlAtoms ?? 0) }).ToDictionaryAsync(x => x.MarketId, x => x.Pnl, ct);
+        var views = markets.Select(row =>
+        {
+            var m = row.Market; var policy = AutomaticMarketPolicy.Resolve(baseline, profiles, row.CategoryId, m.Id); var o = policy.Options;
+            var state = states.GetValueOrDefault(m.Id); var capital = capitals.GetValueOrDefault(m.Id);
+            var risk = risks.GetValueOrDefault(m.Id); var u = usage.GetValueOrDefault(m.Id); var blockers = new List<string>();
+            var binary = outcomes.Where(x => x.MarketId == m.Id).ToArray();
+            if (o.TradingMode == "Automatic")
+            {
+                if (!RuntimeEnabled) blockers.Add("automatic_runtime_disabled");
+                if (!o.AutomaticEnabled) blockers.Add("automatic_disabled");
+                if (classicConfigs.GetValueOrDefault(m.Id)?.KillSwitch == true) blockers.Add("automatic_kill_switch");
+                if (!categoryRows.Any(x => x.Id == row.CategoryId && x.IsActive)) blockers.Add("automatic_category_disabled");
+                if (binary.Length != 2) blockers.Add("automatic_binary_market_required");
+                if (capital is null || capital.ReturnedAt is not null) blockers.Add("automatic_capital_required");
+                if (o.CapitalAtoms <= 0 || o.GlobalRiskLimitAtoms <= 0 || o.EventRiskLimitAtoms <= 0 || o.DailyStopLossAtoms <= 0 || o.MonthlyStopLossAtoms <= 0)
+                    blockers.Add("automatic_positive_limits_required");
+                if (safety?.IsStopped == true) blockers.Add("mm_platform_stopped");
+                if (!m.AcceptsOrdersAt(now)) blockers.Add("automatic_market_not_tradeable");
+                if (state?.StopReason is { } reason && !blockers.Contains(reason)) blockers.Add(reason);
+            }
+            var yesId = state?.YesOutcomeId ?? binary.FirstOrDefault()?.Id;
+            var noId = state?.NoOutcomeId ?? binary.Skip(1).FirstOrDefault()?.Id;
+            var yesResult = risk?.Risk.Outcomes.FirstOrDefault(x => x.OutcomeId == yesId)?.ProfitLossAtoms ?? 0;
+            var noResult = risk?.Risk.Outcomes.FirstOrDefault(x => x.OutcomeId == noId)?.ProfitLossAtoms ?? 0;
+            if (m.Status == MarketStatus.Settled && capital is not null)
+                yesResult = noResult = checked(capitalCash.GetValueOrDefault(m.Id) - capital.FundedAtoms);
+            var yes = state is null ? o.InitialYesPriceAtoms : (int)Math.Round(10000 * LmsrQuoteEngine.YesProbability(state.B,
+                state.InitialYesPriceBps, state.NetYesContracts, state.NetNoContracts));
+            var mmStatus = o.TradingMode != "Automatic" || !o.AutomaticEnabled ? "Disabled" :
+                blockers.Any(x => x is "automatic_runtime_disabled" or "automatic_kill_switch" or "automatic_category_disabled" or
+                    "mm_platform_stopped" or "automatic_market_not_tradeable") ? "Disabled" :
+                capital is null ? "RiskLimited" : state?.Status ?? "Active";
+            if (o.TradingMode == "ClassicMm" && classicConfigs.TryGetValue(m.Id, out var config) && config.Enabled &&
+                !config.KillSwitch && classicRuntime.Enabled && classicSettings?.Mode == SystemTradingSettings.ExchangeWithMm &&
+                classicCategories.GetValueOrDefault(row.CategoryId)?.Enabled == true && m.AcceptsOrdersAt(now) && safety?.IsStopped != true)
+                mmStatus = MarketMakerQuoteSafety.HasFreshHeartbeat(classicStates.GetValueOrDefault(m.Id)?.LastRefreshAt, now,
+                    classicRuntime.RefreshSeconds) ? "Active" : "RiskLimited";
+            return new AutomaticTradingMarketView(m.Id, m.EventId, row.CategoryId, m.Title, m.Status.ToString(),
+                m.AcceptsOrdersAt(now) ? "Active" : m.Status == MarketStatus.Suspended ? "Paused" : "Disabled",
+                o.TradingMode, mmStatus, o, risk?.Risk.WorstLossAtoms ?? 0, capital?.ReservedRiskAtoms ?? 0,
+                risk?.AvailableAtoms ?? 0, u?.Daily ?? 0, u?.Monthly ?? 0, u?.Mm ?? 0, u?.P2p ?? 0,
+                (u?.Mm ?? 0) + (u?.P2p ?? 0) == 0 ? 0 : (decimal)u!.P2p / checked(u.Mm + u.P2p),
+                u?.Fees ?? 0, pnl.GetValueOrDefault(m.Id), checked(Math.Min(yesResult, noResult) + (u?.Fees ?? 0)),
+                yes, 10000 - yes, state?.NetYesContracts ?? 0, state?.NetNoContracts ?? 0, yesResult, noResult, blockers,
+                capital?.FundedAtoms ?? 0, positionsInUse.Contains(m.Id));
+        }).ToArray();
+        var profileViews = profiles.Select(p =>
+        {
+            var category = p.Scope == "Category" ? p.ScopeId!.Value : p.Scope == "Market"
+                ? markets.First(x => x.Market.Id == p.ScopeId).CategoryId : Guid.Empty;
+            var policy = AutomaticMarketPolicy.Resolve(baseline, profiles, category, p.Scope == "Market" ? p.ScopeId!.Value : Guid.Empty);
+            return new AutomaticTradingProfileView(p.Scope, p.ScopeId, p.Revision, AutomaticMarketPolicy.Read(p),
+                p.Scope == "Global" ? policy.GlobalOptions : p.Scope == "Category" ? policy.CategoryOptions : policy.Options);
+        }).ToArray();
+        return new(profiles.SingleOrDefault(x => x.Scope == "Global")?.Revision ?? 0, RuntimeEnabled,
+            await AdminActors.IsActiveSuperAdminAsync(db, actorId, ct), defaults, profileViews, categories, views, now, baseline.CentralLimits);
+    }
+
+    private static IReadOnlyDictionary<string, JsonElement> CategoryInheritance(MarketMakingLimitOverrides? limits)
+    {
+        if (limits is null) return new Dictionary<string, JsonElement>();
+        var values = new Dictionary<string, long?> { ["capitalAtoms"] = limits.CapitalAtoms,
+            ["categoryRiskLimitAtoms"] = limits.GlobalRiskLimitAtoms, ["eventRiskLimitAtoms"] = limits.EventRiskLimitAtoms,
+            ["dailyVolumeLimitAtoms"] = limits.DailyVolumeLimitAtoms, ["monthlyVolumeLimitAtoms"] = limits.MonthlyVolumeLimitAtoms,
+            ["dailyStopLossAtoms"] = limits.DailyStopLossAtoms, ["monthlyStopLossAtoms"] = limits.MonthlyStopLossAtoms };
+        return values.Where(x => x.Value.HasValue).ToDictionary(x => x.Key, x => JsonSerializer.SerializeToElement(x.Value!.Value));
+    }
+}

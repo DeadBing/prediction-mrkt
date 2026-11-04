@@ -327,7 +327,7 @@ public sealed class ForexCfdMigrationTests
 
         await using var observer = await database.OpenAsync();
         var rollback = MigrateAsync(database, targetMigration);
-        await WaitForMigrationLockAsync(observer);
+        await WaitForMigrationLockAsync(observer, rollback);
         await transaction.CommitAsync();
 
         var error = await Assert.ThrowsAsync<PostgresException>(() => rollback);
@@ -340,10 +340,17 @@ public sealed class ForexCfdMigrationTests
             $"SELECT COUNT(*) FROM \"__EFMigrationsHistory\" WHERE \"MigrationId\" = '{sourceMigration}'"));
     }
 
-    private static async Task WaitForMigrationLockAsync(NpgsqlConnection observer)
+    private static async Task WaitForMigrationLockAsync(NpgsqlConnection observer, Task rollback)
     {
-        for (var attempt = 0; attempt < 100; attempt++)
+        // Observe an early migration fault instead of disguising it as a missing lock.
+        // Allow schema/model initialization under full-suite load before requiring the DB lock.
+        for (var attempt = 0; attempt < 600; attempt++)
         {
+            if (rollback.IsCompleted)
+            {
+                await rollback;
+                Assert.Fail("Rollback migration completed without waiting for the concurrent usage writer.");
+            }
             if (await ScalarAsync<bool>(observer,
                 """
                 SELECT EXISTS (

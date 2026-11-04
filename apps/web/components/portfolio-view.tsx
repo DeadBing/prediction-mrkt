@@ -283,7 +283,7 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
                     <td><Link href={`/markets/id/${order.marketId}`} className="table-market-name">{order.marketTitle}</Link><span className="table-outcome">{order.outcome}</span></td>
                     <td data-label={t("Статус", "Status")}><span className={`order-status-badge ${order.status}`}>{orderStatusLabels[order.status]}</span></td>
                     <td data-label={t("Сторона", "Side")}><span className={`side-badge ${order.side}`}>{order.side === "buy" ? t("Покупка", "Buy") : t("Продажа", "Sell")}</span></td>
-                    <td data-label={t("Лимит", "Limit")}><strong>{formatContractPrice(order.price, locale)}</strong><small className="table-secondary">{order.timeInForce === "IOC" ? t("сразу или отменить", "immediate or cancel") : t("до отмены", "good till cancelled")}</small></td>
+                    <td data-label={t("Лимит", "Limit")}><strong>{formatContractPrice(order.price, locale)}</strong><small className="table-secondary">{order.timeInForce === "IOC" ? t("сразу или отменить", "immediate or cancel") : order.timeInForce === "FOK" ? t("полностью или отменить", "fill or kill") : t("до отмены", "good till cancelled")}</small></td>
                     <td data-label={t("Исполнено", "Filled")}>{order.filled.toLocaleString(localeTag)} / {order.quantity.toLocaleString(localeTag)}</td>
                     <td data-label={t("Комиссия исполнений", "Fill fees")}>
                       <strong>{order.totalFeeAtoms === null ? t("Недоступно", "Unavailable") : formatAtomAmount(order.totalFeeAtoms, locale)}</strong>

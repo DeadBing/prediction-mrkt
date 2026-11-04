@@ -28,6 +28,7 @@ import type {
 } from "./admin-types";
 import { mapMarketMakingSnapshot, mmErrorMessages, type BackendMarketMakingSnapshot, type MarketMakingUpdate } from "./market-making";
 import { tradingFeeErrorMessages, type TradingFeeSnapshot, type TradingFeeUpdate } from "./trading-fees";
+import { automaticErrorMessages, type AutomaticSnapshot, type AutomaticSettingsRequest, type AutomaticFundingRequest, type AutomaticHistoryPage } from "./automatic-market-making";
 import { browserSelectedWhiteLabel, withWhiteLabelFilter } from "./white-label-scope";
 
 interface CsrfResponse {
@@ -47,6 +48,7 @@ export class AdminClientApiError extends Error {
 
 const adminErrorMessages: Record<string, string> = {
   ...tradingFeeErrorMessages,
+  ...automaticErrorMessages,
   admin_email_taken: "Администратор с таким email уже существует.",
   admin_password_weak: "Пароль: минимум 10 символов, заглавная и строчная буквы, цифра и специальный знак.",
   admin_role_not_found: "Роль не найдена для этого White Label.",
@@ -170,6 +172,15 @@ const adminErrorMessages: Record<string, string> = {
 };
 
 export const getMarketMaking = async () => mapMarketMakingSnapshot(await request<BackendMarketMakingSnapshot>("/api/admin/market-making"));
+export const getAutomaticMarketMaking = () => request<AutomaticSnapshot>("/api/admin/automatic-market-making");
+export const updateAutomaticMarketMaking = (input: AutomaticSettingsRequest) => csrfRequest<AutomaticSnapshot>("/api/admin/automatic-market-making", { method: "PUT", body: JSON.stringify(input) });
+export const fundAutomaticMarketMaking = (marketId: string, input: AutomaticFundingRequest) => csrfRequest<AutomaticSnapshot>(`/api/admin/automatic-market-making/markets/${encodeURIComponent(marketId)}/fund`, { method: "POST", body: JSON.stringify(input) });
+export const getAutomaticHistory = (marketId = "", source = "", offset = 0, limit = 50) => {
+  const query = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+  if (marketId) query.set("marketId", marketId);
+  if (source) query.set("source", source);
+  return request<AutomaticHistoryPage>(`/api/admin/automatic-market-making/history?${query}`);
+};
 export const getTradingFees = () => request<TradingFeeSnapshot>("/api/admin/trading-fees");
 export const updateTradingFees = (input: TradingFeeUpdate) => csrfRequest<TradingFeeSnapshot>("/api/admin/trading-fees", { method: "PUT", body: JSON.stringify(input) });
 export const updateMarketMaking = async (input: MarketMakingUpdate) => mapMarketMakingSnapshot(await csrfRequest<BackendMarketMakingSnapshot>("/api/admin/market-making", { method: "PUT", body: JSON.stringify(input) }));

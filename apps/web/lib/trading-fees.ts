@@ -2,16 +2,19 @@ import type { OrderBookLevel, OrderSide, TradingFeeProfile } from "./types";
 
 export const ATOMS_PER_VUSD = 10_000;
 
-export function tradingFeeAtoms(quantity: number, priceAtoms: number, feeRate: number): number {
-  const numerator = BigInt(quantity) * BigInt(Math.round(feeRate * 1_000_000)) * BigInt(priceAtoms) * BigInt(ATOMS_PER_VUSD - priceAtoms);
-  const denominator = BigInt(1_000_000 * ATOMS_PER_VUSD);
+export function tradingFeeAtoms(quantity: number, priceAtoms: number, feeRate: number, feeModel: TradingFeeProfile["feeModel"] = "ProbabilityWeighted"): number {
+  const simple = feeModel === "ExecutedNotional";
+  const numerator = BigInt(quantity) * BigInt(Math.round(feeRate * 1_000_000)) * BigInt(priceAtoms) * BigInt(simple ? 1 : ATOMS_PER_VUSD - priceAtoms);
+  const denominator = BigInt(1_000_000 * (simple ? 1 : ATOMS_PER_VUSD));
   return Number((numerator + denominator - BigInt(1)) / denominator);
 }
 
 // Each contract may fill separately, so the reserve rounds each contract up at the worst permitted price.
 export function maximumTradingFeeAtoms(quantity: number, limitPriceAtoms: number, side: OrderSide, profile: TradingFeeProfile): number {
-  const peakPrice = side === "buy" ? Math.min(limitPriceAtoms, 5_000) : Math.max(limitPriceAtoms, 5_000);
-  return quantity * tradingFeeAtoms(1, peakPrice, Math.max(profile.takerFeeRate, profile.makerFeeRate));
+  const peakPrice = profile.feeModel === "ExecutedNotional"
+    ? side === "buy" ? limitPriceAtoms : 9_900
+    : side === "buy" ? Math.min(limitPriceAtoms, 5_000) : Math.max(limitPriceAtoms, 5_000);
+  return quantity * tradingFeeAtoms(1, peakPrice, Math.max(profile.takerFeeRate, profile.makerFeeRate), profile.feeModel);
 }
 
 export function buyReserveAtoms(quantity: number, limitPriceAtoms: number, profile: TradingFeeProfile): number {
@@ -34,7 +37,7 @@ export function estimateFeeExecution(levels: OrderBookLevel[], side: OrderSide, 
     const quantity = Math.min(remaining, level.quantity);
     filledQuantity += quantity;
     grossAtoms += quantity * priceAtoms;
-    feeAtoms += tradingFeeAtoms(quantity, priceAtoms, profile.takerFeeRate);
+    feeAtoms += tradingFeeAtoms(quantity, priceAtoms, profile.takerFeeRate, profile.feeModel);
     remaining -= quantity;
     if (remaining <= 0) break;
   }

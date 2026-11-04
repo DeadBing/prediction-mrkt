@@ -22,11 +22,21 @@ public sealed record MatchingResult(
 public sealed class OrderMatchingEngine
 {
     public MatchingResult Match(Order taker, IEnumerable<Order> restingOrders, DateTimeOffset now,
-        Func<Order, int, long, long>? executionLimit = null)
+        Func<Order, int, long, long>? executionLimit = null, bool finalizeRemainder = true, int executionIndexStart = 0)
     {
         ArgumentNullException.ThrowIfNull(taker);
         ArgumentNullException.ThrowIfNull(restingOrders);
         if (!taker.IsOpen) throw new DomainException("Taker order is not open.");
+        if (finalizeRemainder && taker.TimeInForce == OrderTimeInForce.FillOrKill)
+        {
+            var makers = restingOrders.ToArray();
+            var trial = taker.CopyForMatching();
+            var planned = Match(trial, makers.Select(x => x.CopyForMatching()), now, executionLimit, false, executionIndexStart);
+            if (trial.RemainingQuantity != 0)
+            { if (trial.SelfTradePrevented) taker.PreventSelfTrade(now); else taker.Cancel(now); return new([], [], trial.SelfTradePrevented); }
+            ApplyPlan(taker, makers, planned, now);
+            return planned;
+        }
 
         var candidates = taker.Side == OrderSide.Buy
             ? restingOrders.OrderBy(x => x.LimitPriceAtoms).ThenBy(x => x.BookSequence).ThenBy(x => x.Id)
@@ -48,13 +58,13 @@ public sealed class OrderMatchingEngine
             var quantity = Math.Min(taker.RemainingQuantity, maker.RemainingQuantity);
             if (executionLimit is not null) quantity = Math.Clamp(executionLimit(maker, maker.LimitPriceAtoms, quantity), 0, quantity);
             if (quantity == 0) continue;
-            var fill = Fill.Create(maker, taker, quantity, now, fills.Count);
+            var fill = Fill.Create(maker, taker, quantity, now, executionIndexStart + fills.Count);
             maker.ApplyFill(quantity, now);
             taker.ApplyFill(quantity, now);
             fills.Add(fill);
         }
 
-        if (taker.IsOpen && taker.TimeInForce == OrderTimeInForce.ImmediateOrCancel)
+        if (finalizeRemainder && taker.IsOpen && taker.TimeInForce == OrderTimeInForce.ImmediateOrCancel)
         {
             taker.Cancel(now);
         }
@@ -67,12 +77,23 @@ public sealed class OrderMatchingEngine
         IEnumerable<Order> directSells,
         IEnumerable<Order> complementaryBuys,
         DateTimeOffset now,
-        Func<Order, int, long, long>? executionLimit = null)
+        Func<Order, int, long, long>? executionLimit = null, bool finalizeRemainder = true, int executionIndexStart = 0)
     {
         ArgumentNullException.ThrowIfNull(taker);
         ArgumentNullException.ThrowIfNull(directSells);
         ArgumentNullException.ThrowIfNull(complementaryBuys);
         if (!taker.IsOpen || taker.Side != OrderSide.Buy) throw new DomainException("A binary complete-set taker must be an open buy order.");
+        if (finalizeRemainder && taker.TimeInForce == OrderTimeInForce.FillOrKill)
+        {
+            var direct = directSells.ToArray(); var opposite = complementaryBuys.ToArray();
+            var trial = taker.CopyForMatching();
+            var planned = MatchBinaryBuy(trial, direct.Select(x => x.CopyForMatching()), opposite.Select(x => x.CopyForMatching()),
+                now, executionLimit, false, executionIndexStart);
+            if (trial.RemainingQuantity != 0)
+            { if (trial.SelfTradePrevented) taker.PreventSelfTrade(now); else taker.Cancel(now); return new([], [], trial.SelfTradePrevented); }
+            ApplyPlan(taker, direct.Concat(opposite), planned, now);
+            return RebindPlan(taker, direct.Concat(opposite), planned);
+        }
 
         var candidates = directSells
             .Where(maker => taker.Crosses(maker))
@@ -88,7 +109,7 @@ public sealed class OrderMatchingEngine
         var tradeFills = new List<Fill>();
         var completeSets = new List<CompleteSetExecution>();
         var selfTradePrevented = false;
-        var executionIndex = 0;
+        var executionIndex = executionIndexStart;
 
         foreach (var candidate in candidates)
         {
@@ -123,8 +144,25 @@ public sealed class OrderMatchingEngine
             }
         }
 
-        if (taker.IsOpen && taker.TimeInForce == OrderTimeInForce.ImmediateOrCancel) taker.Cancel(now);
+        if (finalizeRemainder && taker.IsOpen && taker.TimeInForce == OrderTimeInForce.ImmediateOrCancel) taker.Cancel(now);
         return new MatchingResult(tradeFills, completeSets, selfTradePrevented);
+    }
+
+    public static void ApplyPlan(Order taker, IEnumerable<Order> makers, MatchingResult plan, DateTimeOffset now)
+    {
+        var orders = makers.ToDictionary(x => x.Id);
+        foreach (var fill in plan.TradeFills)
+        { orders[fill.MakerOrderId].ApplyFill(fill.Quantity, now); taker.ApplyFill(fill.Quantity, now); }
+        foreach (var execution in plan.CompleteSetExecutions)
+        { orders[execution.MakerOrder.Id].ApplyFill(execution.Quantity, now); taker.ApplyFill(execution.Quantity, now); }
+        if (plan.SelfTradePrevented && taker.IsOpen) taker.PreventSelfTrade(now);
+    }
+
+    public static MatchingResult RebindPlan(Order taker, IEnumerable<Order> makers, MatchingResult plan)
+    {
+        var orders = makers.ToDictionary(x => x.Id);
+        return plan with { CompleteSetExecutions = plan.CompleteSetExecutions.Select(x =>
+            x with { MakerOrder = orders[x.MakerOrder.Id], TakerOrder = taker }).ToArray() };
     }
 
     private static bool IsCompatibleCompleteSet(Order taker, Order maker) =>

@@ -389,6 +389,8 @@ public static class AdminReadEndpoints
                     fill.TakerFeeRate,
                     fill.FeeProfileId,
                     fill.FeeProfileRevision,
+                    fill.BuyerFeeProfileId, fill.BuyerFeeProfileRevision, fill.BuyerFeeModel, fill.BuyerAppliedFeeRate,
+                    fill.SellerFeeProfileId, fill.SellerFeeProfileRevision, fill.SellerFeeModel, fill.SellerAppliedFeeRate,
                     MakerFeeAtoms = fill.BuyOrderId == fill.MakerOrderId ? fill.BuyerFeeAtoms : fill.SellerFeeAtoms,
                     TakerFeeAtoms = fill.BuyOrderId == fill.TakerOrderId ? fill.BuyerFeeAtoms : fill.SellerFeeAtoms,
                     Maker = ActorLabel(makerActor, "maker"),

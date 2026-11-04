@@ -78,8 +78,12 @@ public static class AccountEndpoints
                     .ThenByDescending(fill => fill.ExecutionIndex).ThenByDescending(fill => fill.Id).Take(200)
                     .Select(fill => new { fill.Id, fill.PriceAtoms, fill.Quantity, fill.CreatedAt,
                         FeeAtoms = fill.BuyOrderId == x.order.Id ? fill.BuyerFeeAtoms : fill.SellerFeeAtoms,
-                        AppliedFeeRate = fill.MakerOrderId == x.order.Id ? fill.MakerFeeRate : fill.TakerFeeRate,
-                        fill.FeeProfileId, fill.FeeProfileRevision, IsMaker = fill.MakerOrderId == x.order.Id }).ToList()
+                        AppliedFeeRate = (fill.BuyOrderId == x.order.Id ? fill.BuyerAppliedFeeRate : fill.SellerAppliedFeeRate)
+                            ?? (fill.MakerOrderId == x.order.Id ? fill.MakerFeeRate : fill.TakerFeeRate),
+                        FeeProfileId = (fill.BuyOrderId == x.order.Id ? fill.BuyerFeeProfileId : fill.SellerFeeProfileId) ?? fill.FeeProfileId,
+                        FeeProfileRevision = (fill.BuyOrderId == x.order.Id ? fill.BuyerFeeProfileRevision : fill.SellerFeeProfileRevision) ?? fill.FeeProfileRevision,
+                        FeeModel = fill.BuyOrderId == x.order.Id ? fill.BuyerFeeModel : fill.SellerFeeModel,
+                        IsMaker = fill.MakerOrderId == x.order.Id }).ToList()
             }).ToListAsync(ct));
         });
 
@@ -124,8 +128,12 @@ public static class AccountEndpoints
                     fill.CreatedAt,
                     fill.MakerOrderId == (fill.BuyerAccountId == accountId ? fill.BuyOrderId : fill.SellOrderId),
                     fill.BuyerAccountId == accountId ? fill.BuyerFeeAtoms : fill.SellerFeeAtoms,
-                    fill.MakerOrderId == (fill.BuyerAccountId == accountId ? fill.BuyOrderId : fill.SellOrderId) ? fill.MakerFeeRate : fill.TakerFeeRate,
-                    fill.FeeProfileId, fill.FeeProfileRevision, fill.MakerFeeRate, fill.TakerFeeRate))
+                    (fill.BuyerAccountId == accountId ? fill.BuyerAppliedFeeRate : fill.SellerAppliedFeeRate) ??
+                        (fill.MakerOrderId == (fill.BuyerAccountId == accountId ? fill.BuyOrderId : fill.SellOrderId) ? fill.MakerFeeRate : fill.TakerFeeRate),
+                    (fill.BuyerAccountId == accountId ? fill.BuyerFeeProfileId : fill.SellerFeeProfileId) ?? fill.FeeProfileId,
+                    (fill.BuyerAccountId == accountId ? fill.BuyerFeeProfileRevision : fill.SellerFeeProfileRevision) ?? fill.FeeProfileRevision,
+                    fill.MakerFeeRate, fill.TakerFeeRate,
+                    fill.BuyerAccountId == accountId ? fill.BuyerFeeModel : fill.SellerFeeModel))
             .Take(limit)
             .ToListAsync(ct);
     }
@@ -155,4 +163,5 @@ internal sealed record AccountFillResponse(
     Guid? FeeProfileId,
     long FeeProfileRevision,
     decimal MakerFeeRate,
-    decimal TakerFeeRate);
+    decimal TakerFeeRate,
+    Domain.Trading.TradingFeeModel? FeeModel);

@@ -2,6 +2,8 @@
 
 Status: accepted
 
+The opt-in LMSR execution extension requested on 2026-11-04 is specified by [ADR 0007](0007-smart-automatic-trading.md). Its separately funded Smart MM authorization supersedes the launch no-directional-risk restriction only for the explicitly enabled Automatic mode; backing, journal atomicity, safe-stop and settlement invariants remain unchanged.
+
 The central Market Making extension accepted for implementation on 2026-10-09 is described in [ADR 0003](0003-central-market-making.md). It adds an OFF-by-default category/global execution gate without replacing this collateral, matching or settlement model. The new specification supersedes the historical two-admin MM approval requirement: capital, fair value, quote controls and central activation require an active SUPER_ADMIN, who can confirm their own exact saved proposal. Independent sourced evidence, version checks and immutable financial history remain mandatory. Resolution/correction two-person rules are unchanged.
 
 ## Context

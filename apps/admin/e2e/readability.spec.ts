@@ -134,7 +134,9 @@ test("market monitor headings and statuses fit without overlapping", async ({ pa
   for (const width of [1366, 1920]) {
     await page.setViewportSize({ width, height: 1080 });
     await page.goto("/admin/markets/btc-hourly-current");
+    await expect(page.locator(".orderbook-head").first()).toBeVisible();
     for (const header of await page.locator(".orderbook-head").all()) {
+      await expect(header.locator("strong")).toBeVisible();
       const title = await header.locator("strong").boundingBox();
       const price = await header.locator("span").first().boundingBox();
       expect(title!.y + title!.height).toBeLessThanOrEqual(price!.y);

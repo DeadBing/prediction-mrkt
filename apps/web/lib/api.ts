@@ -243,6 +243,11 @@ interface BackendFootballMatch {
 
 interface BackendMarket {
   tradingFees?: MarketDetail["tradingFees"];
+  tradingMode?: MarketDetail["tradingMode"];
+  minimumOrderAtoms?: number;
+  maximumOrderAtoms?: number;
+  priceTickAtoms?: number;
+  smartMmQuote?: MarketDetail["smartMmQuote"];
   id: string;
   eventId: string;
   slug: string;
@@ -447,6 +452,7 @@ interface BackendOrder {
 }
 
 interface BackendFill {
+  feeModel?: "ProbabilityWeighted" | "ExecutedNotional" | null;
   feeAtoms?: number;
   appliedFeeRate?: number;
   feeProfileId: string | null;
@@ -955,6 +961,11 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
     return {
       ...summary,
       tradingFees: rawMarket.tradingFees ?? null,
+      tradingMode: rawMarket.tradingMode ?? "ClassicMm",
+      minimumOrderAtoms: rawMarket.minimumOrderAtoms ?? 100,
+      maximumOrderAtoms: rawMarket.maximumOrderAtoms ?? 250_000,
+      priceTickAtoms: rawMarket.priceTickAtoms ?? 1,
+      smartMmQuote: rawMarket.smartMmQuote ?? null,
       eventTitle: summary.economicRelease
         ? economicReleaseEventTitle(summary.economicRelease, locale)
         : football
@@ -1085,7 +1096,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         quantity: order.quantity,
         createdAt: order.createdAt,
         status: mapOrderStatus(order.status),
-        timeInForce: order.timeInForce === "ImmediateOrCancel" ? "IOC" : "GTC",
+        timeInForce: order.timeInForce === "ImmediateOrCancel" ? "IOC" : order.timeInForce === "FillOrKill" ? "FOK" : "GTC",
         remaining: order.remainingQuantity,
         closedAt: order.closedAt,
         totalFeeAtoms: order.totalFeeAtoms ?? null,
@@ -1109,6 +1120,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       appliedFeeRate: fill.appliedFeeRate ?? null,
       feeProfileId: fill.feeProfileId,
       feeProfileRevision: fill.feeProfileRevision ?? null,
+      feeModel: fill.feeModel ?? null,
       createdAt: fill.createdAt,
     }));
     const balanceHistory: BalanceMovement[] = ledger.map((entry) => ({

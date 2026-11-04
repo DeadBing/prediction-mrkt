@@ -13,6 +13,44 @@ namespace PredictionMarket.Infrastructure.Tests;
 public sealed class MarketQueryServiceTests
 {
     [Fact]
+    public async Task Public_simple_fee_preview_matches_market_policy_and_does_not_persist_a_profile_on_read()
+    {
+        var options = new DbContextOptionsBuilder<PredictionMarketDbContext>()
+            .UseInMemoryDatabase($"simple-fee-query-{Guid.NewGuid():N}").Options;
+        await using var db = new PredictionMarketDbContext(options);
+        var now = new DateTimeOffset(2026, 11, 4, 10, 0, 0, TimeSpan.Zero);
+        var category = Category.Create("simple-fees", "Simple fees");
+        var occurrence = PredictionEvent.Create(category.Id, "simple-fees", "Simple fees", null, now);
+        var market = Market.Create(occurrence.Id, "simple-fees", "Simple fees", "Rules", MarketTemplate.ManualBinary,
+            now.AddHours(1), now.AddHours(2), now);
+        var yes = market.AddOutcome("yes", "Yes", 5000, 0);
+        var no = market.AddOutcome("no", "No", 5000, 1); market.Schedule(now);
+        var global = AutomaticTradingProfile.Create("Global", null);
+        global.Update("{\"tradingFeeRate\":0.03}", 7, now);
+        var policy = AutomaticTradingProfile.Create("Market", market.Id);
+        policy.Update("{\"tradingMode\":\"Automatic\",\"maximumOrderAtoms\":10000000,\"priceTickAtoms\":100}", 7, now);
+        var state = AutomaticMarketState.Create(market.Id, yes.Id, no.Id, 200, 5000, now);
+        state.Apply(yes.Id, OrderSide.Buy, 10, now.AddMinutes(1));
+        db.AddRange(category, occurrence, market, global, policy, state); await db.SaveChangesAsync();
+        var detail = await new EfMarketQueryService(db).GetMarketAsync(market.Id);
+        Assert.NotNull(detail);
+        Assert.Equal("Automatic", detail.TradingMode);
+        Assert.Equal(10_000_000, detail.MaximumOrderAtoms);
+        Assert.Equal(100, detail.PriceTickAtoms);
+        Assert.Equal("ExecutedNotional", detail.TradingFees!.FeeModel);
+        Assert.Equal(.03m, detail.TradingFees.TradingFeeRate);
+        Assert.Equal(TradingFeeProfile.ForExecutedNotional(market.Id, 7, .03m).Id, detail.TradingFees.ProfileId);
+        Assert.Empty(await db.TradingFeeProfiles.Where(x => x.MarketId == market.Id).ToArrayAsync());
+        Assert.NotNull(detail.SmartMmQuote);
+        Assert.True(detail.SmartMmQuote.YesMarginalPriceAtoms > 5000);
+        Assert.Equal(10000, detail.SmartMmQuote.YesMarginalPriceAtoms + detail.SmartMmQuote.NoMarginalPriceAtoms);
+        Assert.Equal(now.AddMinutes(1), detail.SmartMmQuote.UpdatedAt);
+        Assert.All(detail.Outcomes, x => { Assert.Null(x.BestBidAtoms); Assert.Null(x.BestAskAtoms); Assert.Null(x.LastPriceAtoms); });
+        policy.Update("{\"tradingMode\":\"P2POnly\"}", 8, now.AddMinutes(2)); await db.SaveChangesAsync();
+        Assert.Null((await new EfMarketQueryService(db).GetMarketAsync(market.Id))!.SmartMmQuote);
+    }
+
+    [Fact]
     public async Task Duplicate_public_slugs_are_rejected_while_guid_lookups_remain_exact()
     {
         var options = new DbContextOptionsBuilder<PredictionMarketDbContext>()

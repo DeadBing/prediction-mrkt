@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { buyReserveAtoms, currentPositionCostAtoms, estimateFeeExecution, maximumTradingFeeAtoms, positionCostAtoms, quantityWithinBuyBudget, tradingFeeAtoms } from "./trading-fees";
+import { effectiveOrderRules, normalizeOrderPrice, orderRuleError } from "./order-rules";
 
 const fees = { profileId: null, revision: 1, takerFeeRate: 0.04, makerFeeRate: 0 };
 assert.equal(tradingFeeAtoms(100, 5_000, 0.04), 10_000);
@@ -30,3 +31,26 @@ assert.equal(currentPositionCostAtoms(originalQuote, "yes", "limit", 0, 1), null
 const updatedQuote = { ...originalQuote, revision: 1, quantity: 2, costBasisAtoms: 10_000 };
 assert.equal(6_000 - currentPositionCostAtoms(updatedQuote, "yes", "quick", 1, 1)!, 1_000);
 console.log("trading-fees tests passed");
+
+const simple = { ...fees, feeModel: "ExecutedNotional" as const, tradingFeeRate: 0.02, takerFeeRate: 0.02, makerFeeRate: 0.02 };
+assert.equal(tradingFeeAtoms(200, 5_000, 0.02, simple.feeModel), 20_000);
+assert.equal(tradingFeeAtoms(1, 9_900, 0.02, simple.feeModel), 198);
+assert.equal(10_000 - buyReserveAtoms(1, 9_900, simple), -98);
+assert.equal(maximumTradingFeeAtoms(3, 3_333, "buy", simple), 201);
+assert.equal(tradingFeeAtoms(3, 3_333, 0.02, simple.feeModel), 200);
+assert.equal(estimateFeeExecution([{ price: 0.4, quantity: 2, total: 2 }, { price: 0.5, quantity: 4, total: 6 }], "buy", 5_000, 4, simple).feeAtoms, 360);
+assert.equal(estimateFeeExecution([{ price: 0.6, quantity: 10, total: 10 }], "buy", 5_000, 4, simple).feeAtoms, 0);
+assert.equal(buyReserveAtoms(10, 5_000, { ...simple, takerFeeRate: 0, makerFeeRate: 0, tradingFeeRate: 0 }), 50_000);
+console.log("simple trading-fees tests passed");
+
+const classicRules = effectiveOrderRules({});
+const automaticRules = effectiveOrderRules({ tradingMode: "Automatic", minimumOrderAtoms: 100, maximumOrderAtoms: 10_000_000, priceTickAtoms: 100 });
+assert.equal(orderRuleError(5000, 50, classicRules), null);
+assert.equal(orderRuleError(5000, 51, classicRules), "size");
+assert.equal(orderRuleError(5000, 2000, automaticRules), null);
+assert.equal(orderRuleError(5000, 2001, automaticRules), "size");
+assert.equal(orderRuleError(5050, 1, automaticRules), "tick");
+assert.equal(orderRuleError(5000, 0, automaticRules), "size");
+assert.equal(normalizeOrderPrice(0.505, 100), 0.51);
+assert.equal(normalizeOrderPrice(1.5, 100), 0.99);
+assert.equal(normalizeOrderPrice(0.005, 100), 0.01);

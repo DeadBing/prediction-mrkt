@@ -114,6 +114,10 @@ internal sealed class EfMarketMakerService(
             return await EnforceDisabledRuntimeAsync(marketId, cancellationToken);
         try
         {
+            // LMSR owns its own state and executes only after participant matching.
+            // Do not refresh independent Classic valuations for a market in another mode.
+            if ((await AutomaticMarketPolicy.LoadAsync(db, marketId, cancellationToken)).Options.TradingMode != "ClassicMm")
+                return await RefreshLockedAsync(marketId, cancellationToken);
             if (valuations is not null) await valuations.RefreshApprovedAsync(marketId, cancellationToken);
             return await RefreshLockedAsync(marketId, cancellationToken);
         }
@@ -159,7 +163,8 @@ internal sealed class EfMarketMakerService(
 
         var cancelled = await CancelOwnOrdersAsync(marketId, config.SystemAccountId, cancellationToken);
         db.ChangeTracker.Clear();
-        if (!config.Enabled || config.KillSwitch || !market.AcceptsOrdersAt(clock.GetUtcNow()))
+        if ((await AutomaticMarketPolicy.LoadAsync(db, market, cancellationToken)).Options.TradingMode != "ClassicMm" ||
+            !config.Enabled || config.KillSwitch || !market.AcceptsOrdersAt(clock.GetUtcNow()))
         {
             var stoppedBookVersion = await db.Markets.Where(x => x.Id == marketId).Select(x => x.BookVersion).SingleAsync(cancellationToken);
             await RecordSuccessAsync(marketId, stoppedBookVersion, cancellationToken, clearError: !config.KillSwitch);
@@ -175,6 +180,7 @@ internal sealed class EfMarketMakerService(
         var profiles = await db.RiskProfiles.AsNoTracking().Where(x => x.Id == (settings == null ? null : settings.RiskProfileId) ||
             x.Id == (categorySettings == null ? null : (Guid?)categorySettings.RiskProfileId)).ToListAsync(cancellationToken);
         var globalLimits = MarketMakingControlReadModel.Limits(profiles.SingleOrDefault(x => x.Id == settings?.RiskProfileId));
+        globalLimits = await AutomaticMarketPolicy.SharedClassicGlobalLimitsAsync(db, globalLimits, cancellationToken);
         var categoryLimits = MarketMakingControlReadModel.Effective(globalLimits,
             MarketMakingControlReadModel.Overrides(profiles.SingleOrDefault(x => x.Id == categorySettings?.RiskProfileId)));
         var usage = await MarketMakingControlReadModel.ReadUsageAsync(db, clock.GetUtcNow(), cancellationToken);

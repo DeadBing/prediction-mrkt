@@ -125,7 +125,7 @@ function localizedServerDetail(detail: string | undefined, locale: Locale): stri
     "Welcome grant treasury is not funded.": ["Регистрация временно недоступна: резерв приветственного начисления не пополнен.", "Registration is temporarily unavailable because the welcome-grant treasury is not funded."],
   };
   const translation = translations[detail];
-  return translation ? pick(locale, translation[0], translation[1]) : undefined;
+  return translation ? pick(locale, translation[0], translation[1]) : localizedServerCode(detail, locale);
 }
 
 function localizedServerCode(code: string | undefined, locale: Locale): string | undefined {
@@ -133,6 +133,9 @@ function localizedServerCode(code: string | undefined, locale: Locale): string |
     empty_file: ["Файл пуст.", "The file is empty."],
     trading_fee_profile_changed: ["Ставки комиссии изменились. Проверьте обновлённые расходы и подтвердите заявку ещё раз.", "Trading fee rates changed. Review the updated costs and confirm the order again."],
     trading_fee_profile_required: ["Обновите страницу, чтобы проверить текущую торговую комиссию.", "Refresh the page to review the current trading fee."],
+    automatic_order_limits_invalid: ["Размер заявки или шаг цены не соответствует настройкам рынка. Обновите данные и проверьте значения.", "The order size or price tick does not match this market's settings. Refresh the data and review the values."],
+    automatic_p2p_disabled: ["Торговля P2P на этом рынке отключена.", "P2P trading is disabled for this market."],
+    automatic_fok_unsupported: ["Этот рынок не поддерживает заявку FOK. Выберите другой срок заявки.", "This market does not support FOK orders. Choose another order duration."],
     resolution_changed: ["Результат уже изменился. Обновите страницу и проверьте новую revision.", "The result has changed. Refresh the page and review the new revision."],
     challenge_window_closed: ["Окно подачи спора уже закрыто.", "The dispute window has closed."],
     positive_position_required: ["Подать спор может только участник с положительной позицией на момент закрытия.", "Only a participant with a positive position at close may submit a dispute."],
@@ -360,14 +363,13 @@ export function placeOrder(input: PlaceOrderInput): Promise<PlaceOrderResponse> 
   if (!Number.isInteger(limitPriceAtoms) || limitPriceAtoms < 100 || limitPriceAtoms > 9_900) {
     throw new BrowserApiError(pick(browserLocale(), "Цена контракта должна быть от 0,01 до 0,99 VUSD.", "Contract price must be between 0.01 and 0.99 VUSD."), 400, "invalid_price");
   }
-  if (limitPriceAtoms * input.quantity > 25 * 10_000) {
-    throw new BrowserApiError(pick(browserLocale(), "Максимальная стоимость одной заявки в пилоте — 25 VUSD.", "The maximum value of one pilot order is 25 VUSD."), 400, "order_limit_exceeded");
-  }
+  // The ticket and server apply this market's configured notional limit.
+  // Classic retains 25 VUSD; Automatic/P2P may explicitly permit a larger order.
   return postWithCsrf<PlaceOrderResponse>("/orders", {
     marketId: input.marketId,
     outcomeId: input.outcomeId,
     side: input.side === "buy" ? "Buy" : "Sell",
-    timeInForce: input.timeInForce === "GTC" ? "GoodTillCancelled" : "ImmediateOrCancel",
+    timeInForce: input.timeInForce === "GTC" ? "GoodTillCancelled" : input.timeInForce === "FOK" ? "FillOrKill" : "ImmediateOrCancel",
     limitPriceAtoms,
     quantity: input.quantity,
     clientOrderId: input.clientOrderId ?? crypto.randomUUID(),

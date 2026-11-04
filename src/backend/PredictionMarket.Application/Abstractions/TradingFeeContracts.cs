@@ -1,6 +1,7 @@
 namespace PredictionMarket.Application.Abstractions;
 
-public sealed record TradingFeeProfileDto(Guid? ProfileId, long Revision, decimal TakerFeeRate, decimal MakerFeeRate);
+public sealed record TradingFeeProfileDto(Guid? ProfileId, long Revision, decimal TakerFeeRate, decimal MakerFeeRate,
+    string FeeModel = "ProbabilityWeighted", decimal? TradingFeeRate = null);
 public sealed record TradingFeeCategoryRequest(Guid CategoryId, decimal? TakerFeeRate, decimal? MakerFeeRate);
 public sealed record TradingFeeSettingsRequest(long ExpectedRevision, decimal TakerFeeRate, decimal MakerFeeRate,
     IReadOnlyList<TradingFeeCategoryRequest> Categories);

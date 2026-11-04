@@ -16,7 +16,7 @@ using PredictionMarket.Infrastructure.Safety;
 
 namespace PredictionMarket.Infrastructure.Trading;
 
-internal sealed class EfOrderCommandService(
+internal sealed partial class EfOrderCommandService(
     PredictionMarketDbContext db,
     OrderMatchingEngine matcher,
     TimeProvider clock,
@@ -50,7 +50,13 @@ internal sealed class EfOrderCommandService(
             return ToResult(existing, previousFills, existing.SelfTradePrevented);
         }
 
+        var automaticPolicy = await AutomaticMarketPolicy.LoadAsync(db, market, cancellationToken);
+        var automatic = automaticPolicy.Options.TradingMode == "Automatic";
+        var classic = automaticPolicy.Options.TradingMode == "ClassicMm";
+        if (!classic && command.Source == OrderSource.MarketMaker) throw new DomainException("automatic_classic_quotes_disabled");
         var feeProfile = await EfTradingFeeService.ProfileAsync(db, market.Id, cancellationToken);
+        var legacyFeeProfile = feeProfile.Model == TradingFeeModel.ExecutedNotional
+            ? await EfTradingFeeService.LegacyProfileAsync(db, market.Id, cancellationToken) : feeProfile;
         if (command.ExpectedFeeProfileId.HasValue != command.ExpectedFeeProfileRevision.HasValue ||
             (command.ExpectedFeeProfileRevision.HasValue && (command.ExpectedFeeProfileId != feeProfile.Id ||
                 command.ExpectedFeeProfileRevision != feeProfile.Revision)))
@@ -70,7 +76,14 @@ internal sealed class EfOrderCommandService(
                     config.Enabled && !config.KillSwitch, cancellationToken))
             throw new DomainException("System market-maker configuration is disabled or stopped for this market.");
 
-        _ = MarketConstants.ValidateOrderNotional(command.LimitPriceAtoms, command.Quantity, command.Source);
+        if (classic) _ = MarketConstants.ValidateOrderNotional(command.LimitPriceAtoms, command.Quantity, command.Source);
+        else
+        {
+            var notional = MarketConstants.Notional(command.LimitPriceAtoms, command.Quantity);
+            if (notional < automaticPolicy.Options.MinimumOrderAtoms || notional > automaticPolicy.Options.MaximumOrderAtoms ||
+                command.LimitPriceAtoms % automaticPolicy.Options.PriceTickAtoms != 0)
+                throw new DomainException("automatic_order_limits_invalid");
+        }
         var now = clock.GetUtcNow();
         if (market.Status != MarketStatus.Open || !market.AcceptsOrdersAt(now)) throw new DomainException("Market is not open for trading.");
         if (!marketMakerEnabled && command.Source != OrderSource.MarketMaker &&
@@ -111,17 +124,21 @@ internal sealed class EfOrderCommandService(
                     "Trading was suspended because an active system market-maker order was detected while the runtime is disabled.");
             }
         }
+        // Stale-quote cancellation clears tracking. Attach a new immutable fee profile only
+        // after cleanup, before acquiring balances and rechecking the execution boundary.
+        await EfTradingFeeService.EnsurePersistedAsync(db, feeProfile, cancellationToken);
         var outcomeIds = await db.Outcomes.AsNoTracking().Where(x => x.MarketId == command.MarketId)
             .OrderBy(x => x.SortOrder).Select(x => x.Id).ToArrayAsync(cancellationToken);
         if (!outcomeIds.Contains(command.OutcomeId)) throw new DomainException("Outcome does not belong to the market.");
 
         var crossing = db.Orders.Where(x => x.MarketId == command.MarketId && x.OutcomeId == command.OutcomeId && x.Side != command.Side &&
             (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled));
+        if (!classic) crossing = crossing.Where(x => x.Source != OrderSource.MarketMaker && automaticPolicy.Options.P2pEnabled);
         crossing = command.Side == OrderSide.Buy
             ? crossing.Where(x => x.LimitPriceAtoms <= command.LimitPriceAtoms).OrderBy(x => x.LimitPriceAtoms).ThenBy(x => x.BookSequence)
             : crossing.Where(x => x.LimitPriceAtoms >= command.LimitPriceAtoms).OrderByDescending(x => x.LimitPriceAtoms).ThenBy(x => x.BookSequence);
         var directMakers = await crossing.ToListAsync(cancellationToken);
-        var supportsParticipantMint = command.Side == OrderSide.Buy && command.Source != OrderSource.MarketMaker &&
+        var supportsParticipantMint = (classic || automaticPolicy.Options.P2pEnabled) && command.Side == OrderSide.Buy && command.Source != OrderSource.MarketMaker &&
             MarketConstants.SupportsParticipantMint(market.Template, outcomeIds.Length);
         var complementaryMakers = supportsParticipantMint
             ? await db.Orders.Where(x => x.MarketId == command.MarketId && x.OutcomeId != command.OutcomeId &&
@@ -132,14 +149,17 @@ internal sealed class EfOrderCommandService(
                 .ToListAsync(cancellationToken)
             : [];
         var makers = directMakers.Concat(complementaryMakers).DistinctBy(x => x.Id).ToArray();
-        var hasMarketMaker = command.Source == OrderSource.MarketMaker || directMakers.Any(x => x.Source == OrderSource.MarketMaker);
+        var hasMarketMaker = automatic || command.Source == OrderSource.MarketMaker || directMakers.Any(x => x.Source == OrderSource.MarketMaker);
         if (hasMarketMaker) await MarketMakingControlReadModel.AcquireExecutionLockAsync(db, cancellationToken);
+        var automaticCapital = automatic ? await db.MarketMakerCapitals.AsNoTracking().SingleOrDefaultAsync(
+            x => x.MarketId == market.Id && x.ReturnedAt == null, cancellationToken) : null;
 
         MarketCollateral? collateral = null;
         if (supportsParticipantMint)
             collateral = await LockCollateralAsync(command.MarketId, cancellationToken)
                 ?? throw new DomainException("Binary market collateral was not found.");
         var accountIds = makers.Select(x => x.AccountId).Append(command.AccountId)
+            .Concat(automaticCapital is null ? [] : [automaticCapital.AccountId])
             .Concat(collateral is null ? [] : [collateral.AccountId]).Append(WalletAccount.TradingFeeRevenueId).Distinct().Order().ToArray();
         var wallets = await LockWalletsAsync(accountIds, cancellationToken);
         if (!wallets.TryGetValue(WalletAccount.TradingFeeRevenueId, out var feeWallet))
@@ -176,9 +196,9 @@ internal sealed class EfOrderCommandService(
                 throw new DomainException("mm_capital_risk_limit");
         }
         var policyObservedAt = clock.GetUtcNow();
-        var executionPolicy = hasMarketMaker
+        var executionPolicy = hasMarketMaker && !automatic
             ? await MarketMakingExecutionPolicy.LoadAsync(db, market, command, makers, policyObservedAt, cancellationToken) : null;
-        while (hasMarketMaker && MarketMakingControlReadModel.DayStart(policyObservedAt) != MarketMakingControlReadModel.DayStart(clock.GetUtcNow()))
+        while (hasMarketMaker && !automatic && MarketMakingControlReadModel.DayStart(policyObservedAt) != MarketMakingControlReadModel.DayStart(clock.GetUtcNow()))
         {
             policyObservedAt = clock.GetUtcNow();
             executionPolicy = await MarketMakingExecutionPolicy.LoadAsync(db, market, command, makers, policyObservedAt, cancellationToken);
@@ -209,11 +229,12 @@ internal sealed class EfOrderCommandService(
         }
         var order = Order.Create(command.AccountId, command.MarketId, command.OutcomeId, command.Side, command.TimeInForce,
             command.Source, command.LimitPriceAtoms, command.Quantity, command.ClientOrderId, checked(market.BookVersion + 1), now);
+        if (feeProfile.Model == TradingFeeModel.ExecutedNotional) order.SnapshotFees(feeProfile);
 
         if (command.Side == OrderSide.Buy)
         {
             var reservation = checked(MarketConstants.Notional(command.LimitPriceAtoms, command.Quantity) +
-                TradingFeeCalculator.MaximumPerContract(command.LimitPriceAtoms, feeProfile.TakerFeeRate, feeProfile.MakerFeeRate) * command.Quantity);
+                TradingFeeCalculator.MaximumPerContract(order, legacyFeeProfile) * command.Quantity);
             order.SetReservedAtoms(reservation);
             takerWallet.Reserve(reservation, now);
             AddJournal(LedgerJournalType.OrderReserve, order.Id, $"reserve:{order.Id}", now,
@@ -228,10 +249,21 @@ internal sealed class EfOrderCommandService(
 
         var affordableMakers = new HashSet<Guid>();
         var adjustedMakers = new HashSet<Guid>();
+        var plannedAvailable = wallets.ToDictionary(x => x.Key, x => x.Value.AvailableAtoms);
         foreach (var maker in eligibleDirectMakers.Concat(eligibleComplementaryMakers).DistinctBy(x => x.Id))
         {
             var held = maker.ReservedAtoms ?? (maker.Side == OrderSide.Buy ? MarketConstants.Notional(maker.LimitPriceAtoms, maker.RemainingQuantity) : 0);
-            if (maker.Side != OrderSide.Buy || ReconcileBuyReservation(maker, wallets[maker.AccountId], feeProfile.MakerFeeRate, feeProfile.Id, now))
+            if (automatic)
+            {
+                var required = maker.Side == OrderSide.Buy ? checked((maker.LimitPriceAtoms +
+                    TradingFeeCalculator.MaximumPerContract(maker, legacyFeeProfile, makerOnly: true)) * maker.RemainingQuantity) : 0;
+                var difference = required - held;
+                if (maker.Side != OrderSide.Buy || difference <= plannedAvailable[maker.AccountId])
+                { affordableMakers.Add(maker.Id); plannedAvailable[maker.AccountId] -= difference; }
+                else if (maker.AccountId == order.AccountId) affordableMakers.Add(maker.Id);
+                continue;
+            }
+            if (maker.Side != OrderSide.Buy || ReconcileBuyReservation(maker, wallets[maker.AccountId], legacyFeeProfile, now))
                 affordableMakers.Add(maker.Id);
             else if (maker.AccountId == order.AccountId)
             {
@@ -244,17 +276,36 @@ internal sealed class EfOrderCommandService(
         eligibleComplementaryMakers = eligibleComplementaryMakers.Where(x => affordableMakers.Contains(x.Id)).ToArray();
         var reservationPerContract = eligibleDirectMakers.Concat(eligibleComplementaryMakers).Append(order)
             .Where(x => x.Side == OrderSide.Buy).DistinctBy(x => x.Id)
-            .ToDictionary(x => x.Id, x => x.ReservedAtoms!.Value / x.RemainingQuantity);
+            .ToDictionary(x => x.Id, x => automatic && x.Id != order.Id ? checked(x.LimitPriceAtoms +
+                TradingFeeCalculator.MaximumPerContract(x, legacyFeeProfile, makerOnly: true)) : x.ReservedAtoms!.Value / x.RemainingQuantity);
         db.Orders.Add(order);
-        var match = supportsParticipantMint
+        AutomaticMatchResult? automaticMatch = null;
+        if (automatic)
+        {
+            automaticMatch = await MatchAutomaticAsync(market, order, eligibleDirectMakers, eligibleComplementaryMakers,
+                supportsParticipantMint, automaticPolicy, automaticCapital, wallets, positions, reservationPerContract, feeProfile,
+                selected =>
+                {
+                    foreach (var maker in makers.Where(x => x.Side == OrderSide.Buy && selected.Contains(x.Id)))
+                    {
+                        var held = maker.ReservedAtoms;
+                        if (!ReconcileBuyReservation(maker, wallets[maker.AccountId], legacyFeeProfile, now))
+                            throw new DomainException("automatic_maker_reservation_changed");
+                        if (maker.ReservedAtoms != held) adjustedMakers.Add(maker.Id);
+                    }
+                }, now, cancellationToken);
+            makers = makers.Concat(automaticMatch.Makers).ToArray();
+            now = automaticMatch.ExecutedAt;
+        }
+        var match = automaticMatch?.Match ?? (supportsParticipantMint
             ? matcher.MatchBinaryBuy(order, eligibleDirectMakers, eligibleComplementaryMakers, now,
                 executionPolicy is null ? null : (maker, price, quantity) => executionPolicy.Allow(maker, price, quantity, order.Id))
             : matcher.Match(order, eligibleDirectMakers, now,
-                executionPolicy is null ? null : (maker, price, quantity) => executionPolicy.Allow(maker, price, quantity, order.Id));
+                executionPolicy is null ? null : (maker, price, quantity) => executionPolicy.Allow(maker, price, quantity, order.Id)));
 
         foreach (var fill in match.TradeFills)
         {
-            fill.ApplyFees(feeProfile);
+            fill.ApplyFees(legacyFeeProfile, makers.Single(x => x.Id == fill.MakerOrderId), order);
             var buyerOrder = fill.BuyOrderId == order.Id ? order : makers.Single(x => x.Id == fill.BuyOrderId);
             var buyerWallet = wallets[fill.BuyerAccountId];
             var sellerAccountId = fill.SellerAccountId ?? throw new DomainException("Trade fill is missing its seller.");
@@ -286,14 +337,15 @@ internal sealed class EfOrderCommandService(
         }
 
         foreach (var execution in match.CompleteSetExecutions)
-            ApplyCompleteSetExecution(execution, collateral!, wallets, positions, reservationPerContract, feeProfile, feeWallet, now);
+            ApplyCompleteSetExecution(execution, collateral!, wallets, positions, reservationPerContract, legacyFeeProfile, feeWallet, now);
+        if (automaticMatch is not null) RecordAutomaticExecutions(order, automaticMatch, now);
 
         if (!order.IsOpen)
         {
             ReleaseRemainder(order, takerWallet, positions, now);
         }
         else if (order.Side == OrderSide.Buy)
-            ReconcileBuyReservation(order, takerWallet, feeProfile.MakerFeeRate, feeProfile.Id, now);
+            ReconcileBuyReservation(order, takerWallet, legacyFeeProfile, now);
 
         market.IncrementBookVersion(now);
         if (match.Fills.Count > 0)
@@ -313,7 +365,7 @@ internal sealed class EfOrderCommandService(
                 db.OutboxMessages.Add(OutboxMessage.CreateUser("user.order-changed", ownerUserId,
                     JsonSerializer.Serialize(new { affected.Id, affected.MarketId, affected.OutcomeId, Status = affected.Status.ToString(), affected.FilledQuantity, affected.RemainingQuantity }, PublicEventJsonOptions), now));
         await db.SaveChangesAsync(cancellationToken);
-        if (hasMarketMaker) await MarketMakingControlReadModel.EnforceAutomaticStopsAsync(db, now, cancellationToken);
+        if (hasMarketMaker && !automatic) await MarketMakingControlReadModel.EnforceAutomaticStopsAsync(db, now, cancellationToken);
         if (tx is not null) await tx.CommitAsync(cancellationToken);
         return ToResult(order, match.Fills, match.SelfTradePrevented);
     }
@@ -462,7 +514,8 @@ internal sealed class EfOrderCommandService(
     {
         var makerFill = execution.MakerFill;
         var takerFill = execution.TakerFill;
-        makerFill.ApplyFees(feeProfile); takerFill.ApplyFees(feeProfile);
+        makerFill.ApplyFees(feeProfile, execution.MakerOrder, execution.TakerOrder);
+        takerFill.ApplyFees(feeProfile, execution.MakerOrder, execution.TakerOrder);
         if (makerFill.Kind != FillKind.CompleteSetMint || takerFill.Kind != FillKind.CompleteSetMint ||
             makerFill.ExecutionGroupId != takerFill.ExecutionGroupId || makerFill.Quantity != takerFill.Quantity)
             throw new DomainException("Complete-set execution legs are inconsistent.");
@@ -519,11 +572,12 @@ internal sealed class EfOrderCommandService(
         AddJournal(LedgerJournalType.Fill, takerFill.Id, $"fill:{takerFill.Id}", now, takerEntries.ToArray());
     }
 
-    private bool ReconcileBuyReservation(Order order, WalletAccount wallet, decimal rate, Guid profileId, DateTimeOffset now)
+    private bool ReconcileBuyReservation(Order order, WalletAccount wallet, TradingFeeProfile legacyFallback, DateTimeOffset now)
     {
+        var policy = order.EffectiveFees(legacyFallback);
         var held = order.ReservedAtoms ?? MarketConstants.Notional(order.LimitPriceAtoms, order.RemainingQuantity);
         var required = checked(MarketConstants.Notional(order.LimitPriceAtoms, order.RemainingQuantity) +
-            TradingFeeCalculator.MaximumPerContract(order.LimitPriceAtoms, rate, rate) * order.RemainingQuantity);
+            TradingFeeCalculator.MaximumPerContract(order, legacyFallback, makerOnly: true) * order.RemainingQuantity);
         var difference = required - held;
         if (difference > wallet.AvailableAtoms) return false;
         if (difference > 0) wallet.Reserve(difference, now);
@@ -531,7 +585,7 @@ internal sealed class EfOrderCommandService(
         order.SetReservedAtoms(required);
         if (difference != 0)
             AddJournal(difference > 0 ? LedgerJournalType.OrderReserve : LedgerJournalType.OrderRelease, order.Id,
-                $"fee-hold:{order.Id}:{profileId}:{order.FilledQuantity}", now,
+                $"fee-hold:{order.Id}:{policy.ProfileId}:{order.FilledQuantity}", now,
                 (wallet.Id, LedgerBucket.Available, -difference), (wallet.Id, LedgerBucket.Reserved, difference));
         return true;
     }
@@ -641,8 +695,11 @@ internal sealed class EfOrderCommandService(
                 .OrderBy(fill => fill.CreatedAt).ThenBy(fill => fill.MatchSequence).ThenBy(fill => fill.ExecutionIndex)
                 .Select(x => new FillResult(x.Id, x.PriceAtoms, x.Quantity, x.GrossAtoms,
                     x.BuyOrderId == order.Id ? x.BuyerFeeAtoms : x.SellerFeeAtoms,
-                    order.Id == x.MakerOrderId ? x.MakerFeeRate : x.TakerFeeRate,
-                    x.FeeProfileId, x.FeeProfileRevision, x.MakerFeeRate, x.TakerFeeRate)).ToArray());
+                    (x.BuyOrderId == order.Id ? x.BuyerAppliedFeeRate : x.SellerAppliedFeeRate)
+                        ?? (order.Id == x.MakerOrderId ? x.MakerFeeRate : x.TakerFeeRate),
+                    (x.BuyOrderId == order.Id ? x.BuyerFeeProfileId : x.SellerFeeProfileId) ?? x.FeeProfileId,
+                    (x.BuyOrderId == order.Id ? x.BuyerFeeProfileRevision : x.SellerFeeProfileRevision) ?? x.FeeProfileRevision,
+                    x.MakerFeeRate, x.TakerFeeRate)).ToArray());
 }
 
 public static class MarketTransactionLock

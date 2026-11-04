@@ -1,5 +1,7 @@
 # Central Market Making contract
 
+The 2026-11-04 [Automatic (Smart MM + P2P) extension](automatic-market-making-contract.md) adds per-market modes alongside this unchanged Classic quote path. Its pricing/risk authorization, new simple-fee policy and coordinated deployment are recorded in [ADR 0007](adr/0007-smart-automatic-trading.md). Do not confuse LMSR with the independently sourced automatic valuations below.
+
 This contract implements the operator's Market Making specification dated 2026-10-09. [ADR 0003](adr/0003-central-market-making.md) records the approved risk design. Central settings supplement the existing [isolated capital and fair-value pilot](market-maker-pilot.md).
 
 ## Permission and readiness

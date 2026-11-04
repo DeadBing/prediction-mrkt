@@ -45,8 +45,11 @@ import { mapMarketMakingSnapshot, type BackendMarketMakingSnapshot } from "./mar
 import { createMockMarketMakingSnapshot } from "./market-making-mock";
 import { createMockTradingFeeSnapshot } from "./trading-fees-mock";
 import type { TradingFeeSnapshot } from "./trading-fees";
+import type { AutomaticSnapshot } from "./automatic-market-making";
+import { createMockAutomaticSnapshot } from "./automatic-market-making-mock";
 
 class MockAdminApi implements AdminApi {
+  async getAutomaticMarketMaking() { return createMockAutomaticSnapshot(); }
   async getTradingFees() { return createMockTradingFeeSnapshot(); }
   async getMarketMaking() { return createMockMarketMakingSnapshot(); }
   async getDashboard(): Promise<DashboardData> {
@@ -215,6 +218,7 @@ class HttpAdminApi implements AdminApi {
   getTradingFees() { return this.request<TradingFeeSnapshot>("/admin/trading-fees"); }
 
   async getMarketMaking() { return mapMarketMakingSnapshot(await this.request<BackendMarketMakingSnapshot>("/admin/market-making")); }
+  getAutomaticMarketMaking() { return this.request<AutomaticSnapshot>("/admin/automatic-market-making"); }
 
   async clientData<T>(resource: string, query: string) {
     // A platform administrator may narrow every client view to one white label; the API ignores the filter for a
