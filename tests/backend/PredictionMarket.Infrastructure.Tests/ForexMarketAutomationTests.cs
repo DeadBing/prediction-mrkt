@@ -324,17 +324,6 @@ public sealed class ForexMarketAutomationTests
         ],"status":"ok"}
         """;
 
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
-    private sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-        public void Advance(TimeSpan value) => now += value;
-    }
-
     private sealed record CandleSnapshot(
         Guid Id,
         DateTimeOffset WindowStart,

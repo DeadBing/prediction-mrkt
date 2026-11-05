@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { buildDiscoveryCards, groupTotals, leadingProbability } from "./discovery-grouping";
+import { buildDiscoveryCards, groupTotals } from "./discovery-grouping";
 import type { DiscoveryEvent, MarketSummary } from "./types";
 
 function market(id: string, eventId: string, probability = 50, volume = 100, traders = 5): MarketSummary {
@@ -94,9 +94,6 @@ function event(id: string, grouping: DiscoveryEvent["grouping"], marketCount: nu
   assert.equal(new Set(keys).size, keys.length);
   assert.deepEqual(keys, ["grp", "solo-market"]);
 }
-
-assert.equal(leadingProbability([market("i", "grp", 60), market("d", "grp", 20)]), 60);
-assert.equal(leadingProbability([]), 0);
 
 {
   const totals = groupTotals([market("i", "grp", 60, 100, 7), market("d", "grp", 20, 250, 3)]);

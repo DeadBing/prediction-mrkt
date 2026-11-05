@@ -277,26 +277,12 @@ export function derivedVariableNames(): string[] {
   return Object.keys(derivedVariables(paletteFromConstructor(defaultConstructorColors)));
 }
 
-/** Reads a stored palette back into the six constructor fields, so an existing brand can be reopened. */
-export function constructorColorsFromPalette(palette: WhiteLabelPalette): ConstructorColors {
-  return {
-    background: palette.background,
-    surface: palette.surface,
-    accent: palette.accent,
-    accentContrast: palette.accentContrast,
-    textPrimary: palette.textPrimary,
-    border: palette.border,
-  };
-}
-
 export interface BrandFields {
   name: string;
   logoUrl: string;
   faviconUrl: string;
   supportEmail: string;
 }
-
-export const emptyBrandFields: BrandFields = { name: "", logoUrl: "", faviconUrl: "", supportEmail: "" };
 
 /**
  * Client-side validation that mirrors the aggregate's rules, so a person is told what is wrong before a request is

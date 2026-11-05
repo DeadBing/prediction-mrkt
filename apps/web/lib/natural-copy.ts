@@ -203,11 +203,6 @@ export function naturalThresholdSourceLabel(source: NaturalThresholdSource, loca
       : "источник был недоступен и предыдущего расчёта не было, использовано резервное значение";
 }
 
-export function naturalProbabilitySourceLabel(source: NaturalProbabilitySource, locale: NaturalLocale): string {
-  if (locale === "en") return source === "Ensemble" ? "Ensemble" : "Fallback";
-  return source === "Ensemble" ? "Ансамбль" : "Резервное значение";
-}
-
 /**
  * Why a published probability is a declared fallback rather than an ensemble estimate. The provider's own diagnostic
  * stays in `fallbackDetail` and is never shown to a reader as if it were part of the contract.

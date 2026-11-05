@@ -407,11 +407,6 @@ public sealed class SettlementChallengeWindowTests
         Assert.Empty(ids);
     }
 
-    private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => utcNow;
-    }
-
     private sealed record EconomicGroup(
         IReadOnlyList<Market> Markets,
         IReadOnlyList<MarketResolution> Resolutions);

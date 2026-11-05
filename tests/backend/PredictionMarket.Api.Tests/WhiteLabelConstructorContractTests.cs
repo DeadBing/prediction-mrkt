@@ -358,11 +358,6 @@ public sealed class WhiteLabelConstructorContractTests
     private static string? ErrorCode(IResult result) =>
         Body(result).TryGetProperty("error", out var error) ? error.GetString() : null;
 
-    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
     private sealed class TestMediaStorage : IMediaStorage
     {
         public string? ObjectName { get; private set; }

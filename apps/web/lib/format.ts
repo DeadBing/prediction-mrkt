@@ -1,4 +1,4 @@
-import { localeTag, pick, type Locale } from "./locale";
+import { localeTag, type Locale } from "./locale";
 
 function vusdFormatter(locale: Locale) {
   return new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 0, maximumFractionDigits: 2 });
@@ -35,10 +35,4 @@ export function formatContractPrice(value: number, locale: Locale): string {
 
 export function formatProbability(value: number): string {
   return `${Math.round(value)}%`;
-}
-
-export function formatSignedPercent(value: number, locale: Locale): string {
-  const sign = value > 0 ? "+" : "";
-  const formatted = new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
-  return `${sign}${formatted} ${pick(locale, "п.п.", "pp")}`;
 }

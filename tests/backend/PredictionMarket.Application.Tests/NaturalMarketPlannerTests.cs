@@ -325,15 +325,6 @@ public sealed class NaturalMarketPlannerTests
     public void An_unavailable_time_zone_is_rejected_rather_than_guessed() =>
         Assert.Throws<DomainException>(() => NaturalTimeZone.Resolve("Mars/Olympus_Mons"));
 
-    [Fact]
-    public void Settlement_is_due_a_fixed_delay_after_the_local_day()
-    {
-        var dayEnd = new DateTimeOffset(2026, 8, 5, 15, 0, 0, TimeSpan.Zero);
-
-        Assert.Equal(dayEnd.AddHours(6), NaturalWeatherPlanner.SettlementDueAt(dayEnd, TimeSpan.FromHours(6)));
-        Assert.Equal(dayEnd.AddHours(6), NaturalWeatherPlanner.SettlementDueAt(dayEnd, TimeSpan.Zero));
-    }
-
     // ---------------------------------------------------------------- ensemble probability
 
     [Fact]

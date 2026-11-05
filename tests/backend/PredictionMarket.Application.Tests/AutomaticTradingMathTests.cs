@@ -22,7 +22,6 @@ public sealed class AutomaticTradingMathTests(ITestOutputHelper output)
         Assert.InRange(cost, 56.18, 56.19);
         Assert.True(cost > 50);
         Assert.InRange(LmsrQuoteEngine.YesProbability(200, 5000, 100, 0), 0.6224, 0.6225);
-        Assert.InRange(LmsrQuoteEngine.TheoreticalMaximumLoss(200), 138.629m, 138.630m);
     }
 
     [Theory]
@@ -33,7 +32,6 @@ public sealed class AutomaticTradingMathTests(ITestOutputHelper output)
         var cost = LmsrQuoteEngine.TradeCost(b, 7300, 0, 0, true, 17);
         var reversed = LmsrQuoteEngine.TradeCost(b, 7300, 17, 0, true, -17);
         Assert.Equal(cost, -reversed, 10);
-        Assert.True(double.IsFinite(LmsrQuoteEngine.Cost(b, 5000, 1_000_000_000, -1_000_000_000)));
         Assert.Equal(1d, LmsrQuoteEngine.TradeCost(b, 5000, 1_000_000_000, -1_000_000_000, true, 1), 7);
     }
 

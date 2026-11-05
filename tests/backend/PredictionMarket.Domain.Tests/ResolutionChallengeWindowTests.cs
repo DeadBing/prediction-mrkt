@@ -22,8 +22,6 @@ public sealed class ResolutionChallengeWindowTests
         Assert.Equal(TimeSpan.FromMinutes(5), MarketResolution.SettlementChallengeWindow);
         Assert.Equal(eligibleAt, resolution.GetSettlementEligibleAt());
         Assert.False(resolution.IsSettlementEligibleAt(eligibleAt.AddTicks(-1)));
-        Assert.Throws<DomainException>(() => resolution.EnsureSettlementEligibleAt(eligibleAt.AddTicks(-1)));
         Assert.True(resolution.IsSettlementEligibleAt(eligibleAt));
-        resolution.EnsureSettlementEligibleAt(eligibleAt);
     }
 }

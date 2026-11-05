@@ -31,9 +31,6 @@ public static class AutomaticMarketPolicy
         return Resolve(await ReadBaselineAsync(db, ct), profiles, categoryId, market.Id);
     }
 
-    public static async Task<AutomaticTradingOptions> DefaultsAsync(PredictionMarketDbContext db, CancellationToken ct)
-        => (await ReadBaselineAsync(db, ct)).Defaults;
-
     public static async Task<AutomaticPolicyBaseline> ReadBaselineAsync(PredictionMarketDbContext db, CancellationToken ct)
     {
         var setting = await db.SystemTradingSettings.AsNoTracking().SingleOrDefaultAsync(x => x.Id == 1, ct);

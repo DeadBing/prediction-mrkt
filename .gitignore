@@ -55,3 +55,6 @@ appsettings.*.local.json
 *.backup
 *.bak
 *.sql.gz
+
+# Crash dumps from Windows tools (Cygwin/MSYS)
+*.stackdump

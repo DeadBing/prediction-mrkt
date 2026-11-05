@@ -245,41 +245,53 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
 
     public async Task ReturnSettledAsync(int maxMarkets, CancellationToken cancellationToken = default)
     {
+        // A void resolution finishes as Cancelled rather than Settled, but pays the risk wallet in the same way.
+        // AbandonUnopened is also Cancelled; the exposure checks below keep any market with remaining positions,
+        // reservations or orders from being swept.
         var ids = await db.MarketMakerCapitals.AsNoTracking().Where(x =>
-            db.Markets.Any(m => m.Id == x.MarketId && m.Status == MarketStatus.Settled) &&
+            db.Markets.Any(m => m.Id == x.MarketId && (m.Status == MarketStatus.Settled || m.Status == MarketStatus.Cancelled)) &&
             (x.ReturnedAt == null || db.WalletAccounts.Any(w => w.Id == x.AccountId && w.AvailableAtoms > 0)))
             .OrderBy(x => x.MarketId).Select(x => x.MarketId).Take(Math.Clamp(maxMarkets, 1, 100)).ToArrayAsync(cancellationToken);
+        DomainException? deferred = null;
         foreach (var marketId in ids)
         {
-            await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
-            await PlatformSafetyGate.AcquireSharedAndEnsureOperationalAsync(db, cancellationToken);
-            await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
-            db.ChangeTracker.Clear();
-            var market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken);
-            if (market?.Status != MarketStatus.Settled) continue;
-            await MarketMakingControlReadModel.AcquireExecutionLockAsync(db, cancellationToken);
-            var capital = await db.MarketMakerCapitals.SingleAsync(x => x.MarketId == marketId, cancellationToken);
-            var treasuryId = await db.WalletAccounts.Where(x => x.Kind == WalletAccountKind.Treasury).Select(x => x.Id).SingleAsync(cancellationToken);
-            var wallets = await LockWalletsAsync([treasuryId, capital.AccountId], cancellationToken);
-            var wallet = wallets[capital.AccountId];
-            if (wallet.ReservedAtoms != 0 || await db.Positions.AnyAsync(x => x.AccountId == wallet.Id && (x.Quantity != 0 || x.ReservedQuantity != 0), cancellationToken) ||
-                await db.Orders.AnyAsync(x => x.AccountId == wallet.Id && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled), cancellationToken))
-                throw new DomainException("mm_capital_reservations_remain");
-            var amount = wallet.AvailableAtoms;
-            if (capital.ReturnedAt.HasValue && amount == 0) continue;
-            var now = clock.GetUtcNow();
-            Transfer(wallet, wallets[treasuryId], amount, LedgerJournalType.Adjustment,
-                $"mm-capital:return:{marketId}:{capital.ReturnedAtoms}:{amount}", now);
-            capital.RecordReturn(amount, now);
-            var config = await db.MarketMakerConfigs.SingleAsync(x => x.MarketId == marketId, cancellationToken);
-            config.Update(false, config.SpreadAtoms, config.Levels, config.LevelSpacingAtoms, config.QuoteSize,
-                config.MaxCashBudgetAtoms, config.MaxInventoryPerOutcome, now);
-            db.OutboxMessages.Add(OutboxMessage.CreateSystem("system.mm-capital-returned",
-                JsonSerializer.Serialize(new { marketId, amount, capital.ReturnedAtoms, capital.FinalLossAtoms }), now));
-            await db.SaveChangesAsync(cancellationToken);
-            if (tx is not null) await tx.CommitAsync(cancellationToken);
-            db.ChangeTracker.Clear();
+            // One market that cannot be swept yet must not hold back the returns of every later market in the batch.
+            try { await ReturnMarketAsync(marketId, cancellationToken); }
+            catch (DomainException exception) { deferred ??= exception; }
+            finally { db.ChangeTracker.Clear(); }
         }
+        if (deferred is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(deferred).Throw();
+    }
+
+    private async Task ReturnMarketAsync(Guid marketId, CancellationToken cancellationToken)
+    {
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await PlatformSafetyGate.AcquireSharedAndEnsureOperationalAsync(db, cancellationToken);
+        await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+        db.ChangeTracker.Clear();
+        var market = await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken);
+        if (market?.Status is not (MarketStatus.Settled or MarketStatus.Cancelled)) return;
+        await MarketMakingControlReadModel.AcquireExecutionLockAsync(db, cancellationToken);
+        var capital = await db.MarketMakerCapitals.SingleAsync(x => x.MarketId == marketId, cancellationToken);
+        var treasuryId = await db.WalletAccounts.Where(x => x.Kind == WalletAccountKind.Treasury).Select(x => x.Id).SingleAsync(cancellationToken);
+        var wallets = await LockWalletsAsync([treasuryId, capital.AccountId], cancellationToken);
+        var wallet = wallets[capital.AccountId];
+        if (wallet.ReservedAtoms != 0 || await db.Positions.AnyAsync(x => x.AccountId == wallet.Id && (x.Quantity != 0 || x.ReservedQuantity != 0), cancellationToken) ||
+            await db.Orders.AnyAsync(x => x.AccountId == wallet.Id && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled), cancellationToken))
+            throw new DomainException("mm_capital_reservations_remain");
+        var amount = wallet.AvailableAtoms;
+        if (capital.ReturnedAt.HasValue && amount == 0) return;
+        var now = clock.GetUtcNow();
+        Transfer(wallet, wallets[treasuryId], amount, LedgerJournalType.Adjustment,
+            $"mm-capital:return:{marketId}:{capital.ReturnedAtoms}:{amount}", now);
+        capital.RecordReturn(amount, now);
+        var config = await db.MarketMakerConfigs.SingleAsync(x => x.MarketId == marketId, cancellationToken);
+        config.Update(false, config.SpreadAtoms, config.Levels, config.LevelSpacingAtoms, config.QuoteSize,
+            config.MaxCashBudgetAtoms, config.MaxInventoryPerOutcome, now);
+        db.OutboxMessages.Add(OutboxMessage.CreateSystem("system.mm-capital-returned",
+            JsonSerializer.Serialize(new { marketId, amount, capital.ReturnedAtoms, capital.FinalLossAtoms }), now));
+        await db.SaveChangesAsync(cancellationToken);
+        if (tx is not null) await tx.CommitAsync(cancellationToken);
     }
 
     private async Task<long> UsedRiskAsync(CancellationToken ct) =>

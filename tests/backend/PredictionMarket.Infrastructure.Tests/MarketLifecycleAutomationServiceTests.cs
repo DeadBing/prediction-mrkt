@@ -167,11 +167,6 @@ public sealed class MarketLifecycleAutomationServiceTests
             OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_000, 1,
             Guid.NewGuid(), bookSequence, Now.AddMinutes(-10));
 
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
     private sealed class RejectingOrderCommands : IOrderCommandService
     {
         public Task<PlaceOrderResult> PlaceAsync(PlaceOrderCommand command, CancellationToken cancellationToken = default) =>

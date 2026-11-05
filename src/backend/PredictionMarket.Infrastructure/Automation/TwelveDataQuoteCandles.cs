@@ -217,12 +217,6 @@ public static class TwelveDataRecoveryPlanner
         return now < boundary + grace;
     }
 
-    /// <summary>While connected, only explicit/omitted subscription failures use REST; a disconnect fails all desired symbols over.</summary>
-    public static IReadOnlySet<string> SelectSymbols(IEnumerable<string> desired,
-        TwelveDataSubscriptionSnapshot snapshot) => snapshot.Connected
-        ? new HashSet<string>(snapshot.FailedSymbols, StringComparer.Ordinal)
-        : new HashSet<string>(desired, StringComparer.Ordinal);
-
     /// <summary>Closed DB gaps are repaired for every desired symbol, including a symbol active on the current WS session.</summary>
     public static IReadOnlySet<string> SelectClosedGapSymbols(IEnumerable<string> desired) =>
         new HashSet<string>(desired, StringComparer.Ordinal);

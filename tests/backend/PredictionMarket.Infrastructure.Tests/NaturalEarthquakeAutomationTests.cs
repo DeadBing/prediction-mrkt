@@ -662,6 +662,33 @@ public sealed class NaturalEarthquakeAutomationTests
         });
     }
 
+    /// <summary>
+    /// A count is an aggregate. A feature that both confirmations return but the parser cannot read may be a quake of the
+    /// traded month, so it makes the period retryable rather than resolving the count question with a lower number.
+    /// </summary>
+    [Fact]
+    public async Task An_unreadable_row_in_the_confirmed_period_is_retried_instead_of_resolving_a_lower_count()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(JustAfterMonthStart);
+        var catalogue = await CreateOccurrenceAsync(db, clock);
+        clock.Set(AfterMonthEnd);
+        await CreateService(db, catalogue, clock).RunMarketCycleAsync();
+
+        catalogue.ConfirmedUnreadableRows = 1;
+        clock.Set(ResolutionBoundary.AddMinutes(1));
+        var attempt = await CreateService(db, catalogue, clock).RunMarketCycleAsync();
+
+        Assert.Equal(0, attempt.OccurrencesResolved);
+        Assert.Equal(1, attempt.Retried);
+        var occurrence = await db.NaturalEarthquakeOccurrences.AsNoTracking().SingleAsync(x => x.PeriodStart == PeriodStart);
+        Assert.Equal(NaturalOccurrenceStatus.AwaitingObservation, occurrence.Status);
+        Assert.Contains("could not be read", occurrence.LastError);
+        Assert.Null(occurrence.CountResult);
+        Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
+    }
+
     [Fact]
     public async Task A_month_without_a_qualifying_quake_resolves_both_questions_to_no()
     {
@@ -991,20 +1018,14 @@ public sealed class NaturalEarthquakeAutomationTests
             catalogue, NaturalCountryLocator.Shared, configuration ?? Settings(), clock,
             NullLogger<EfNaturalEarthquakeAutomationService>.Instance);
 
-    private sealed class MutableClock(DateTimeOffset now) : TimeProvider
-    {
-        private DateTimeOffset _now = now;
-        public override DateTimeOffset GetUtcNow() => _now;
-        public void Set(DateTimeOffset value) => _now = value;
-        public void Advance(TimeSpan delta) => _now = _now.Add(delta);
-    }
-
     private sealed class StubCatalogue : INaturalEarthquakeProvider
     {
         public string Name => "usgs";
         public IReadOnlyList<NaturalEarthquakeReading> Readings { get; set; } = [];
         public string? WindowError { get; set; }
         public string? ConfirmedError { get; set; }
+        /// <summary>Simulates confirmed reads that both contain features the parser could not read.</summary>
+        public int ConfirmedUnreadableRows { get; set; }
 
         /// <summary>Simulates the provider refusing a window that would exceed its result limit.</summary>
         public TimeSpan? TruncateWindowsLongerThan { get; set; }
@@ -1027,8 +1048,8 @@ public sealed class NaturalEarthquakeAutomationTests
         {
             ConfirmedFetches++;
             if (ConfirmedError is not null) return Task.FromResult(NaturalEarthquakeFetchResult.Retryable(ConfirmedError));
-            return Task.FromResult(Slice(startInclusive, endExclusive, minimumMagnitude, "mock://primary",
-                "mock://verification"));
+            var slice = Slice(startInclusive, endExclusive, minimumMagnitude, "mock://primary", "mock://verification");
+            return Task.FromResult(ConfirmedUnreadableRows == 0 ? slice : slice with { UnreadableRows = ConfirmedUnreadableRows });
         }
 
         private NaturalEarthquakeFetchResult Slice(DateTimeOffset startInclusive, DateTimeOffset endExclusive,

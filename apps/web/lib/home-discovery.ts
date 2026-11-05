@@ -1,4 +1,4 @@
-import type { MarketStatus, MarketSummary } from "./types";
+import type { MarketSummary } from "./types";
 import type { DiscoveryEvent } from "./types";
 import { buildDiscoveryCards, groupTotals } from "./discovery-grouping";
 import { discoveryMarketMatchesQuery } from "./grouped-market-copy";
@@ -49,8 +49,6 @@ export function selectFilteredDiscoveryCards(
 }
 
 
-const LIVE_STATUSES = new Set<MarketStatus>(["scheduled", "open"]);
-
 /**
  * Home lists only live windows. Settled, resolving, and other historical rows stay off the catalogue;
  * a participant opens them from the profile or portfolio.
@@ -83,8 +81,4 @@ export function sumVolume24h(markets: readonly Pick<MarketSummary, "volume24h">[
     total += market.volume24h;
   }
   return Math.round(total * 10_000) / 10_000;
-}
-
-export function isLiveDiscoveryStatus(status: MarketStatus): boolean {
-  return LIVE_STATUSES.has(status);
 }

@@ -161,9 +161,4 @@ public sealed class MarketHistoryQueryServiceTests
     private static Order Buy(Market market, Outcome outcome, int price, long quantity, long sequence, DateTimeOffset at) =>
         Order.Create(Guid.NewGuid(), market.Id, outcome.Id, OrderSide.Buy, OrderTimeInForce.GoodTillCancelled,
             OrderSource.Limit, price, quantity, Guid.NewGuid(), sequence, at);
-
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
 }

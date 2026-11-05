@@ -352,11 +352,6 @@ public sealed class FootballOddsProviderTests
             await db.FootballOddsMonthlyCreditUsages.AsNoTracking().Select(x => x.CreditsUsed).SingleAsync());
     }
 
-    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
     private sealed class RecordingHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
     {
         public Uri? LastRequestUri { get; private set; }

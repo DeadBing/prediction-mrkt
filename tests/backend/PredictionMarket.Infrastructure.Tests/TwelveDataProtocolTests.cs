@@ -381,10 +381,4 @@ public sealed class TwelveDataProtocolTests
         Assert.False(daily.TryAcquireBackground(1, out _));
         Assert.True(daily.TryAcquire(2, out _));
     }
-
-    private sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-        public void Advance(TimeSpan amount) => now += amount;
-    }
 }

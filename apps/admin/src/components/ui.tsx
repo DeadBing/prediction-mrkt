@@ -66,31 +66,6 @@ export function SectionHeading({ title, description, action }: { title: string; 
   );
 }
 
-export function Sparkline({ points, tone = "info", id, label = "Динамика показателя" }: { points: number[]; tone?: Tone; id: string; label?: string }) {
-  const width = 120;
-  const height = 38;
-  const min = Math.min(...points);
-  const max = Math.max(...points);
-  const range = Math.max(max - min, 1);
-  const coords = points
-    .map((point, index) => `${(index / (points.length - 1)) * width},${height - ((point - min) / range) * (height - 5) - 2}`)
-    .join(" ");
-  const area = `0,${height} ${coords} ${width},${height}`;
-
-  return (
-    <svg className={`sparkline sparkline--${tone}`} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={label}>
-      <defs>
-        <linearGradient id={`spark-${id}`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="currentColor" stopOpacity=".22" />
-          <stop offset="1" stopColor="currentColor" stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      <polygon points={area} fill={`url(#spark-${id})`} stroke="none" />
-      <polyline points={coords} fill="none" vectorEffect="non-scaling-stroke" stroke="currentColor" strokeWidth="1.8" />
-    </svg>
-  );
-}
-
 export function LineChart({
   points,
   id,
@@ -142,13 +117,5 @@ export function Stat({ label, value, hint, tone }: { label: string; value: strin
       <strong>{value}</strong>
       {hint ? <small>{hint}</small> : null}
     </div>
-  );
-}
-
-export function IconButton({ label, icon }: { label: string; icon: IconName }) {
-  return (
-    <button className="icon-button" type="button" aria-label={label} title={label}>
-      <Icon name={icon} width={18} height={18} />
-    </button>
   );
 }

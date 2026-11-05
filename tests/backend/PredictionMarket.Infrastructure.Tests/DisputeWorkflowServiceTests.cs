@@ -356,9 +356,4 @@ public sealed class DisputeWorkflowServiceTests
 
         public ValueTask DisposeAsync() => Db.DisposeAsync();
     }
-
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
 }

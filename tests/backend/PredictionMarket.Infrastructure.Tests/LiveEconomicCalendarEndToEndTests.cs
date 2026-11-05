@@ -202,11 +202,6 @@ public sealed class LiveEconomicCalendarEndToEndTests(ITestOutputHelper output)
         db.ChangeTracker.Clear();
     }
 
-    private sealed class MutableClock(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
     private sealed class LiveDatabase(string adminConnectionString, string testConnectionString, string databaseName)
         : IAsyncDisposable
     {
