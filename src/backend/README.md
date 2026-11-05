@@ -39,6 +39,8 @@ Useful environment overrides use standard .NET configuration names:
 
 The maintenance loop runs platform-safety reconciliation, hourly maintenance, scheduled lifecycle, market-maker refresh and settlement in series, each isolated: a failure or deadline in one step is logged and the later steps still run. Settlement is withheld for a tick only when the platform-safety state could not be read or is stopped.
 
+Before a market-maker refresh reaches provider I/O, a short transaction persists its queue-attempt timestamp without renewing its quote heartbeat. After a batch deadline or Worker restart, other older markets are selected first; a slow provider cannot indefinitely occupy the head of the queue. All attempt locks are released before fetching data, and cancelled work still propagates cancellation and lets existing quotes expire by heartbeat TTL.
+
 ## Forex and CFD automation
 
 Optional Forex/CFD automation supports the exact `EUR-USD` and `XAU-USD` Twelve Data allowlist and UTC `1h`, `1d`, `1mo`, and `1y` windows. It is disabled by default. It reuses the safe automation/lifecycle/settlement path above; trading ends at 70% of the actual calendar duration, while observation continues to the boundary. Missing provider data remains retryable rather than becoming an automatic void. See `docs/forex-cfd-market-contract.md` for the normative contract.

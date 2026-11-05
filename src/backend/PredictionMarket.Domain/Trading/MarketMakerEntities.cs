@@ -59,6 +59,8 @@ public sealed class MarketMakerState
     public int ConsecutiveErrors { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
     public static MarketMakerState Create(Guid marketId, DateTimeOffset now) => new(marketId, now);
+    // Queue progress is independent from the successful heartbeat that authorizes existing quotes.
+    public void RecordAttempt(DateTimeOffset now) => UpdatedAt = now;
     public long BeginRefresh(DateTimeOffset now) { LastRefreshVersion = checked(LastRefreshVersion + 1); UpdatedAt = now; return LastRefreshVersion; }
     public void RecordSuccess(long bookVersion, DateTimeOffset now)
     {

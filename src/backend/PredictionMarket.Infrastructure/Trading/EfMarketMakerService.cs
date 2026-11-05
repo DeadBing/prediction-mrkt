@@ -375,6 +375,9 @@ internal sealed class EfMarketMakerService(
         var refreshed = 0; var halted = 0; var skipped = 0; var failed = 0;
         foreach (var id in ids)
         {
+            // Commit scheduling progress before provider I/O. If the shared batch deadline expires, a restarted
+            // worker must select the remaining older markets instead of getting stuck on this same provider read.
+            await RecordRefreshAttemptAsync(id, cancellationToken);
             var result = await RefreshMarketAsync(id, cancellationToken); db.ChangeTracker.Clear();
             if (result.Error is not null) failed++;
             else if (result.Halted) halted++;
@@ -382,6 +385,26 @@ internal sealed class EfMarketMakerService(
             else skipped++;
         }
         return new MarketMakerBatchResult(refreshed, halted, skipped, failed);
+    }
+
+    private async Task RecordRefreshAttemptAsync(Guid marketId, CancellationToken cancellationToken)
+    {
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken) : null;
+        await PlatformSafetyGate.AcquireSharedAsync(db, cancellationToken);
+        await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
+        db.ChangeTracker.Clear();
+        if (await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken) is null) return;
+        var state = await db.MarketMakerStates.SingleOrDefaultAsync(x => x.MarketId == marketId, cancellationToken);
+        if (state is null)
+        {
+            state = MarketMakerState.Create(marketId, clock.GetUtcNow());
+            db.MarketMakerStates.Add(state);
+        }
+        state.RecordAttempt(clock.GetUtcNow());
+        await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        db.ChangeTracker.Clear();
     }
 
     private async Task<MarketMakerCapital> RequireCapitalAsync(Guid marketId, Guid accountId, CancellationToken ct)
