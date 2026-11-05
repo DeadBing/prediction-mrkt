@@ -174,3 +174,26 @@ test("an unreachable reference feed is stated, never drawn", async ({ page }) =>
   await expect(hourly.locator(".reference-mini-note")).toContainText("сейчас недоступна");
   await expect(hourly.locator(".reference-mini svg")).toHaveCount(0);
 });
+
+test("a transient Binance history failure recovers without reloading", async ({ page }) => {
+  let btcRequests = 0;
+  await page.clock.install();
+  await page.route("https://data-api.binance.vision/api/v3/klines**", async (route) => {
+    const btc = new URL(route.request().url()).searchParams.get("symbol") === "BTCUSDT";
+    if (btc && ++btcRequests === 1) return route.fulfill({ status: 503, body: "unavailable" });
+    const minute = Math.floor(await page.evaluate(() => Date.now()) / 60_000) * 60_000;
+    const price = btc ? "118600" : "3501";
+    const rows = Array.from({ length: 61 }, (_, index) => {
+      const at = minute - (60 - index) * 60_000;
+      return [at, price, price, price, price, "1", at + 59_999];
+    });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(rows) });
+  });
+  await page.routeWebSocket(/data-stream\.binance\.vision/, () => undefined);
+  await page.goto("/");
+  const hourly = page.locator(".market-grid > article").filter({ has: page.locator(".hourly-window") }).first();
+  await expect(hourly.locator(".reference-mini-note")).toContainText("сейчас недоступна");
+  await page.clock.runFor(5_000);
+  await expect(hourly.locator(".reference-mini-head")).toContainText("118");
+  expect(btcRequests).toBe(2);
+});

@@ -39,6 +39,8 @@ Native provider daily/monthly timestamps are not used as UTC evidence. Daily, mo
 
 There is no Binance-equivalent free public WebSocket for real `EUR-USD` or `XAU-USD`. Display and resolution stay on Twelve Data. A second feed may be added later only as a signed display overlay; it must not become strike, resolution, or settlement evidence.
 
+Home discovery mini charts follow the same completed-close timestamp rule as the market chart: the Close of a 15-minute candle belongs at its end, while persisted and live display ticks retain their actual timestamps. They request history initially and on a hub reconnect, and poll it every 30 seconds when no fresh live tick is available, so REST fallback and an initially empty window can recover without reloading the page. Requests never overlap for one card; late HTTP replies merge with newer live ticks. Empty history is reported as unavailable rather than an endless loading indicator; a single real quote shows its price without a fabricated series. A future card starts its feed at `opensAt`; feeds, pending requests and retry timers stop at `closesAt` or unmount. These are display-only reads and do not change strike, evidence or resolution.
+
 ## Trading, resolution, and settlement
 
 Trading closes after exactly 70% of the actual window duration. Month and year cutoffs therefore use their real calendar lengths, including leap years. The market remains `Open` but read-only until observation ends; status alone never determines order acceptance.

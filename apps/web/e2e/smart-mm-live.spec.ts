@@ -13,6 +13,10 @@ let preview: ChildProcess;
 let yesPrice = 5200;
 let received: Record<string, unknown> | null = null;
 let csrfHeader: string | undefined;
+let referenceScenario: "future" | "forex" | null = null;
+let referenceNow = 0;
+
+test.beforeEach(() => { referenceScenario = null; });
 
 function market() {
   return {
@@ -30,6 +34,15 @@ function market() {
       feeModel: "ExecutedNotional", tradingFeeRate: .02 },
     smartMmQuote: { yesOutcomeId: yesId, noOutcomeId: noId, yesMarginalPriceAtoms: yesPrice,
       noMarginalPriceAtoms: 10000 - yesPrice, updatedAt: new Date().toISOString() },
+    ...(referenceScenario ? {
+      template: "PriceDirection", status: referenceScenario === "future" ? "Scheduled" : "Open",
+      sourceProvider: referenceScenario === "future" ? "binance" : "twelvedata",
+      sourceSymbol: referenceScenario === "future" ? "BTC-USDT" : "EUR-USD", sourceInterval: "1h",
+      strikePrice: referenceScenario === "future" ? 118_500 : 1.1,
+      opensAt: new Date(referenceScenario === "future" ? referenceNow + 60_000 : referenceNow - 600_000).toISOString(),
+      closesAt: new Date(referenceNow + 3_660_000).toISOString(),
+      tradingClosesAt: new Date(referenceNow + 2_520_000).toISOString(),
+    } : {}),
   };
 }
 
@@ -47,6 +60,13 @@ test.beforeAll(async () => {
     const path = new URL(request.url ?? "/", apiUrl).pathname;
     if (path === `/api/markets/${marketId}`) return response.end(JSON.stringify(market()));
     if (path === `/api/markets/${marketId}/book`) return response.end(JSON.stringify(book()));
+    if (path === "/api/markets") return response.end(JSON.stringify([market()]));
+    if (path === "/api/home") return response.end(JSON.stringify({
+      categories: [{ id: "category", slug: "other", title: "Other" }], featuredMarkets: [market()],
+    }));
+    if (path === "/api/leaderboard") return response.end(JSON.stringify({
+      season: { id: "season", title: "Test season", startsAt: new Date().toISOString(), endsAt: null }, entries: [],
+    }));
     if (path === "/api/catalog/categories") return response.end(JSON.stringify([{ id: "category", slug: "other", title: "Other" }]));
     if (path === "/api/catalog/events") return response.end(JSON.stringify([{ id: "event", categoryId: "category",
       slug: "smart-mm-test", title: "Smart MM test", description: null, imageUrl: null, startsAt: null,
@@ -80,6 +100,66 @@ test.beforeAll(async () => {
     preview.on("error", error => { clearTimeout(timer); reject(error); });
     preview.on("exit", code => { clearTimeout(timer); reject(new Error(`Smart MM preview exited: ${code}`)); });
   });
+});
+
+test("a future discovery card starts and stops its feed without catalogue navigation", async ({ page, context }) => {
+  referenceScenario = "future";
+  referenceNow = Date.now();
+  await context.addCookies([{ name: "premarex_locale", value: "en", url: previewUrl }]);
+  await page.clock.install({ time: referenceNow });
+  let requests = 0;
+  await page.route("https://data-api.binance.vision/api/v3/klines**", async (route) => {
+    requests++;
+    const minute = Math.floor(await page.evaluate(() => Date.now()) / 60_000) * 60_000;
+    const rows = Array.from({ length: 61 }, (_, index) => {
+      const at = minute - (60 - index) * 60_000;
+      return [at, "118600", "118600", "118600", "118600", "1", at + 59_999];
+    });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(rows) });
+  });
+  await page.routeWebSocket(/data-stream\.binance\.vision/, () => undefined);
+  await page.goto(previewUrl);
+  const card = page.locator(".market-grid > article").first();
+  await expect(card.locator(".hourly-window")).toHaveClass(/is-scheduled/);
+  await expect(card.locator(".reference-mini")).toHaveCount(0);
+  expect(requests).toBe(0);
+  // The catalogue's Scheduled status stays unchanged throughout this test.
+  await page.clock.setSystemTime(referenceNow + 120_000);
+  await page.clock.runFor(5_000);
+  await expect(card.locator(".reference-mini-head")).toContainText("118,600");
+  expect(requests).toBe(1);
+  await page.clock.setSystemTime(referenceNow + 3_660_000);
+  await page.clock.runFor(5_000);
+  await expect(card.locator(".reference-mini")).toHaveCount(0);
+  expect(requests).toBe(1);
+});
+
+test("Forex discovery recovers empty history through REST and plots completed closes at their end", async ({ page, context }) => {
+  referenceScenario = "forex";
+  // An aligned instant keeps the backend's 15-minute snapshot validation deterministic.
+  referenceNow = Math.floor(Date.now() / 900_000) * 900_000 + 300_000;
+  await context.addCookies([{ name: "premarex_locale", value: "en", url: previewUrl }]);
+  await page.clock.install({ time: referenceNow });
+  await page.route("**/hubs/**", (route) => route.fulfill({ status: 503, body: "offline" }));
+  let requests = 0;
+  await page.route("**/api/markets/*/reference-history?**", async (route) => {
+    const candleStart = Math.floor(referenceNow / 900_000) * 900_000 - 900_000;
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+      marketId, provider: "twelvedata", symbol: "EUR-USD", interval: "15m", asOf: new Date(referenceNow).toISOString(),
+      points: ++requests === 1 ? [] : [{ at: new Date(candleStart).toISOString(), open: 1.1, high: 1.102, low: 1.1, close: 1.101, volume: null }],
+      ticks: [],
+    }) });
+  });
+  await page.goto(previewUrl);
+  const card = page.locator(".market-grid > article").first();
+  await expect(card.locator(".reference-mini-note")).toContainText("unavailable");
+  expect(requests).toBe(1);
+  await page.clock.runFor(30_000);
+  await expect(card.locator(".reference-mini-head")).toContainText("1.101");
+  await expect(card.locator(".reference-mini-foot")).toContainText("data is stale");
+  await expect(card.locator("[aria-busy=true]")).toHaveCount(0);
+  await expect(card.locator(".reference-mini svg")).toHaveCount(0);
+  expect(requests).toBe(2);
 });
 
 test.afterAll(async () => {

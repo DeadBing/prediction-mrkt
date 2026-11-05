@@ -1,4 +1,4 @@
-import { REFERENCE_PRICE_FRESHNESS_MS } from "./reference-price";
+import { REFERENCE_PRICE_FRESHNESS_MS, REFERENCE_PRICE_FUTURE_SKEW_MS } from "./reference-price";
 import type { MarketSummary } from "./types";
 
 export interface HourlyReferencePoint {
@@ -72,5 +72,6 @@ export function strikeComparison(lastPrice: number, strike: number): { differenc
 /** A point exactly REFERENCE_PRICE_FRESHNESS_MS old is already stale, matching isFreshReferencePricePoint. */
 export function referenceFreshness(lastPointAt: number | null, now: number): "fresh" | "stale" {
   if (lastPointAt === null || !Number.isFinite(lastPointAt) || !Number.isFinite(now)) return "stale";
-  return now - lastPointAt < REFERENCE_PRICE_FRESHNESS_MS ? "fresh" : "stale";
+  const age = now - lastPointAt;
+  return age >= -REFERENCE_PRICE_FUTURE_SKEW_MS && age < REFERENCE_PRICE_FRESHNESS_MS ? "fresh" : "stale";
 }

@@ -70,6 +70,8 @@ assert.equal(referenceFreshness(now, now), "fresh");
 assert.equal(referenceFreshness(now - REFERENCE_PRICE_FRESHNESS_MS + 1, now), "fresh");
 assert.equal(referenceFreshness(now - REFERENCE_PRICE_FRESHNESS_MS, now), "stale");
 assert.equal(referenceFreshness(null, now), "stale");
+assert.equal(referenceFreshness(now + 5_000, now), "fresh");
+assert.equal(referenceFreshness(now + 5_001, now), "stale");
 
 assert.equal(priceFractionDigits("BTC-USDT"), 2);
 assert.equal(priceFractionDigits("XAU-USD"), 2);

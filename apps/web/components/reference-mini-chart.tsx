@@ -20,7 +20,7 @@ export function ReferenceMiniChart({ series, strike, symbol }: { series: HourlyR
   if (!series || series.state === "unavailable") {
     return <p className="reference-mini-note">{t(`Цена ${label} сейчас недоступна — порог ${format(strike)}`, `${label} price is unavailable right now — strike ${format(strike)}`)}</p>;
   }
-  if (series.state === "loading" || series.points.length < 2 || !series.last) {
+  if (series.state === "loading" || !series.last) {
     return <div className="reference-mini is-loading" aria-busy="true"><span className="sr-only">{t(`Загружаем цену ${label}`, `Loading ${label} price`)}</span></div>;
   }
 
@@ -45,11 +45,11 @@ export function ReferenceMiniChart({ series, strike, symbol }: { series: HourlyR
             : `${side === "above" ? "+" : "−"}${format(Math.abs(difference))} ${side === "above" ? t("над порогом", "above strike") : t("под порогом", "below strike")}`}
         </em>
       </div>
-      <svg viewBox={`0 0 100 ${CHART_HEIGHT}`} preserveAspectRatio="none" role="img"
+      {series.points.length > 1 && <svg viewBox={`0 0 100 ${CHART_HEIGHT}`} preserveAspectRatio="none" role="img"
         aria-label={t(`Цена ${label} за текущее окно относительно порога ${format(strike)}`, `${label} price in the current window against the ${format(strike)} strike`)}>
         <line x1="0" x2="100" y1={y(strike)} y2={y(strike)} className="reference-mini-strike" vectorEffect="non-scaling-stroke" />
         <polyline points={line} className="reference-mini-line" vectorEffect="non-scaling-stroke" />
-      </svg>
+      </svg>}
       <div className="reference-mini-foot">
         <span>{t("Порог", "Strike")} {format(strike)}</span>
         {stale ? <span>{t("данные устарели", "data is stale")}</span> : null}
