@@ -225,11 +225,6 @@ public sealed class QuoteDisplayTickTests
         Assert.True(await read.QuoteDisplayTicks.AsNoTracking().AnyAsync());
     }
 
-    private sealed class FixedUtcTimeProvider(DateTimeOffset utcNow) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => utcNow;
-    }
-
     private static PredictionMarketDbContext ModelOnlyDb() => new(
         new DbContextOptionsBuilder<PredictionMarketDbContext>()
             .UseNpgsql("Host=localhost;Database=model_only;Username=model_only;Password=model_only")

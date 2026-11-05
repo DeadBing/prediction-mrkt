@@ -103,8 +103,6 @@ public static partial class ClientOperationsEndpoints
     private static void Audit(PredictionMarketDbContext db, Guid actor, Guid id, string action, string before, string after, string reason, DateTimeOffset now) =>
         db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.client-operation", JsonSerializer.Serialize(new
         { actorId = actor, entityType = "client-operation", entityId = id, action, before, after, reason, timestamp = now }), now));
-    private static async Task<bool> UserExists(PredictionMarketDbContext db, Guid id, CancellationToken ct) =>
-        await db.Users.AnyAsync(x => x.Id == id, ct);
 
     private static async Task<IResult> UpdateDetailsAsync(Guid id, ClientDetailsRequest request, ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {

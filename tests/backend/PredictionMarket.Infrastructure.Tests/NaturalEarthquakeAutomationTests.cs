@@ -1018,14 +1018,6 @@ public sealed class NaturalEarthquakeAutomationTests
             catalogue, NaturalCountryLocator.Shared, configuration ?? Settings(), clock,
             NullLogger<EfNaturalEarthquakeAutomationService>.Instance);
 
-    private sealed class MutableClock(DateTimeOffset now) : TimeProvider
-    {
-        private DateTimeOffset _now = now;
-        public override DateTimeOffset GetUtcNow() => _now;
-        public void Set(DateTimeOffset value) => _now = value;
-        public void Advance(TimeSpan delta) => _now = _now.Add(delta);
-    }
-
     private sealed class StubCatalogue : INaturalEarthquakeProvider
     {
         public string Name => "usgs";

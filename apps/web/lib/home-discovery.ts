@@ -1,4 +1,4 @@
-import type { MarketStatus, MarketSummary } from "./types";
+import type { MarketSummary } from "./types";
 import type { DiscoveryEvent } from "./types";
 import { buildDiscoveryCards, groupTotals } from "./discovery-grouping";
 import { discoveryMarketMatchesQuery } from "./grouped-market-copy";
@@ -50,8 +50,6 @@ export function selectFilteredDiscoveryCards(
 
 const LAST_DAY_MS = 24 * 60 * 60 * 1_000;
 
-const LIVE_STATUSES = new Set<MarketStatus>(["scheduled", "open"]);
-
 /**
  * Home lists only live windows. Settled, resolving, and other historical rows stay off the catalogue;
  * a participant opens them from the profile or portfolio.
@@ -84,8 +82,4 @@ export function listedVolumeInLastDay(markets: readonly Pick<MarketSummary, "ope
 function openedInLastDay(market: Pick<MarketSummary, "opensAt">, nowMs: number): boolean {
   const opensAt = Date.parse(market.opensAt);
   return Number.isFinite(opensAt) && opensAt <= nowMs && nowMs - opensAt <= LAST_DAY_MS;
-}
-
-export function isLiveDiscoveryStatus(status: MarketStatus): boolean {
-  return LIVE_STATUSES.has(status);
 }

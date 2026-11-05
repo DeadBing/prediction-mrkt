@@ -18,5 +18,13 @@
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="PredictionMarket.Tests.Shared.TestClock" Alias="FixedTimeProvider" />
+    <Using Include="PredictionMarket.Tests.Shared.TestClock" Alias="FixedClock" />
+    <Using Include="PredictionMarket.Tests.Shared.TestClock" Alias="MutableClock" />
+    <Using Include="PredictionMarket.Tests.Shared.TestClock" Alias="MutableTimeProvider" />
+    <Using Include="PredictionMarket.Tests.Shared.TestClock" Alias="FixedUtcTimeProvider" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/TestClock.cs" Link="Shared/TestClock.cs" />
   </ItemGroup>
 </Project>

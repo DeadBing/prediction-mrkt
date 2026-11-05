@@ -165,10 +165,5 @@ public sealed class MultiParticipantTradingTests
             new(accountId, Market.Id, outcomeId, OrderSide.Buy, tif, source, price, qty, clientId);
 
         public ValueTask DisposeAsync() => Db.DisposeAsync();
-
-        private sealed class FixedClock(DateTimeOffset now) : TimeProvider
-        {
-            public override DateTimeOffset GetUtcNow() => now;
-        }
     }
 }

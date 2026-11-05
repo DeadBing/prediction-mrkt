@@ -289,18 +289,6 @@ public sealed class HourlyMarketAutomationProvisioningTests
             .UseInMemoryDatabase($"hourly-market-provisioning-{Guid.NewGuid():N}")
             .Options);
 
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
-    private sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-
-        public void SetUtcNow(DateTimeOffset value) => now = value;
-    }
-
     private sealed class AdvancingPeriodStartProvider(
         MutableTimeProvider clock,
         DateTimeOffset completedAt,

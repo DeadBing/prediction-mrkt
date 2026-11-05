@@ -127,11 +127,6 @@ public sealed class HourlyMarketAutomationResolutionTests
             .UseInMemoryDatabase($"hourly-market-resolution-{Guid.NewGuid():N}")
             .Options);
 
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
     private sealed class NamedReferencePriceProvider(string name) : IReferencePriceProvider
     {
         public string Name => name;

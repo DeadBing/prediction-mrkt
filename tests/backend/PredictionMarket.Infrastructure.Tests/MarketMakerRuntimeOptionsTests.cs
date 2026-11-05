@@ -214,9 +214,4 @@ public sealed class MarketMakerRuntimeOptionsTests
         public Task<CancelOrderResult?> ExpireAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Market-maker cleanup must use explicit cancellation.");
     }
-
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
 }

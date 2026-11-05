@@ -291,11 +291,6 @@ public sealed class AdminAccountabilityContractTests
         Assert.Equal(expectedError, JsonSerializer.SerializeToElement(value).GetProperty("error").GetString());
     }
 
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
     private sealed class ExpiringOrderCommands(PredictionMarketDbContext db, DateTimeOffset now) : IOrderCommandService
     {
         public Task<PlaceOrderResult> PlaceAsync(PlaceOrderCommand command, CancellationToken cancellationToken = default) =>

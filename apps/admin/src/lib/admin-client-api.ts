@@ -18,8 +18,6 @@ import type {
   ResolutionPreviewResult,
   ResolutionCorrectionPreviewInput,
   ResolutionCorrectionResult,
-  ResolutionCorrectionSummary,
-  ResolutionIncidentSummary,
   WhiteLabelAsset,
   WhiteLabelColorSchemeInput,
   WhiteLabelSummary,
@@ -356,12 +354,6 @@ export const decideDispute = (disputeId: string, decision: "accept" | "reject", 
     method: "POST",
     body: JSON.stringify({ reason }),
   });
-
-export const getAdminResolutionIncidents = () =>
-  request<ResolutionIncidentSummary[]>("/api/admin/resolution-incidents?status=Open&take=100");
-
-export const getAdminResolutionCorrections = () =>
-  request<ResolutionCorrectionSummary[]>("/api/admin/resolution-corrections?status=Proposed&take=100");
 
 export const proposeResolutionCorrection = (marketId: string, input: ResolutionCorrectionPreviewInput) =>
   csrfRequest<ResolutionCorrectionResult>(`/api/admin/markets/${encodeURIComponent(marketId)}/resolution-corrections/preview`, {

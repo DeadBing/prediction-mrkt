@@ -265,10 +265,6 @@ public static class NaturalWeatherPlanner
         return new NaturalWeatherWindow(targetDate, utcNow, tradingClosesAt, dayEnd, dayEnd + settlementDelay);
     }
 
-    /// <summary>Settlement may only read the provider once the delay after the local day has elapsed.</summary>
-    public static DateTimeOffset SettlementDueAt(DateTimeOffset localDayEnd, TimeSpan settlementDelay) =>
-        localDayEnd.ToUniversalTime() + (settlementDelay <= TimeSpan.Zero ? DefaultSettlementDelay : settlementDelay);
-
     public static string KindToken(NaturalWeatherMarketKind kind) => kind switch
     {
         NaturalWeatherMarketKind.MaximumTemperature => "max",

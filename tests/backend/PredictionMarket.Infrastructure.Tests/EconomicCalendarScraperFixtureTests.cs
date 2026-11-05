@@ -128,11 +128,6 @@ public sealed class EconomicCalendarScraperFixtureTests
         db.ChangeTracker.Clear();
     }
 
-    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
     private sealed class ScraperFixtureHost : IAsyncDisposable
     {
         private readonly Process _process;

@@ -591,9 +591,4 @@ public sealed class NaturalMarketProviderTests
                "\"geometry\":{\"type\":\"Point\",\"coordinates\":[" +
                Number(longitude) + "," + Number(latitude) + "," + Number(depth) + "]}}";
     }
-
-    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
 }
