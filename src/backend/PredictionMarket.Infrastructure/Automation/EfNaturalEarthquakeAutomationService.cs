@@ -136,9 +136,21 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                 }
 
                 if (fetch.UnreadableRows > 0)
+                {
                     logger.LogWarning(
                         "Earthquake window {Window} returned {Count} row(s) that could not be read; they are never counted.",
                         windowStart, fetch.UnreadableRows);
+                    // An ended window becomes frozen history behind published thresholds. Never complete it from a
+                    // read that may be missing a quake; retry instead. An open window is still refreshed later.
+                    if (row.WindowEnd <= now)
+                    {
+                        failed++;
+                        await RecordIngestionFailureAsync(row.Id,
+                            $"The catalogue returned {fetch.UnreadableRows} row(s) that could not be read; the ended window is not completed.",
+                            settings, cancellationToken);
+                        continue;
+                    }
+                }
                 var outcome = await PersistWindowAsync(row.Id, fetch.Readings!, settings, cancellationToken);
                 stored += outcome.Stored;
                 if (outcome.Completed) completed++;
@@ -943,6 +955,11 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                 fetch = NaturalEarthquakeFetchResult.Retryable(
                     "A seeded, active administrator is required for automated resolution.");
             }
+            // A count or a maximum is an aggregate: a row that could not be read may be a quake of this window, and
+            // resolving without it could select the wrong winner. Malformed provider data is retryable, never a result.
+            if (fetch is { IsAvailable: true, UnreadableRows: > 0 })
+                fetch = NaturalEarthquakeFetchResult.Retryable(
+                    $"The confirmed catalogue returned {fetch.UnreadableRows} row(s) that could not be read.");
 
             foreach (var occurrence in group)
             {

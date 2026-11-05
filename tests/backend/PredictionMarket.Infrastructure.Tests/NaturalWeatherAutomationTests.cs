@@ -746,14 +746,6 @@ public sealed class NaturalWeatherAutomationTests
         new(db, new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build()),
             provider, configuration ?? Settings(), clock, NullLogger<EfNaturalWeatherAutomationService>.Instance);
 
-    private sealed class MutableClock(DateTimeOffset now) : TimeProvider
-    {
-        private DateTimeOffset _now = now;
-        public override DateTimeOffset GetUtcNow() => _now;
-        public void Set(DateTimeOffset value) => _now = value;
-        public void Advance(TimeSpan delta) => _now = _now.Add(delta);
-    }
-
     private sealed class StubWeatherProvider : INaturalWeatherProvider
     {
         public string Name => "openmeteo";

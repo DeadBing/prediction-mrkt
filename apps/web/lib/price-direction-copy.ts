@@ -102,26 +102,6 @@ export function formatStrikePrice(price: number, locale: PriceDirectionLocale): 
   }).format(price);
 }
 
-export function formatDurationPhrase(durationMs: number, locale: PriceDirectionLocale): string {
-  if (durationMs <= 0) return locale === "en" ? "the period" : "период";
-  if (durationMs % 3_600_000 === 0) {
-    const hours = durationMs / 3_600_000;
-    return locale === "en"
-      ? `${hours} ${hours === 1 ? "hour" : "hours"}`
-      : `${hours} ${ruPlural(hours, "час", "часа", "часов")}`;
-  }
-  if (durationMs % 60_000 === 0) {
-    const minutes = durationMs / 60_000;
-    return locale === "en"
-      ? `${minutes} ${minutes === 1 ? "minute" : "minutes"}`
-      : `${minutes} ${ruPlural(minutes, "минуту", "минуты", "минут")}`;
-  }
-  const seconds = Math.round(durationMs / 1_000);
-  return locale === "en"
-    ? `${seconds} ${seconds === 1 ? "second" : "seconds"}`
-    : `${seconds} ${ruPlural(seconds, "секунду", "секунды", "секунд")}`;
-}
-
 export function priceDirectionPeriod(market: Pick<PriceDirectionCopySource, "opensAt" | "expectedResolutionAt" | "closesAt" | "sourceInterval">): PriceDirectionPeriod | null {
   const start = parseDate(market.opensAt);
   const end = parseDate(market.expectedResolutionAt ?? market.closesAt);
@@ -307,13 +287,4 @@ function shiftUtc(value: Date, period: PriceDirectionPeriod): Date {
 
 function periodToken(period: PriceDirectionPeriod): string {
   return { hour: "1h", day: "1d", month: "1mo", year: "1y" }[period];
-}
-
-function ruPlural(value: number, one: string, few: string, many: string): string {
-  const n100 = Math.abs(value) % 100;
-  const n10 = Math.abs(value) % 10;
-  if (n100 >= 11 && n100 <= 14) return many;
-  if (n10 === 1) return one;
-  if (n10 === 2 || n10 === 3 || n10 === 4) return few;
-  return many;
 }

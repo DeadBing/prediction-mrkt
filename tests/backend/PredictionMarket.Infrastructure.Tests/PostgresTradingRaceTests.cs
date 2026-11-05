@@ -787,16 +787,4 @@ public sealed partial class PostgresTradingRaceTests
             Guid orderId,
             CancellationToken cancellationToken = default) => Task.FromResult<CancelOrderResult?>(null);
     }
-
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
-    private sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        private long _utcTicks = now.UtcTicks;
-        public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref _utcTicks), TimeSpan.Zero);
-        public void SetUtcNow(DateTimeOffset value) => Interlocked.Exchange(ref _utcTicks, value.UtcTicks);
-    }
 }

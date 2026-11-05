@@ -184,8 +184,10 @@ public sealed class UsgsEarthquakeProvider(HttpClient primaryClient, HttpClient 
                 continue;
             }
 
-            // A page may legitimately contain a boundary event the request rounded in; the window is authoritative.
-            if (occurredAt < startInclusive || occurredAt >= endExclusive) { unreadable++; continue; }
+            // A page may legitimately contain a boundary event the request rounded in; the half-open window is
+            // authoritative. That event was read and belongs to the neighbouring window, so it is neither counted nor
+            // reported as unreadable: unreadable rows block resolution and must mean a row that may have counted.
+            if (occurredAt < startInclusive || occurredAt >= endExclusive) continue;
             if (magnitude < minimumMagnitude) continue;
             if (!seen.Add(externalId)) continue;
 

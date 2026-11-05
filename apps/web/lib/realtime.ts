@@ -7,6 +7,7 @@ import {
   type HubConnection,
 } from "@microsoft/signalr";
 import { useEffect, useRef, useState } from "react";
+import { createSequenceDeduper } from "./realtime-sequence";
 import {
   appendReferencePriceTick,
   parseRealtimeReferencePriceEvent,
@@ -442,7 +443,8 @@ export function usePrivateRealtime(enabled: boolean, refresh: () => void): Realt
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let retryIndex = 0;
-    let lastSequence = 0;
+    // Private events come from many markets and can arrive out of sequence order; see createSequenceDeduper.
+    const acceptSequence = createSequenceDeduper();
 
     const scheduleRefresh = () => {
       if (refreshTimer) clearTimeout(refreshTimer);
@@ -452,8 +454,7 @@ export function usePrivateRealtime(enabled: boolean, refresh: () => void): Realt
     };
 
     const onPrivateEvent = (event: RealtimeEventEnvelope) => {
-      if (!Number.isSafeInteger(event.sequence) || event.sequence <= lastSequence) return;
-      lastSequence = event.sequence;
+      if (!acceptSequence(event.sequence)) return;
       scheduleRefresh();
     };
 

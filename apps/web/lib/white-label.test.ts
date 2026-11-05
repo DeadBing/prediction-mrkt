@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import {
   brandFieldErrors,
   brandInitials,
-  constructorColorsFromPalette,
-  constructorTokens,
   contrastingInk,
   defaultConstructorColors,
   derivedVariableNames,
@@ -113,10 +111,6 @@ assert.equal(palette.positive, lightPalette.positive);
 assert.equal(palette.negative, lightPalette.negative);
 assert.equal(palette.warning, lightPalette.warning);
 assert.equal(palette.info, lightPalette.info);
-
-// Reopening a saved brand restores exactly the fields the form owns.
-assert.deepEqual(constructorColorsFromPalette(palette), defaultConstructorColors);
-assert.deepEqual(Object.keys(constructorColorsFromPalette(palette)).sort(), [...constructorTokens].sort());
 
 // An invalid colour falls back instead of producing a value the API would reject.
 const broken = paletteFromConstructor({ ...defaultConstructorColors, accent: "not a colour" });

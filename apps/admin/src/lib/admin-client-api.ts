@@ -18,8 +18,6 @@ import type {
   ResolutionPreviewResult,
   ResolutionCorrectionPreviewInput,
   ResolutionCorrectionResult,
-  ResolutionCorrectionSummary,
-  ResolutionIncidentSummary,
   WhiteLabelAsset,
   WhiteLabelColorSchemeInput,
   WhiteLabelSummary,
@@ -55,6 +53,7 @@ const adminErrorMessages: Record<string, string> = {
   admin_role_platform_only: "Эта роль доступна только администраторам платформы.",
   admin_owner_super_admin_only: "Назначать и изменять владельца WL может только супер-админ.",
   admin_permission_escalation: "Нельзя выдать права, которых нет у вас.",
+  admin_target_more_privileged: "Нельзя управлять администратором, у которого есть права, которых нет у вас.",
   admin_super_admin_protected: "Супер-админа может изменить только супер-админ.",
   admin_cannot_change_own_role: "Нельзя изменить собственную роль.",
   admin_cannot_change_own_status: "Нельзя заблокировать собственную учётную запись.",
@@ -102,6 +101,8 @@ const adminErrorMessages: Record<string, string> = {
   market_must_be_closed: "Перед решением рынок должен быть закрыт",
   resolution_already_exists: "Для рынка уже создано решение",
   invalid_winner: "Выбран недопустимый победивший исход",
+  invalid_resolution_evidence: "Доказательства решения должны быть JSON-объектом",
+  invalid_resolution_source_url: "Источник решения должен быть абсолютной HTTP(S)-ссылкой без учётных данных",
   second_admin_required: "Подтвердить решение должен другой администратор",
   economic_release_group_resolution_required: "Экономический релиз рассчитывается автоматически только целой группой",
   economic_release_group_lifecycle_required: "Рынками экономического релиза можно управлять только целой группой",
@@ -353,12 +354,6 @@ export const decideDispute = (disputeId: string, decision: "accept" | "reject", 
     method: "POST",
     body: JSON.stringify({ reason }),
   });
-
-export const getAdminResolutionIncidents = () =>
-  request<ResolutionIncidentSummary[]>("/api/admin/resolution-incidents?status=Open&take=100");
-
-export const getAdminResolutionCorrections = () =>
-  request<ResolutionCorrectionSummary[]>("/api/admin/resolution-corrections?status=Proposed&take=100");
 
 export const proposeResolutionCorrection = (marketId: string, input: ResolutionCorrectionPreviewInput) =>
   csrfRequest<ResolutionCorrectionResult>(`/api/admin/markets/${encodeURIComponent(marketId)}/resolution-corrections/preview`, {

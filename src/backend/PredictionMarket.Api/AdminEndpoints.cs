@@ -449,6 +449,24 @@ public static class AdminEndpoints
         });
     }
 
+    private static bool IsJsonObject(string? value)
+    {
+        var normalized = value?.Trim() ?? string.Empty;
+        if (normalized.Length is < 2 or > 20_000) return false;
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(normalized,
+                new System.Text.Json.JsonDocumentOptions { MaxDepth = 32 });
+            return document.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object;
+        }
+        catch (System.Text.Json.JsonException) { return false; }
+    }
+
+    private static bool IsPublicSourceUrl(string? value) =>
+        string.IsNullOrWhiteSpace(value) ||
+        (value.Trim().Length <= 2_048 && Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri) &&
+         (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) && string.IsNullOrEmpty(uri.UserInfo));
+
     internal static async Task<IResult> PreviewResolutionAsync(
         Guid marketId,
         ResolutionPreviewRequest request,
@@ -485,6 +503,13 @@ public static class AdminEndpoints
             return Results.Conflict(new { error = "resolution_already_exists" });
         if (!request.Void && (request.WinningOutcomeId is null || market.Outcomes.All(x => x.Id != request.WinningOutcomeId)))
             return Results.BadRequest(new { error = "invalid_winner" });
+        // The evidence and source become part of the public resolution once a second administrator confirms them, and
+        // that administrator reviews the rendered UI rather than the raw request. Apply the same server-side rules as
+        // corrections so a malformed body is a 400, not a jsonb failure, and a non-HTTP(S) link never goes public.
+        if (!IsJsonObject(request.EvidenceJson))
+            return Results.BadRequest(new { error = "invalid_resolution_evidence" });
+        if (!IsPublicSourceUrl(request.SourceUrl))
+            return Results.BadRequest(new { error = "invalid_resolution_source_url" });
 
         var resolution = MarketResolution.Propose(marketId, request.Void ? ResolutionMethod.Void : ResolutionMethod.Manual,
             request.Void ? null : request.WinningOutcomeId, proposingAdminId, request.EvidenceJson, request.SourceUrl, now);

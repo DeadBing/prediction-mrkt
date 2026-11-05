@@ -264,14 +264,6 @@ public sealed record EconomicReleaseProbabilities(int IncreaseBps, int DecreaseB
             }
         };
     }
-
-    /// <summary>The base scenario implied by the forecast, used only for authored copy.</summary>
-    public static EconomicReleaseVariant BaseScenario(decimal forecast, decimal previous) => forecast.CompareTo(previous) switch
-    {
-        0 => EconomicReleaseVariant.Unchanged,
-        > 0 => EconomicReleaseVariant.Increase,
-        _ => EconomicReleaseVariant.Decrease
-    };
 }
 
 /// <summary>Decides the realised direction from the actual value and the frozen previous value.</summary>
@@ -403,8 +395,6 @@ public static class EconomicCalendarSyncSchedule
         var candidate = new DateTimeOffset(utc.Date, TimeSpan.Zero).AddDays(-daysSinceMonday) + RefreshTimeOfDay;
         return candidate > utc ? candidate.AddDays(-7) : candidate;
     }
-
-    public static DateTimeOffset NextEpoch(DateTimeOffset now) => CurrentEpoch(now).AddDays(7);
 
     /// <summary>Provider calendar dates covered by one full refresh, including today.</summary>
     public static IReadOnlyList<DateOnly> HorizonDates(DateTimeOffset now, int horizonDays)

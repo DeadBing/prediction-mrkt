@@ -587,11 +587,6 @@ public sealed class WhiteLabelContractTests
     private static string? ErrorCode(IResult result) =>
         Body(result).TryGetProperty("error", out var error) ? error.GetString() : null;
 
-    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
     private static int StatusOf(IResult result) => Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode ?? 200;
 
     private static byte[] PngBytes(byte trailer = 0x00) => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, trailer];

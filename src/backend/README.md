@@ -33,7 +33,13 @@ Useful environment overrides use standard .NET configuration names:
 - `HourlyAutomation__CandleGraceMinutes` (default `3`)
 - `HourlyAutomation__RetryMinutes` (default `2`)
 - `HourlyAutomation__CreationGraceSeconds` (default `180`; clamp `30..300`)
+- `HourlyAutomation__MaintenanceCycleDeadlineSeconds` (default `120`; clamp `30..900`) bounds one maintenance pass, including provider reads whose response body `HttpClient.Timeout` does not cover
+- `MarketMaker__RefreshCycleDeadlineSeconds` (default `60`; clamp `10..600`) bounds one market-maker refresh batch
 - `PriceProvider__Mode`, `PriceProvider__BinancePrimaryBaseUrl`, `PriceProvider__BinanceVerificationBaseUrl`, `PriceProvider__TimeoutSeconds`
+
+The maintenance loop runs platform-safety reconciliation, hourly maintenance, scheduled lifecycle, market-maker refresh and settlement in series, each isolated: a failure or deadline in one step is logged and the later steps still run. Settlement is withheld for a tick only when the platform-safety state could not be read or is stopped.
+
+Before a market-maker refresh reaches provider I/O, a short transaction persists its queue-attempt timestamp without renewing its quote heartbeat. After a batch deadline or Worker restart, other older markets are selected first; a slow provider cannot indefinitely occupy the head of the queue. All attempt locks are released before fetching data, and cancelled work still propagates cancellation and lets existing quotes expire by heartbeat TTL.
 
 ## Forex and CFD automation
 

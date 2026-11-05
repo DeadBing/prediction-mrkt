@@ -47,14 +47,6 @@ export function buildDiscoveryCards(
   return cards;
 }
 
-/** The share of the card a reader should see first: the highest probability among the grouped markets. */
-export function leadingProbability(markets: readonly MarketSummary[]): number {
-  return markets.reduce((highest, market) => {
-    const best = market.outcomes[0]?.probability ?? 0;
-    return best > highest ? best : highest;
-  }, 0);
-}
-
 /**
  * The combined liquidity and volume of a grouped card. Reported as a sum because each market inside is fully
  * collateralised on its own, so the totals are additive.

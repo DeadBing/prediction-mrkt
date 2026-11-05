@@ -203,16 +203,10 @@ public sealed class TwelveDataQuoteCandleTests
     }
 
     [Fact]
-    public void Recovery_selects_only_failed_subscriptions_but_all_symbols_after_disconnect()
+    public void Closed_gap_recovery_selects_every_desired_symbol()
     {
         var desired = new[] { "EUR-USD", "XAU-USD" };
-        var connected = new TwelveDataSubscriptionSnapshot(true,
-            new HashSet<string>(["EUR-USD"]), new HashSet<string>(["XAU-USD"]),
-            new HashSet<string>());
 
-        Assert.Equal(["XAU-USD"], TwelveDataRecoveryPlanner.SelectSymbols(desired, connected));
-        Assert.Equal(desired.Order(), TwelveDataRecoveryPlanner.SelectSymbols(desired,
-            connected with { Connected = false }).Order());
         Assert.Equal(desired.Order(), TwelveDataRecoveryPlanner.SelectClosedGapSymbols(desired).Order());
     }
 

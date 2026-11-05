@@ -210,6 +210,45 @@ public sealed partial class UserAdministrationTests
     }
 
     [Fact]
+    public async Task An_administrator_cannot_take_over_or_disable_a_peer_who_holds_permissions_it_lacks()
+    {
+        await using var host = await Host.CreateAsync();
+        var own = await host!.SeedWhiteLabelAsync("takeover-brand");
+        var owner = await host.SeedAdminAsync(own, AdminPermissions.OwnerRoleId);
+        using var ownerClient = host.Client();
+        await LoginAsync(ownerClient, owner.Email);
+        var brandRole = await ownerClient.PostAsJsonAsync("/api/admin/roles",
+            new { name = "Brand settings", permissions = new[] { AdminPermissions.WhiteLabelSettingsManage } });
+        Assert.Equal(HttpStatusCode.Created, brandRole.StatusCode);
+        var brandRoleId = (await brandRole.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var brandManager = await host.SeedAdminAsync(own, brandRoleId);
+        var support = await host.SeedAdminAsync(own, AdminPermissions.SupportRoleId);
+
+        // WL Admin manages administrators but does not hold brand settings.
+        var wlAdmin = await host.SeedAdminAsync(own, AdminPermissions.WhiteLabelAdminRoleId);
+        using var wlAdminClient = host.Client();
+        await LoginAsync(wlAdminClient, wlAdmin.Email);
+
+        var reset = await wlAdminClient.PostAsJsonAsync($"/api/admin/administrators/{brandManager.Id}/password", new { password = Password + "x" });
+        Assert.Equal(HttpStatusCode.Forbidden, reset.StatusCode);
+        Assert.Equal("admin_target_more_privileged", (await reset.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        var disable = await wlAdminClient.PutAsJsonAsync($"/api/admin/administrators/{brandManager.Id}", new { status = "Disabled" });
+        Assert.Equal(HttpStatusCode.Forbidden, disable.StatusCode);
+        await host.WithDbAsync(async db =>
+        {
+            var unchanged = await db.AdminAccounts.AsNoTracking().SingleAsync(x => x.Id == brandManager.Id);
+            Assert.Equal(brandManager.PasswordHash, unchanged.PasswordHash);
+            Assert.Equal(AdminAccountStatus.Active, unchanged.Status);
+        });
+
+        // An administrator whose permissions are a subset of the actor's can still be managed.
+        Assert.Equal(HttpStatusCode.OK, (await wlAdminClient.PostAsJsonAsync($"/api/admin/administrators/{support.Id}/password",
+            new { password = Password + "x" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await wlAdminClient.PutAsJsonAsync($"/api/admin/administrators/{support.Id}",
+            new { status = "Disabled" })).StatusCode);
+    }
+
+    [Fact]
     public async Task Hidden_catalog_items_leave_the_white_label_lists_and_block_new_buy_orders_only()
     {
         await using var host = await Host.CreateAsync();

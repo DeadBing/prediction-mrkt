@@ -121,17 +121,6 @@ public sealed class TwelveDataDailyCreditLedgerTests
         Environment.GetEnvironmentVariable("ConnectionStrings__Postgres")
         ?? Environment.GetEnvironmentVariable("ConnectionStrings:Postgres");
 
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
-    private sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-        public void Advance(TimeSpan amount) => now += amount;
-    }
-
     private sealed class TestDatabase(string adminConnectionString, string connectionString, string databaseName)
         : IAsyncDisposable
     {

@@ -135,6 +135,55 @@ public sealed class MarketMakerRuntimeOptionsTests
         Assert.Contains(await db.OutboxMessages.ToListAsync(), message => message.Type == "system.critical-incident");
     }
 
+    [Fact]
+    public async Task Provider_timeout_during_valuation_refresh_fails_the_market_instead_of_aborting_the_batch()
+    {
+        var dbOptions = new DbContextOptionsBuilder<PredictionMarketDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        await using var db = new PredictionMarketDbContext(dbOptions);
+        var now = new DateTimeOffset(2026, 8, 10, 12, 0, 0, TimeSpan.Zero);
+        var market = Market.Create(Guid.NewGuid(), "mm-provider-timeout", "MM provider timeout", "Immutable rules",
+            MarketTemplate.ManualBinary, now.AddHours(-1), now.AddHours(1), now.AddHours(-2));
+        market.AddOutcome("yes", "Yes", 5_000, 0);
+        market.AddOutcome("no", "No", 5_000, 1);
+        market.Open(now);
+        db.Add(market);
+        await db.SaveChangesAsync();
+        var runtime = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["MarketMaker:Enabled"] = "true"
+        }).Build();
+        var service = new EfMarketMakerService(db, new RejectingOrderCommands(), runtime, new FixedTimeProvider(now),
+            NullLogger<EfMarketMakerService>.Instance,
+            new EfMarketMakerCapitalService(db, new RejectingOrderCommands(), runtime, new FixedTimeProvider(now)),
+            valuations: new TimingOutValuations());
+
+        // HttpClient reports its timeout as TaskCanceledException while the caller's token is still live.
+        var result = await service.RefreshMarketAsync(market.Id);
+
+        Assert.False(result.Refreshed);
+        Assert.NotNull(result.Error);
+
+        // Cancellation requested by the caller (worker shutdown or the batch deadline) still propagates.
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+        db.ChangeTracker.Clear();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.RefreshMarketAsync(market.Id, cancelled.Token));
+    }
+
+    private sealed class TimingOutValuations : IMarketMakerValuationService
+    {
+        public Task<MarketMakerValuationPreview> PreviewAsync(Guid marketId, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task RefreshApprovedAsync(Guid marketId, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromException(new TaskCanceledException(
+                "The request was canceled due to the configured HttpClient.Timeout of 20 seconds elapsing."));
+        }
+    }
+
     private sealed class RejectingOrderCommands : IOrderCommandService
     {
         public Task<PlaceOrderResult> PlaceAsync(PlaceOrderCommand command, CancellationToken cancellationToken = default) =>
@@ -164,10 +213,5 @@ public sealed class MarketMakerRuntimeOptionsTests
 
         public Task<CancelOrderResult?> ExpireAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Market-maker cleanup must use explicit cancellation.");
-    }
-
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
     }
 }

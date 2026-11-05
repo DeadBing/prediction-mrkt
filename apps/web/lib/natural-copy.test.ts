@@ -20,7 +20,6 @@ import {
   naturalEarthquakeTitle,
   naturalEvidence,
   naturalFallbackReasonLabel,
-  naturalProbabilitySourceLabel,
   naturalThresholdSourceLabel,
   naturalWeatherDescription,
   naturalWeatherEventTitle,
@@ -363,9 +362,6 @@ for (const locale of ["ru", "en"] as const) {
     assert.ok(!fallbackDescription.includes("HTTP 503"), "the provider diagnostic stays out of reader copy");
   }
 }
-
-assert.equal(naturalProbabilitySourceLabel("Fallback", "ru"), "Резервное значение");
-assert.equal(naturalProbabilitySourceLabel("Ensemble", "en"), "Ensemble");
 
 // `None` has no reader-facing wording: an ensemble probability is simply not a fallback.
 assert.equal(naturalFallbackReasonLabel("None", "ru"), null);

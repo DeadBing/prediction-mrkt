@@ -234,9 +234,4 @@ public sealed class ResolutionCorrectionServiceTests
         market.MarkSettled(Now.AddHours(-1));
         return (market, first, second);
     }
-
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
 }

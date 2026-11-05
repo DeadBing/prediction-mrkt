@@ -310,9 +310,4 @@ public sealed class EconomicCalendarProviderTests
                 RequestMessage = request
             });
     }
-
-    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
 }

@@ -32,7 +32,3 @@ export function localeTag(locale: Locale): "ru-RU" | "en-US" {
 export function pick(locale: Locale, ru: string, en: string): string {
   return locale === "en" ? en : ru;
 }
-
-export function interpolate(template: string, values: Record<string, string | number>): string {
-  return template.replace(/\{(\w+)\}/g, (match, key: string) => String(values[key] ?? match));
-}
