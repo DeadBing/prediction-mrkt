@@ -111,6 +111,7 @@ const marketSummaries: MarketSummary[] = marketSeed.map((seed, index) => ({
   liquidity: index < 2 ? 1_843 : 0,
   sparkline: index < 2 ? [49, 52, 51, 50, 54, 53, 56, seed.probability] : [],
   strikePrice: seed.strike,
+  reference: { provider: "binance", symbol: `${seed.symbol}-USDT`, interval: "1h" },
 }));
 
 const historyTimes = [-120, -105, -90, -75, -60, -45, -30, -8]
@@ -309,6 +310,7 @@ const economicSummaries: MarketSummary[] = economicVariantSeed.map((seed) => {
     liquidity: 920,
     sparkline: [],
     economicRelease: facts,
+    reference: { provider: "forexfactory", symbol: "mock-cpiyy", interval: "release" },
   };
 });
 
@@ -437,6 +439,7 @@ const earthquakeSummaries: MarketSummary[] = earthquakeSeed.map((seed) => {
     liquidity: 1_120,
     sparkline: [],
     naturalEarthquake: facts,
+    reference: { provider: "usgs", symbol: "JP", interval: "1mo" },
   };
 });
 
@@ -534,6 +537,7 @@ const weatherSummaries: MarketSummary[] = weatherSeed.map((seed) => {
     liquidity: 0,
     sparkline: [],
     naturalWeather: facts,
+    reference: { provider: "open-meteo", symbol: "tokyo", interval: "1d" },
   };
 });
 
@@ -689,6 +693,7 @@ const footballSummaries: MarketSummary[] = footballFixtureSeed.flatMap((fixture)
       liquidity: 1_040,
       sparkline: [],
       footballMatch: facts,
+      reference: { provider: "oddsapi", symbol: facts.externalEventId, interval: "match" },
     };
   }));
 

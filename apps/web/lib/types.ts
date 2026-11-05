@@ -162,6 +162,12 @@ export interface MarketSummary {
   sparkline: number[];
   /** Frozen period-start strike for automated price-direction markets. */
   strikePrice?: number | null;
+  /** Source of the market's reference data, as exposed by the summary endpoint; null when the API omits it. */
+  reference?: {
+    provider: string;
+    symbol: string;
+    interval: string;
+  } | null;
   /** Present once a payout vector exists, so cards can show 100/0 instead of the last trade. */
   resolution?: Pick<MarketResolution, "winningOutcomeId" | "payouts"> | null;
   economicRelease?: EconomicReleaseSummary | null;
@@ -191,11 +197,6 @@ export interface MarketDetail extends MarketSummary {
   rules: string[];
   sourceLabel: string;
   sourceUrlLabel: string;
-  reference: {
-    provider: string;
-    symbol: string;
-    interval: string;
-  } | null;
   observationStartsAt: string | null;
   observationEndsAt: string | null;
   challengeWindowMinutes: number | null;

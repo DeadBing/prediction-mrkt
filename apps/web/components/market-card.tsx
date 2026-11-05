@@ -5,19 +5,25 @@ import { ArrowUpRight, Clock3, UsersRound } from "lucide-react";
 import { formatCompactPoints, formatContractPrice } from "@/lib/format";
 import { discoveryMarketRowLabel } from "@/lib/grouped-market-copy";
 import { naturalConditionMetBadge } from "@/lib/natural-copy";
-import { binaryYesNoOutcomes } from "@/lib/outcome-copy";
+import { binaryYesNoOutcomes, displayOutcomeTitle } from "@/lib/outcome-copy";
 import type { MarketSummary } from "@/lib/types";
 import { useI18n } from "./i18n-provider";
 import { LocalDateTime } from "./local-date-time";
 import { MarketChanceRow } from "./market-chance-row";
 import { useMarketAcceptsOrders } from "./market-trading-status";
+import { EventMarketBets } from "./event-market-bets";
+import { HourlyWindow } from "./hourly-window";
+import { ReferenceMiniChart } from "./reference-mini-chart";
+import type { HourlyReferenceSeries } from "./use-hourly-reference";
+import { hourlyReferenceSource } from "@/lib/hourly-reference";
 
-export function MarketCard({ market, featured = false }: { market: MarketSummary; featured?: boolean }) {
+export function MarketCard({ market, featured = false, reference }: { market: MarketSummary; featured?: boolean; reference?: HourlyReferenceSeries }) {
   const { locale, localeTag, t } = useI18n();
   const maxOutcomes = featured ? 4 : 3;
   const tradeable = useMarketAcceptsOrders(market);
   const { yes } = binaryYesNoOutcomes(market.outcomes);
   const rowLabel = discoveryMarketRowLabel(market, locale);
+  const referenceSource = hourlyReferenceSource(market);
   // An earthquake whose Yes answer is already determined says so here: the payout still waits for the final check.
   const conditionMet = naturalConditionMetBadge(market.naturalEarthquake, locale);
 
@@ -31,7 +37,23 @@ export function MarketCard({ market, featured = false }: { market: MarketSummary
         <h3>{market.title}</h3>
       </Link>
 
-      {yes ? (
+      {yes && market.kind === "price_direction" ? (
+        <div className="hourly-body">
+          <div className="hourly-chance">
+            <strong>{yes.probability.toLocaleString(localeTag)}%</strong>
+            <small>{tradeable
+              ? t(`оценка рынка для «${displayOutcomeTitle(yes.shortLabel, "ru")}»`, `market estimate for “${displayOutcomeTitle(yes.shortLabel, "en")}”`)
+              : market.status === "scheduled"
+                ? t("стартовая оценка", "starting estimate")
+                : t("последняя оценка", "last estimate")}</small>
+          </div>
+          {referenceSource && market.strikePrice != null
+            ? <ReferenceMiniChart series={reference} strike={market.strikePrice} symbol={referenceSource.symbol} />
+            : null}
+          <HourlyWindow market={market} />
+          <div className="hourly-bets"><EventMarketBets market={market} rowLabel={rowLabel} tradeable={tradeable} /></div>
+        </div>
+      ) : yes ? (
         <div className="event-outcome-list" aria-label={t("Исходы рынка", "Market outcomes")}>
           <MarketChanceRow market={market} rowLabel={rowLabel} conditionMet={conditionMet} />
         </div>

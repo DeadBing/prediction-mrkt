@@ -21,10 +21,10 @@ for (const locale of ["ru", "en"] as const) {
               return rect.width > 0 && rect.height > 0;
             };
             const explanations = Array.from(document.querySelectorAll(
-              ".onboarding-strip li p, .onboarding-payout small, .market-contract-summary small, .ticket-order-warning, .ticket-limit-warning, .field-help, .auth-form label, .checkbox-label p, .auth-google-disclosure",
+              ".home-hero-stats dt, .onboarding-hint li, .hourly-window-legend, .event-facts span, .period-progress, .market-contract-summary small, .ticket-order-warning, .ticket-limit-warning, .field-help, .auth-form label, .checkbox-label p, .auth-google-disclosure",
             )).filter(visible);
             const panels = Array.from(document.querySelectorAll(
-              ".market-card, .event-outcome-row, .market-card-footer, .market-meta-strip, .ticket, .market-contract-summary, .auth-card",
+              ".market-card, .event-outcome-row, .market-card-footer, .market-meta-strip, .ticket, .market-contract-summary, .auth-card, .home-hero-stats, .discovery-toolbar, .hourly-window, .football-picks",
             )).filter(visible);
             return {
               explanationCount: explanations.length,
@@ -53,11 +53,120 @@ test("keyboard navigation reaches the content and mobile filters remain usable",
   await expect(skip).toBeFocused();
   await expect(skip).toBeInViewport();
   await page.keyboard.press("Enter");
-  await page.getByRole("button", { name: /Разделы и фильтры/ }).click();
-  const filters = page.locator("#discovery-filters");
-  await expect(filters).toBeVisible();
-  await filters.getByRole("searchbox").fill("unslop-no-such-market");
+  // Categories, search and sort sit above the grid on every width; there is no hidden filter drawer to open.
+  const categories = page.getByRole("navigation", { name: "Разделы рынков" });
+  await expect(categories).toBeVisible();
+  // The chip row scrolls sideways on a phone; a chip beyond the edge is still one tap away.
+  const sport = categories.getByRole("button", { name: /Спорт/ });
+  await sport.click();
+  await expect(sport).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".market-grid > article")).toHaveCount(2);
+  await page.getByRole("searchbox", { name: "Найти рынок" }).fill("unslop-no-such-market");
   await expect(page.getByText("Рынки не найдены", { exact: true })).toBeVisible();
   await page.locator(".empty-state button").click();
   await expect(page.locator(".market-grid > article")).not.toHaveCount(0);
+});
+
+test("category chips filter the grid and the sort select reorders it", async ({ page }) => {
+  await page.goto("/");
+  const categories = page.getByRole("navigation", { name: "Разделы рынков" });
+  const sport = categories.getByRole("button", { name: /Спорт/ });
+  await sport.click();
+  await expect(sport).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#discovery-title")).toHaveText("Спорт");
+  await expect(page.locator(".market-grid > article")).toHaveCount(2);
+  await expect(page.locator(".market-grid .football-picks")).toHaveCount(2);
+
+  await categories.getByRole("button", { name: /Природа/ }).click();
+  const subcategories = page.getByRole("group", { name: "Подразделы природы" });
+  await expect(subcategories).toBeVisible();
+  await subcategories.getByRole("button", { name: /Землетрясения/ }).click();
+  await expect(page.locator("#discovery-title")).toHaveText("Землетрясения");
+
+  await page.getByRole("button", { name: "Сбросить фильтры" }).first().click();
+  await page.getByLabel("Порядок показа").selectOption("volume");
+  await expect(page.getByLabel("Порядок показа")).toHaveValue("volume");
+  await expect(page.locator(".market-grid > article")).toHaveCount(6);
+});
+
+test("event cards keep every outcome tradeable from the grid", async ({ page }) => {
+  await page.goto("/");
+  // A football fixture shows the 1/X/2 picks; each buys Yes on its own variant market.
+  const football = page.locator(".market-grid > article").filter({ has: page.locator(".football-picks") }).first();
+  const picks = football.locator(".football-pick");
+  await expect(picks).toHaveCount(3);
+  await expect(picks.nth(0)).toContainText("Хозяева");
+  await expect(picks.nth(1)).toContainText("Ничья");
+  await expect(picks.nth(2)).toContainText("Гости");
+  for (const pick of await picks.all()) {
+    await expect(pick).toHaveAttribute("href", /\/markets\/id\/[^/?]+\?outcome=/);
+  }
+  await expect(football.locator(".distribution-bar")).toHaveAttribute("aria-label", /Хозяева: \d+%, Ничья: \d+%, Гости: \d+%/);
+
+  // Other mutually exclusive options keep Yes and No on every row, ordered by chance.
+  const release = page.locator(".market-grid > article").filter({ has: page.locator(".event-facts") }).first();
+  await expect(release.locator(".exclusive-row")).toHaveCount(3);
+  await expect(release.locator(".exclusive-row .event-bet-yes")).toHaveCount(3);
+  await expect(release.locator(".exclusive-row .event-bet-no")).toHaveCount(3);
+  const chances = await release.locator(".exclusive-row .event-outcome-chance").allTextContents();
+  const values = chances.map((value) => Number.parseInt(value, 10));
+  expect([...values].sort((a, b) => b - a)).toEqual(values);
+  await expect(release.locator(".exclusive-row").first()).toHaveClass(/is-leader/);
+
+  // Independent questions keep their own rows and the observation period.
+  const independent = page.locator(".market-grid > article").filter({ has: page.locator(".period-progress") }).first();
+  await expect(independent.locator(".event-outcome-row")).toHaveCount(2);
+  await expect(independent.locator(".period-progress")).toContainText(/день \d+ из \d+/);
+});
+
+test("the onboarding hint stays closed after a reload and the CTA respects a session cookie", async ({ page, context }) => {
+  await page.goto("/");
+  const hint = page.getByRole("region", { name: "Как это работает" });
+  await expect(hint).toBeVisible();
+  await hint.getByRole("button", { name: "Скрыть подсказку" }).click();
+  await expect(hint).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator(".onboarding-hint")).toHaveCount(0);
+
+  const hero = page.locator(".home-hero");
+  await expect(hero.getByRole("link", { name: /Создать аккаунт/ })).toBeVisible();
+  await context.addCookies([{ name: "prediction_market_session", value: "e2e-presence-only", url: "http://127.0.0.1:3217" }]);
+  await page.reload();
+  await expect(hero.getByRole("link", { name: /Создать аккаунт/ })).toHaveCount(0);
+  await expect(hero.getByRole("link", { name: "Как это работает" })).toBeVisible();
+});
+
+test("hourly cards count down the betting window and compare the underlying price with the strike", async ({ page }) => {
+  // The browser reads BTC/ETH from Binance directly; the suite serves a deterministic fixture instead of the network.
+  await page.route("https://data-api.binance.vision/api/v3/klines**", async (route) => {
+    const url = new URL(route.request().url());
+    const strike = url.searchParams.get("symbol") === "BTCUSDT" ? 118_500 : 3_500;
+    const minute = Math.floor(Date.now() / 60_000) * 60_000;
+    const rows = Array.from({ length: 61 }, (_, index) => {
+      const openTime = minute - (60 - index) * 60_000;
+      const close = (strike * (1 + (index - 30) / 10_000)).toFixed(2);
+      return [openTime, close, close, close, close, "1", openTime + 59_999, "0", 1, "0", "0", "0"];
+    });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(rows) });
+  });
+  await page.routeWebSocket(/data-stream\.binance\.vision/, () => undefined);
+  await page.goto("/");
+
+  const hourly = page.locator(".market-grid > article").filter({ has: page.locator(".hourly-window") }).first();
+  const timeline = hourly.locator(".hourly-window");
+  await expect(timeline).toHaveClass(/is-(trading|observation|awaiting_result)/);
+  test.skip(await timeline.evaluate((element) => element.classList.contains("is-awaiting_result")), "The mock hour has already ended.");
+  await expect(timeline).toContainText(/(Ставки ещё|итог через) \d{2}:\d{2}/);
+  await expect(hourly.locator(".reference-mini svg")).toBeVisible();
+  await expect(hourly.locator(".reference-mini-head")).toContainText(/над порогом|под порогом|на уровне порога/);
+  await expect(hourly.locator(".reference-mini-foot")).toContainText("Порог 118");
+});
+
+test("an unreachable reference feed is stated, never drawn", async ({ page }) => {
+  await page.route("https://data-api.binance.vision/**", (route) => route.abort());
+  await page.routeWebSocket(/data-stream\.binance\.vision/, (socket) => socket.close());
+  await page.goto("/");
+  const hourly = page.locator(".market-grid > article").filter({ has: page.locator(".hourly-window") }).first();
+  await expect(hourly.locator(".reference-mini-note")).toContainText("сейчас недоступна");
+  await expect(hourly.locator(".reference-mini svg")).toHaveCount(0);
 });
