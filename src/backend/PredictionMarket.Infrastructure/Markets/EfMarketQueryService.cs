@@ -9,8 +9,11 @@ using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Infrastructure.Markets;
 
-internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMarketQueryService
+internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimeProvider? timeProvider = null) : IMarketQueryService
 {
+    private static readonly TimeSpan PriceChangeWindow = TimeSpan.FromHours(24);
+    private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
+
     public async Task<IReadOnlyList<MarketSummaryDto>> GetMarketsAsync(CancellationToken cancellationToken = default)
     {
         var discoverableStatuses = new[]
@@ -89,6 +92,9 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
     private async Task<IReadOnlyList<MarketSummaryDto>> BuildAsync(IReadOnlyCollection<Guid> marketIds, CancellationToken cancellationToken)
     {
         if (marketIds.Count == 0) return [];
+        // One read instant for every market in the response, so 24-hour volumes and price changes are mutually consistent.
+        var readAt = _clock.GetUtcNow();
+        var dayAgo = readAt - PriceChangeWindow;
         var markets = await db.Markets.AsNoTracking().Where(x => marketIds.Contains(x.Id) && x.Status != MarketStatus.Draft).ToListAsync(cancellationToken);
         var ids = markets.Select(x => x.Id).ToArray();
         var globalFee = await EfTradingFeeService.GlobalAsync(db, cancellationToken);
@@ -208,6 +214,8 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
             var marketOrders = orders.Where(x => x.MarketId == market.Id).ToArray();
             var marketFills = fills.Where(x => x.MarketId == market.Id).OrderByDescending(x => x.CreatedAt)
                 .ThenByDescending(x => x.MatchSequence).ThenByDescending(x => x.ExecutionIndex).ThenByDescending(x => x.Id).ToArray();
+            var changeSince = market.OpensAt > dayAgo ? market.OpensAt : dayAgo;
+            var hasChangePeriod = changeSince < readAt;
             var books = marketOutcomes.Select(outcome =>
             {
                 var outcomeOrders = marketOrders.Where(x => x.OutcomeId == outcome.Id).ToArray();
@@ -225,12 +233,23 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                 var executableBestAsk = directBestAsk.HasValue && impliedBestAsk.HasValue
                     ? Math.Min(directBestAsk.Value, impliedBestAsk.Value)
                     : directBestAsk ?? impliedBestAsk;
+                // Price change counts trades only: a quote moving without a trade is not a change in the traded price.
+                int? priceChange = null;
+                if (hasChangePeriod && last is not null && last.CreatedAt > changeSince)
+                {
+                    var reference = marketFills.FirstOrDefault(x => x.OutcomeId == outcome.Id && x.CreatedAt <= changeSince)?.PriceAtoms
+                        ?? outcome.InitialProbabilityBps * MarketConstants.PayoutAtoms / MarketConstants.ProbabilityBasisPoints;
+                    priceChange = last.PriceAtoms - reference;
+                }
                 return new OutcomeBookDto(outcome.Id, outcome.Slug, outcome.Title, outcome.SortOrder, outcome.InitialProbabilityBps,
                     outcomeOrders.Where(x => x.Side == OrderSide.Buy).Select(x => (int?)x.LimitPriceAtoms).Max(),
                     executableBestAsk,
-                    last?.PriceAtoms);
+                    last?.PriceAtoms,
+                    priceChange);
             }).ToArray();
             var volume = marketFills.Aggregate(0L, (total, fill) => checked(total + fill.GrossAtoms));
+            var volume24h = marketFills.Where(fill => fill.CreatedAt > dayAgo && fill.CreatedAt <= readAt)
+                .Aggregate(0L, (total, fill) => checked(total + fill.GrossAtoms));
             var traders = participantCounts.GetValueOrDefault(market.Id);
             var liquidity = marketOrders.Aggregate(0L, (total, resting) =>
                 checked(total + checked(resting.Remaining * (long)resting.LimitPriceAtoms)));
@@ -298,7 +317,8 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db) : IMark
                 EfTradingFeeService.ToDto(feeProfile), automatic.Options.TradingMode,
                 automatic.Options.TradingMode == "ClassicMm" ? 100 : automatic.Options.MinimumOrderAtoms,
                 automatic.Options.TradingMode == "ClassicMm" ? MarketConstants.MaxUserOrderNotionalAtoms : automatic.Options.MaximumOrderAtoms,
-                automatic.Options.TradingMode == "ClassicMm" ? 1 : automatic.Options.PriceTickAtoms, smartQuote);
+                automatic.Options.TradingMode == "ClassicMm" ? 1 : automatic.Options.PriceTickAtoms, smartQuote,
+                volume24h, hasChangePeriod ? changeSince : null);
         }).ToArray();
     }
 

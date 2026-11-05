@@ -60,9 +60,7 @@ export function HomeContent({
             <dd><NextBettingClose markets={data.markets} /></dd>
           </div>
           <div>
-            <dt title={pick(locale, "Объём торгов рынков, открытых за последние 24 часа", "Trading volume of markets opened in the last 24 hours")}>
-              {pick(locale, "Объём новых рынков, 24 ч", "New-market volume, 24h")}
-            </dt>
+            <dt>{pick(locale, "Объём за 24 часа", "24-hour volume")}</dt>
             <dd>{data.platformStats.volume24h === null ? pick(locale, "Нет данных", "No data") : formatCompactPoints(data.platformStats.volume24h, locale)}</dd>
           </div>
         </dl>

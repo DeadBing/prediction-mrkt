@@ -41,7 +41,11 @@ export interface Outcome {
   label: string;
   shortLabel: string;
   probability: number;
-  change24h: number | null;
+  /**
+   * Traded price change in percentage points since `MarketSummary.priceChangeSince`, derived exactly from the API's
+   * `priceChangeAtoms` (100 atoms = 1 point); null when the outcome has not traded in that period.
+   */
+  priceChange: number | null;
   color: string;
 }
 
@@ -158,6 +162,10 @@ export interface MarketSummary {
   volume: number;
   traders: number;
   liquidity: number;
+  /** VUSD derived from `volume24hAtoms`: fills of the last 24 hours. Null when the API predates the field. */
+  volume24h: number | null;
+  /** Start of the `priceChange` period: the later of `opensAt` and 24 hours before the read; null before opening. */
+  priceChangeSince: string | null;
   featured?: boolean;
   sparkline: number[];
   /** Frozen period-start strike for automated price-direction markets. */

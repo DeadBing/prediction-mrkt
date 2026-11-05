@@ -16,6 +16,7 @@ import { HourlyWindow } from "./hourly-window";
 import { ReferenceMiniChart } from "./reference-mini-chart";
 import type { HourlyReferenceSeries } from "./use-hourly-reference";
 import { hourlyReferenceSource } from "@/lib/hourly-reference";
+import { formatPriceChange, priceChangePeriod } from "@/lib/price-change";
 
 export function MarketCard({ market, featured = false, reference }: { market: MarketSummary; featured?: boolean; reference?: HourlyReferenceSeries }) {
   const { locale, localeTag, t } = useI18n();
@@ -24,6 +25,7 @@ export function MarketCard({ market, featured = false, reference }: { market: Ma
   const { yes } = binaryYesNoOutcomes(market.outcomes);
   const rowLabel = discoveryMarketRowLabel(market, locale);
   const referenceSource = hourlyReferenceSource(market);
+  const changePeriod = priceChangePeriod(market.priceChangeSince, market.opensAt);
   // An earthquake whose Yes answer is already determined says so here: the payout still waits for the final check.
   const conditionMet = naturalConditionMetBadge(market.naturalEarthquake, locale);
 
@@ -46,6 +48,14 @@ export function MarketCard({ market, featured = false, reference }: { market: Ma
               : market.status === "scheduled"
                 ? t("стартовая оценка", "starting estimate")
                 : t("последняя оценка", "last estimate")}</small>
+            {yes.priceChange !== null && changePeriod ? (
+              <span className={`price-change ${yes.priceChange > 0 ? "positive" : yes.priceChange < 0 ? "negative" : ""}`}
+                title={t("Изменение цены сделок за период", "Traded price change over the period")}>
+                <span aria-hidden="true">{yes.priceChange > 0 ? "▲" : yes.priceChange < 0 ? "▼" : "•"}</span>
+                {formatPriceChange(yes.priceChange, locale)}
+                <small>{changePeriod === "since_open" ? t("с открытия", "since open") : t("за 24 ч", "in 24h")}</small>
+              </span>
+            ) : null}
           </div>
           {referenceSource && market.strikePrice != null
             ? <ReferenceMiniChart series={reference} strike={market.strikePrice} symbol={referenceSource.symbol} />

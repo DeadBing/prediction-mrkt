@@ -284,4 +284,87 @@ public sealed class MarketQueryServiceTests
         Assert.Equal("{\"source\":\"correction\"}", publicResolution.EvidenceJson);
         Assert.Equal([5_000, 5_000], publicResolution.Payouts.Select(x => x.PayoutAtoms));
     }
+
+    [Fact]
+    public async Task Summaries_report_traded_price_change_since_the_period_start_and_volume_of_the_last_24_hours()
+    {
+        var options = new DbContextOptionsBuilder<PredictionMarketDbContext>()
+            .UseInMemoryDatabase($"market-price-change-{Guid.NewGuid():N}").Options;
+        await using var db = new PredictionMarketDbContext(options);
+        var readAt = new DateTimeOffset(2026, 11, 5, 12, 0, 0, TimeSpan.Zero);
+        var dayAgo = readAt.AddHours(-24);
+
+        // A market older than a day: the period starts 24 hours before the read.
+        var daily = Market.Create(Guid.NewGuid(), "daily-change", "Daily change", "Rules", MarketTemplate.ManualBinary,
+            readAt.AddHours(-30), readAt.AddHours(10), readAt.AddHours(-31));
+        var dailyYes = daily.AddOutcome("yes", "Yes", 5_000, 0);
+        var dailyNo = daily.AddOutcome("no", "No", 5_000, 1);
+        daily.Open(readAt.AddHours(-30));
+        // A market opened 30 minutes ago: the period starts at OpensAt and the reference is the initial probability.
+        var hourly = Market.Create(Guid.NewGuid(), "hourly-change", "Hourly change", "Rules", MarketTemplate.ManualBinary,
+            readAt.AddMinutes(-30), readAt.AddMinutes(30), readAt.AddMinutes(-31));
+        var hourlyYes = hourly.AddOutcome("yes", "Yes", 5_000, 0);
+        var hourlyNo = hourly.AddOutcome("no", "No", 5_000, 1);
+        hourly.Open(readAt.AddMinutes(-30));
+        // A scheduled market has no period yet.
+        var scheduled = Market.Create(Guid.NewGuid(), "scheduled-change", "Scheduled change", "Rules", MarketTemplate.ManualBinary,
+            readAt.AddHours(1), readAt.AddHours(2), readAt);
+        scheduled.AddOutcome("yes", "Yes", 5_000, 0); scheduled.AddOutcome("no", "No", 5_000, 1); scheduled.Schedule(readAt);
+
+        var sequence = 0;
+        Fill[] CompleteSet(Market market, Outcome yes, Outcome no, int yesPrice, long quantity, DateTimeOffset at)
+        {
+            var maker = Order.Create(Guid.NewGuid(), market.Id, yes.Id, OrderSide.Buy, OrderTimeInForce.GoodTillCancelled,
+                OrderSource.Limit, yesPrice, quantity, Guid.NewGuid(), ++sequence, at);
+            var taker = Order.Create(Guid.NewGuid(), market.Id, no.Id, OrderSide.Buy, OrderTimeInForce.ImmediateOrCancel,
+                OrderSource.Quick, MarketConstants.PayoutAtoms - yesPrice, quantity, Guid.NewGuid(), ++sequence, at);
+            var group = Guid.NewGuid();
+            db.Orders.AddRange(maker, taker);
+            return
+            [
+                Fill.CreateCompleteSet(maker, taker, maker, yesPrice, quantity, at, 0, group),
+                Fill.CreateCompleteSet(maker, taker, taker, MarketConstants.PayoutAtoms - yesPrice, quantity, at, 1, group),
+            ];
+        }
+
+        var older = CompleteSet(daily, dailyYes, dailyNo, 5_200, 10, readAt.AddHours(-26));
+        var atBoundary = CompleteSet(daily, dailyYes, dailyNo, 5_400, 3, dayAgo);
+        var recent = CompleteSet(daily, dailyYes, dailyNo, 6_100, 5, readAt.AddHours(-2));
+        var hourlyFill = CompleteSet(hourly, hourlyYes, hourlyNo, 5_600, 4, readAt.AddMinutes(-10));
+        db.Markets.AddRange(daily, hourly, scheduled);
+        db.Fills.AddRange([.. older, .. atBoundary, .. recent, .. hourlyFill]);
+        await db.SaveChangesAsync();
+        var queries = new EfMarketQueryService(db, new FixedClock(readAt));
+
+        var dailySummary = (await queries.GetMarketAsync(daily.Id))!;
+        Assert.Equal(dayAgo, dailySummary.PriceChangeSince);
+        // A fill exactly at the period start is the reference, not part of the change or of the 24-hour volume.
+        Assert.Equal(6_100 - 5_400, dailySummary.Outcomes.Single(x => x.OutcomeId == dailyYes.Id).PriceChangeAtoms);
+        Assert.Equal(3_900 - 4_600, dailySummary.Outcomes.Single(x => x.OutcomeId == dailyNo.Id).PriceChangeAtoms);
+        Assert.Equal(recent.Sum(x => x.GrossAtoms), dailySummary.Volume24hAtoms);
+        Assert.Equal(older.Concat(atBoundary).Concat(recent).Sum(x => x.GrossAtoms), dailySummary.VolumeAtoms);
+
+        var hourlySummary = (await queries.GetMarketAsync(hourly.Id))!;
+        Assert.Equal(hourly.OpensAt, hourlySummary.PriceChangeSince);
+        Assert.Equal(600, hourlySummary.Outcomes.Single(x => x.OutcomeId == hourlyYes.Id).PriceChangeAtoms);
+        Assert.Equal(-600, hourlySummary.Outcomes.Single(x => x.OutcomeId == hourlyNo.Id).PriceChangeAtoms);
+        Assert.Equal(hourlyFill.Sum(x => x.GrossAtoms), hourlySummary.Volume24hAtoms);
+
+        var scheduledSummary = (await queries.GetMarketAsync(scheduled.Id))!;
+        Assert.Null(scheduledSummary.PriceChangeSince);
+        Assert.All(scheduledSummary.Outcomes, outcome => Assert.Null(outcome.PriceChangeAtoms));
+        Assert.Equal(0, scheduledSummary.Volume24hAtoms);
+
+        // Without a trade inside the period there is no change, even when an older trade exists.
+        var later = new EfMarketQueryService(db, new FixedClock(readAt.AddHours(23)));
+        var quiet = (await later.GetMarketAsync(daily.Id))!;
+        Assert.Equal(readAt.AddHours(-1), quiet.PriceChangeSince);
+        Assert.All(quiet.Outcomes, outcome => Assert.Null(outcome.PriceChangeAtoms));
+        Assert.Equal(0, quiet.Volume24hAtoms);
+    }
+
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
 }

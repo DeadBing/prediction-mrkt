@@ -1304,6 +1304,8 @@ strong, b { font-weight: 600; }
 .hourly-chance { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .hourly-chance strong { font-size: 40px; font-weight: 600; line-height: 1; letter-spacing: 0; font-variant-numeric: tabular-nums; }
 .hourly-chance small { color: var(--muted); font-size: 12px; }
+.price-change { display: inline-flex; align-items: baseline; gap: 4px; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.price-change small { color: var(--muted); font-weight: 400; }
 .hourly-window { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--inset); }
 .hourly-window-head { display: flex; justify-content: space-between; gap: 12px; color: var(--muted-bright); font-size: 12px; }
 .hourly-window-head > span { display: inline-flex; align-items: center; gap: 6px; }

@@ -18,7 +18,7 @@ const yes: Outcome = {
   label: "Да",
   shortLabel: "YES",
   probability: 35,
-  change24h: null,
+  priceChange: null,
   color: "#c9ff65",
 };
 const no: Outcome = {
@@ -26,7 +26,7 @@ const no: Outcome = {
   label: "Нет",
   shortLabel: "NO",
   probability: 65,
-  change24h: null,
+  priceChange: null,
   color: "#6ee7ff",
 };
 

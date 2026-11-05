@@ -153,6 +153,10 @@ test("hourly cards count down the betting window and compare the underlying pric
   await page.goto("/");
 
   const hourly = page.locator(".market-grid > article").filter({ has: page.locator(".hourly-window") }).first();
+  // The traded price change comes from the API's priceChangeAtoms and names its period.
+  await expect(hourly.locator(".price-change")).toContainText("+4,1 п.п.");
+  await expect(hourly.locator(".price-change")).toContainText("с открытия");
+  await expect(page.locator(".home-hero-stats")).toContainText("Объём за 24 часа");
   const timeline = hourly.locator(".hourly-window");
   await expect(timeline).toHaveClass(/is-(trading|observation|awaiting_result)/);
   test.skip(await timeline.evaluate((element) => element.classList.contains("is-awaiting_result")), "The mock hour has already ended.");

@@ -18,7 +18,7 @@ import {
   priceDirectionRules,
   sourceProviderLabel,
 } from "./price-direction-copy";
-import { listedVolumeInLastDay, selectHomeDiscoveryMarkets } from "./home-discovery";
+import { selectHomeDiscoveryMarkets, sumVolume24h } from "./home-discovery";
 import { marketAcceptsOrders } from "./market-trading";
 import { profileEquityCurve, type ProfileEquityPoint } from "./profile-equity";
 import { applyResolvedOutcomePresentation } from "./settled-display";
@@ -161,6 +161,8 @@ interface BackendOutcome {
   bestBidAtoms: number | null;
   bestAskAtoms: number | null;
   lastPriceAtoms: number | null;
+  /** Absent from an API that predates the field; treated as "no change reported". */
+  priceChangeAtoms?: number | null;
 }
 
 interface BackendEconomicRelease {
@@ -265,6 +267,9 @@ interface BackendMarket {
   strikePrice: number | null;
   bookVersion: number;
   volumeAtoms: number;
+  /** Absent from an API that predates the field, which the adapter reports as "no data", never as zero. */
+  volume24hAtoms?: number;
+  priceChangeSince?: string | null;
   traderCount: number;
   liquidityAtoms: number;
   outcomes: BackendOutcome[];
@@ -581,7 +586,7 @@ function mapOutcome(outcome: BackendOutcome, index: number, locale: Locale, auto
     label: title,
     shortLabel: title,
     probability: probabilityFromOutcome(outcome),
-    change24h: null,
+    priceChange: typeof outcome.priceChangeAtoms === "number" ? outcome.priceChangeAtoms / 100 : null,
     color: OUTCOME_COLORS[index % OUTCOME_COLORS.length],
   };
 }
@@ -693,6 +698,8 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, 
     acceptsOrders: marketAcceptsOrders(status, market.opensAt, market.closesAt, market.tradingClosesAt),
     outcomes,
     volume: atomsToVusd(market.volumeAtoms),
+    volume24h: typeof market.volume24hAtoms === "number" ? atomsToVusd(market.volume24hAtoms) : null,
+    priceChangeSince: market.priceChangeSince ?? null,
     traders: market.traderCount,
     liquidity: atomsToVusd(market.liquidityAtoms),
     featured: context.featuredIds?.has(market.id) ?? false,
@@ -848,7 +855,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       markets: mappedMarkets,
       events: events.filter((event) => mappedMarkets.some((market) => market.eventId === event.id)).map(mapDiscoveryEvent),
       platformStats: {
-        volume24h: listedVolumeInLastDay(mappedAll, Date.now()),
+        volume24h: sumVolume24h(mappedAll),
         openMarkets: mappedMarkets.filter((market) => market.acceptsOrders).length,
         tradersOnline: null,
       },
@@ -856,7 +863,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         id: market.id,
         label: market.outcomes[0] ? `${market.outcomes[0].shortLabel} · ${market.title}` : market.title,
         value: market.outcomes[0]?.probability ?? 50,
-        change: market.outcomes[0]?.change24h ?? null,
+        change: market.outcomes[0]?.priceChange ?? null,
         slug: market.slug,
       })),
       leaderboard: leaderboard.entries.slice(0, 5),
@@ -1326,7 +1333,7 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
         id: market.id,
         label: market.eyebrow.replace(" · Binance Spot", ""),
         value: market.outcomes[0].probability,
-        change: market.outcomes[0].change24h,
+        change: market.outcomes[0].priceChange,
         slug: market.slug,
       })),
     };

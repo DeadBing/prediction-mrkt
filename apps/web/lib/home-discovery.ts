@@ -48,7 +48,6 @@ export function selectFilteredDiscoveryCards(
   return cards;
 }
 
-const LAST_DAY_MS = 24 * 60 * 60 * 1_000;
 
 const LIVE_STATUSES = new Set<MarketStatus>(["scheduled", "open"]);
 
@@ -74,16 +73,16 @@ export function selectHomeDiscoveryMarkets(
 }
 
 /**
- * Public markets only expose lifetime `volume`. Count a row only when it opened in the last 24 hours,
- * so the total cannot include trades from an older month/year window.
+ * The platform's 24-hour volume: the sum of each listed market's fills from the last 24 hours. When any market comes
+ * from an API that predates `volume24hAtoms`, the total is unknown rather than an undercount.
  */
-export function listedVolumeInLastDay(markets: readonly Pick<MarketSummary, "opensAt" | "closesAt" | "volume">[], nowMs: number): number {
-  return markets.reduce((total, market) => total + (openedInLastDay(market, nowMs) ? market.volume : 0), 0);
-}
-
-function openedInLastDay(market: Pick<MarketSummary, "opensAt">, nowMs: number): boolean {
-  const opensAt = Date.parse(market.opensAt);
-  return Number.isFinite(opensAt) && opensAt <= nowMs && nowMs - opensAt <= LAST_DAY_MS;
+export function sumVolume24h(markets: readonly Pick<MarketSummary, "volume24h">[]): number | null {
+  let total = 0;
+  for (const market of markets) {
+    if (market.volume24h === null) return null;
+    total += market.volume24h;
+  }
+  return Math.round(total * 10_000) / 10_000;
 }
 
 export function isLiveDiscoveryStatus(status: MarketStatus): boolean {

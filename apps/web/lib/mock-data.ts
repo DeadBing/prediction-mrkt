@@ -25,6 +25,7 @@ import {
   type EconomicReleaseFacts,
 } from "./economic-release-copy";
 import { marketAcceptsOrders } from "./market-trading";
+import { sumVolume24h } from "./home-discovery";
 import {
   footballDescription,
   footballEventTitle,
@@ -63,6 +64,14 @@ const firstWindowStartMs = currentUtcHour.getTime();
 const hourMs = 60 * 60 * 1_000;
 const tradingMs = (hourMs * 7) / 10;
 const isoAt = (milliseconds: number) => new Date(milliseconds).toISOString();
+// The API's price-change period: the later of opensAt and 24 hours before the read, null before the market opens.
+const priceChangeSinceAt = (opensAt: string) => {
+  const start = Math.max(Date.parse(opensAt), generatedAtMs - 24 * hourMs);
+  return start < generatedAtMs ? isoAt(start) : null;
+};
+// A market that opened within the last day traded its whole volume inside the 24-hour window.
+const mockVolume24h = (opensAt: string, volume: number) =>
+  Date.parse(opensAt) > generatedAtMs - 24 * hourMs ? volume : Math.round(volume / 10);
 const currentStatus = generatedAtMs < firstWindowStartMs + hourMs ? "open" as const : "closed" as const;
 
 const marketSeed = [
@@ -103,10 +112,12 @@ const marketSummaries: MarketSummary[] = marketSeed.map((seed, index) => ({
   acceptsOrders: seed.status === "open" && generatedAtMs < Date.parse(seed.start) + tradingMs,
   featured: index === 0,
   outcomes: [
-    { id: `${seed.id}-up`, label: "Да", shortLabel: "Да", probability: seed.probability, change24h: index < 2 ? (index === 0 ? 4.1 : -1.8) : null, color: "#c9ff65" },
-    { id: `${seed.id}-not-up`, label: "Нет", shortLabel: "Нет", probability: 100 - seed.probability, change24h: index < 2 ? (index === 0 ? -4.1 : 1.8) : null, color: "#ff7b72" },
+    { id: `${seed.id}-up`, label: "Да", shortLabel: "Да", probability: seed.probability, priceChange: index < 2 ? (index === 0 ? 4.1 : -1.8) : null, color: "#c9ff65" },
+    { id: `${seed.id}-not-up`, label: "Нет", shortLabel: "Нет", probability: 100 - seed.probability, priceChange: index < 2 ? (index === 0 ? -4.1 : 1.8) : null, color: "#ff7b72" },
   ],
   volume: seed.volume,
+  volume24h: mockVolume24h(seed.start, seed.volume),
+  priceChangeSince: priceChangeSinceAt(seed.start),
   traders: seed.traders,
   liquidity: index < 2 ? 1_843 : 0,
   sparkline: index < 2 ? [49, 52, 51, 50, 54, 53, 56, seed.probability] : [],
@@ -302,10 +313,12 @@ const economicSummaries: MarketSummary[] = economicVariantSeed.map((seed) => {
     tradingClosesAt: null,
     acceptsOrders: economicStatus === "open",
     outcomes: [
-      { id: `${id}-yes`, label: "Да", shortLabel: "Да", probability: seed.probability, change24h: null, color: "#c9ff65" },
-      { id: `${id}-no`, label: "Нет", shortLabel: "Нет", probability: 100 - seed.probability, change24h: null, color: "#ff7b72" },
+      { id: `${id}-yes`, label: "Да", shortLabel: "Да", probability: seed.probability, priceChange: null, color: "#c9ff65" },
+      { id: `${id}-no`, label: "Нет", shortLabel: "Нет", probability: 100 - seed.probability, priceChange: null, color: "#ff7b72" },
     ],
     volume: seed.volume,
+    volume24h: mockVolume24h(isoAt(firstWindowStartMs), seed.volume),
+    priceChangeSince: priceChangeSinceAt(isoAt(firstWindowStartMs)),
     traders: seed.traders,
     liquidity: 920,
     sparkline: [],
@@ -431,10 +444,12 @@ const earthquakeSummaries: MarketSummary[] = earthquakeSeed.map((seed) => {
     tradingClosesAt: null,
     acceptsOrders: marketAcceptsOrders("open", opensAt, closesAt, null, generatedAtMs),
     outcomes: [
-      { id: `${id}-yes`, label: "Да", shortLabel: "Да", probability: seed.probability, change24h: null, color: "#c9ff65" },
-      { id: `${id}-no`, label: "Нет", shortLabel: "Нет", probability: 100 - seed.probability, change24h: null, color: "#ff7b72" },
+      { id: `${id}-yes`, label: "Да", shortLabel: "Да", probability: seed.probability, priceChange: null, color: "#c9ff65" },
+      { id: `${id}-no`, label: "Нет", shortLabel: "Нет", probability: 100 - seed.probability, priceChange: null, color: "#ff7b72" },
     ],
     volume: seed.volume,
+    volume24h: mockVolume24h(opensAt, seed.volume),
+    priceChangeSince: priceChangeSinceAt(opensAt),
     traders: seed.traders,
     liquidity: 1_120,
     sparkline: [],
@@ -529,10 +544,12 @@ const weatherSummaries: MarketSummary[] = weatherSeed.map((seed) => {
     tradingClosesAt,
     acceptsOrders: marketAcceptsOrders("settled", opensAt, closesAt, tradingClosesAt, generatedAtMs),
     outcomes: [
-      { id: `${id}-yes`, label: "Да", shortLabel: "Да", probability: seed.probability, change24h: null, color: "#c9ff65" },
-      { id: `${id}-no`, label: "Нет", shortLabel: "Нет", probability: 100 - seed.probability, change24h: null, color: "#ff7b72" },
+      { id: `${id}-yes`, label: "Да", shortLabel: "Да", probability: seed.probability, priceChange: null, color: "#c9ff65" },
+      { id: `${id}-no`, label: "Нет", shortLabel: "Нет", probability: 100 - seed.probability, priceChange: null, color: "#ff7b72" },
     ],
     volume: seed.volume,
+    volume24h: mockVolume24h(opensAt, seed.volume),
+    priceChangeSince: priceChangeSinceAt(opensAt),
     traders: seed.traders,
     liquidity: 0,
     sparkline: [],
@@ -685,10 +702,12 @@ const footballSummaries: MarketSummary[] = footballFixtureSeed.flatMap((fixture)
       tradingClosesAt,
       acceptsOrders: marketAcceptsOrders(footballStatus, opensAt, closesAt, tradingClosesAt, generatedAtMs),
       outcomes: [
-        { id: `${id}-yes`, label: "Да", shortLabel: "Да", probability: seed.probability, change24h: null, color: "#c9ff65" },
-        { id: `${id}-no`, label: "Нет", shortLabel: "Нет", probability: 100 - seed.probability, change24h: null, color: "#ff7b72" },
+        { id: `${id}-yes`, label: "Да", shortLabel: "Да", probability: seed.probability, priceChange: null, color: "#c9ff65" },
+        { id: `${id}-no`, label: "Нет", shortLabel: "Нет", probability: 100 - seed.probability, priceChange: null, color: "#ff7b72" },
       ],
       volume: seed.volume,
+      volume24h: mockVolume24h(opensAt, seed.volume),
+      priceChangeSince: priceChangeSinceAt(opensAt),
       traders: seed.traders,
       liquidity: 1_040,
       sparkline: [],
@@ -783,16 +802,18 @@ const discoveryEvents: DiscoveryEvent[] = [
   })),
 ];
 
+const allMockMarkets = [...marketSummaries, ...economicSummaries, ...naturalSummaries, ...footballSummaries];
+
 export const homeSnapshot: HomeSnapshot = {
   categories,
-  markets: [...marketSummaries, ...economicSummaries, ...naturalSummaries, ...footballSummaries],
+  markets: allMockMarkets,
   events: discoveryEvents,
-  platformStats: { volume24h: 23_819, openMarkets: 13, tradersOnline: 84 },
+  platformStats: { volume24h: sumVolume24h(allMockMarkets), openMarkets: 13, tradersOnline: 84 },
   pulse: marketSummaries.slice(0, 2).map((market) => ({
     id: market.id,
     label: market.eyebrow.replace(" · Binance Spot", ""),
     value: market.outcomes[0].probability,
-    change: market.outcomes[0].change24h,
+    change: market.outcomes[0].priceChange,
     slug: market.slug,
   })),
   leaderboard: leaderboardEntries,
