@@ -330,19 +330,20 @@ public sealed class MarketQueryServiceTests
         var older = CompleteSet(daily, dailyYes, dailyNo, 5_200, 10, readAt.AddHours(-26));
         var atBoundary = CompleteSet(daily, dailyYes, dailyNo, 5_400, 3, dayAgo);
         var recent = CompleteSet(daily, dailyYes, dailyNo, 6_100, 5, readAt.AddHours(-2));
+        var afterRead = CompleteSet(daily, dailyYes, dailyNo, 7_000, 2, readAt.AddSeconds(1));
         var hourlyFill = CompleteSet(hourly, hourlyYes, hourlyNo, 5_600, 4, readAt.AddMinutes(-10));
         db.Markets.AddRange(daily, hourly, scheduled);
-        db.Fills.AddRange([.. older, .. atBoundary, .. recent, .. hourlyFill]);
+        db.Fills.AddRange([.. older, .. atBoundary, .. recent, .. afterRead, .. hourlyFill]);
         await db.SaveChangesAsync();
         var queries = new EfMarketQueryService(db, new FixedClock(readAt));
 
         var dailySummary = (await queries.GetMarketAsync(daily.Id))!;
         Assert.Equal(dayAgo, dailySummary.PriceChangeSince);
-        // A fill exactly at the period start is the reference, not part of the change or of the 24-hour volume.
+        // A fill exactly at the period start is the reference; a fill strictly after readAt is excluded from both 24h metrics.
         Assert.Equal(6_100 - 5_400, dailySummary.Outcomes.Single(x => x.OutcomeId == dailyYes.Id).PriceChangeAtoms);
         Assert.Equal(3_900 - 4_600, dailySummary.Outcomes.Single(x => x.OutcomeId == dailyNo.Id).PriceChangeAtoms);
         Assert.Equal(recent.Sum(x => x.GrossAtoms), dailySummary.Volume24hAtoms);
-        Assert.Equal(older.Concat(atBoundary).Concat(recent).Sum(x => x.GrossAtoms), dailySummary.VolumeAtoms);
+        Assert.Equal(older.Concat(atBoundary).Concat(recent).Concat(afterRead).Sum(x => x.GrossAtoms), dailySummary.VolumeAtoms);
 
         var hourlySummary = (await queries.GetMarketAsync(hourly.Id))!;
         Assert.Equal(hourly.OpensAt, hourlySummary.PriceChangeSince);
@@ -356,9 +357,9 @@ public sealed class MarketQueryServiceTests
         Assert.Equal(0, scheduledSummary.Volume24hAtoms);
 
         // Without a trade inside the period there is no change, even when an older trade exists.
-        var later = new EfMarketQueryService(db, new FixedClock(readAt.AddHours(23)));
+        var later = new EfMarketQueryService(db, new FixedClock(readAt.AddHours(25)));
         var quiet = (await later.GetMarketAsync(daily.Id))!;
-        Assert.Equal(readAt.AddHours(-1), quiet.PriceChangeSince);
+        Assert.Equal(readAt.AddHours(1), quiet.PriceChangeSince);
         Assert.All(quiet.Outcomes, outcome => Assert.Null(outcome.PriceChangeAtoms));
         Assert.Equal(0, quiet.Volume24hAtoms);
     }

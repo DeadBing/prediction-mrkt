@@ -255,7 +255,8 @@ strong, b { font-weight: 600; }
 .pulse-items a:hover { background: var(--surface-mute); }
 .pulse-items span { color: var(--muted-bright); }
 .pulse-items strong { font-size: 14px; }
-.pulse-items em { font-size: 12px; font-style: normal; }
+.pulse-items em { display: inline-flex; align-items: baseline; gap: 4px; font-size: 12px; font-style: normal; font-variant-numeric: tabular-nums; }
+.pulse-items em small { color: var(--muted); font-size: inherit; font-weight: 400; }
 
 .home-layout { padding-block: 32px 80px; }
 .discovery-section { min-width: 0; }
@@ -1287,7 +1288,7 @@ strong, b { font-weight: 600; }
 .hourly-window-legend > span { position: absolute; color: var(--orange); white-space: nowrap; transform: translateX(-50%); }
 .hourly-bets .event-bets { width: 100%; }
 .hourly-bets .event-bet { min-height: 44px; gap: 8px; font-size: 15px; }
-.reference-mini { display: grid; gap: 6px; min-height: 92px; }
+.reference-mini { display: grid; align-content: space-between; gap: 6px; min-height: 92px; }
 .reference-mini.is-loading { border-radius: 10px; background: linear-gradient(90deg, var(--surface-mute), var(--surface-mute-hover), var(--surface-mute)); }
 .reference-mini-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; color: var(--muted); font-size: 12px; }
 .reference-mini-head strong { color: var(--text); font-size: 14px; font-variant-numeric: tabular-nums; }

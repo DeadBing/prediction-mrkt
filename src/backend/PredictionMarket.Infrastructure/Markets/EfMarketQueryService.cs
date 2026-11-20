@@ -235,11 +235,14 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
                     : directBestAsk ?? impliedBestAsk;
                 // Price change counts trades only: a quote moving without a trade is not a change in the traded price.
                 int? priceChange = null;
-                if (hasChangePeriod && last is not null && last.CreatedAt > changeSince)
+                var latestInPeriod = hasChangePeriod
+                    ? marketFills.FirstOrDefault(x => x.OutcomeId == outcome.Id && x.CreatedAt > changeSince && x.CreatedAt <= readAt)
+                    : null;
+                if (latestInPeriod is not null)
                 {
                     var reference = marketFills.FirstOrDefault(x => x.OutcomeId == outcome.Id && x.CreatedAt <= changeSince)?.PriceAtoms
                         ?? outcome.InitialProbabilityBps * MarketConstants.PayoutAtoms / MarketConstants.ProbabilityBasisPoints;
-                    priceChange = last.PriceAtoms - reference;
+                    priceChange = latestInPeriod.PriceAtoms - reference;
                 }
                 return new OutcomeBookDto(outcome.Id, outcome.Slug, outcome.Title, outcome.SortOrder, outcome.InitialProbabilityBps,
                     outcomeOrders.Where(x => x.Side == OrderSide.Buy).Select(x => (int?)x.LimitPriceAtoms).Max(),

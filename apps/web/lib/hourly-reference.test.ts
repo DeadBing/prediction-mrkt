@@ -6,18 +6,25 @@ import {
   pointsInWindow,
   priceFractionDigits,
   referenceFreshness,
+  resolveHourlyReferenceSeries,
   strikeComparison,
+  windowLegendDateTimeOptions,
 } from "./hourly-reference";
 
 const base = { kind: "price_direction" as const, strikePrice: 100 };
-const ref = (provider: string, symbol: string) => ({ provider, symbol, interval: "1h" });
+const ref = (provider: string, symbol: string, interval = "1h") => ({ provider, symbol, interval });
 
 assert.deepEqual(hourlyReferenceSource({ ...base, reference: ref("binance", "BTC-USDT") }), { provider: "binance", symbol: "BTC-USDT" });
-assert.deepEqual(hourlyReferenceSource({ ...base, reference: ref("Binance", "ETH-USDT") }), { provider: "binance", symbol: "ETH-USDT" });
+assert.deepEqual(hourlyReferenceSource({ ...base, reference: ref("Binance", "ETH-USDT", " 1H ") }), { provider: "binance", symbol: "ETH-USDT" });
 assert.equal(hourlyReferenceSource({ ...base, reference: ref("binance", "SOL-USDT") }), null);
 assert.deepEqual(hourlyReferenceSource({ ...base, reference: ref("twelvedata", "EUR-USD") }), { provider: "twelvedata", symbol: "EUR-USD", realtime: true });
 assert.deepEqual(hourlyReferenceSource({ ...base, reference: ref("twelvedata", "XAU-USD") }), { provider: "twelvedata", symbol: "XAU-USD", realtime: true });
 assert.deepEqual(hourlyReferenceSource({ ...base, reference: ref("twelvedata", "GBP-USD") }), { provider: "twelvedata", symbol: "GBP-USD", realtime: false });
+// Longer Forex/CFD windows are not hourly and keep their chart on the market detail page.
+assert.equal(hourlyReferenceSource({ ...base, reference: ref("twelvedata", "EUR-USD", "1d") }), null);
+assert.equal(hourlyReferenceSource({ ...base, reference: ref("twelvedata", "EUR-USD", "1mo") }), null);
+assert.equal(hourlyReferenceSource({ ...base, reference: ref("twelvedata", "XAU-USD", "1y") }), null);
+assert.equal(hourlyReferenceSource({ ...base, reference: ref("twelvedata", "EUR-USD", "") }), null);
 assert.equal(hourlyReferenceSource({ ...base, reference: ref("usgs", "JP") }), null);
 assert.equal(hourlyReferenceSource({ ...base, reference: null }), null);
 assert.equal(hourlyReferenceSource({ ...base, reference: undefined }), null);
@@ -75,3 +82,22 @@ assert.equal(priceFractionDigits("BTC-USDT"), 2);
 assert.equal(priceFractionDigits("XAU-USD"), 2);
 assert.equal(priceFractionDigits("EUR-USD"), 5);
 assert.equal(priceFractionDigits("USD-JPY"), 3);
+
+// Series resolution distinguishes unloaded ("loading") from a clean response with 0 points ("empty") or 1 point ("live"/"stale").
+const singlePoint = { at: now - 5_000, price: 101 };
+assert.deepEqual(resolveHourlyReferenceSeries(undefined, { idle: true, clock: now }), { state: "idle", points: [], last: null });
+assert.deepEqual(resolveHourlyReferenceSeries(undefined, { idle: false, clock: now }), { state: "loading", points: [], last: null });
+assert.deepEqual(resolveHourlyReferenceSeries({ failed: true, points: [singlePoint] }, { idle: false, clock: now }), { state: "unavailable", points: [], last: null });
+assert.deepEqual(resolveHourlyReferenceSeries({ failed: false, points: [] }, { idle: false, clock: now }), { state: "empty", points: [], last: null });
+assert.deepEqual(resolveHourlyReferenceSeries({ failed: false, points: [singlePoint] }, { idle: false, clock: now }), { state: "live", points: [singlePoint], last: singlePoint });
+assert.deepEqual(
+  resolveHourlyReferenceSeries({ failed: false, points: [singlePoint] }, { idle: false, clock: singlePoint.at + REFERENCE_PRICE_FRESHNESS_MS }),
+  { state: "stale", points: [singlePoint], last: singlePoint },
+);
+
+// Timeline legend switches from HH:MM to dates for multi-day Forex/CFD windows.
+assert.deepEqual(windowLegendDateTimeOptions(opensAt, closesAt), { hour: "2-digit", minute: "2-digit" });
+assert.deepEqual(windowLegendDateTimeOptions(opensAt, opensAt + 24 * 3_600_000), { day: "numeric", month: "short" });
+assert.deepEqual(windowLegendDateTimeOptions(opensAt, opensAt + 31 * 24 * 3_600_000), { day: "numeric", month: "short" });
+assert.deepEqual(windowLegendDateTimeOptions(opensAt, opensAt + 365 * 24 * 3_600_000), { day: "numeric", month: "short", year: "2-digit" });
+assert.deepEqual(windowLegendDateTimeOptions(Number.NaN, closesAt), { hour: "2-digit", minute: "2-digit" });

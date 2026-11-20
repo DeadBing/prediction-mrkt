@@ -20,6 +20,7 @@ import {
 } from "./price-direction-copy";
 import { selectHomeDiscoveryMarkets, sumVolume24h } from "./home-discovery";
 import { marketAcceptsOrders } from "./market-trading";
+import { priceChangePeriod } from "./price-change";
 import { profileEquityCurve, type ProfileEquityPoint } from "./profile-equity";
 import { applyResolvedOutcomePresentation } from "./settled-display";
 import {
@@ -864,6 +865,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         label: market.outcomes[0] ? `${market.outcomes[0].shortLabel} · ${market.title}` : market.title,
         value: market.outcomes[0]?.probability ?? 50,
         change: market.outcomes[0]?.priceChange ?? null,
+        changePeriod: priceChangePeriod(market.priceChangeSince, market.opensAt),
         slug: market.slug,
       })),
       leaderboard: leaderboard.entries.slice(0, 5),
@@ -1334,6 +1336,7 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
         label: market.eyebrow.replace(" · Binance Spot", ""),
         value: market.outcomes[0].probability,
         change: market.outcomes[0].priceChange,
+        changePeriod: priceChangePeriod(market.priceChangeSince, market.opensAt),
         slug: market.slug,
       })),
     };

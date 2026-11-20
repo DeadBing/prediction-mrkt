@@ -20,10 +20,14 @@ export function ReferenceMiniChart({ series, strike, symbol }: { series: HourlyR
   if (!series || series.state === "unavailable") {
     return <p className="reference-mini-note">{t(`Цена ${label} сейчас недоступна — порог ${format(strike)}`, `${label} price is unavailable right now — strike ${format(strike)}`)}</p>;
   }
-  if (series.state === "loading" || series.points.length < 2 || !series.last) {
+  if (series.state === "empty") {
+    return <p className="reference-mini-note">{t(`Котировки ${label} в текущем окне ещё не поступили — порог ${format(strike)}`, `No ${label} quotes in the current window yet — strike ${format(strike)}`)}</p>;
+  }
+  if (series.state === "loading" || !series.last) {
     return <div className="reference-mini is-loading" aria-busy="true"><span className="sr-only">{t(`Загружаем цену ${label}`, `Loading ${label} price`)}</span></div>;
   }
 
+  const hasLine = series.points.length >= 2;
   const prices = series.points.map((point) => point.price);
   const min = Math.min(strike, ...prices);
   const max = Math.max(strike, ...prices);
@@ -31,7 +35,9 @@ export function ReferenceMiniChart({ series, strike, symbol }: { series: HourlyR
   const y = (value: number) => CHART_HEIGHT - 4 - ((value - (min - pad)) / (max - min + pad * 2)) * (CHART_HEIGHT - 8);
   const first = series.points[0].at;
   const span = Math.max(1, series.last.at - first);
-  const line = series.points.map((point) => `${(((point.at - first) / span) * 100).toFixed(2)},${y(point.price).toFixed(2)}`).join(" ");
+  const line = hasLine
+    ? series.points.map((point) => `${(((point.at - first) / span) * 100).toFixed(2)},${y(point.price).toFixed(2)}`).join(" ")
+    : "";
   const { difference, side } = strikeComparison(series.last.price, strike);
   const stale = series.state === "stale";
 
@@ -45,11 +51,13 @@ export function ReferenceMiniChart({ series, strike, symbol }: { series: HourlyR
             : `${side === "above" ? "+" : "−"}${format(Math.abs(difference))} ${side === "above" ? t("над порогом", "above strike") : t("под порогом", "below strike")}`}
         </em>
       </div>
-      <svg viewBox={`0 0 100 ${CHART_HEIGHT}`} preserveAspectRatio="none" role="img"
-        aria-label={t(`Цена ${label} за текущее окно относительно порога ${format(strike)}`, `${label} price in the current window against the ${format(strike)} strike`)}>
-        <line x1="0" x2="100" y1={y(strike)} y2={y(strike)} className="reference-mini-strike" vectorEffect="non-scaling-stroke" />
-        <polyline points={line} className="reference-mini-line" vectorEffect="non-scaling-stroke" />
-      </svg>
+      {hasLine ? (
+        <svg viewBox={`0 0 100 ${CHART_HEIGHT}`} preserveAspectRatio="none" role="img"
+          aria-label={t(`Цена ${label} за текущее окно относительно порога ${format(strike)}`, `${label} price in the current window against the ${format(strike)} strike`)}>
+          <line x1="0" x2="100" y1={y(strike)} y2={y(strike)} className="reference-mini-strike" vectorEffect="non-scaling-stroke" />
+          <polyline points={line} className="reference-mini-line" vectorEffect="non-scaling-stroke" />
+        </svg>
+      ) : null}
       <div className="reference-mini-foot">
         <span>{t("Порог", "Strike")} {format(strike)}</span>
         {stale ? <span>{t("данные устарели", "data is stale")}</span> : null}

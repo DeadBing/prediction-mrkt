@@ -7,6 +7,7 @@ import { OpenMarketsCount } from "@/components/market-trading-status";
 import { UserAvatar } from "@/components/user-avatar";
 import { formatCompactPoints, formatSignedPoints } from "@/lib/format";
 import { localeTag, pick, type Locale } from "@/lib/locale";
+import { formatPriceChange, priceChangeDirection, priceChangePeriodLabel } from "@/lib/price-change";
 import type { HomePresentationHints } from "@/lib/server-home-hints";
 import type { HomeSnapshot } from "@/lib/types";
 
@@ -70,13 +71,20 @@ export function HomeContent({
         <div className="shell pulse-inner">
           <span className="pulse-title"><Activity size={16} aria-hidden="true" /> {pick(locale, `Сейчас в ${brandName}`, `Now on ${brandName}`)}</span>
           <div className="pulse-items">
-            {data.pulse.map((item) => (
-              <Link href={`/markets/id/${item.id}`} key={item.id}>
-                <span>{item.label}</span>
-                <strong>{item.value.toLocaleString(localeTag(locale))}%</strong>
-                {item.change !== null && <em className={item.change >= 0 ? "positive" : "negative"}>{item.change > 0 ? "+" : ""}{new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(item.change)}</em>}
-              </Link>
-            ))}
+            {data.pulse.map((item) => {
+              const direction = item.change !== null ? priceChangeDirection(item.change) : null;
+              return (
+                <Link href={`/markets/id/${item.id}`} key={item.id}>
+                  <span>{item.label}</span>
+                  <strong>{item.value.toLocaleString(localeTag(locale))}%</strong>
+                  {item.change !== null && item.changePeriod ? (
+                    <em className={direction === "flat" ? undefined : direction ?? undefined}>
+                      {formatPriceChange(item.change, locale)} <small>{priceChangePeriodLabel(item.changePeriod, locale)}</small>
+                    </em>
+                  ) : null}
+                </Link>
+              );
+            })}
           </div>
         </div>
       </section>

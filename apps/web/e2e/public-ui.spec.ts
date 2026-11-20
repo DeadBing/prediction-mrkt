@@ -149,13 +149,31 @@ test("hourly cards count down the betting window and compare the underlying pric
     });
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(rows) });
   });
-  await page.routeWebSocket(/data-stream\.binance\.vision/, () => undefined);
+  await page.routeWebSocket(/data-stream\.binance\.vision/, (ws) => {
+    const isBtc = ws.url().includes("btcusdt");
+    const symbol = isBtc ? "BTCUSDT" : "ETHUSDT";
+    const strike = isBtc ? 118_500 : 3_500;
+    const now = Date.now();
+    const hourStart = Math.floor(now / 3_600_000) * 3_600_000;
+    const minute = Math.floor(now / 60_000) * 60_000;
+    // Keep a second distinct timestamp inside the current UTC hour so minute :00 still has >= 2 points.
+    const openTime = Math.min(hourStart + 3_599_000, Math.max(minute + 1_000, Math.floor(now / 1_000) * 1_000));
+    const close = (strike * 1.003).toFixed(2);
+    ws.send(JSON.stringify({
+      e: "kline",
+      E: openTime,
+      s: symbol,
+      k: { t: openTime, T: openTime + 999, s: symbol, i: "1s", o: close, h: close, l: close, c: close },
+    }));
+  });
   await page.goto("/");
 
   const hourly = page.locator(".market-grid > article").filter({ has: page.locator(".hourly-window") }).first();
-  // The traded price change comes from the API's priceChangeAtoms and names its period.
+  // The traded price change comes from the API's priceChangeAtoms and names its period on both card and pulse.
   await expect(hourly.locator(".price-change")).toContainText("+4,1 п.п.");
   await expect(hourly.locator(".price-change")).toContainText("с открытия");
+  await expect(page.locator(".pulse-items a").first()).toContainText("+4,1 п.п.");
+  await expect(page.locator(".pulse-items a").first()).toContainText("с открытия");
   await expect(page.locator(".home-hero-stats")).toContainText("Объём за 24 часа");
   const timeline = hourly.locator(".hourly-window");
   await expect(timeline).toHaveClass(/is-(trading|observation|awaiting_result)/);
@@ -164,6 +182,55 @@ test("hourly cards count down the betting window and compare the underlying pric
   await expect(hourly.locator(".reference-mini svg")).toBeVisible();
   await expect(hourly.locator(".reference-mini-head")).toContainText(/над порогом|под порогом|на уровне порога/);
   await expect(hourly.locator(".reference-mini-foot")).toContainText("Порог 118");
+});
+
+test("an empty current-window reference response exits loading honestly without drawing a line", async ({ page }) => {
+  await page.route("https://data-api.binance.vision/api/v3/klines**", async (route) => {
+    const url = new URL(route.request().url());
+    const strike = url.searchParams.get("symbol") === "BTCUSDT" ? 118_500 : 3_500;
+    const hourStart = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+    // Valid consecutive candles that all predate the current hour: 0 points fall inside [opensAt, closesAt).
+    const rows = Array.from({ length: 61 }, (_, index) => {
+      const openTime = hourStart - (61 - index) * 60_000;
+      const close = strike.toFixed(2);
+      return [openTime, close, close, close, close, "1", openTime + 59_999, "0", 1, "0", "0", "0"];
+    });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(rows) });
+  });
+  await page.routeWebSocket(/data-stream\.binance\.vision/, () => undefined);
+  await page.goto("/");
+  const hourly = page.locator(".market-grid > article").filter({ has: page.locator(".hourly-window") }).first();
+  const timeline = hourly.locator(".hourly-window");
+  await expect(timeline).toHaveClass(/is-(trading|observation|awaiting_result)/);
+  test.skip(await timeline.evaluate((element) => element.classList.contains("is-awaiting_result")), "The mock hour has already ended.");
+  await expect(hourly.locator(".reference-mini-note")).toContainText("ещё не поступили");
+  await expect(hourly.locator(".reference-mini.is-loading")).toHaveCount(0);
+  await expect(hourly.locator(".reference-mini svg")).toHaveCount(0);
+});
+
+test("a single current-window quote compares with the strike without drawing a line or staying stuck loading", async ({ page }) => {
+  await page.route("https://data-api.binance.vision/api/v3/klines**", async (route) => {
+    const url = new URL(route.request().url());
+    const strike = url.searchParams.get("symbol") === "BTCUSDT" ? 118_500 : 3_500;
+    const hourStart = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+    // Exactly one candle at hourStart falls inside [opensAt, closesAt).
+    const rows = Array.from({ length: 61 }, (_, index) => {
+      const openTime = hourStart - (60 - index) * 60_000;
+      const close = (strike + 25).toFixed(2);
+      return [openTime, close, close, close, close, "1", openTime + 59_999, "0", 1, "0", "0", "0"];
+    });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(rows) });
+  });
+  await page.routeWebSocket(/data-stream\.binance\.vision/, () => undefined);
+  await page.goto("/");
+  const hourly = page.locator(".market-grid > article").filter({ has: page.locator(".hourly-window") }).first();
+  const timeline = hourly.locator(".hourly-window");
+  await expect(timeline).toHaveClass(/is-(trading|observation|awaiting_result)/);
+  test.skip(await timeline.evaluate((element) => element.classList.contains("is-awaiting_result")), "The mock hour has already ended.");
+  await expect(hourly.locator(".reference-mini-head")).toContainText("над порогом");
+  await expect(hourly.locator(".reference-mini-foot")).toContainText("Порог 118");
+  await expect(hourly.locator(".reference-mini.is-loading")).toHaveCount(0);
+  await expect(hourly.locator(".reference-mini svg")).toHaveCount(0);
 });
 
 test("an unreachable reference feed is stated, never drawn", async ({ page }) => {

@@ -10,12 +10,14 @@ export function marketAcceptsOrders(
   if (status !== "open") return false;
 
   const opensAtMilliseconds = Date.parse(opensAt);
-  const closesAtMilliseconds = Date.parse(tradingClosesAt ?? closesAt);
+  const closesAtMilliseconds = Date.parse(closesAt);
+  const cutoffMilliseconds = Date.parse(tradingClosesAt ?? closesAt);
   return Number.isFinite(nowMilliseconds)
     && Number.isFinite(opensAtMilliseconds)
     && Number.isFinite(closesAtMilliseconds)
+    && Number.isFinite(cutoffMilliseconds)
     && nowMilliseconds >= opensAtMilliseconds
-    && nowMilliseconds < closesAtMilliseconds;
+    && nowMilliseconds < Math.min(cutoffMilliseconds, closesAtMilliseconds);
 }
 
 /**
@@ -73,7 +75,7 @@ export function marketPhase(
       if (!readable) return { phase: "inactive", boundaryAt: null };
       if (nowMilliseconds < opensAtMilliseconds) return { phase: "scheduled", boundaryAt: opensAtMilliseconds };
       if (marketAcceptsOrders(status, opensAt, closesAt, tradingClosesAt, nowMilliseconds)) {
-        return { phase: "trading", boundaryAt: cutoffMilliseconds };
+        return { phase: "trading", boundaryAt: Math.min(cutoffMilliseconds, closesAtMilliseconds) };
       }
       return nowMilliseconds < closesAtMilliseconds
         ? { phase: "observation", boundaryAt: closesAtMilliseconds }

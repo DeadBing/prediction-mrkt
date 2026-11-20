@@ -2,6 +2,7 @@ import type { EconomicReleaseFacts } from "./economic-release-copy";
 import type { FootballMatchFacts } from "./football-copy";
 import type { Locale } from "./locale";
 import type { NaturalEarthquakeFacts, NaturalWeatherFacts } from "./natural-copy";
+import type { PriceChangePeriod } from "./price-change";
 import type { WhiteLabelMode, WhiteLabelPalette } from "./white-label";
 
 export type MarketStatus =
@@ -232,6 +233,7 @@ export interface PulseItem {
   label: string;
   value: number;
   change: number | null;
+  changePeriod?: PriceChangePeriod | null;
   slug: string;
 }
 

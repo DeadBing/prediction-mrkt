@@ -26,6 +26,7 @@ import {
 } from "./economic-release-copy";
 import { marketAcceptsOrders } from "./market-trading";
 import { sumVolume24h } from "./home-discovery";
+import { priceChangePeriod } from "./price-change";
 import {
   footballDescription,
   footballEventTitle,
@@ -814,6 +815,7 @@ export const homeSnapshot: HomeSnapshot = {
     label: market.eyebrow.replace(" · Binance Spot", ""),
     value: market.outcomes[0].probability,
     change: market.outcomes[0].priceChange,
+    changePeriod: priceChangePeriod(market.priceChangeSince, market.opensAt),
     slug: market.slug,
   })),
   leaderboard: leaderboardEntries,

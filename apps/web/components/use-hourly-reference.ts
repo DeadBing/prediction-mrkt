@@ -6,8 +6,11 @@ import {
   downsampleForSparkline,
   hourlyReferenceSource,
   pointsInWindow,
-  referenceFreshness,
+  resolveHourlyReferenceSeries,
+  type HourlyReferenceEntry,
   type HourlyReferencePoint,
+  type HourlyReferenceSeries,
+  type HourlyReferenceState,
 } from "../lib/hourly-reference";
 import {
   appendReferencePriceTick,
@@ -23,14 +26,7 @@ import {
 import { createConnection } from "../lib/realtime";
 import type { MarketSummary } from "../lib/types";
 
-/** `idle`: the market is not in its own window, so there is no current-hour chart to draw (not a feed failure). */
-export type HourlyReferenceState = "idle" | "loading" | "live" | "stale" | "unavailable";
-
-export interface HourlyReferenceSeries {
-  state: HourlyReferenceState;
-  points: HourlyReferencePoint[];
-  last: HourlyReferencePoint | null;
-}
+export type { HourlyReferenceSeries, HourlyReferenceState };
 
 interface Target {
   id: string;
@@ -39,11 +35,6 @@ interface Target {
   realtime: boolean;
   opensAt: number;
   closesAt: number;
-}
-
-interface Stored {
-  failed: boolean;
-  points: HourlyReferencePoint[];
 }
 
 const CLOCK_INTERVAL_MS = 5_000;
@@ -62,7 +53,7 @@ export function useHourlyReference(
   options: { liveMode: boolean },
 ): Record<string, HourlyReferenceSeries> {
   const { liveMode } = options;
-  const [stored, setStored] = useState<Record<string, Stored>>({});
+  const [stored, setStored] = useState<Record<string, HourlyReferenceEntry>>({});
   const [clock, setClock] = useState<number | null>(null);
   const [idleIds, setIdle] = useState<string[]>([]);
 
@@ -108,12 +99,10 @@ export function useHourlyReference(
     // Verdicts known up front are still published from a microtask, never synchronously from the effect body.
     const failLater = (group: Target[]) => { if (group.length > 0) void Promise.resolve().then(() => fail(group)); };
     // A market outside its own window has no hourly chart to show; it is reported as "idle", not as a failure.
-    const idle = targets.filter((target) => !current.includes(target));
-    if (idle.length > 0) {
-      void Promise.resolve().then(() => {
-        if (!disposed) setIdle((existing) => [...new Set([...existing, ...idle.map((target) => target.id)])]);
-      });
-    }
+    const nextIdle = targets.filter((target) => !current.includes(target)).map((target) => target.id);
+    void Promise.resolve().then(() => {
+      if (!disposed) setIdle(nextIdle);
+    });
 
     // Crypto: browser talks to Binance directly; one history request and one socket per distinct symbol.
     const bySymbol = new Map<string, Target[]>();
@@ -175,7 +164,11 @@ export function useHourlyReference(
           } catch { /* Stale, future or mismatched quotes are ignored. */ }
         };
         const join = async () => {
-          for (const symbol of symbols) await connection.invoke("JoinReferenceSymbol", symbol);
+          if (disposed) return;
+          for (const symbol of symbols) {
+            if (disposed) return;
+            await connection.invoke("JoinReferenceSymbol", symbol);
+          }
         };
         connection.on("referencePriceEvent", onEvent);
         connection.onreconnected(() => { void join().catch(() => undefined); });
@@ -207,19 +200,10 @@ export function useHourlyReference(
   return useMemo(() => {
     const result: Record<string, HourlyReferenceSeries> = {};
     for (const target of JSON.parse(signature) as Target[]) {
-      if (idleIds.includes(target.id)) {
-        result[target.id] = { state: "idle", points: [], last: null };
-        continue;
-      }
-      const entry = stored[target.id];
-      const points = entry?.failed ? [] : entry?.points ?? [];
-      const last = points.length > 0 ? points[points.length - 1] : null;
-      const state: HourlyReferenceState = entry?.failed
-        ? "unavailable"
-        : !last
-          ? "loading"
-          : clock !== null && referenceFreshness(last.at, clock) === "stale" ? "stale" : "live";
-      result[target.id] = { state, points, last };
+      result[target.id] = resolveHourlyReferenceSeries(stored[target.id], {
+        idle: idleIds.includes(target.id),
+        clock,
+      });
     }
     return result;
   }, [signature, stored, clock, idleIds]);

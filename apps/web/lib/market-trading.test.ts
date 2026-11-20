@@ -24,6 +24,12 @@ assert.deepEqual(marketPhase("open", opensAt, closesAt, tradingClosesAt, at(clos
 // Without an earlier cutoff, trading runs to closesAt and there is no observation tail.
 assert.deepEqual(marketPhase("open", opensAt, closesAt, null, at(closesAt, -1)), { phase: "trading", boundaryAt: at(closesAt) });
 assert.deepEqual(marketPhase("open", opensAt, closesAt, null, at(closesAt)), { phase: "awaiting_result", boundaryAt: null });
+// A tradingClosesAt after closesAt is defensively clamped to closesAt so trading never outlives the market window.
+const afterClose = "2026-08-12T13:15:00.000Z";
+assert.equal(marketAcceptsOrders("open", opensAt, closesAt, afterClose, at(closesAt, -1)), true);
+assert.equal(marketAcceptsOrders("open", opensAt, closesAt, afterClose, at(closesAt)), false);
+assert.deepEqual(marketPhase("open", opensAt, closesAt, afterClose, at(closesAt, -1)), { phase: "trading", boundaryAt: at(closesAt) });
+assert.deepEqual(marketPhase("open", opensAt, closesAt, afterClose, at(closesAt)), { phase: "awaiting_result", boundaryAt: null });
 // Lifecycle status wins over the clock: no countdown to a cutoff a paused or finished market will not honour.
 assert.deepEqual(marketPhase("suspended", opensAt, closesAt, tradingClosesAt, at(opensAt)), { phase: "suspended", boundaryAt: null });
 assert.deepEqual(marketPhase("scheduled", opensAt, closesAt, tradingClosesAt, at(opensAt, -1)), { phase: "scheduled", boundaryAt: at(opensAt) });
