@@ -43,7 +43,6 @@ internal sealed partial class EfAutomaticTradingControlService
         var policy = await AutomaticMarketPolicy.LoadAsync(db, market, ct); var o = policy.Options;
         if (policy.Revision != request.ExpectedRevision) throw new DomainException("automatic_settings_revision_conflict");
         if (!RuntimeEnabled) throw new DomainException("automatic_runtime_disabled");
-        if (o.TradingMode != "Automatic") throw new DomainException("automatic_mode_required");
         if (!await db.Categories.AnyAsync(x => x.Id == policy.CategoryId && x.IsActive, ct))
             throw new DomainException("automatic_category_disabled");
         if (!market.AcceptsOrdersAt(clock.GetUtcNow())) throw new DomainException("automatic_market_not_tradeable");
@@ -57,21 +56,7 @@ internal sealed partial class EfAutomaticTradingControlService
         if (await db.Orders.AnyAsync(x => x.MarketId == marketId && x.Source == OrderSource.MarketMaker &&
             (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled), ct))
             throw new DomainException("mm_capital_reservations_remain");
-        var funding = await (from c in db.MarketMakerCapitals join m in db.Markets on c.MarketId equals m.Id
-                             join e in db.Events on m.EventId equals e.Id
-                             select new { c.MarketId, e.CategoryId, m.EventId, c.FundedAtoms, c.ReturnedAt, c.ReservedRiskAtoms, c.FinalLossAtoms }).ToArrayAsync(ct);
-        var other = funding.Where(x => x.MarketId != marketId).ToArray();
-        var globalCapital = other.Sum(x => x.ReturnedAt is null ? x.FundedAtoms : x.FinalLossAtoms);
-        var categoryCapital = other.Where(x => x.CategoryId == policy.CategoryId).Sum(x => x.ReturnedAt is null ? x.FundedAtoms : x.FinalLossAtoms);
-        var globalRisk = other.Sum(x => checked(x.ReservedRiskAtoms + x.FinalLossAtoms));
-        var categoryRisk = other.Where(x => x.CategoryId == policy.CategoryId).Sum(x => checked(x.ReservedRiskAtoms + x.FinalLossAtoms));
-        var eventRisk = other.Where(x => x.EventId == market.EventId).Sum(x => checked(x.ReservedRiskAtoms + x.FinalLossAtoms));
-        if (request.CapitalAtoms > o.CapitalAtoms || checked(globalCapital + request.CapitalAtoms) > policy.GlobalOptions.CapitalAtoms ||
-            checked(categoryCapital + request.CapitalAtoms) > policy.CategoryOptions.CapitalAtoms ||
-            checked(globalRisk + request.MaxLossAtoms) > policy.GlobalOptions.GlobalRiskLimitAtoms ||
-            checked(categoryRisk + request.MaxLossAtoms) > policy.CategoryOptions.CategoryRiskLimitAtoms ||
-            checked(eventRisk + request.MaxLossAtoms) > o.EventRiskLimitAtoms)
-            throw new DomainException("automatic_capital_limit");
+        await ValidateAllocationAsync(marketId, market.EventId, policy, request.CapitalAtoms, request.MaxLossAtoms, ct);
         var collateral = db.Database.IsNpgsql()
             ? await db.MarketCollaterals.FromSqlInterpolated($"SELECT * FROM market_collateral WHERE \"MarketId\" = {marketId} FOR UPDATE").SingleAsync(ct)
             : await db.MarketCollaterals.SingleAsync(x => x.MarketId == marketId, ct);
@@ -86,6 +71,8 @@ internal sealed partial class EfAutomaticTradingControlService
         var now = clock.GetUtcNow();
         if (!market.AcceptsOrdersAt(now)) throw new DomainException("automatic_market_not_tradeable");
         var config = await db.MarketMakerConfigs.SingleOrDefaultAsync(x => x.MarketId == marketId, ct);
+        if (o.TradingMode == "ClassicMm" && config?.Enabled == true)
+            throw new DomainException("mm_capital_reservations_remain");
         if (config?.KillSwitch == true) throw new DomainException("mm_risk_engine_not_ready");
         var wallet = capital is null ? WalletAccount.CreateSystem(WalletAccountKind.MarketMakerRisk, $"Smart MM {marketId}", now) : wallets[capital.AccountId];
         if (wallet.Kind != WalletAccountKind.MarketMakerRisk || wallet.ReservedAtoms != 0) throw new DomainException("mm_capital_account_mismatch");
@@ -98,13 +85,8 @@ internal sealed partial class EfAutomaticTradingControlService
         if (wallets[treasuryId].AvailableAtoms < delta || checked(wallet.AvailableAtoms + delta) < mintAtoms)
             throw new DomainException("mm_capital_insufficient_funds");
         var collateralWallet = wallets[collateral.AccountId];
-        if (collateralWallet.Kind != WalletAccountKind.MarketCollateral || collateralWallet.AvailableAtoms != collateral.LockedAtoms || collateralWallet.ReservedAtoms != 0)
-            throw new DomainException("Market collateral projection is inconsistent.");
         var outcomeIds = outcomes.Select(x => x.Id).ToArray();
-        var supplies = await db.Positions.Where(x => outcomeIds.Contains(x.OutcomeId)).GroupBy(x => x.OutcomeId)
-            .Select(x => new { Id = x.Key, Quantity = x.Sum(p => p.Quantity) }).ToDictionaryAsync(x => x.Id, x => x.Quantity, ct);
-        if (outcomeIds.Any(x => supplies.GetValueOrDefault(x) != collateral.OutstandingSets))
-            throw new DomainException("Market collateral projection is inconsistent.");
+        await CheckCompleteSetBackingAsync(collateral, collateralWallet, outcomeIds, ct);
         now = clock.GetUtcNow();
         if (!market.AcceptsOrdersAt(now)) throw new DomainException("automatic_market_not_tradeable");
         if (isNew) { db.WalletAccounts.Add(wallet); db.MarketMakerCapitals.Add(capital); }
@@ -134,7 +116,7 @@ internal sealed partial class EfAutomaticTradingControlService
         if (!await db.AutomaticMarketStates.AnyAsync(x => x.MarketId == marketId, ct))
         {
             var state = AutomaticMarketState.Create(marketId, outcomeIds[0], outcomeIds[1], o.LmsrB, o.InitialYesPriceAtoms, now);
-            state.SetStatus(o.AutomaticEnabled && o.AutoMmActivation ? "Active" : "Disabled", null, now);
+            state.SetStatus(o.TradingMode == "Automatic" && o.AutomaticEnabled && o.AutoMmActivation ? "Active" : "Disabled", null, now);
             db.AutomaticMarketStates.Add(state);
         }
         db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.automatic-trading-funded", JsonSerializer.Serialize(new
@@ -143,6 +125,38 @@ internal sealed partial class EfAutomaticTradingControlService
         var result = await SnapshotAsync(actorId, ct);
         if (tx is not null) await tx.CommitAsync(ct);
         return result;
+    }
+
+    private async Task CheckCompleteSetBackingAsync(MarketCollateral collateral, WalletAccount collateralWallet,
+        Guid[] outcomeIds, CancellationToken ct)
+    {
+        if (collateralWallet.Kind != WalletAccountKind.MarketCollateral || collateralWallet.AvailableAtoms != collateral.LockedAtoms || collateralWallet.ReservedAtoms != 0 ||
+            collateral.LockedAtoms != checked(collateral.OutstandingSets * MarketConstants.PayoutAtoms))
+            throw new DomainException("Market collateral projection is inconsistent.");
+        var supplies = await db.Positions.Where(x => outcomeIds.Contains(x.OutcomeId)).GroupBy(x => x.OutcomeId)
+            .Select(x => new { Id = x.Key, Quantity = x.Sum(p => p.Quantity) }).ToDictionaryAsync(x => x.Id, x => x.Quantity, ct);
+        if (outcomeIds.Any(x => supplies.GetValueOrDefault(x) != collateral.OutstandingSets))
+            throw new DomainException("Market collateral projection is inconsistent.");
+    }
+
+    private async Task ValidateAllocationAsync(Guid marketId, Guid eventId, AutomaticResolvedPolicy policy,
+        long capitalAtoms, long maxLossAtoms, CancellationToken ct)
+    {
+        var funding = await (from c in db.MarketMakerCapitals join m in db.Markets on c.MarketId equals m.Id
+                             join e in db.Events on m.EventId equals e.Id
+                             select new { c.MarketId, e.CategoryId, m.EventId, c.FundedAtoms, c.ReturnedAt, c.ReservedRiskAtoms, c.FinalLossAtoms }).ToArrayAsync(ct);
+        var other = funding.Where(x => x.MarketId != marketId).ToArray();
+        var globalCapital = other.Sum(x => x.ReturnedAt is null ? x.FundedAtoms : x.FinalLossAtoms);
+        var categoryCapital = other.Where(x => x.CategoryId == policy.CategoryId).Sum(x => x.ReturnedAt is null ? x.FundedAtoms : x.FinalLossAtoms);
+        var globalRisk = other.Sum(x => checked(x.ReservedRiskAtoms + x.FinalLossAtoms));
+        var categoryRisk = other.Where(x => x.CategoryId == policy.CategoryId).Sum(x => checked(x.ReservedRiskAtoms + x.FinalLossAtoms));
+        var eventRisk = other.Where(x => x.EventId == eventId).Sum(x => checked(x.ReservedRiskAtoms + x.FinalLossAtoms));
+        if (capitalAtoms > policy.Options.CapitalAtoms || checked(globalCapital + capitalAtoms) > policy.GlobalOptions.CapitalAtoms ||
+            checked(categoryCapital + capitalAtoms) > policy.CategoryOptions.CapitalAtoms ||
+            checked(globalRisk + maxLossAtoms) > policy.GlobalOptions.GlobalRiskLimitAtoms ||
+            checked(categoryRisk + maxLossAtoms) > policy.CategoryOptions.CategoryRiskLimitAtoms ||
+            checked(eventRisk + maxLossAtoms) > policy.Options.EventRiskLimitAtoms)
+            throw new DomainException("automatic_capital_limit");
     }
 
     private void Transfer(WalletAccount from, WalletAccount to, long atoms, LedgerJournalType type, string key,

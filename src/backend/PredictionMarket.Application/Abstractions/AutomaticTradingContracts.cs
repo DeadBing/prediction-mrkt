@@ -55,19 +55,19 @@ public sealed record AutomaticTradingMarketView(Guid MarketId, Guid EventId, Gui
     decimal P2pFillRate, long FeesEarnedAtoms, long RealizedPnlAtoms, long WorstCaseCompanyPnlAtoms,
     int YesPriceAtoms, int NoPriceAtoms, long YesContracts, long NoContracts,
     long ResultYesAtoms, long ResultNoAtoms, IReadOnlyList<string> Blockers,
-    long FundedCapitalAtoms = 0, bool HasOpenMmPositions = false);
+    long FundedCapitalAtoms = 0, bool HasOpenMmPositions = false, long OtherCostsAtoms = 0, long NetCompanyPnlAtoms = 0);
 public sealed record AutomaticTradingSnapshot(long Revision, bool RuntimeEnabled, bool CanManage,
     AutomaticTradingOptions Defaults, IReadOnlyList<AutomaticTradingProfileView> Profiles,
     IReadOnlyList<AutomaticTradingCategoryView> Categories, IReadOnlyList<AutomaticTradingMarketView> Markets,
     DateTimeOffset UpdatedAt, MarketMakingLimits? CentralCeilings = null);
 public sealed record AutomaticTradingSettingsRequest(long ExpectedRevision, string Scope, Guid? ScopeId,
-    IReadOnlyDictionary<string, JsonElement> Overrides, bool ConfirmActivation, string Reason);
+    IReadOnlyDictionary<string, JsonElement> Overrides, bool ConfirmActivation, string Reason, long? OtherCostsAtoms = null);
 public sealed record AutomaticTradingFundingRequest(long ExpectedRevision, Guid OperationId,
     long CapitalAtoms, long MaxLossAtoms, long CompleteSets, string Reason);
 public sealed record AutomaticTradingHistoryView(Guid Id, Guid MarketId, Guid OrderId, Guid AccountId,
     Guid? FillId, string LiquiditySource, Guid OutcomeId, string Side, long Quantity, int PriceAtoms,
-    long GrossAtoms, long FeeAtoms, int YesPriceBeforeAtoms, int YesPriceAfterAtoms,
-    long RiskBeforeAtoms, long RiskAfterAtoms, string? Reason, string MmStatus, DateTimeOffset CreatedAt,
+    long GrossAtoms, long FeeAtoms, int? YesPriceBeforeAtoms, int? YesPriceAfterAtoms,
+    long? RiskBeforeAtoms, long? RiskAfterAtoms, string? Reason, string? MmStatus, DateTimeOffset CreatedAt,
     string OutcomeLabel = "", Guid? UserId = null);
 public sealed record AutomaticTradingHistoryPage(IReadOnlyList<AutomaticTradingHistoryView> Items, int Total,
     int Offset, int Limit);

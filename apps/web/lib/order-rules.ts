@@ -17,6 +17,13 @@ export function normalizeOrderPrice(value: number, tickAtoms: number): number {
     Math.min(Math.floor(9900 / tickAtoms) * tickAtoms, Math.round(safe * 10_000 / tickAtoms) * tickAtoms)) / 10_000;
 }
 
+export function protectedOrderPrice(anchorAtoms: number, guardAtoms: number, tickAtoms: number, side: "buy" | "sell"): number | undefined {
+  const limitAtoms = side === "buy"
+    ? Math.floor(Math.min(9900, anchorAtoms + guardAtoms) / tickAtoms) * tickAtoms
+    : Math.ceil(Math.max(100, anchorAtoms - guardAtoms) / tickAtoms) * tickAtoms;
+  return limitAtoms >= 100 && limitAtoms <= 9900 ? limitAtoms / 10_000 : undefined;
+}
+
 export function orderRuleError(priceAtoms: number | undefined, quantity: number, rules: ReturnType<typeof effectiveOrderRules>): "size" | "tick" | null {
   if (priceAtoms === undefined || !Number.isSafeInteger(priceAtoms) || priceAtoms < 100 || priceAtoms > 9900 || priceAtoms % rules.priceTickAtoms !== 0) return "tick";
   const notional = priceAtoms * quantity;

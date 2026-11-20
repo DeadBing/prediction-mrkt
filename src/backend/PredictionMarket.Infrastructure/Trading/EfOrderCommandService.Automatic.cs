@@ -26,7 +26,7 @@ internal sealed partial class EfOrderCommandService
     {
         var options = policy.Options;
         var outcomes = await db.Outcomes.AsNoTracking().Where(x => x.MarketId == market.Id)
-            .OrderBy(x => x.SortOrder).Select(x => x.Id).ToArrayAsync(ct);
+            .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).Select(x => x.Id).ToArrayAsync(ct);
         if (outcomes.Length != 2) throw new DomainException("automatic_binary_market_required");
         var state = db.AutomaticMarketStates.Local.SingleOrDefault(x => x.MarketId == market.Id) ??
             await db.AutomaticMarketStates.SingleOrDefaultAsync(x => x.MarketId == market.Id, ct);
@@ -186,11 +186,16 @@ internal sealed partial class EfOrderCommandService
         var usage = await MarketMakingControlReadModel.ReadUsageAsync(db, now, ct);
         var categoryUsage = usage.Categories.GetValueOrDefault(policy.CategoryId) ?? new(0, 0, 0, 0, 0);
         var userStart = now.AddSeconds(-o.UserExposureWindowSeconds);
-        var userUsed = await db.AutomaticExecutionRecords.Where(x => x.AccountId == order.AccountId &&
-            x.LiquiditySource == "SmartMM" && x.CreatedAt >= userStart && x.CreatedAt <= now).SumAsync(x => (long?)x.GrossAtoms, ct) ?? 0;
+        var userExecutions = db.AutomaticExecutionRecords.Where(x => x.AccountId == order.AccountId &&
+            x.LiquiditySource == "SmartMM" && x.CreatedAt <= now);
+        var userUsed = await userExecutions.Where(x => x.CreatedAt >= userStart).SumAsync(x => (long?)x.GrossAtoms, ct) ?? 0;
+        var globalUserStart = now.AddSeconds(-global.UserExposureWindowSeconds);
+        var globalUserUsed = userStart == globalUserStart ? userUsed :
+            await userExecutions.Where(x => x.CreatedAt >= globalUserStart).SumAsync(x => (long?)x.GrossAtoms, ct) ?? 0;
         var orderUsed = await db.AutomaticExecutionRecords.Where(x => x.OrderId == order.Id && x.LiquiditySource == "SmartMM")
             .SumAsync(x => (long?)x.GrossAtoms, ct) ?? 0;
         var volumeLeft = new[] { o.MaxMmFillPerOrderAtoms - orderUsed, o.MaxMmExposurePerUserAtoms - userUsed,
+            global.MaxMmExposurePerUserAtoms - globalUserUsed,
             global.DailyVolumeLimitAtoms - usage.DailyVolumeAtoms, global.MonthlyVolumeLimitAtoms - usage.MonthlyVolumeAtoms,
             Math.Min(o.DailyVolumeLimitAtoms, category.DailyVolumeLimitAtoms) - categoryUsage.DailyVolumeAtoms,
             Math.Min(o.MonthlyVolumeLimitAtoms, category.MonthlyVolumeLimitAtoms) - categoryUsage.MonthlyVolumeAtoms }.Min();

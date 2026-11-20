@@ -23,6 +23,27 @@ public sealed partial class PostgresTradingRaceTests
         new Dictionary<string, string?> { ["AutomaticMarketMaking:Enabled"] = "true" }).Build();
 
     [Fact]
+    public async Task Automatic_market_override_cannot_extend_global_user_amount_or_shorten_its_window()
+    {
+        await using var database = await RaceDatabase.TryCreateAsync(); if (database is null) return;
+        var clock = new MutableTimeProvider(Now);
+        var seed = await SeedSmartAsync(database, clock, userCap: 15_000);
+        await using var db = database.CreateDbContext();
+        var commands = new EfOrderCommandService(db, new(), clock, SmartRuntime);
+        var control = new EfAutomaticTradingControlService(db, commands, SmartRuntime, clock);
+        var snapshot = await control.SaveAsync(seed.AdminId, new(1, "Market", seed.MarketId,
+            SmartOverrides(new { maxMmExposurePerUserAtoms = 90_000, userExposureWindowSeconds = 1 }), true, "Review local user limit"));
+        Assert.Equal(15_000, snapshot.Markets.Single().Effective.MaxMmExposurePerUserAtoms);
+        var result = await commands.PlaceAsync(SmartBuy(seed, 10));
+        Assert.Equal(2, result.FilledQuantity);
+        clock.SetUtcNow(Now.AddSeconds(2));
+        Assert.Equal(0, (await commands.PlaceAsync(SmartBuy(seed, 10))).FilledQuantity);
+        var page = await control.HistoryAsync(seed.AdminId, seed.MarketId, null, 0, 100);
+        Assert.Equal(result.Fills.Count, page.Items.Count(i => i.FillId.HasValue));
+        Assert.All(page.Items.Where(i => i.FillId.HasValue), i => Assert.Equal("SmartMM", i.LiquiditySource));
+    }
+
+    [Fact]
     public async Task Smart_automatic_first_thousand_vusd_order_is_capped_replayed_and_fully_collateralized()
     {
         await using var database = await RaceDatabase.TryCreateAsync(); if (database is null) return;
@@ -317,12 +338,12 @@ public sealed partial class PostgresTradingRaceTests
         var commands = new EfOrderCommandService(db, new(), clock, SmartRuntime);
         var control = new EfAutomaticTradingControlService(db, commands, SmartRuntime, clock);
         var revision = await db.AutomaticTradingProfiles.Where(x => x.Scope == "Global").Select(x => (long?)x.Revision).SingleOrDefaultAsync() ?? 0;
+        var request = new AutomaticTradingFundingRequest(revision, Guid.NewGuid(), 5_000_000, 5_000_000, 400, "Fund Smart fixture collateral");
+        await control.FundAsync(seed.AdminId, seed.MarketId, request);
+        await control.FundAsync(seed.AdminId, seed.MarketId, request); // Funding replay must not mint twice.
         await control.SaveAsync(seed.AdminId, new(revision, "Global", null, SmartOverrides(new
         { tradingMode = "Automatic", automaticEnabled = true, maxMmFillPerOrderAtoms = maxPerOrder,
             maxMmExposurePerUserAtoms = userCap }), true, "Enable isolated Smart fixture"));
-        var request = new AutomaticTradingFundingRequest(revision + 1, Guid.NewGuid(), 5_000_000, 5_000_000, 400, "Fund Smart fixture collateral");
-        await control.FundAsync(seed.AdminId, seed.MarketId, request);
-        await control.FundAsync(seed.AdminId, seed.MarketId, request); // Funding replay must not mint twice.
         return seed with { AccountId = (await db.MarketMakerCapitals.AsNoTracking().SingleAsync(x => x.MarketId == seed.MarketId)).AccountId };
     }
 

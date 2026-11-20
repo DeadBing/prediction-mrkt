@@ -24,7 +24,7 @@ export interface AutomaticMarket {
   tradingMode: AutomaticTradingMode; mmStatus: string; effective: AutomaticTradingOptions;
   currentRiskAtoms: number; reservedCapitalAtoms: number; availableCapitalAtoms: number;
   dailyVolumeAtoms: number; monthlyVolumeAtoms: number; mmVolumeAtoms: number; p2pVolumeAtoms: number;
-  p2pFillRate: number; feesEarnedAtoms: number; realizedPnlAtoms: number; worstCaseCompanyPnlAtoms: number;
+  p2pFillRate: number; feesEarnedAtoms: number; realizedPnlAtoms: number; worstCaseCompanyPnlAtoms: number; otherCostsAtoms: number; netCompanyPnlAtoms: number;
   yesPriceAtoms: number; noPriceAtoms: number; yesContracts: number; noContracts: number;
   resultYesAtoms: number; resultNoAtoms: number; blockers: string[];
   fundedCapitalAtoms: number; hasOpenMmPositions: boolean;
@@ -36,7 +36,7 @@ export interface AutomaticSnapshot {
 }
 export interface AutomaticSettingsRequest {
   expectedRevision: number; scope: AutomaticScope; scopeId: string | null; overrides: AutomaticOverrides;
-  confirmActivation: boolean; reason: string;
+  confirmActivation: boolean; reason: string; otherCostsAtoms?: number;
 }
 export interface AutomaticFundingRequest {
   expectedRevision: number; operationId: string; capitalAtoms: number; maxLossAtoms: number; completeSets: number; reason: string;
@@ -44,8 +44,8 @@ export interface AutomaticFundingRequest {
 export interface AutomaticHistoryItem {
   id: string; marketId: string; orderId: string; accountId: string; fillId: string | null; liquiditySource: string;
   outcomeId: string; side: string; quantity: number; priceAtoms: number; grossAtoms: number; feeAtoms: number;
-  yesPriceBeforeAtoms: number; yesPriceAfterAtoms: number; riskBeforeAtoms: number; riskAfterAtoms: number;
-  reason: string | null; mmStatus: string; createdAt: string; outcomeLabel: string; userId: string | null;
+  yesPriceBeforeAtoms: number | null; yesPriceAfterAtoms: number | null; riskBeforeAtoms: number | null; riskAfterAtoms: number | null;
+  reason: string | null; mmStatus: string | null; createdAt: string; outcomeLabel: string; userId: string | null;
 }
 export interface AutomaticHistoryPage { items: AutomaticHistoryItem[]; total: number; offset: number; limit: number }
 export type AutomaticDraft = Record<string, string>;
@@ -126,9 +126,9 @@ export function automaticDraft(overrides: AutomaticOverrides): AutomaticDraft {
 export function automaticProfile(snapshot: AutomaticSnapshot, scope: AutomaticScope, scopeId: string | null): AutomaticProfile | undefined {
   return snapshot.profiles.find(profile => profile.scope === scope && profile.scopeId === scopeId);
 }
-export const automaticCeilingKeys = ["capitalAtoms", "globalRiskLimitAtoms", "categoryRiskLimitAtoms", "eventRiskLimitAtoms", "dailyVolumeLimitAtoms", "monthlyVolumeLimitAtoms", "dailyStopLossAtoms", "monthlyStopLossAtoms", "maxMmFillPerOrderAtoms"] as const;
+export const automaticCeilingKeys = ["capitalAtoms", "globalRiskLimitAtoms", "categoryRiskLimitAtoms", "eventRiskLimitAtoms", "dailyVolumeLimitAtoms", "monthlyVolumeLimitAtoms", "dailyStopLossAtoms", "monthlyStopLossAtoms", "maxMmFillPerOrderAtoms", "maxMmExposurePerUserAtoms"] as const;
 export function automaticCentralCeiling(snapshot: AutomaticSnapshot, key: string): number | undefined {
-  if (!snapshot.centralCeilings || key === "maxMmFillPerOrderAtoms" || !automaticCeilingKeys.includes(key as typeof automaticCeilingKeys[number])) return undefined;
+  if (!snapshot.centralCeilings || key === "maxMmFillPerOrderAtoms" || key === "maxMmExposurePerUserAtoms" || !automaticCeilingKeys.includes(key as typeof automaticCeilingKeys[number])) return undefined;
   return snapshot.centralCeilings[(key === "categoryRiskLimitAtoms" ? "globalRiskLimitAtoms" : key) as keyof MmAtomLimits];
 }
 export function resolveAutomaticOptions(snapshot: AutomaticSnapshot, scope: AutomaticScope, scopeId: string | null, overrides?: AutomaticOverrides): AutomaticTradingOptions {

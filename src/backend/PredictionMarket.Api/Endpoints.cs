@@ -56,24 +56,13 @@ public static class Endpoints
         markets.MapGet("/{marketId:guid}/book", GetMarketBookAsync);
 
         var orders = endpoints.MapGroup("/api/orders").WithTags("Orders");
-        orders.MapPost("/", async (PlaceOrderRequest request, ClaimsPrincipal principal, PredictionMarketDbContext db, IOrderCommandService commands, CancellationToken ct) =>
+        foreach (var preview in new[] { false, true })
         {
-            var userId = principal.GetUserId();
-            var accountId = await db.WalletAccounts.Where(x => x.OwnerUserId == userId).Select(x => x.Id).SingleAsync(ct);
-            // A white label that hides a market blocks new exposure there for its clients. Selling owned inventory and
-            // cancelling stay available, so hiding never traps a position (ADR 0004).
-            if (request.Side == OrderSide.Buy)
-            {
-                var whiteLabelId = await db.Users.Where(x => x.Id == userId).Select(x => x.WhiteLabelId).SingleAsync(ct);
-                if (!await WhiteLabelContext.IsMarketVisibleAsync(db, whiteLabelId, request.MarketId, ct))
-                    return Results.Conflict(new { error = "market_not_available" });
-            }
-            var source = request.TimeInForce == OrderTimeInForce.ImmediateOrCancel ? OrderSource.Quick : OrderSource.Limit;
-            var result = await commands.PlaceAsync(new PlaceOrderCommand(accountId, request.MarketId, request.OutcomeId,
-                request.Side, request.TimeInForce, source, request.LimitPriceAtoms, request.Quantity, request.ClientOrderId,
-                request.ExpectedFeeProfileId, request.ExpectedFeeProfileRevision), ct);
-            return Results.Ok(result);
-        }).RequireAuthorization(AuthPolicies.User).RequireAntiforgery().RequireRateLimiting(AuthPolicies.OrderRateLimit);
+            orders.MapPost(preview ? "/preview" : "/", (PlaceOrderRequest request, HttpContext context,
+                PredictionMarketDbContext db, IOrderCommandService commands, CancellationToken ct) =>
+                ProcessOrderAsync(preview, request, context, db, commands, ct))
+                .RequireAuthorization(AuthPolicies.User).RequireAntiforgery().RequireRateLimiting(AuthPolicies.OrderRateLimit);
+        }
         orders.MapDelete("/{orderId:guid}", async (Guid orderId, ClaimsPrincipal principal, PredictionMarketDbContext db, IOrderCommandService commands, CancellationToken ct) =>
         {
             var userId = principal.GetUserId();
@@ -81,6 +70,35 @@ public static class Endpoints
             return await commands.CancelAsync(accountId, orderId, ct) is { } result ? Results.Ok(result) : Results.NotFound();
         }).RequireAuthorization(AuthPolicies.User).RequireAntiforgery().RequireRateLimiting(AuthPolicies.OrderRateLimit);
         return endpoints;
+    }
+
+    private static async Task<IResult> ProcessOrderAsync(bool preview, PlaceOrderRequest request, HttpContext context,
+        PredictionMarketDbContext db, IOrderCommandService commands, CancellationToken ct)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        var userId = context.User.GetUserId();
+        var accountId = await db.WalletAccounts.Where(x => x.OwnerUserId == userId).Select(x => x.Id).SingleAsync(ct);
+        // A white label that hides a market blocks new exposure there for its clients. Selling owned inventory and
+        // cancelling stay available, so hiding never traps a position (ADR 0004).
+        if (request.Side == OrderSide.Buy)
+        {
+            var whiteLabelId = await db.Users.Where(x => x.Id == userId).Select(x => x.WhiteLabelId).SingleAsync(ct);
+            if (!await WhiteLabelContext.IsMarketVisibleAsync(db, whiteLabelId, request.MarketId, ct))
+                return Results.Conflict(new { error = "market_not_available" });
+        }
+        var source = request.TimeInForce == OrderTimeInForce.ImmediateOrCancel ? OrderSource.Quick : OrderSource.Limit;
+        var command = new PlaceOrderCommand(accountId, request.MarketId, request.OutcomeId,
+            request.Side, request.TimeInForce, source, request.LimitPriceAtoms, request.Quantity, request.ClientOrderId,
+            request.ExpectedFeeProfileId, request.ExpectedFeeProfileRevision);
+        if (!preview) return Results.Ok(await commands.PlaceAsync(command, ct));
+        if (!db.Database.IsRelational()) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        // PlaceAsync enlists in this outer transaction. Even its early exits and outbox writes roll back.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var estimate = await commands.PlaceAsync(command with { ClientOrderId = Guid.NewGuid() }, ct);
+        await tx.RollbackAsync(ct);
+        db.ChangeTracker.Clear();
+        return Results.Ok(new OrderExecutionEstimate(estimate.FilledQuantity, estimate.Fills.Sum(f => f.GrossAtoms),
+            estimate.Fills.Sum(f => f.FeeAtoms)));
     }
 
     internal static async Task<IResult> GetMarketBookAsync(
@@ -169,6 +187,8 @@ internal sealed record MarketBookResponse(
     long BookVersion,
     IReadOnlyList<MarketBookOutcomeResponse> Outcomes,
     IReadOnlyList<MarketBookTradeResponse> RecentTrades);
+
+public sealed record OrderExecutionEstimate(long FilledQuantity, long GrossAtoms, long FeeAtoms);
 
 public sealed record PlaceOrderRequest(
     Guid MarketId,

@@ -8,7 +8,9 @@ public sealed class AutomaticTradingProfileConfiguration : IEntityTypeConfigurat
 {
     public void Configure(EntityTypeBuilder<AutomaticTradingProfile> b)
     {
-        b.ToTable("automatic_trading_profiles"); b.HasKey(x => x.ScopeKey);
+        b.ToTable("automatic_trading_profiles", t => t.HasCheckConstraint("ck_automatic_market_costs",
+            "\"OtherCostsAtoms\" BETWEEN 0 AND 9000000000000000 AND (\"Scope\" = 'Market' OR \"OtherCostsAtoms\" = 0)"));
+        b.Property(x => x.OtherCostsAtoms).HasDefaultValue(0L); b.HasKey(x => x.ScopeKey);
         b.Property(x => x.ScopeKey).HasMaxLength(64); b.Property(x => x.Scope).HasMaxLength(16);
         b.Property(x => x.OverridesJson).HasColumnType("jsonb");
         b.Property(x => x.Revision).IsConcurrencyToken();

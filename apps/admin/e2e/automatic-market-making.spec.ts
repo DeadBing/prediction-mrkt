@@ -21,10 +21,8 @@ test("Automatic has scoped settings, preserves mode configuration and shows real
   await page.getByRole("button", { name: "Проверить и сохранить", exact: true }).click();
   await expect(page.getByRole("dialog")).toContainText("400");
   await page.getByRole("dialog").getByRole("button", { name: "Подтверждаю", exact: true }).click();
-  await expect(page.getByRole("status")).toHaveText("Настройки Automatic сохранены.");
-  await page.getByRole("button", { name: "Мониторинг риска", exact: true }).click();
-  await expect(page.getByText("Для исполнения Smart MM требуется выделенное обеспечение.", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Настройки Automatic", exact: true }).click();
+  await expect(page.getByRole("dialog")).toContainText("Для исполнения Smart MM требуется выделенное обеспечение.");
+  await page.getByRole("dialog").press("Escape");
   await page.getByLabel("Режим исполнения", { exact: true }).selectOption("P2POnly");
   await page.getByLabel("Причина изменения Automatic").fill("Switch to participant liquidity");
   await page.getByRole("button", { name: "Проверить и сохранить", exact: true }).click();
@@ -62,11 +60,6 @@ test("P2P fee inheritance accepts explicit zero and switches to bilingual toolti
 test("funding and mode switching preserve capital and lock the used LMSR curve", async ({ page }) => {
   await page.goto("/admin/market-making");
   await page.getByRole("button", { name: "Настройки: BTC/USDT · текущий час", exact: true }).click();
-  await page.getByLabel("Режим исполнения", { exact: true }).selectOption("Automatic");
-  await page.getByLabel("Automatic включён", { exact: true }).selectOption("true");
-  await page.getByLabel("Причина изменения Automatic").fill("Fund one bounded market");
-  await page.getByRole("button", { name: "Проверить и сохранить", exact: true }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Подтверждаю", exact: true }).click();
   await page.getByRole("button", { name: "Мониторинг риска", exact: true }).click();
   await page.getByLabel("Общий выделенный капитал (VUSD)", { exact: true }).fill("100");
   await page.getByLabel("Лимит потерь капитала (VUSD)", { exact: true }).fill("50");
@@ -77,6 +70,11 @@ test("funding and mode switching preserve capital and lock the used LMSR curve",
   await expect(page.getByRole("status")).toHaveText("Капитал Smart MM выделен.");
   await expect(page.getByText("Уже выделено:", { exact: false })).toContainText("100 VUSD");
   await page.getByRole("button", { name: "Настройки Automatic", exact: true }).click();
+  await page.getByLabel("Режим исполнения", { exact: true }).selectOption("Automatic");
+  await page.getByLabel("Automatic включён", { exact: true }).selectOption("true");
+  await page.getByLabel("Причина изменения Automatic").fill("Fund one bounded market");
+  await page.getByRole("button", { name: "Проверить и сохранить", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Подтверждаю", exact: true }).click();
   const field = page.locator(".amm-field").filter({ has: page.getByLabel("LMSR b", { exact: true }) });
   await expect(field.getByLabel("Наследовать", { exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "История исполнений", exact: true }).click();

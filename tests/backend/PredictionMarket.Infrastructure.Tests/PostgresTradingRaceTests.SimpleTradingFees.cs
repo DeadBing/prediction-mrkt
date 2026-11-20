@@ -86,6 +86,16 @@ public sealed partial class PostgresTradingRaceTests
         Assert.Equal(450, (await db.WalletAccounts.SingleAsync(x => x.Id == WalletAccount.TradingFeeRevenueId)).AvailableAtoms);
         Assert.Equal(0, (await db.WalletAccounts.SingleAsync(x => x.Id == seed.FirstWalletId)).ReservedAtoms);
         Assert.Equal(30_000, (await db.MarketCollaterals.SingleAsync()).LockedAtoms);
+        var admin = TestAdmins.Platform("p2p-history@example.test", "History reader", Now, true);
+        db.Add(admin);
+        await db.SaveChangesAsync();
+        var controls = new EfAutomaticTradingControlService(db, commands, SmartRuntime, new FixedTimeProvider(Now));
+        var history = await controls.HistoryAsync(admin.Id, seed.MarketId, "P2P", 0, 50);
+        Assert.Equal(4, history.Total);
+        Assert.Equal(4, history.Items.Select(x => x.FillId).Distinct().Count());
+        Assert.Equal(450, history.Items.Sum(x => x.FeeAtoms));
+        Assert.Contains(history.Items, x => x.OrderId == legacy.OrderId && x.FillId == legacyFill.Id && x.FeeAtoms == 0);
+        Assert.All(history.Items, x => Assert.Null(x.RiskBeforeAtoms));
         await AssertBalancedJournalsAsync(db);
     }
 
