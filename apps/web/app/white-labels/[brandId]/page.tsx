@@ -2,9 +2,10 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { headers } from "next/headers";
 import { HomeContent } from "@/components/home-content";
-import { predictionMarketApi } from "@/lib/api";
+import { isLiveApiConfigured, predictionMarketApi } from "@/lib/api";
 import { pick } from "@/lib/locale";
 import { getServerLocale } from "@/lib/server-locale";
+import { getHomePresentationHints } from "@/lib/server-home-hints";
 import { resolveSiteUrl } from "@/lib/site-url";
 import { getWhiteLabelPreview } from "@/lib/white-label-request";
 
@@ -59,7 +60,7 @@ export default async function WhiteLabelHomePage({ params }: { params: Promise<{
   const brand = await getWhiteLabelPreview(id);
   if (!brand) notFound();
 
-  const data = await predictionMarketApi.getHome();
+  const [data, hints] = await Promise.all([predictionMarketApi.getHome(), getHomePresentationHints()]);
 
-  return <HomeContent data={data} locale={locale} brandName={brand.name} />;
+  return <HomeContent data={data} locale={locale} brandName={brand.name} hints={hints} liveMode={isLiveApiConfigured} />;
 }

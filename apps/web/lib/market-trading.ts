@@ -10,12 +10,97 @@ export function marketAcceptsOrders(
   if (status !== "open") return false;
 
   const opensAtMilliseconds = Date.parse(opensAt);
-  const closesAtMilliseconds = Date.parse(tradingClosesAt ?? closesAt);
+  const closesAtMilliseconds = Date.parse(closesAt);
+  const cutoffMilliseconds = Date.parse(tradingClosesAt ?? closesAt);
   return Number.isFinite(nowMilliseconds)
     && Number.isFinite(opensAtMilliseconds)
     && Number.isFinite(closesAtMilliseconds)
+    && Number.isFinite(cutoffMilliseconds)
     && nowMilliseconds >= opensAtMilliseconds
-    && nowMilliseconds < closesAtMilliseconds;
+    && nowMilliseconds < Math.min(cutoffMilliseconds, closesAtMilliseconds);
+}
+
+/**
+ * Where a market stands on its own clock, for countdowns and timelines. Built on {@link marketAcceptsOrders}, so a
+ * "trading" phase never disagrees with order acceptance:
+ * - `scheduled` — not open yet; the boundary is `opensAt`;
+ * - `trading` — orders are accepted; the boundary is `tradingClosesAt` (or `closesAt` when there is no earlier cutoff);
+ * - `observation` — orders are no longer accepted but the market has not reached `closesAt` (for an hourly market this
+ *   is the observation tail after the 70% cutoff); the boundary is `closesAt`;
+ * - `suspended` — an operator paused the market; there is no boundary to count down to;
+ * - `awaiting_result` — `closesAt` has passed, or the market is closing, resolving or settling;
+ * - `inactive` — draft, settled, cancelled, or dates that cannot be read.
+ * Lifecycle status alone never yields `trading`: the clock must also be inside the trading window.
+ */
+export type MarketPhase = "scheduled" | "trading" | "observation" | "suspended" | "awaiting_result" | "inactive";
+
+export interface MarketPhaseState {
+  phase: MarketPhase;
+  /** The instant the phase is next expected to change, or null when nothing is counting down. */
+  boundaryAt: number | null;
+}
+
+export function marketPhase(
+  status: MarketStatus,
+  opensAt: string,
+  closesAt: string,
+  tradingClosesAt: string | null | undefined,
+  nowMilliseconds: number,
+): MarketPhaseState {
+  const opensAtMilliseconds = Date.parse(opensAt);
+  const closesAtMilliseconds = Date.parse(closesAt);
+  const cutoffMilliseconds = Date.parse(tradingClosesAt ?? closesAt);
+  const readable = Number.isFinite(nowMilliseconds)
+    && Number.isFinite(opensAtMilliseconds)
+    && Number.isFinite(closesAtMilliseconds)
+    && Number.isFinite(cutoffMilliseconds);
+
+  switch (status) {
+    case "draft":
+    case "settled":
+    case "cancelled":
+      return { phase: "inactive", boundaryAt: null };
+    case "resolving":
+    case "settling":
+    case "closing":
+    case "closed":
+      return { phase: "awaiting_result", boundaryAt: null };
+    case "suspended":
+      return { phase: "suspended", boundaryAt: null };
+    case "scheduled":
+      return readable && nowMilliseconds < opensAtMilliseconds
+        ? { phase: "scheduled", boundaryAt: opensAtMilliseconds }
+        : { phase: "scheduled", boundaryAt: null };
+    case "open":
+      if (!readable) return { phase: "inactive", boundaryAt: null };
+      if (nowMilliseconds < opensAtMilliseconds) return { phase: "scheduled", boundaryAt: opensAtMilliseconds };
+      if (marketAcceptsOrders(status, opensAt, closesAt, tradingClosesAt, nowMilliseconds)) {
+        return { phase: "trading", boundaryAt: Math.min(cutoffMilliseconds, closesAtMilliseconds) };
+      }
+      return nowMilliseconds < closesAtMilliseconds
+        ? { phase: "observation", boundaryAt: closesAtMilliseconds }
+        : { phase: "awaiting_result", boundaryAt: null };
+  }
+}
+
+/** Time left until a boundary, compact and locale-aware: `2 д 5 ч`, `3 ч 24 мин`, `07:05`. Never negative. */
+export function formatTimeLeft(milliseconds: number, locale: "ru" | "en"): string {
+  // Rounded up: while any time is left the label never reads 00:00.
+  const total = Number.isFinite(milliseconds) ? Math.max(0, Math.ceil(milliseconds / 1_000)) : 0;
+  const days = Math.floor(total / 86_400);
+  const hours = Math.floor((total % 86_400) / 3_600);
+  const minutes = Math.floor((total % 3_600) / 60);
+  const seconds = total % 60;
+  if (days > 0) return locale === "ru" ? `${days} д ${hours} ч` : `${days}d ${hours}h`;
+  if (hours > 0) return locale === "ru" ? `${hours} ч ${minutes} мин` : `${hours}h ${minutes}m`;
+  return `${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
+}
+
+/** Share of a window already elapsed, clamped to 0..100. Zero for an unreadable or empty window. */
+export function windowElapsedPercent(startMilliseconds: number, endMilliseconds: number, nowMilliseconds: number): number {
+  const span = endMilliseconds - startMilliseconds;
+  if (!Number.isFinite(span) || span <= 0 || !Number.isFinite(nowMilliseconds)) return 0;
+  return Math.min(100, Math.max(0, ((nowMilliseconds - startMilliseconds) / span) * 100));
 }
 
 /**

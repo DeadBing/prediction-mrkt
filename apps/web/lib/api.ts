@@ -18,8 +18,9 @@ import {
   priceDirectionRules,
   sourceProviderLabel,
 } from "./price-direction-copy";
-import { listedVolumeInLastDay, selectHomeDiscoveryMarkets } from "./home-discovery";
+import { selectHomeDiscoveryMarkets, sumVolume24h } from "./home-discovery";
 import { marketAcceptsOrders } from "./market-trading";
+import { priceChangePeriod } from "./price-change";
 import { profileEquityCurve, type ProfileEquityPoint } from "./profile-equity";
 import { applyResolvedOutcomePresentation } from "./settled-display";
 import {
@@ -161,6 +162,8 @@ interface BackendOutcome {
   bestBidAtoms: number | null;
   bestAskAtoms: number | null;
   lastPriceAtoms: number | null;
+  /** Absent from an API that predates the field; treated as "no change reported". */
+  priceChangeAtoms?: number | null;
 }
 
 interface BackendEconomicRelease {
@@ -265,6 +268,9 @@ interface BackendMarket {
   strikePrice: number | null;
   bookVersion: number;
   volumeAtoms: number;
+  /** Absent from an API that predates the field, which the adapter reports as "no data", never as zero. */
+  volume24hAtoms?: number;
+  priceChangeSince?: string | null;
   traderCount: number;
   liquidityAtoms: number;
   outcomes: BackendOutcome[];
@@ -581,7 +587,7 @@ function mapOutcome(outcome: BackendOutcome, index: number, locale: Locale, auto
     label: title,
     shortLabel: title,
     probability: probabilityFromOutcome(outcome),
-    change24h: null,
+    priceChange: typeof outcome.priceChangeAtoms === "number" ? outcome.priceChangeAtoms / 100 : null,
     color: OUTCOME_COLORS[index % OUTCOME_COLORS.length],
   };
 }
@@ -642,6 +648,14 @@ function automaticRules(market: BackendMarket, locale: Locale): string[] | null 
   return priceDirectionRules(market, locale);
 }
 
+function mapMarketReference(market: Pick<BackendMarket, "sourceProvider" | "sourceSymbol" | "sourceInterval">): MarketSummary["reference"] {
+  return market.sourceProvider && market.sourceSymbol && market.sourceInterval ? {
+    provider: market.sourceProvider,
+    symbol: market.sourceSymbol,
+    interval: market.sourceInterval,
+  } : null;
+}
+
 function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, locale: Locale): MarketSummary {
   const predictionEvent = context.events.get(market.eventId);
   const category = predictionEvent ? context.categories.get(predictionEvent.categoryId) : undefined;
@@ -685,11 +699,14 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, 
     acceptsOrders: marketAcceptsOrders(status, market.opensAt, market.closesAt, market.tradingClosesAt),
     outcomes,
     volume: atomsToVusd(market.volumeAtoms),
+    volume24h: typeof market.volume24hAtoms === "number" ? atomsToVusd(market.volume24hAtoms) : null,
+    priceChangeSince: market.priceChangeSince ?? null,
     traders: market.traderCount,
     liquidity: atomsToVusd(market.liquidityAtoms),
     featured: context.featuredIds?.has(market.id) ?? false,
     sparkline: [],
     strikePrice: market.strikePrice,
+    reference: mapMarketReference(market),
     resolution,
     economicRelease: release,
     naturalEarthquake: earthquake,
@@ -839,7 +856,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       markets: mappedMarkets,
       events: events.filter((event) => mappedMarkets.some((market) => market.eventId === event.id)).map(mapDiscoveryEvent),
       platformStats: {
-        volume24h: listedVolumeInLastDay(mappedAll, Date.now()),
+        volume24h: sumVolume24h(mappedAll),
         openMarkets: mappedMarkets.filter((market) => market.acceptsOrders).length,
         tradersOnline: null,
       },
@@ -847,7 +864,8 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
         id: market.id,
         label: market.outcomes[0] ? `${market.outcomes[0].shortLabel} · ${market.title}` : market.title,
         value: market.outcomes[0]?.probability ?? 50,
-        change: market.outcomes[0]?.change24h ?? null,
+        change: market.outcomes[0]?.priceChange ?? null,
+        changePeriod: priceChangePeriod(market.priceChangeSince, market.opensAt),
         slug: market.slug,
       })),
       leaderboard: leaderboard.entries.slice(0, 5),
@@ -987,11 +1005,7 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       rules,
       sourceLabel: sourceParts.length > 0 ? sourceParts.join(" · ") : pick(locale, "Источник определяется условиями рынка", "The source is defined by the market rules"),
       sourceUrlLabel: sourceParts.length > 0 ? pick(locale, "Параметры источника зафиксированы", "Source parameters are fixed") : pick(locale, "Источник описан в условиях", "The source is described in the rules"),
-      reference: rawMarket.sourceProvider && rawMarket.sourceSymbol && rawMarket.sourceInterval ? {
-        provider: rawMarket.sourceProvider,
-        symbol: rawMarket.sourceSymbol,
-        interval: rawMarket.sourceInterval,
-      } : null,
+      reference: mapMarketReference(rawMarket),
       observationStartsAt: summary.economicRelease
         ? rawMarket.closesAt
         : football
@@ -1321,7 +1335,8 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
         id: market.id,
         label: market.eyebrow.replace(" · Binance Spot", ""),
         value: market.outcomes[0].probability,
-        change: market.outcomes[0].change24h,
+        change: market.outcomes[0].priceChange,
+        changePeriod: priceChangePeriod(market.priceChangeSince, market.opensAt),
         slug: market.slug,
       })),
     };

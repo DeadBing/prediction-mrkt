@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { discoveryLocation, listedVolumeInLastDay, selectFilteredDiscoveryCards, selectHomeDiscoveryMarkets, type DiscoveryFilters } from "./home-discovery";
+import { discoveryLocation, selectFilteredDiscoveryCards, selectHomeDiscoveryMarkets, sumVolume24h, type DiscoveryFilters } from "./home-discovery";
 import { homeSnapshot } from "./mock-data";
 import type { MarketSummary } from "./types";
 
@@ -25,6 +25,8 @@ function market(
     acceptsOrders: status === "open",
     outcomes: [],
     volume,
+    volume24h: volume,
+    priceChangeSince: opensAt,
     traders: 1,
     liquidity: 0,
     sparkline: [],
@@ -45,15 +47,10 @@ const now = Date.parse("2026-08-18T05:30:00.000Z");
   assert.deepEqual(selected.map((item) => item.id), ["btc-live", "btc-next"]);
 }
 
-assert.equal(
-  listedVolumeInLastDay([
-    market("a", "settled", "2026-08-18T05:00:00.000Z", 8, "2026-08-18T04:00:00.000Z"),
-    market("b", "open", "2026-08-18T06:00:00.000Z", 3, "2026-08-18T05:00:00.000Z"),
-    market("c", "settled", "2026-08-16T05:00:00.000Z", 40, "2026-08-16T04:00:00.000Z"),
-    market("month", "open", "2026-09-01T00:00:00.000Z", 99, "2026-08-01T00:00:00.000Z"),
-  ], now),
-  11,
-);
+assert.equal(sumVolume24h([{ volume24h: 1.25 }, { volume24h: 0 }, { volume24h: 3.0001 }]), 4.2501);
+assert.equal(sumVolume24h([]), 0);
+// One market from an API without the field makes the total unknown, never an undercount.
+assert.equal(sumVolume24h([{ volume24h: 5 }, { volume24h: null }]), null);
 
 const filters: DiscoveryFilters = { category: "all", family: "all", location: "all", query: "", sort: "recommended" };
 const catalog = (overrides: Partial<DiscoveryFilters>, locale: "ru" | "en" = "ru") =>

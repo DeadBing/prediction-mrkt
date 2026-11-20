@@ -1,5 +1,6 @@
 "use client";
 
+import { priceFractionDigits } from "@/lib/hourly-reference";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { RefreshCw } from "lucide-react";
 import {
@@ -61,11 +62,6 @@ interface ChartModel {
   lastPricePoint?: ChartCoordinate;
   provisionalTrace: ChartCoordinate[];
   provisional?: ChartCoordinate;
-}
-
-function priceFractionDigits(symbol: string): number {
-  const quote = symbol.split("-").at(-1) ?? "";
-  return quote === "JPY" ? 3 : /^(?:EUR|GBP|AUD|USD)-/.test(symbol) ? 5 : 2;
 }
 
 function formatPrice(value: number, localeTag: "ru-RU" | "en-US", symbol: string): string {

@@ -65,7 +65,7 @@ const reconnectDelays = [0, 2_000, 5_000, 10_000, 30_000];
 const noReferencePriceTrace: readonly ReferencePricePoint[] = [];
 const maxRecentTrades = 50;
 
-function createConnection(): HubConnection {
+export function createConnection(): HubConnection {
   return new HubConnectionBuilder()
     .withUrl("/hubs/market", { withCredentials: true })
     .withAutomaticReconnect(reconnectDelays)

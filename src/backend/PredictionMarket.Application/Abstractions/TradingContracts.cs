@@ -37,8 +37,12 @@ public interface IOrderCommandService
     Task<CancelOrderResult?> ExpireAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default);
 }
 
+/// <param name="PriceChangeAtoms">
+/// Last traded price minus the reference price at <see cref="MarketSummaryDto.PriceChangeSince"/>: the last trade at or
+/// before that instant, or the initial probability when there was none. Null when the outcome has not traded since then.
+/// </param>
 public sealed record OutcomeBookDto(Guid OutcomeId, string Slug, string Title, int SortOrder, int InitialProbabilityBps,
-    int? BestBidAtoms, int? BestAskAtoms, int? LastPriceAtoms);
+    int? BestBidAtoms, int? BestAskAtoms, int? LastPriceAtoms, int? PriceChangeAtoms = null);
 public sealed record RecentTradeDto(Guid Id, Guid OutcomeId, int PriceAtoms, long Quantity, DateTimeOffset CreatedAt);
 public sealed record ResolutionPayoutDto(Guid OutcomeId, int PayoutAtoms);
 public sealed record MarketResolutionDto(
@@ -184,7 +188,11 @@ public sealed record MarketSummaryDto(
     long MinimumOrderAtoms = 100,
     long MaximumOrderAtoms = 250_000,
     int PriceTickAtoms = 1,
-    SmartMmQuoteDto? SmartMmQuote = null);
+    SmartMmQuoteDto? SmartMmQuote = null,
+    // Gross atoms of fills executed in the 24 hours before the read, so a client never sums lifetime volume as a day.
+    long Volume24hAtoms = 0,
+    // Start of the price-change period: the later of OpensAt and 24 hours before the read; null before the market opens.
+    DateTimeOffset? PriceChangeSince = null);
 
 public interface IMarketQueryService
 {

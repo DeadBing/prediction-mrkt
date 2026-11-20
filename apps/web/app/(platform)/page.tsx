@@ -1,10 +1,10 @@
 import { HomeContent } from "@/components/home-content";
-import { predictionMarketApi } from "@/lib/api";
+import { isLiveApiConfigured, predictionMarketApi } from "@/lib/api";
 import { brandName } from "@/lib/brand";
 import { getServerLocale } from "@/lib/server-locale";
 import { jsonLd, pageMetadata, websiteSchema } from "@/lib/seo";
 import { pick } from "@/lib/locale";
-import { SiteLink as Link } from "@/components/site-link";
+import { getHomePresentationHints } from "@/lib/server-home-hints";
 
 export async function generateMetadata() {
   const locale = await getServerLocale();
@@ -17,16 +17,10 @@ export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
   const locale = await getServerLocale();
-  const data = await predictionMarketApi.getHome();
+  const [data, hints] = await Promise.all([predictionMarketApi.getHome(), getHomePresentationHints()]);
 
   return <>
     <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(websiteSchema(locale)) }} />
-    <header className="shell home-intro">
-      <h1>{pick(locale, "Premarex — рынки прогнозов", "Premarex — prediction markets")}</h1>
-      <p>{pick(locale, "Криптовалюты, Forex, экономика и природа. Проверяйте свои прогнозы на виртуальный VUSD.",
-        "Cryptocurrency, Forex, economy and nature. Test your predictions using virtual VUSD.")}</p>
-      <Link href="/how-it-works">{pick(locale, "Как это работает →", "How it works →")}</Link>
-    </header>
-    <HomeContent data={data} locale={locale} brandName={brandName} />
+    <HomeContent data={data} locale={locale} brandName={brandName} hints={hints} liveMode={isLiveApiConfigured} />
   </>;
 }

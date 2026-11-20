@@ -24,6 +24,44 @@ public sealed class PublicMarketContractTests : IClassFixture<WebApplicationFact
     public PublicMarketContractTests(WebApplicationFactory<Program> factory) => _factory = factory;
 
     [Fact]
+    public async Task Market_summary_exposes_price_change_and_24_hour_volume_in_camel_case()
+    {
+        var marketId = Guid.NewGuid();
+        var yesId = Guid.NewGuid();
+        var noId = Guid.NewGuid();
+        var opensAt = new DateTimeOffset(2026, 11, 5, 11, 0, 0, TimeSpan.Zero);
+        var market = new MarketSummaryDto(
+            marketId, Guid.NewGuid(), "price-change", "Price change", "Public rules", MarketTemplate.ManualBinary,
+            MarketStatus.Open, opensAt, opensAt.AddHours(1), opensAt.AddMinutes(42), opensAt.AddHours(1),
+            null, null, null, null, 4,
+            [
+                new OutcomeBookDto(yesId, "yes", "Yes", 0, 5_000, 5_500, 5_700, 5_600, 600),
+                new OutcomeBookDto(noId, "no", "No", 1, 5_000, null, null, null)
+            ],
+            90_000, 3, 0, [], null,
+            Volume24hAtoms: 40_000,
+            PriceChangeSince: opensAt);
+        using var factory = _factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IMarketQueryService>();
+            services.AddSingleton<IMarketQueryService>(new StaticMarketQueryService(market));
+        }));
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync($"/api/markets/{marketId}");
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var root = json.RootElement;
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(40_000, root.GetProperty("volume24hAtoms").GetInt64());
+        Assert.Equal(90_000, root.GetProperty("volumeAtoms").GetInt64());
+        Assert.Equal(opensAt, root.GetProperty("priceChangeSince").GetDateTimeOffset());
+        var outcomes = root.GetProperty("outcomes");
+        Assert.Equal(600, outcomes[0].GetProperty("priceChangeAtoms").GetInt32());
+        Assert.Equal(JsonValueKind.Null, outcomes[1].GetProperty("priceChangeAtoms").ValueKind);
+    }
+
+    [Fact]
     public void Exact_slug_detail_route_is_registered_alongside_guid_detail_and_book()
     {
         _ = _factory.CreateClient();
