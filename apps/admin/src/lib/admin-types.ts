@@ -969,7 +969,6 @@ export interface AdminApi {
   getDisputes(): Promise<AdminDispute[]>;
   getResolutionIncidents(): Promise<ResolutionIncidentSummary[]>;
   getResolutionCorrections(): Promise<ResolutionCorrectionSummary[]>;
-  getUsers(query?: string): Promise<UserSummary[]>;
   getJobs(): Promise<JobSummary[]>;
   getNaturalEarthquakes(options?: { status?: NaturalOccurrenceStatus; limit?: number }): Promise<NaturalEarthquakeDashboard>;
   getNaturalWeather(options?: { status?: NaturalOccurrenceStatus; limit?: number }): Promise<NaturalWeatherDashboard>;

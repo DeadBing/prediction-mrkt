@@ -318,18 +318,6 @@ public sealed class EventGroupingProvisioningTests
         db.ChangeTracker.Clear();
     }
 
-    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
-    private sealed class MutableClock(DateTimeOffset now) : TimeProvider
-    {
-        private DateTimeOffset _now = now;
-        public override DateTimeOffset GetUtcNow() => _now;
-        public void Set(DateTimeOffset value) => _now = value;
-    }
-
     private sealed class FixedPeriodStart(IReadOnlyDictionary<string, decimal> opens) : IReferencePriceProvider
     {
         public string Name => "binance";

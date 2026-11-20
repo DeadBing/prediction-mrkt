@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import {
   displayInstrumentName,
   displaySourceSymbol,
-  formatDurationPhrase,
   formatStrikePrice,
   localizedInstrumentName,
   localizedPriceDirectionTitle,
@@ -24,9 +23,6 @@ assert.equal(priceDirectionRowLabel({}, "en"), "Rise");
 
 assert.match(formatStrikePrice(118500, "ru"), /118\s500/);
 assert.equal(formatStrikePrice(118500.12, "en"), "118,500.12");
-assert.equal(formatDurationPhrase(60 * 60 * 1000, "ru"), "1 час");
-assert.equal(formatDurationPhrase(5 * 60 * 1000, "ru"), "5 минут");
-assert.equal(formatDurationPhrase(15 * 60 * 1000, "en"), "15 minutes");
 assert.equal(
   compact(priceDirectionTitle("BTC/USDT", 118500, "USDT", "hour", "ru")),
   "Будет ли цена BTC/USDT выше 118 500 USDT через 1 час?",

@@ -615,18 +615,6 @@ public sealed class PostgresNaturalMarketSchemaTests
         return new LegacyMarket(categoryId, eventId, marketId);
     }
 
-    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
-    private sealed class MutableClock(DateTimeOffset now) : TimeProvider
-    {
-        private DateTimeOffset _now = now;
-        public override DateTimeOffset GetUtcNow() => _now;
-        public void Set(DateTimeOffset value) => _now = value;
-    }
-
     private sealed class StubCatalogue : INaturalEarthquakeProvider
     {
         public string Name => "usgs";

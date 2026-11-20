@@ -117,6 +117,52 @@ public sealed partial class PostgresTradingRaceTests
         await AssertBalancedJournalsAsync(db);
     }
 
+    [Fact]
+    public async Task Mm_capital_is_returned_after_a_void_settlement_cancels_the_market()
+    {
+        await using var database = await RaceDatabase.TryCreateAsync();
+        if (database is null) return;
+        var clock = new MutableTimeProvider(Now);
+        var seed = await SeedMakerAsync(database, clock);
+        await using var db = database.CreateDbContext();
+        Assert.True((await Maker(db, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId), seed.AdminId)).Refreshed);
+        var commands = new EfOrderCommandService(db, new OrderMatchingEngine(), clock, MakerRuntime);
+        Assert.Equal(7, (await commands.PlaceAsync(new PlaceOrderCommand(seed.ParticipantAccountId, seed.MarketId, seed.YesId,
+            OrderSide.Buy, OrderTimeInForce.ImmediateOrCancel, OrderSource.Quick, 5_100, 7, Guid.NewGuid()))).FilledQuantity);
+
+        clock.SetUtcNow(Now.AddHours(1));
+        var lifecycle = new EfMarketLifecycleAutomationService(db, commands, clock, NullLogger<EfMarketLifecycleAutomationService>.Instance);
+        Assert.Equal(1, (await lifecycle.RunCycleAsync(10)).MarketsClosed);
+        db.ChangeTracker.Clear();
+        var market = await db.Markets.SingleAsync(x => x.Id == seed.MarketId);
+        var resolution = MarketResolution.Propose(market.Id, ResolutionMethod.Void, null, seed.AdminId,
+            "{\"source\":\"mm-void-test\"}", null, clock.GetUtcNow());
+        resolution.AddPayout(seed.YesId, MarketConstants.PayoutAtoms / 2);
+        resolution.AddPayout(seed.NoId, MarketConstants.PayoutAtoms / 2);
+        resolution.Confirm(clock.GetUtcNow());
+        market.BeginResolving(clock.GetUtcNow());
+        db.MarketResolutions.Add(resolution);
+        await db.SaveChangesAsync();
+        clock.SetUtcNow(clock.GetUtcNow().Add(MarketResolution.SettlementChallengeWindow));
+        var settlements = new EfMarketSettlementService(db, commands, clock, NullLogger<EfMarketSettlementService>.Instance);
+        Assert.Equal(MarketStatus.Cancelled, (await settlements.SettleAsync(market.Id)).Status);
+
+        var capitalService = CapitalService(db, clock);
+        var beforeReturn = (await capitalService.GetAsync(seed.MarketId)).Capital!;
+        Assert.Null(beforeReturn.ReturnedAt);
+        Assert.True(beforeReturn.AvailableAtoms > 0);
+        await capitalService.ReturnSettledAsync(10);
+        await capitalService.ReturnSettledAsync(10);
+        var returned = (await capitalService.GetAsync(seed.MarketId)).Capital!;
+        Assert.NotNull(returned.ReturnedAt);
+        Assert.Equal(beforeReturn.AvailableAtoms, returned.ReturnedAtoms);
+        Assert.Equal(0, returned.AvailableAtoms);
+        Assert.Equal(0, returned.ReservedRiskAtoms);
+        Assert.Equal(Math.Max(0, returned.FundedAtoms - returned.ReturnedAtoms), returned.FinalLossAtoms);
+        Assert.Equal(1, await db.LedgerJournals.CountAsync(x => x.IdempotencyKey.StartsWith($"mm-capital:return:{seed.MarketId}:")));
+        await AssertBalancedJournalsAsync(db);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

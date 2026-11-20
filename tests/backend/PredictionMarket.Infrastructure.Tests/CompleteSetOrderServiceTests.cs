@@ -239,10 +239,5 @@ public sealed class CompleteSetOrderServiceTests
             wallet.Credit(StartingAtoms, now);
             return (user, wallet);
         }
-
-        private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-        {
-            public override DateTimeOffset GetUtcNow() => now;
-        }
     }
 }

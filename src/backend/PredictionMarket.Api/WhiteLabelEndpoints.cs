@@ -329,9 +329,6 @@ public static partial class WhiteLabelEndpoints
 
     // ---------------------------------------------------------------- admin reads
 
-    internal static async Task<IResult> GetWhiteLabelsAsync(PredictionMarketDbContext db, CancellationToken ct) =>
-        Results.Ok(await LoadWhiteLabelsAsync(db, ct));
-
     /// <summary>
     /// One tenant in any status, in the same shape as a catalog row, so the settings page edits exactly what the
     /// catalog lists and the two never drift apart.

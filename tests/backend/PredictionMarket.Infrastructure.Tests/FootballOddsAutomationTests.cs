@@ -389,14 +389,6 @@ public sealed class FootballOddsAutomationTests
         new(ExternalId, "pinnacle", "Borussia Dortmund", 5.00m, Now)
     ];
 
-    private sealed class MutableClock(DateTimeOffset now) : TimeProvider
-    {
-        private DateTimeOffset _now = now;
-        public override DateTimeOffset GetUtcNow() => _now;
-        public void Set(DateTimeOffset value) => _now = value;
-        public void Advance(TimeSpan delta) => _now = _now.Add(delta);
-    }
-
     private sealed class StubFootballOddsProvider(
         IReadOnlyList<FootballFixtureEntry> fixtures,
         IReadOnlyList<FootballOddsQuoteEntry> quotes) : IFootballOddsProvider

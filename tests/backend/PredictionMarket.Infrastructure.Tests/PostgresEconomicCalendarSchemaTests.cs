@@ -642,11 +642,6 @@ public sealed class PostgresEconomicCalendarSchemaTests
         return (bool)(await command.ExecuteScalarAsync())!;
     }
 
-    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
     private sealed class UnusedCalendarProvider : IEconomicCalendarProvider
     {
         public string Name => "mock";

@@ -20,7 +20,6 @@ import type {
   ResolutionCandidate,
   ResolutionCorrectionSummary,
   ResolutionIncidentSummary,
-  UserSummary,
   WhiteLabelCatalog,
   WhiteLabelSummary,
 } from "./admin-types";
@@ -36,7 +35,6 @@ import {
   naturalEarthquakeDashboard,
   naturalWeatherDashboard,
   resolutionRows,
-  userRows,
   whiteLabelCatalog,
 } from "./mock-data";
 import { eventTypeOf } from "./catalog-localization";
@@ -157,12 +155,6 @@ class MockAdminApi implements AdminApi {
 
   async getResolutionCorrections(): Promise<ResolutionCorrectionSummary[]> {
     return [];
-  }
-
-  async getUsers(query?: string): Promise<UserSummary[]> {
-    const normalized = query?.trim().toLocaleLowerCase("en");
-    if (!normalized) return userRows;
-    return userRows.filter((user) => `${user.displayName} ${user.email} ${user.id}`.toLocaleLowerCase("en").includes(normalized));
   }
 
   async getJobs(): Promise<JobSummary[]> {
@@ -313,11 +305,6 @@ class HttpAdminApi implements AdminApi {
 
   getResolutionCorrections() {
     return this.request<ResolutionCorrectionSummary[]>("/admin/resolution-corrections?status=Proposed&take=100");
-  }
-
-  getUsers(query?: string) {
-    const suffix = query?.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
-    return this.request<UserSummary[]>(`/admin/users${suffix}`);
   }
 
   getJobs() {

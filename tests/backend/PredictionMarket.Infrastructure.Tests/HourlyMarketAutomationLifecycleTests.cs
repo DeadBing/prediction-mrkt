@@ -208,11 +208,6 @@ public sealed class HourlyMarketAutomationLifecycleTests
             .UseInMemoryDatabase($"hourly-market-lifecycle-{Guid.NewGuid():N}")
             .Options);
 
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
     private sealed class RejectingReferencePriceProvider : IReferencePriceProvider
     {
         public string Name => "binance";

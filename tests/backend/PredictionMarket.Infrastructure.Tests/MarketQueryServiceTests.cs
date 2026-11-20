@@ -362,9 +362,4 @@ public sealed class MarketQueryServiceTests
         Assert.All(quiet.Outcomes, outcome => Assert.Null(outcome.PriceChangeAtoms));
         Assert.Equal(0, quiet.Volume24hAtoms);
     }
-
-    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
 }

@@ -189,16 +189,6 @@ public sealed class EconomicCalendarPlannerTests
     }
 
     [Theory]
-    [InlineData(2.6, 2.4, EconomicReleaseVariant.Increase)]
-    [InlineData(2.2, 2.4, EconomicReleaseVariant.Decrease)]
-    [InlineData(2.4, 2.4, EconomicReleaseVariant.Unchanged)]
-    public void Base_scenario_follows_the_forecast_against_the_previous_value(
-        decimal forecast, decimal previous, EconomicReleaseVariant expected)
-    {
-        Assert.Equal(expected, EconomicReleaseProbabilities.BaseScenario(forecast, previous));
-    }
-
-    [Theory]
     [InlineData(-0.5, -0.4, EconomicReleaseDirection.Down)]
     [InlineData(-0.3, -0.4, EconomicReleaseDirection.Up)]
     [InlineData(-0.4, -0.4, EconomicReleaseDirection.Unchanged)]
@@ -334,7 +324,6 @@ public sealed class EconomicCalendarPlannerTests
         Assert.Equal(monday, EconomicCalendarSyncSchedule.CurrentEpoch(monday.AddSeconds(1)));
         Assert.Equal(monday, EconomicCalendarSyncSchedule.CurrentEpoch(monday.AddDays(6)));
         Assert.Equal(monday.AddDays(-7), EconomicCalendarSyncSchedule.CurrentEpoch(monday.AddSeconds(-1)));
-        Assert.Equal(monday.AddDays(7), EconomicCalendarSyncSchedule.NextEpoch(monday));
     }
 
     [Fact]

@@ -368,6 +368,12 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
         var nextSafetyAt = DateTimeOffset.MinValue;
         var nextLifecycleAt = DateTimeOffset.MinValue;
         var nextMarketMakerAt = DateTimeOffset.MinValue;
+        // Provider-bound steps get their own deadline: a stalled response body is not covered by HttpClient.Timeout
+        // and must not hold the hourly-maintenance advisory lock or delay settlement indefinitely.
+        var automationDeadline = TimeSpan.FromSeconds(Math.Clamp(
+            configuration.GetValue("HourlyAutomation:MaintenanceCycleDeadlineSeconds", 120), 30, 900));
+        var marketMakerDeadline = TimeSpan.FromSeconds(Math.Clamp(
+            configuration.GetValue("MarketMaker:RefreshCycleDeadlineSeconds", 60), 10, 600));
         // Keep settlement latency independent from the launch-disabled market maker.
         var tickSeconds = Math.Min(safetySeconds, Math.Min(refreshSeconds, Math.Min(automationSeconds, lifecycleSeconds)));
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(tickSeconds));
@@ -379,9 +385,12 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
             try
             {
                 var now = clock.GetUtcNow();
-                PlatformSafetyStatus safetyStatus;
-                await using (var safetyScope = scopes.CreateAsyncScope())
+                // Every step is isolated. A failure in one step is logged and the remaining steps still run;
+                // only an unknown platform-safety state withholds settlement for this tick.
+                PlatformSafetyStatus? safetyStatus = null;
+                try
                 {
+                    await using var safetyScope = scopes.CreateAsyncScope();
                     var safetyService = safetyScope.ServiceProvider.GetRequiredService<IPlatformSafetyService>();
                     if (now >= nextSafetyAt)
                     {
@@ -399,19 +408,33 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
                         safetyStatus = await safetyService.GetAsync(stoppingToken);
                     }
                 }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
+                catch (Exception exception)
+                {
+                    logger.LogError(exception, "Platform safety reconciliation failed; settlement is withheld for this tick");
+                }
+
                 if (now >= nextAutomationAt)
                 {
                     nextAutomationAt = now.AddSeconds(automationSeconds);
+                    using var deadlineCancellation = new CancellationTokenSource(automationDeadline, clock);
+                    using var attemptCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+                        stoppingToken, deadlineCancellation.Token);
                     try
                     {
                         await using var automationScope = scopes.CreateAsyncScope();
                         var automation = await automationScope.ServiceProvider.GetRequiredService<IHourlyMarketAutomationService>()
-                            .RunMaintenanceCycleAsync(stoppingToken);
+                            .RunMaintenanceCycleAsync(attemptCancellation.Token);
                         if (automation.MarketsCreated > 0 || automation.MarketsOpened > 0 || automation.MarketsClosed > 0 ||
                             automation.ResolutionsCreated > 0 || automation.JobsCompleted > 0 || automation.Retried > 0 || automation.Failed > 0)
                             logger.LogInformation("Hourly automation: {Created} created, {Opened} opened, {Closed} closed, {Resolved} resolving, {Completed} completed, {Retried} retried, {Failed} failed",
                                 automation.MarketsCreated, automation.MarketsOpened, automation.MarketsClosed, automation.ResolutionsCreated,
                                 automation.JobsCompleted, automation.Retried, automation.Failed);
+                    }
+                    catch (OperationCanceledException) when (deadlineCancellation.IsCancellationRequested &&
+                                                             !stoppingToken.IsCancellationRequested)
+                    {
+                        logger.LogWarning("Hourly automation reached its {Seconds}s deadline and will retry", automationDeadline.TotalSeconds);
                     }
                     catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
                     catch (Exception exception) { logger.LogError(exception, "Hourly automation iteration failed"); }
@@ -437,25 +460,44 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
                 if (now >= nextMarketMakerAt)
                 {
                     nextMarketMakerAt = now.AddSeconds(refreshSeconds);
-                    await using var marketMakerScope = scopes.CreateAsyncScope();
-                    var marketMaker = await marketMakerScope.ServiceProvider.GetRequiredService<IMarketMakerService>()
-                        .RefreshConfiguredMarketsAsync(maxMarkets, stoppingToken);
-                    if (marketMaker.Refreshed > 0 || marketMaker.Halted > 0 || marketMaker.Failed > 0)
-                        logger.LogInformation("Market-maker batch: {Refreshed} refreshed, {Halted} halted, {Skipped} skipped, {Failed} failed",
-                            marketMaker.Refreshed, marketMaker.Halted, marketMaker.Skipped, marketMaker.Failed);
-                    if (marketMaker.Halted > 0 || marketMaker.Failed > 0)
-                        logger.LogCritical(marketMakerOptions.Enabled
-                            ? "One or more market makers were stopped by their kill switch after an invariant or refresh error"
-                            : "Market-maker orders were detected while the runtime was disabled; affected markets were safely suspended");
+                    using var deadlineCancellation = new CancellationTokenSource(marketMakerDeadline, clock);
+                    using var attemptCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+                        stoppingToken, deadlineCancellation.Token);
+                    try
+                    {
+                        await using var marketMakerScope = scopes.CreateAsyncScope();
+                        var marketMaker = await marketMakerScope.ServiceProvider.GetRequiredService<IMarketMakerService>()
+                            .RefreshConfiguredMarketsAsync(maxMarkets, attemptCancellation.Token);
+                        if (marketMaker.Refreshed > 0 || marketMaker.Halted > 0 || marketMaker.Failed > 0)
+                            logger.LogInformation("Market-maker batch: {Refreshed} refreshed, {Halted} halted, {Skipped} skipped, {Failed} failed",
+                                marketMaker.Refreshed, marketMaker.Halted, marketMaker.Skipped, marketMaker.Failed);
+                        if (marketMaker.Halted > 0 || marketMaker.Failed > 0)
+                            logger.LogCritical(marketMakerOptions.Enabled
+                                ? "One or more market makers were stopped by their kill switch after an invariant or refresh error"
+                                : "Market-maker orders were detected while the runtime was disabled; affected markets were safely suspended");
+                    }
+                    catch (OperationCanceledException) when (deadlineCancellation.IsCancellationRequested &&
+                                                             !stoppingToken.IsCancellationRequested)
+                    {
+                        logger.LogWarning("Market-maker batch reached its {Seconds}s deadline; quotes fail closed by heartbeat TTL",
+                            marketMakerDeadline.TotalSeconds);
+                    }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
+                    catch (Exception exception) { logger.LogError(exception, "Market-maker batch failed"); }
                 }
 
-                if (!safetyStatus.IsStopped)
+                if (safetyStatus is { IsStopped: false })
                 {
-                    await using var settlementScope = scopes.CreateAsyncScope();
-                    var settlements = await settlementScope.ServiceProvider.GetRequiredService<IMarketSettlementService>().ProcessPendingAsync(10, stoppingToken);
-                    if (settlements.Processed > 0 || settlements.Failed > 0)
-                        logger.LogInformation("Settlement batch: {Processed} processed, {AlreadyTerminal} already terminal, {Failed} failed",
-                            settlements.Processed, settlements.AlreadyTerminal, settlements.Failed);
+                    try
+                    {
+                        await using var settlementScope = scopes.CreateAsyncScope();
+                        var settlements = await settlementScope.ServiceProvider.GetRequiredService<IMarketSettlementService>().ProcessPendingAsync(10, stoppingToken);
+                        if (settlements.Processed > 0 || settlements.Failed > 0)
+                            logger.LogInformation("Settlement batch: {Processed} processed, {AlreadyTerminal} already terminal, {Failed} failed",
+                                settlements.Processed, settlements.AlreadyTerminal, settlements.Failed);
+                    }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
+                    catch (Exception exception) { logger.LogError(exception, "Settlement batch failed"); }
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }

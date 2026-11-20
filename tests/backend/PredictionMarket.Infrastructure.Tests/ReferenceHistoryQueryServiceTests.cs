@@ -194,11 +194,6 @@ public sealed class ReferenceHistoryQueryServiceTests
 
     private static TimeProvider ClockAt(DateTimeOffset utcNow) => new FixedUtcTimeProvider(utcNow);
 
-    private sealed class FixedUtcTimeProvider(DateTimeOffset utcNow) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => utcNow;
-    }
-
     private static QuoteCandle Candle(string symbol, DateTimeOffset start, decimal price) =>
         QuoteCandle.Create("twelvedata", symbol, "15m", start, start.AddMinutes(15),
             price, price + 0.01m, price - 0.01m, price, null, "websocket", start.AddMinutes(15));

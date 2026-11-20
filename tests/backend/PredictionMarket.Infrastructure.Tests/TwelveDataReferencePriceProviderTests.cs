@@ -980,17 +980,6 @@ public sealed class TwelveDataReferencePriceProviderTests
         }
     }
 
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
-    private sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-        public void Advance(TimeSpan value) => now += value;
-    }
-
     private sealed class PostgresProviderDatabase(
         string adminConnectionString,
         string connectionString,

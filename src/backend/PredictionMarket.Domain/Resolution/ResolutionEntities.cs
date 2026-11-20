@@ -45,12 +45,6 @@ public sealed class MarketResolution
 
     public bool IsSettlementEligibleAt(DateTimeOffset now) =>
         Status == ResolutionStatus.Confirmed && now >= GetSettlementEligibleAt();
-
-    public void EnsureSettlementEligibleAt(DateTimeOffset now)
-    {
-        if (Status != ResolutionStatus.Confirmed) throw new DomainException("Resolution is not confirmed.");
-        if (!IsSettlementEligibleAt(now)) throw new DomainException("Resolution challenge window is still open.");
-    }
 }
 
 public sealed class ResolutionPayout

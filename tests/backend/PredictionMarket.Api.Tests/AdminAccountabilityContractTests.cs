@@ -176,6 +176,30 @@ public sealed class AdminAccountabilityContractTests
         Assert.Single(await db.MarketResolutions.AsNoTracking().ToListAsync());
     }
 
+    [Theory]
+    [InlineData("not json", "https://example.test/result", "invalid_resolution_evidence")]
+    [InlineData("[\"array\"]", "https://example.test/result", "invalid_resolution_evidence")]
+    [InlineData("{\"source\":\"official\"}", "javascript:alert(1)", "invalid_resolution_source_url")]
+    [InlineData("{\"source\":\"official\"}", "https://user:secret@example.test/result", "invalid_resolution_source_url")]
+    [InlineData("{\"source\":\"official\"}", "/relative/result", "invalid_resolution_source_url")]
+    public async Task Resolution_preview_rejects_evidence_and_sources_that_corrections_also_reject(
+        string evidenceJson, string sourceUrl, string error)
+    {
+        var expectedResolutionAt = new DateTimeOffset(2026, 8, 12, 13, 0, 0, TimeSpan.Zero);
+        await using var db = CreateDb($"admin-resolution-input-{Guid.NewGuid():N}");
+        var (market, winner) = CreateClosedHourlyMarket(expectedResolutionAt);
+        db.Markets.Add(market);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var result = await AdminEndpoints.PreviewResolutionAsync(market.Id,
+            new ResolutionPreviewRequest(winner.Id, false, evidenceJson, sourceUrl), db, Guid.NewGuid(),
+            expectedResolutionAt, CancellationToken.None);
+
+        AssertResult(result, StatusCodes.Status400BadRequest, error);
+        Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
+    }
+
     [Fact]
     public async Task Resolution_confirmation_is_blocked_until_the_expected_resolution_boundary()
     {
@@ -265,11 +289,6 @@ public sealed class AdminAccountabilityContractTests
         if (expectedError is null) return;
         var value = Assert.IsAssignableFrom<IValueHttpResult>(result).Value;
         Assert.Equal(expectedError, JsonSerializer.SerializeToElement(value).GetProperty("error").GetString());
-    }
-
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
     }
 
     private sealed class ExpiringOrderCommands(PredictionMarketDbContext db, DateTimeOffset now) : IOrderCommandService

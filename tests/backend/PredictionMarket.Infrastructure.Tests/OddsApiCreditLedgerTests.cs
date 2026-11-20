@@ -121,16 +121,4 @@ public sealed class OddsApiCreditLedgerTests
         Assert.Equal(9, usage.UtcMonth);
         Assert.Equal(2, usage.CreditsUsed);
     }
-
-    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
-    private sealed class MutableClock(DateTimeOffset now) : TimeProvider
-    {
-        private DateTimeOffset _now = now;
-        public override DateTimeOffset GetUtcNow() => _now;
-        public void Set(DateTimeOffset value) => _now = value;
-    }
 }

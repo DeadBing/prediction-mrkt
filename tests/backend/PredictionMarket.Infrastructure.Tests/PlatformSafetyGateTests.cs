@@ -249,9 +249,4 @@ public sealed class PlatformSafetyGateTests
         public Task<CancelOrderResult?> ExpireAsync(Guid accountId, Guid orderId, CancellationToken cancellationToken = default) =>
             Task.FromResult<CancelOrderResult?>(null);
     }
-
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
 }
