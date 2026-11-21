@@ -156,6 +156,7 @@ public static class AutomaticMarketPolicy
         DailyVolumeLimitAtoms = Math.Min(value.DailyVolumeLimitAtoms, global.DailyVolumeLimitAtoms),
         MonthlyVolumeLimitAtoms = Math.Min(value.MonthlyVolumeLimitAtoms, global.MonthlyVolumeLimitAtoms),
         MaxMmFillPerOrderAtoms = Math.Min(value.MaxMmFillPerOrderAtoms, global.MaxMmFillPerOrderAtoms),
+        MaxMmExposurePerUserAtoms = Math.Min(value.MaxMmExposurePerUserAtoms, global.MaxMmExposurePerUserAtoms),
         DailyStopLossAtoms = Math.Min(value.DailyStopLossAtoms, global.DailyStopLossAtoms),
         MonthlyStopLossAtoms = Math.Min(value.MonthlyStopLossAtoms, global.MonthlyStopLossAtoms)
     };

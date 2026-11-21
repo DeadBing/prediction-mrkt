@@ -16,11 +16,29 @@ When risk-reduction priority is enabled, a risk-reducing order may execute its r
 
 Daily/monthly stop-loss latches persist across restarts, UTC boundaries and runtime OFF. A global latch applies to every Smart market; a category latch applies to that category. Explicit administrative OFF then ON for the affected scope resets the latch, after which every normal eligibility/risk check runs again. Merely polling, changing fees or restoring provider availability does not clear it.
 
-Live monitoring reports tradeability, configured mode, Smart status, quotes, net Smart contract sales, scenario outcomes, allocated/reserved/available capital, gross executed notional, P2P share, fee revenue, realized trading P&L and worst-case trading result plus already earned fees. Reported volumes count the existing immutable fill legs; a participant-funded complete set contributes both legs, totaling exactly 1 VUSD per set. UTC daily/monthly windows are half-open, future rows excluded. Existing liabilities remain visible after a mode change.
+Live monitoring reports tradeability, configured mode, Smart status, quotes, net Smart contract sales, scenario outcomes, allocated/reserved/available capital, gross executed notional, P2P share, fee revenue and realized trading P&L. Net and worst-case company P&L include earned fees and deduct reported expenses. Reported volumes count the immutable fill legs. A participant-funded complete set contributes both legs, totaling exactly 1 VUSD per set. UTC daily/monthly windows are half-open, future rows excluded. Existing liabilities remain visible after a mode change.
 
-The execution history includes P2P and Smart fills and explicit unfilled/refusal records, with original order/account/fill identity, source, side, quantity, price, notional, fee, quotes/risk before and after, reason, state and UTC time. It supports market/source filters and bounded pagination. Smart quote/risk evolution is the recorded execution history, never reconstructed by rewriting old fills.
+The execution history includes P2P, Classic and Smart fills and explicit Automatic unfilled/refusal records, with original order/account/fill identity, source, side, quantity, price, notional, fee and UTC time. Automatic traces also carry quotes and risk before and after execution, reason and state. History supports market/source filters and bounded pagination.
 
 Acceptance requires focused mathematical/execution tests, at least 10,000 deterministic scenarios across b=100/200/400/700, real PostgreSQL concurrency and migration checks, API authorization/revision/CSRF checks, bilingual UI tests and the repository CI gates. A passing model simulation establishes accounting/math behavior, not forecast profitability.
+
+## Market Making acceptance corrections
+
+A settings save cancels Classic company quotes only in markets leaving Classic. The global user exposure ceiling is enforced over its own rolling window across markets, including when a market has a shorter measurement window or requests a higher cap.
+
+Prepare the market’s LMSR parameters and limits, allocate capital in Risk Monitoring, then switch to Automatic. Funding is available before the switch. Active Classic quoting must be stopped before a Smart funding operation. A market with sufficient previously approved Classic capital can switch directly. The transition initializes its LMSR quote before the first order. The exclusive settings gate protects the backing and aggregate allocation checks through commit.
+
+Quick and Limit tickets use an authenticated execution preview for both liquidity sources. When the participant book is empty the current LMSR price anchors the Quick price guard. The estimate includes executed quantities, notional, fees and winning return. The final command rechecks the market, the account and the limits.
+
+A super administrator can enter the cumulative externally incurred expenses of one market in Automatic Settings. A revision and reason audit each correction. The default is zero. Operating expenses reduce realized and worst-case company P&L in Risk Monitoring. This reporting entry does not transfer money, replenish trading capital or grant more risk. The execution journal combines historical participant and Classic fills with Smart execution records without duplicating fill legs. Missing historical Smart measurements display as a dash.
+
+Apply the additive `MarketMakingReportedCosts` migration before deploying the new binaries. Older writers preserve reported costs during the transition. Complete the API/worker rollout before making mode changes under the new rules. A rollback that would remove audited expense data is refused.
+
+## HTTP and PostgreSQL workload
+
+`SMART_MM_HTTP_LOAD=1` enables `Smart_load_ten_thousand_authenticated_http_scenarios` in the API tests. Supply `ConnectionStrings__Postgres` for a disposable PostgreSQL instance. The harness creates and drops its own database. Four markets with b = 100, 200, 400 and 700 each receive 2,500 order scenarios. Each stream alternates new resting orders, complementary P2P executions, and Smart YES/NO orders of changing size. It checks each fill quantity, both sources, the client order count and balanced journals. The run uses the in-process HTTP test server and real PostgreSQL. Only the test host’s ingress rate quotas are replaced. Separately, the mathematical suite exercises 10,000 independent simulated markets.
+
+Verification on 2026-11-21 used PostgreSQL 18.4. The isolated 10,000-order HTTP workload completed in 175.5 seconds. The browser tests covered a Quick buy against an empty participant book and an idempotent retry after the order response was lost.
 
 ## Recorded mathematical verification (2026-11-04)
 

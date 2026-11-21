@@ -226,7 +226,7 @@ export async function getCurrentUser(): Promise<AuthenticatedUser> {
   return response.json() as Promise<AuthenticatedUser>;
 }
 
-async function requestWithCsrf<T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> {
+async function requestWithCsrf<T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const csrf = await getCsrfToken();
   const headers: Record<string, string> = {
     Accept: "application/json",
@@ -234,7 +234,7 @@ async function requestWithCsrf<T>(method: "POST" | "PUT" | "DELETE", path: strin
   };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const response = await apiFetch(browserApiPath(path), {
-    method,
+    method, signal,
     credentials: "include",
     cache: "no-store",
     headers,
@@ -355,7 +355,7 @@ export function cancelAccountOrder(orderId: string): Promise<{ orderId: string; 
   return requestWithCsrf<{ orderId: string; status: string }>("DELETE", `/orders/${encodeURIComponent(orderId)}`);
 }
 
-export function placeOrder(input: PlaceOrderInput): Promise<PlaceOrderResponse> {
+function orderBody(input: PlaceOrderInput) {
   const limitPriceAtoms = Math.round(input.priceVusd * 10_000);
   if (!Number.isSafeInteger(input.quantity) || input.quantity <= 0) {
     throw new BrowserApiError(pick(browserLocale(), "Количество контрактов должно быть положительным целым числом.", "Contract quantity must be a positive integer."), 400, "invalid_quantity");
@@ -365,7 +365,7 @@ export function placeOrder(input: PlaceOrderInput): Promise<PlaceOrderResponse> 
   }
   // The ticket and server apply this market's configured notional limit.
   // Classic retains 25 VUSD; Automatic/P2P may explicitly permit a larger order.
-  return postWithCsrf<PlaceOrderResponse>("/orders", {
+  return {
     marketId: input.marketId,
     outcomeId: input.outcomeId,
     side: input.side === "buy" ? "Buy" : "Sell",
@@ -375,7 +375,7 @@ export function placeOrder(input: PlaceOrderInput): Promise<PlaceOrderResponse> 
     clientOrderId: input.clientOrderId ?? crypto.randomUUID(),
     expectedFeeProfileId: input.expectedFeeProfileId,
     expectedFeeProfileRevision: input.expectedFeeProfileRevision,
-  });
+  };
 }
 
 export interface AccountPositionCost {
@@ -422,4 +422,15 @@ export function submitMarketDispute(
   input: { resolutionId: string; clientRequestId: string; reason: string },
 ): Promise<AccountDisputeSummary> {
   return postWithCsrf<AccountDisputeSummary>(`/markets/${encodeURIComponent(marketId)}/disputes`, input);
+}
+
+
+export interface OrderExecutionEstimate { filledQuantity: number; grossAtoms: number; feeAtoms: number }
+
+export function previewOrder(input: PlaceOrderInput, signal: AbortSignal) {
+  return requestWithCsrf<OrderExecutionEstimate>("POST", "/orders/preview", orderBody(input), signal);
+}
+
+export function placeOrder(input: PlaceOrderInput) {
+  return postWithCsrf<PlaceOrderResponse>("/orders", orderBody(input));
 }

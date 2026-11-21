@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAdminI18n } from "@/i18n/provider";
 import { automaticFields, automaticInfo } from "@/lib/automatic-market-making-fields";
 import { automaticCeilingKeys, automaticCentralCeiling, automaticDraft, automaticErrorMessages, automaticFieldText, automaticModes, automaticOverridesFromDraft, automaticProfile, automaticSettingsRequest, formatAutomaticAtoms, resolveAutomaticOptions, theoreticalLmsrLoss, type AutomaticDraft, type AutomaticScope, type AutomaticSettingsRequest, type AutomaticSnapshot, type AutomaticTradingOptions } from "@/lib/automatic-market-making";
+import { mmVusdToAtoms } from "@/lib/market-making";
 import { MmInfo } from "./mm-info";
 
 export function AutomaticSettingsEditor({ snapshot, section, selectedMarket, busy, onSave }: {
@@ -13,7 +14,7 @@ export function AutomaticSettingsEditor({ snapshot, section, selectedMarket, bus
   const { t, locale } = useAdminI18n();
   const [scope, setScope] = useState<AutomaticScope>(selectedMarket ? "Market" : "Global");
   const [scopeId, setScopeId] = useState<string | null>(selectedMarket);
-  const [drafts, setDrafts] = useState<Record<string, { revision: number; draft: AutomaticDraft; reason: string }>>({});
+  const [drafts, setDrafts] = useState<Record<string, { revision: number; draft: AutomaticDraft; reason: string; costs?: string }>>({});
   const [review, setReview] = useState<AutomaticSettingsRequest | null>(null);
   const [error, setError] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
@@ -26,15 +27,22 @@ export function AutomaticSettingsEditor({ snapshot, section, selectedMarket, bus
   const inherited = resolveAutomaticOptions(inheritedSnapshot, scope, scopeId);
   const effective = (() => { try { return resolveAutomaticOptions(inheritedSnapshot, scope, scopeId, automaticOverridesFromDraft(draft)); } catch { return saved?.effective ?? inherited; } })();
   const global = resolveAutomaticOptions(snapshot, "Global", null);
-  const changed = JSON.stringify(draft) !== JSON.stringify(automaticDraft(saved?.overrides ?? {}));
+  const savedCosts = snapshot.markets.find(m => m.marketId === scopeId)?.otherCostsAtoms ?? 0;
+  const costsChanged = entry?.costs !== undefined && entry.costs !== String(savedCosts / 10_000);
+  const changed = costsChanged || JSON.stringify(draft) !== JSON.stringify(automaticDraft(saved?.overrides ?? {}));
   const affectedMarkets = snapshot.markets.filter(market => scope === "Global" || scope === "Category" && market.categoryId === scopeId || scope === "Market" && market.marketId === scopeId);
   const lmsrLocked = affectedMarkets.some(market => market.hasOpenMmPositions);
   const title = scope === "Global" ? t("Глобальные настройки") : scope === "Category" ? snapshot.categories.find(category => category.id === scopeId)?.title : snapshot.markets.find(market => market.marketId === scopeId)?.title;
-  function edit(key: string, value: string) { setError(""); setDrafts(current => ({ ...current, [draftKey]: { revision: entry?.revision ?? snapshot.revision, draft: { ...draft, [key]: value }, reason } })); }
+  function edit(key: string, value: string) { setError(""); setDrafts(current => ({ ...current, [draftKey]: { revision: entry?.revision ?? snapshot.revision, draft: { ...draft, [key]: value }, costs: entry?.costs, reason } })); }
   function changeScope(nextScope: AutomaticScope, nextId: string | null) { setScope(nextScope); setScopeId(nextId); setError(""); }
   function reset() { setDrafts(current => { const next = { ...current }; delete next[draftKey]; return next; }); setError(""); }
   function prepare() {
-    try { setError(""); setReview(automaticSettingsRequest({ ...snapshot, revision: entry?.revision ?? snapshot.revision }, scope, scopeId, draft, reason)); }
+    try {
+      setError("");
+      const request = automaticSettingsRequest({ ...snapshot, revision: entry?.revision ?? snapshot.revision }, scope, scopeId, draft, reason);
+      if (costsChanged && entry?.costs !== undefined) request.otherCostsAtoms = mmVusdToAtoms(entry.costs);
+      setReview(request);
+    }
     catch (failure) { setError(failure instanceof Error ? failure.message : automaticErrorMessages.automatic_settings_invalid); }
   }
   async function save() {
@@ -77,9 +85,13 @@ export function AutomaticSettingsEditor({ snapshot, section, selectedMarket, bus
         </div>;
       })}
     </div>{group === "lmsr" && <div className="amm-lmsr-summary"><span>{t("Начальная цена NO")}: <strong>{formatAutomaticAtoms(10_000 - effective.initialYesPriceAtoms, locale, false)}</strong><MmInfo label={t("Начальная цена NO")} tip={automaticInfo.initialNo} /></span><span>{t("Теоретический максимальный убыток LMSR")}: <strong>{theoreticalLmsrLoss(effective.lmsrB, effective.initialYesPriceAtoms).toLocaleString(locale === "en" ? "en-US" : "ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} VUSD</strong><MmInfo label={t("Теоретический максимальный убыток LMSR")} tip={automaticInfo.theoretical} /></span><small>{effective.initialYesPriceAtoms === 5_000 ? "b × ln(2)" : "−b × ln(min(p, 1 − p))"}</small></div>}</section>)}
+    {section === "automatic" && scope === "Market" && <div className="ops-field"><span className="mm-field-label"><label htmlFor="amm-costs">{t("Прочие расходы (VUSD)")}</label>
+      <MmInfo label={t("Прочие расходы (VUSD)")} tip="Общая сумма уже понесённых расходов рынка. Уменьшает результат компании без списания с торгового кошелька." /></span>
+      <input id="amm-costs" type="number" min="0" max="900000000000" step="0.0001" disabled={!snapshot.canManage || busy}
+        value={entry?.costs ?? String(savedCosts / 10_000)} onChange={event => setDrafts(current => ({ ...current, [draftKey]: { revision: entry?.revision ?? snapshot.revision, draft, reason, costs: event.target.value } }))} /></div>}
     {entry && snapshot.revision !== entry.revision && <p className="ops-notice ops-notice--warning">{t(automaticErrorMessages.automatic_settings_revision_conflict)}</p>}
-    <section className="panel mm-save-panel"><div className="ops-field"><label htmlFor="amm-reason">{t("Причина изменения Automatic")}</label><input id="amm-reason" value={reason} minLength={5} maxLength={500} disabled={!snapshot.canManage || busy} onChange={event => setDrafts(current => ({ ...current, [draftKey]: { revision: entry?.revision ?? snapshot.revision, draft, reason: event.target.value } }))} /></div><div className="ops-actions"><button type="button" className="button button--secondary" disabled={busy} onClick={reset}>{t("Сбросить изменения")}</button><button type="button" className="button button--primary" disabled={!snapshot.canManage || busy || !changed} onClick={prepare}>{t("Проверить и сохранить")}</button></div></section>
+    <section className="panel mm-save-panel"><div className="ops-field"><label htmlFor="amm-reason">{t("Причина изменения Automatic")}</label><input id="amm-reason" value={reason} minLength={5} maxLength={500} disabled={!snapshot.canManage || busy} onChange={event => setDrafts(current => ({ ...current, [draftKey]: { revision: entry?.revision ?? snapshot.revision, draft, costs: entry?.costs, reason: event.target.value } }))} /></div><div className="ops-actions"><button type="button" className="button button--secondary" disabled={busy} onClick={reset}>{t("Сбросить изменения")}</button><button type="button" className="button button--primary" disabled={!snapshot.canManage || busy || !changed} onClick={prepare}>{t("Проверить и сохранить")}</button></div></section>
     {error && !review && <p role="alert" className="mm-error">{t(error)}</p>}
-    <dialog ref={dialog} className="ops-dialog mm-confirm-dialog" aria-labelledby="amm-review-title" onCancel={event => { if (busy) event.preventDefault(); else setReview(null); }} onClose={() => setReview(null)}>{review && <><h2 id="amm-review-title">{t("Подтвердить настройки Automatic")}</h2><p>{title}</p><p>{t("Новые настройки применяются к новым заявкам. Открытые позиции, обязательства и история сохраняются.")}</p><dl className="mm-confirm-summary"><div><dt>{t("Режим исполнения")}</dt><dd>{automaticModes.find(mode => mode.value === effective.tradingMode)?.label}</dd></div>{automaticFields.filter(field => draft[field.key] !== automaticDraft(saved?.overrides ?? {})[field.key]).map(field => <div key={field.key}><dt>{t(field.label)}</dt><dd>{draft[field.key] ? field.kind === "boolean" ? t(draft[field.key] === "true" ? "Включено" : "Отключено") : `${draft[field.key]}${field.kind === "atoms" ? " VUSD" : field.kind === "percent" ? "%" : ""}` : t("Наследовать")}</dd></div>)}</dl><p>{t("Причина")}: {review.reason}</p>{error && <p role="alert" className="mm-error">{t(error)}</p>}<div className="ops-actions"><button type="button" className="button button--secondary" disabled={busy} onClick={() => { setReview(null); dialog.current?.close(); }}>{t("Отмена")}</button><button type="button" className="button button--primary" disabled={busy} onClick={() => void save()}>{t(busy ? "Сохранение…" : "Подтверждаю")}</button></div></>}</dialog>
+    <dialog ref={dialog} className="ops-dialog mm-confirm-dialog" aria-labelledby="amm-review-title" onCancel={event => { if (busy) event.preventDefault(); else setReview(null); }} onClose={() => setReview(null)}>{review && <><h2 id="amm-review-title">{t("Подтвердить настройки Automatic")}</h2><p>{title}</p><p>{t("Новые настройки применяются к новым заявкам. Открытые позиции, обязательства и история сохраняются.")}</p><dl className="mm-confirm-summary"><div><dt>{t("Режим исполнения")}</dt><dd>{automaticModes.find(mode => mode.value === effective.tradingMode)?.label}</dd></div>{automaticFields.filter(field => draft[field.key] !== automaticDraft(saved?.overrides ?? {})[field.key]).map(field => <div key={field.key}><dt>{t(field.label)}</dt><dd>{draft[field.key] ? field.kind === "boolean" ? t(draft[field.key] === "true" ? "Включено" : "Отключено") : `${draft[field.key]}${field.kind === "atoms" ? " VUSD" : field.kind === "percent" ? "%" : ""}` : t("Наследовать")}</dd></div>)}{review.otherCostsAtoms != null && <div><dt>{t("Прочие расходы")}</dt><dd>{formatAutomaticAtoms(review.otherCostsAtoms, locale)}</dd></div>}</dl><p>{t("Причина")}: {review.reason}</p>{error && <p role="alert" className="mm-error">{t(error)}</p>}<div className="ops-actions"><button type="button" className="button button--secondary" disabled={busy} onClick={() => { setReview(null); dialog.current?.close(); }}>{t("Отмена")}</button><button type="button" className="button button--primary" disabled={busy} onClick={() => void save()}>{t(busy ? "Сохранение…" : "Подтверждаю")}</button></div></>}</dialog>
   </div>;
 }

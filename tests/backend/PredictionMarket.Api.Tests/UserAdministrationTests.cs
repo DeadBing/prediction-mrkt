@@ -103,7 +103,7 @@ public sealed partial class UserAdministrationTests
         public WebApplicationFactory<Program> Factory { get; } = factory;
         public HttpClient Client() => Factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
 
-        public static async Task<Host?> CreateAsync(bool postgres = false, bool mmPilot = false)
+        public static async Task<Host?> CreateAsync(bool postgres = false, bool mmPilot = false, bool smartLoad = false, bool smartMm = false)
         {
             var configured = Environment.GetEnvironmentVariable("ConnectionStrings__Postgres");
             if (postgres && string.IsNullOrWhiteSpace(configured)) return null;
@@ -118,10 +118,12 @@ public sealed partial class UserAdministrationTests
                 await command.ExecuteNonQueryAsync();
             }
             var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder => builder
+                .UseSetting("AutomaticMarketMaking:Enabled", smartLoad || smartMm ? "true" : "false")
                 .UseSetting("MarketMaker:Enabled", mmPilot ? "true" : "false")
                 .UseSetting("MarketMaker:MaxPilotLossAtoms", mmPilot ? "10000000" : "0")
                 .ConfigureTestServices(services =>
             {
+                if (smartLoad) ConfigureLoadLimiters(services);
                 services.RemoveAll<PredictionMarketDbContext>();
                 services.RemoveAll<DbContextOptions<PredictionMarketDbContext>>();
                 services.RemoveAll<IDbContextOptionsConfiguration<PredictionMarketDbContext>>();

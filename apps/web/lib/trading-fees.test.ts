@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { buyReserveAtoms, currentPositionCostAtoms, estimateFeeExecution, maximumTradingFeeAtoms, positionCostAtoms, quantityWithinBuyBudget, tradingFeeAtoms } from "./trading-fees";
-import { effectiveOrderRules, normalizeOrderPrice, orderRuleError } from "./order-rules";
+import { effectiveOrderRules, normalizeOrderPrice, orderRuleError, protectedOrderPrice } from "./order-rules";
 
 const fees = { profileId: null, revision: 1, takerFeeRate: 0.04, makerFeeRate: 0 };
 assert.equal(tradingFeeAtoms(100, 5_000, 0.04), 10_000);
@@ -54,3 +54,7 @@ assert.equal(orderRuleError(5000, 0, automaticRules), "size");
 assert.equal(normalizeOrderPrice(0.505, 100), 0.51);
 assert.equal(normalizeOrderPrice(1.5, 100), 0.99);
 assert.equal(normalizeOrderPrice(0.005, 100), 0.01);
+assert.equal(protectedOrderPrice(5075, 200, 100, "buy"), 0.52);
+assert.equal(protectedOrderPrice(5025, 200, 100, "sell"), 0.49);
+assert.equal(protectedOrderPrice(9835, 200, 100, "buy"), 0.99);
+assert.equal(protectedOrderPrice(165, 200, 100, "sell"), 0.01);

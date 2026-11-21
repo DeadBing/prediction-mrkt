@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { useAutomaticOrderPreview } from "./use-automatic-order-preview";
 import { useSitePath } from "@/components/site-link";
 import { ArrowDown, ArrowUp, Check, ChevronDown, Info, Minus, Plus, Radio, RotateCcw, Zap } from "lucide-react";
-import { BrowserApiError, getAccountPositionCosts, placeOrder } from "@/lib/browser-api";
+import { BrowserApiError, getAccountPositionCosts, placeOrder, type PlaceOrderInput } from "@/lib/browser-api";
 import { formatAtomAmount, formatContractPrice, formatProbability } from "@/lib/format";
 import { buyReserveAtoms, currentPositionCostAtoms, estimateFeeExecution, maximumTradingFeeAtoms, quantityWithinBuyBudget, type PositionCostQuote } from "@/lib/trading-fees";
 import { useMarketRealtime, usePrivateRealtime, type RealtimeConnectionState } from "@/lib/realtime";
@@ -12,7 +13,7 @@ import { sessionChangedEvent } from "@/lib/brand";
 import type { MarketDetail, MarketStatus, OrderSide, OrderTimeInForce, Outcome, TradingFeeProfile } from "@/lib/types";
 import { executableBookForOutcome, type ExecutableBook, marketAcceptsOrders, quickOrderHasNoFill, initialOutcomeId as resolveInitialOutcomeId } from "@/lib/market-trading";
 import { shouldShowConfirmedOutcomePresentation } from "@/lib/settled-display";
-import { effectiveOrderRules, normalizeOrderPrice, orderRuleError, type MarketOrderRules } from "@/lib/order-rules";
+import { effectiveOrderRules, normalizeOrderPrice, orderRuleError, protectedOrderPrice, type MarketOrderRules } from "@/lib/order-rules";
 import { LocalDateTime } from "./local-date-time";
 import { useI18n } from "./i18n-provider";
 import { ProbabilityChart } from "./probability-chart";
@@ -136,12 +137,13 @@ function OutcomeSwitch({ outcomes, selectedOutcomeId, onSelectOutcome }: {
   );
 }
 
-function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartMmQuote, liveMode, onOrderPlaced, outcomes, selectedOutcomeId, onSelectOutcome }: {
+function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartMmQuote, bookSequence, liveMode, onOrderPlaced, outcomes, selectedOutcomeId, onSelectOutcome }: {
   outcome: Outcome;
   marketId: string;
   book: MarketDetail["orderBooks"][string];
   tradingFees: TradingFeeProfile | null;
   marketRules: MarketOrderRules;
+  bookSequence: number | null;
   smartMmQuote?: MarketDetail["smartMmQuote"];
   liveMode: boolean;
   onOrderPlaced: () => void;
@@ -175,12 +177,19 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
   }, []);
   usePrivateRealtime(liveMode && side === "sell", refreshPositionCost);
   const pendingRef = useRef(false);
-  const retryIntentRef = useRef<{ fingerprint: string; clientOrderId: string } | null>(null);
+  const [retryIntent, setRetryIntent] = useState<{ fingerprint: string; clientOrderId: string } | null>(null);
   const bestAsk = book.asks[0]?.price;
   const bestBid = book.bids[0]?.price;
-  const immediatePrice = side === "buy" ? bestAsk : bestBid;
+  const smartPriceAtoms = smartMmQuote?.yesOutcomeId === outcome.id ? smartMmQuote.yesMarginalPriceAtoms :
+    smartMmQuote?.noOutcomeId === outcome.id ? smartMmQuote.noMarginalPriceAtoms : undefined;
+  const bookPrice = side === "buy" ? bestAsk : bestBid;
+  const smartAnchor = bookPrice === undefined && rules.tradingMode === "Automatic" && smartPriceAtoms !== undefined;
+  const immediatePrice = bookPrice ??
+    (rules.tradingMode === "Automatic" && smartPriceAtoms !== undefined ? smartPriceAtoms / 10_000 : undefined);
   const guardedPrice = immediatePrice === undefined
     ? undefined
+    : rules.tradingMode === "Automatic"
+    ? protectedOrderPrice(Math.round(immediatePrice * 10_000), Math.round(guard * 10_000), rules.priceTickAtoms, side)
     : normalizeOrderPrice(side === "buy" ? Math.min(0.99, immediatePrice + guard) : Math.max(0.01, immediatePrice - guard), rules.priceTickAtoms);
   const quickQuantity = side === "buy" && guardedPrice && tradingFees
     ? quantityWithinBuyBudget(Math.round(amount * 10_000), Math.round(guardedPrice * 10_000), tradingFees)
@@ -189,15 +198,35 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
   const submitQuantity = mode === "quick" ? quickQuantity : quantity;
   const maximumQuantity = submitPrice === undefined ? 1 : Math.max(1, Math.floor(maximumOrderVusd / submitPrice));
   const submitPriceAtoms = submitPrice === undefined ? undefined : Math.round(submitPrice * 10_000);
-  const execution = estimateFeeExecution(side === "buy" ? book.asks : book.bids, side, submitPriceAtoms, submitQuantity, tradingFees);
+  const ruleError = orderRuleError(submitPriceAtoms, submitQuantity, rules);
+  const automaticPreview = rules.tradingMode === "Automatic" && liveMode;
+  const tif = mode === "quick" ? "IOC" : timeInForce;
+  const profileId = tradingFees?.profileId;
+  const revision = tradingFees?.revision;
+  const fingerprint = [marketId, outcome.id, side, tif, submitPriceAtoms, submitQuantity, profileId, revision].join(":");
+  const retrying = retryIntent?.fingerprint === fingerprint;
+  const replayAutomatic = automaticPreview && retrying;
+  const previewInput: PlaceOrderInput | null = automaticPreview && !ruleError && submitPrice !== undefined && submitQuantity > 0 && profileId
+    ? { marketId, outcomeId: outcome.id, side, timeInForce: tif, priceVusd: submitPrice, quantity: submitQuantity,
+        expectedFeeProfileId: profileId, expectedFeeProfileRevision: revision } : null;
+  const preview = useAutomaticOrderPreview(previewInput, [bookSequence, smartMmQuote?.updatedAt, positionRevision].join("/"));
+  const estimate = preview?.estimate;
+  useEffect(() => {
+    if (preview?.code === "trading_fee_profile_changed") router.refresh();
+  }, [preview?.code, router]);
+  const execution = automaticPreview
+    ? { filledQuantity: estimate?.filledQuantity ?? 0, grossAtoms: estimate?.grossAtoms ?? 0, feeAtoms: estimate?.feeAtoms ?? 0,
+        averagePrice: estimate?.filledQuantity ? estimate.grossAtoms / estimate.filledQuantity / 10_000 : null }
+    : estimateFeeExecution(side === "buy" ? book.asks : book.bids, side, submitPriceAtoms, submitQuantity, tradingFees);
   const maximumFee = tradingFees && submitPriceAtoms !== undefined ? maximumTradingFeeAtoms(submitQuantity, submitPriceAtoms, side, tradingFees) : 0;
   const maximumCost = tradingFees && submitPriceAtoms !== undefined ? buyReserveAtoms(submitQuantity, submitPriceAtoms, tradingFees) : 0;
-  const ruleError = orderRuleError(submitPriceAtoms, submitQuantity, rules);
-  const displayedQuantity = mode === "quick" ? execution.filledQuantity : submitQuantity;
-  const orderValueAtoms = mode === "quick" ? execution.grossAtoms : (submitPriceAtoms ?? 0) * submitQuantity;
-  const displayedFeeAtoms = mode === "quick" ? execution.feeAtoms : maximumFee;
+  const showEstimate = mode === "quick" || automaticPreview;
+  const displayedQuantity = showEstimate ? execution.filledQuantity : submitQuantity;
+  const orderValueAtoms = showEstimate ? execution.grossAtoms : (submitPriceAtoms ?? 0) * submitQuantity;
+  const displayedFeeAtoms = showEstimate ? execution.feeAtoms : maximumFee;
   const totalAtoms = orderValueAtoms + (side === "buy" ? displayedFeeAtoms : -displayedFeeAtoms);
   const payoutAtoms = side === "buy" ? displayedQuantity * 10_000 : 0;
+  const estimateReady = !automaticPreview || !!estimate;
   const openingCostAtoms = currentPositionCostAtoms(positionCost, outcome.id, mode, positionRevision, displayedQuantity);
   const profitAtoms = side === "buy" ? payoutAtoms - totalAtoms : openingCostAtoms === null ? null : totalAtoms - openingCostAtoms;
 
@@ -252,7 +281,8 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
       setNotice(t(`Допустимая стоимость заявки: ${rules.minimumOrderAtoms / 10_000}–${maximumOrderVusd} VUSD; шаг цены ${tick} VUSD.`, `Order value must be ${rules.minimumOrderAtoms / 10_000}–${maximumOrderVusd} VUSD; price tick ${tick} VUSD.`));
       return;
     }
-    if (mode === "quick" && quickOrderHasNoFill(execution.filledQuantity, submitQuantity)) {
+    if (!retrying && automaticPreview && !estimate) return;
+    if (!replayAutomatic && mode === "quick" && quickOrderHasNoFill(execution.filledQuantity, submitQuantity)) {
       setNoticeTone("error");
       setNotice(side === "buy" ? t("Сейчас нет заявок на продажу в выбранном диапазоне цены.", "There are no sell orders in the selected price range.") : t("Сейчас нет заявок на покупку в выбранном диапазоне цены.", "There are no buy orders in the selected price range."));
       return;
@@ -268,12 +298,8 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
       return;
     }
 
-    const orderTimeInForce = mode === "quick" ? "IOC" : timeInForce;
-    const fingerprint = [marketId, outcome.id, side, orderTimeInForce, Math.round(submitPrice * 10_000), submitQuantity, tradingFees.profileId, tradingFees.revision].join(":");
-    const clientOrderId = retryIntentRef.current?.fingerprint === fingerprint
-      ? retryIntentRef.current.clientOrderId
-      : crypto.randomUUID();
-    retryIntentRef.current = { fingerprint, clientOrderId };
+    const clientOrderId = retrying ? retryIntent.clientOrderId : crypto.randomUUID();
+    setRetryIntent({ fingerprint, clientOrderId });
     pendingRef.current = true;
     setPending(true);
     try {
@@ -281,14 +307,14 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
         marketId,
         outcomeId: outcome.id,
         side,
-        timeInForce: orderTimeInForce,
+        timeInForce: tif,
         priceVusd: submitPrice,
         quantity: submitQuantity,
         clientOrderId,
         expectedFeeProfileId: tradingFees.profileId,
         expectedFeeProfileRevision: tradingFees.revision,
       });
-      retryIntentRef.current = null;
+      setRetryIntent(null);
       setNoticeTone(result.filledQuantity > 0 ? "success" : "neutral");
       if (result.filledQuantity === 0) {
         setNotice(result.status === "Cancelled" || result.status === "Expired"
@@ -307,11 +333,11 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
     } catch (error) {
       setNoticeTone("error");
       if (error instanceof BrowserApiError && error.status === 401) {
-        retryIntentRef.current = null;
+        setRetryIntent(null);
         setNotice(t("Для размещения заявки нужно войти в аккаунт.", "Sign in to place an order."));
         router.push(sitePath("/login"));
       } else if (error instanceof BrowserApiError) {
-        if (error.status >= 400 && error.status < 500) retryIntentRef.current = null;
+        if (error.status >= 400 && error.status < 500) setRetryIntent(null);
         setNotice(error.message);
         if (error.code === "trading_fee_profile_changed") router.refresh();
       } else {
@@ -344,9 +370,9 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
       {mode === "quick" ? (
         <>
           <div className="best-quote-card">
-            <span>{side === "buy" ? t("Лучшая цена продажи", "Best ask") : t("Лучшая цена покупки", "Best bid")}</span>
+            <span>{smartAnchor ? t("Ориентир Smart MM", "Smart MM indicative price") : side === "buy" ? t("Лучшая цена продажи", "Best ask") : t("Лучшая цена покупки", "Best bid")}</span>
             <strong>{immediatePrice === undefined ? t("Нет доступной цены", "No available price") : <>{formatContractPrice(immediatePrice, locale)} <em>· {formatProbability(immediatePrice * 100)}</em></>}</strong>
-            <small>{t("Это исполнимая цена другого участника: прямая продажа либо совместимая покупка противоположного исхода. Это не последняя сделка на графике.", "This is an executable price from another participant: either a direct sell or a compatible buy of the opposite outcome. It is not the last trade shown on the chart.")}</small>
+            <small>{smartAnchor ? t("От этой цены рассчитывается допустимое отклонение. Оценка исполнения учитывает объём заявки.", "Price protection starts from this quote. The execution estimate accounts for order size.") : t("Это исполнимая цена другого участника: прямая продажа либо совместимая покупка противоположного исхода. Это не последняя сделка на графике.", "This is an executable price from another participant: either a direct sell or a compatible buy of the opposite outcome. It is not the last trade shown on the chart.")}</small>
           </div>
           {side === "buy" ? (
             <div className="ticket-field">
@@ -404,28 +430,31 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
       <div className="ticket-summary">
         <div><span>{t("Цена", "Price")}</span><strong>{submitPrice === undefined ? "—" : formatAtomAmount(submitPriceAtoms ?? 0, locale)}</strong></div>
         <div><span>{t("Количество контрактов", "Quantity")}</span><strong>{submitQuantity || "—"}</strong></div>
-        <div><span>{mode === "quick" ? t("Ожидаемое исполнение", "Expected execution") : t("Исполнится сразу по текущей книге", "Immediate fill from current book")}</span><strong>{execution.filledQuantity} {t("из", "of")} {submitQuantity || 0}</strong></div>
+        <div><span>{showEstimate ? t("Ожидаемое исполнение", "Expected execution") : t("Исполнится сразу по текущей книге", "Immediate fill from current book")}</span><strong>{estimateReady ? execution.filledQuantity : "—"} {t("из", "of")} {submitQuantity || 0}</strong></div>
         {execution.averagePrice !== null && <div><span>{t("Средняя цена ожидаемых сделок", "Average expected trade price")}</span><strong>{formatAtomAmount(Math.round(execution.averagePrice * 10_000), locale)}</strong></div>}
-        <div><span>{t("Стоимость без комиссии", "Order Value")}</span><strong>{formatAtomAmount(orderValueAtoms, locale)}</strong></div>
+        <div><span>{t("Стоимость без комиссии", "Order Value")}</span><strong>{estimateReady ? formatAtomAmount(orderValueAtoms, locale) : "—"}</strong></div>
         <div><span>{t("Торговая комиссия", "Trading Fee")} <button type="button" className="info-button" title={simpleFee
           ? t("Комиссия = стоимость исполненной части × торговая ставка. Одинакова для P2P и Smart MM, с округлением вверх до 0,0001 VUSD при каждом исполнении. Неисполненный остаток и отмена бесплатны. Ставка сохраняется при подаче заявки.", "Fee = executed order value × trading rate. The same rate applies to P2P and Smart MM, rounded up to 0.0001 VUSD per fill. Unfilled quantities and cancellation are free. The rate is saved when the order is submitted.")
-          : t("Комиссия = количество × ставка × цена × (1 − цена). Taker исполняется сразу, maker сначала ждёт в книге. Только исполненные контракты облагаются комиссией, отдельно при каждом исполнении с округлением вверх до 0,0001 VUSD. Размещение, отмена и итоговая выплата бесплатны.", "Fee = quantity × rate × price × (1 − price). Taker fills immediately; maker first rests in the book. Only executed contracts incur a fee, rounded up to 0.0001 VUSD per fill. Placement, cancellation, and final settlement are free.")} aria-label={t("Как рассчитывается торговая комиссия", "How the trading fee is calculated")}><Info size={14} /></button></span><strong>{tradingFees ? formatAtomAmount(displayedFeeAtoms, locale) : "—"}</strong></div>
-        <div><span>{side === "buy" ? t("Итоговые расходы", "Total Cost") : t("Чистое поступление", "Net Proceeds")}</span><strong>{tradingFees ? formatAtomAmount(totalAtoms, locale) : "—"}</strong></div>
+          : t("Комиссия = количество × ставка × цена × (1 − цена). Taker исполняется сразу, maker сначала ждёт в книге. Только исполненные контракты облагаются комиссией, отдельно при каждом исполнении с округлением вверх до 0,0001 VUSD. Размещение, отмена и итоговая выплата бесплатны.", "Fee = quantity × rate × price × (1 − price). Taker fills immediately; maker first rests in the book. Only executed contracts incur a fee, rounded up to 0.0001 VUSD per fill. Placement, cancellation, and final settlement are free.")} aria-label={t("Как рассчитывается торговая комиссия", "How the trading fee is calculated")}><Info size={14} /></button></span><strong>{tradingFees && estimateReady ? formatAtomAmount(displayedFeeAtoms, locale) : "—"}</strong></div>
+        <div><span>{side === "buy" ? t("Итоговые расходы", "Total Cost") : t("Чистое поступление", "Net Proceeds")}</span><strong>{tradingFees && estimateReady ? formatAtomAmount(totalAtoms, locale) : "—"}</strong></div>
         {side === "buy" && <div><span>{t("Максимальный резерв с комиссией", "Maximum reserve including fee")}</span><strong>{tradingFees ? formatAtomAmount(maximumCost, locale) : "—"}</strong></div>}
         {mode === "quick" && <div><span>{t("Максимальная комиссия по текущим ставкам", "Maximum fee at current rates")}</span><strong>{tradingFees ? formatAtomAmount(maximumFee, locale) : "—"}</strong></div>}
-        <div><span>{t("Возможная выплата", "Potential Payout")}</span><strong>{formatAtomAmount(payoutAtoms, locale)}</strong></div>
-        <div><span>{t("Возможная прибыль с учётом комиссий", "Potential Profit including fees")}</span><strong>{tradingFees && profitAtoms !== null ? formatAtomAmount(profitAtoms, locale) : "—"}</strong></div>
+        <div><span>{t("Возможная выплата", "Potential Payout")}</span><strong>{estimateReady ? formatAtomAmount(payoutAtoms, locale) : "—"}</strong></div>
+        <div><span>{t("Возможная прибыль с учётом комиссий", "Potential Profit including fees")}</span><strong>{estimateReady && tradingFees && profitAtoms !== null ? formatAtomAmount(profitAtoms, locale) : "—"}</strong></div>
       </div>
 
+      {automaticPreview && previewInput && !estimate && <p role="status">{preview?.loginRequired
+        ? <a href={sitePath("/login")}>{t("Войдите для расчёта заявки.", "Sign in for an order estimate.")}</a>
+        : preview?.error || t("Рассчитываем исполнение…", "Estimating execution…")}</p>}
       {tradingFees ? <p className="ticket-order-warning">{simpleFee
         ? t(`Торговая комиссия: ${tradingFees.takerFeeRate * 100}%.`, `Trading fee: ${tradingFees.takerFeeRate * 100}%.`)
-        : t(`Ставки: taker ${tradingFees.takerFeeRate} · maker ${tradingFees.makerFeeRate}.`, `Rates: taker ${tradingFees.takerFeeRate} · maker ${tradingFees.makerFeeRate}.`)} {mode === "limit"
+        : t(`Ставки: taker ${tradingFees.takerFeeRate} · maker ${tradingFees.makerFeeRate}.`, `Rates: taker ${tradingFees.takerFeeRate} · maker ${tradingFees.makerFeeRate}.`)} {automaticPreview ? t("Оценка включает P2P и Smart MM по текущим ценам и лимитам.", "Estimate includes P2P and Smart MM at current prices and limits.") : mode === "limit"
         ? simpleFee
           ? t("Расчёт для полного исполнения по лимитной цене с максимальной комиссией. Фактическая сумма зависит от цены, количества и числа исполнений. Только исполненная часть облагается комиссией.", "Calculated for a full fill at the limit price with the maximum fee. Actual prices, quantity, and number of fills determine the cost. Only executed quantities incur a fee.")
           : t("Расчёт для полного исполнения по лимитной цене; комиссия показана как максимум по текущим ставкам. Фактические цены, количество и число исполнений изменят сумму. Новые ставки применяются к будущим исполнениям ожидающей заявки.", "Calculated for a full fill at the limit price; the fee is a maximum at current rates. Actual prices, quantity, and number of fills change the amount. New rates apply to future fills of a resting order.")
         : t("Оценка по текущей книге; фактическая сумма зависит от цены, количества и числа исполнений. Указанная сумма покупки включает резерв комиссии.", "Estimated from the current book; the actual amount depends on prices, quantity, and number of fills. The buy amount includes the fee reserve.")}</p>
         : <p className="ticket-limit-warning" role="alert">{t("Ставки комиссии недоступны. Обновите данные перед подтверждением заявки.", "Fee rates are unavailable. Refresh the data before confirming the order.")}</p>}
-      {rules.tradingMode === "Automatic" && <p className="ticket-order-warning">{t("Сначала проверяются заявки участников. Затем Smart MM может исполнить допустимую часть по динамической цене LMSR в пределах вашей лимитной цены и риск-лимитов. Данные книги показывают только ожидающие заявки; полное исполнение не гарантируется.", "Participant orders are checked first. Smart MM may then fill an eligible part at the dynamic LMSR price within your limit price and risk limits. Book estimates cover resting orders only; a full fill is not guaranteed.")}</p>}
+      {rules.tradingMode === "Automatic" && <p className="ticket-order-warning">{t("Сначала проверяются заявки участников. Затем Smart MM может исполнить допустимую часть по динамической цене LMSR в пределах вашей лимитной цены и риск-лимитов. Итог зависит от доступной ликвидности при отправке.", "Participant orders are checked first. Smart MM may then fill an eligible part at the dynamic LMSR price within your limit price and risk limits. The final fill depends on liquidity at submission.")}</p>}
       {rules.tradingMode === "Automatic" && smartMmQuote && <p className="ticket-order-warning">
         <strong>{t("Ориентир Smart MM", "Smart MM indicative prices")}: </strong>
         {outcomes.find((item) => item.id === smartMmQuote.yesOutcomeId)?.shortLabel ?? t("Да", "Yes")} {formatAtomAmount(smartMmQuote.yesMarginalPriceAtoms, locale)}
@@ -439,7 +468,7 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
 
       {ruleError && submitPrice !== undefined && <p className="ticket-limit-warning" role="alert">{t(`Стоимость заявки: от ${rules.minimumOrderAtoms / 10_000} до ${maximumOrderVusd} VUSD. Шаг цены: ${tick} VUSD.`, `Order value: ${rules.minimumOrderAtoms / 10_000} to ${maximumOrderVusd} VUSD. Price tick: ${tick} VUSD.`)}</p>}
 
-      <button type="button" className={`button ticket-submit ${side}`} onClick={() => void submitOrder()} disabled={pending || !tradingFees || submitPrice === undefined || submitQuantity <= 0 || ruleError !== null || (mode === "quick" && quickOrderHasNoFill(execution.filledQuantity, submitQuantity))}>
+      <button type="button" className={`button ticket-submit ${side}`} onClick={() => void submitOrder()} disabled={pending || !tradingFees || submitPrice === undefined || submitQuantity <= 0 || ruleError !== null || (!replayAutomatic && ((automaticPreview && !estimate) || (mode === "quick" && quickOrderHasNoFill(execution.filledQuantity, submitQuantity))))}>
         {side === "buy" ? <ArrowUp size={18} /> : <ArrowDown size={18} />}
         {pending ? t("Ждём подтверждение…", "Waiting for confirmation…") : mode === "quick" ? side === "buy" ? t("Купить по доступной цене", "Buy at available price") : t("Продать по доступной цене", "Sell at available price") : side === "buy" ? t("Разместить заявку на покупку", "Place buy order") : t("Разместить заявку на продажу", "Place sell order")}
       </button>
@@ -559,7 +588,7 @@ export function MarketWorkspace({ market, liveMode = false, initialOutcomeId }: 
         <OrderBook market={visibleMarket} outcomeId={outcome.id} connectionState={realtime.connectionState} lastSequence={realtime.lastSequence} />
       </div>
       {tradeable
-        ? <OrderTicket key={outcome.id} outcome={outcome} marketId={market.id} book={executableBook} tradingFees={market.tradingFees} marketRules={market} smartMmQuote={market.smartMmQuote} liveMode={liveMode} onOrderPlaced={realtime.refreshOrderBook} outcomes={liveOutcomes} selectedOutcomeId={outcomeId} onSelectOutcome={setOutcomeId} />
+        ? <OrderTicket key={outcome.id} outcome={outcome} marketId={market.id} book={executableBook} tradingFees={market.tradingFees} marketRules={market} smartMmQuote={market.smartMmQuote} bookSequence={realtime.lastSequence} liveMode={liveMode} onOrderPlaced={realtime.refreshOrderBook} outcomes={liveOutcomes} selectedOutcomeId={outcomeId} onSelectOutcome={setOutcomeId} />
         : <TradingUnavailable status={market.status} opensAt={market.opensAt} expired={market.status === "open"} outcomes={liveOutcomes} selectedOutcomeId={outcomeId} onSelectOutcome={setOutcomeId} />}
     </div>
   );

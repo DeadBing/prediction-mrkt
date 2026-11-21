@@ -20,6 +20,8 @@ The migration is additive and leaves legacy fee fields nullable on existing orde
 
 Accepted extension: 2026-10-09. Trading fees apply to participant and MM executions independently of the central Market Making switch. The historical zero-fee launch decision is superseded for future fills; previously executed fills and journals keep their original economics.
 
+The Automatic order ticket estimates both execution sources using `POST /api/orders/preview`. It shows the expected charge on executed notional alongside the maximum BUY reserve. In company reporting, cumulative other costs reduce net P&L and are independent of fee revenue, reservations and risk authorization.
+
 ## Calculation and accounting
 
 For each executed side, `feeVusd = quantity × feeRate × priceVusd × (1 − priceVusd)`. With integer contract prices, `feeAtoms = ceil(quantity × feeRate × priceAtoms × (10_000 − priceAtoms) / 10_000)`. Calculate with decimal arithmetic and round upward once per side of each actual fill to the next atom. One atom is `0.0001 VUSD`; rounding a displayed total to cents must not hide an expense. Rates are decimal coefficients, not percentages: `0.04` is 4%, with an effective fee of 1% of the possible payout at price 0.50. Accepted rates are `0..1` with at most six decimal places; defaults are taker `0.04`, maker `0`.

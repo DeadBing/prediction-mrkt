@@ -7,6 +7,13 @@ public sealed class AutomaticTradingProfile
     public string Scope { get; private set; } = "Global";
     public Guid? ScopeId { get; private set; }
     public string OverridesJson { get; private set; } = "{}";
+    public long OtherCostsAtoms { get; private set; }
+    public void SetOtherCosts(long atoms)
+    {
+        if (Scope != "Market" || atoms is < 0 or > 9_000_000_000_000_000)
+            throw new Common.DomainException("automatic_settings_invalid");
+        OtherCostsAtoms = atoms;
+    }
     public long Revision { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
     public static string Key(string scope, Guid? id) => id is null ? scope : $"{scope}:{id:D}";

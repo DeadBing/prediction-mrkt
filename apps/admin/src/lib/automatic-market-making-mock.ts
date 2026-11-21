@@ -28,7 +28,7 @@ export function createMockAutomaticSnapshot(now = new Date().toISOString()): Aut
     eventId: `e0000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`, categoryId: category.id,
     title: titles[index], lifecycleStatus: "Open", status: "Active", tradingMode: "ClassicMm", mmStatus: "Disabled", effective: { ...defaults },
     currentRiskAtoms: 0, reservedCapitalAtoms: 0, availableCapitalAtoms: 0, dailyVolumeAtoms: 0, monthlyVolumeAtoms: 0,
-    mmVolumeAtoms: 0, p2pVolumeAtoms: 0, p2pFillRate: 0, feesEarnedAtoms: 0, realizedPnlAtoms: 0, worstCaseCompanyPnlAtoms: 0,
+    mmVolumeAtoms: 0, p2pVolumeAtoms: 0, p2pFillRate: 0, feesEarnedAtoms: 0, realizedPnlAtoms: 0, worstCaseCompanyPnlAtoms: 0, otherCostsAtoms: 0, netCompanyPnlAtoms: 0,
     yesPriceAtoms: 5_000, noPriceAtoms: 5_000, yesContracts: 0, noContracts: 0, resultYesAtoms: 0, resultNoAtoms: 0, blockers: [],
     fundedCapitalAtoms: 0, hasOpenMmPositions: false,
   }));
@@ -42,7 +42,10 @@ function recalculate(snapshot: AutomaticSnapshot): AutomaticSnapshot {
     const effective = resolveAutomaticOptions(snapshot, "Market", market.marketId);
     const automatic = effective.tradingMode === "Automatic" && effective.automaticEnabled;
     const blockers = automatic && market.fundedCapitalAtoms === 0 ? ["automatic_capital_required"] : [];
-    return { ...market, effective, tradingMode: effective.tradingMode,
+    return { ...market, effective,
+      netCompanyPnlAtoms: market.realizedPnlAtoms + market.feesEarnedAtoms - market.otherCostsAtoms,
+      worstCaseCompanyPnlAtoms: Math.min(market.resultYesAtoms, market.resultNoAtoms) + market.feesEarnedAtoms - market.otherCostsAtoms,
+      tradingMode: effective.tradingMode,
       mmStatus: automatic ? blockers.length ? "RiskLimited" : "Active" : "Disabled", blockers };
   }) };
 }
@@ -55,15 +58,38 @@ export function applyMockAutomaticSettings(snapshot: AutomaticSnapshot, input: A
   const effective = resolveAutomaticOptions(next, input.scope, input.scopeId, overrides);
   if (effective.tradingMode === "Automatic" && effective.automaticEnabled && !input.confirmActivation) throw new Error(automaticErrorMessages.automatic_confirmation_required);
   const affected = snapshot.markets.filter(market => input.scope === "Global" || input.scope === "Category" && market.categoryId === input.scopeId || input.scope === "Market" && market.marketId === input.scopeId);
-  if (affected.some(market => market.hasOpenMmPositions && (market.effective.lmsrB !== effective.lmsrB || market.effective.initialYesPriceAtoms !== effective.initialYesPriceAtoms))) throw new Error(automaticErrorMessages.automatic_lmsr_parameters_locked);
   profiles.push({ scope: input.scope, scopeId: input.scopeId, revision: next.revision, overrides, effective });
   if (input.scope !== "Global") {
     const global = automaticProfile(next, "Global", null);
     if (global) profiles[profiles.indexOf(global)] = { ...global, revision: next.revision };
     else profiles.push({ scope: "Global", scopeId: null, revision: next.revision, overrides: {}, effective: snapshot.defaults });
   }
-  return carryFunding(snapshot, recalculate(next));
+  if (input.otherCostsAtoms != null) {
+    if (input.scope !== "Market" || !Number.isSafeInteger(input.otherCostsAtoms) || input.otherCostsAtoms < 0 || input.otherCostsAtoms > 9e15)
+      throw new Error(automaticErrorMessages.automatic_settings_invalid);
+    next.markets = next.markets.map(market => market.marketId === input.scopeId ? { ...market, otherCostsAtoms: input.otherCostsAtoms! } : market);
+  }
+  const result = recalculate(next);
+  for (const prior of affected) {
+    const market = result.markets.find(item => item.marketId === prior.marketId)!;
+    if (prior.hasOpenMmPositions && (market.effective.lmsrB !== prior.effective.lmsrB || market.effective.initialYesPriceAtoms !== prior.effective.initialYesPriceAtoms))
+      throw new Error(automaticErrorMessages.automatic_lmsr_parameters_locked);
+    if (market.tradingMode === "Automatic" && (prior.tradingMode !== "Automatic" || (!prior.effective.automaticEnabled && market.effective.automaticEnabled))) {
+      if (!market.fundedCapitalAtoms) throw new Error(automaticErrorMessages.automatic_capital_required);
+      if (market.currentRiskAtoms > market.reservedCapitalAtoms) throw new Error(automaticErrorMessages.automatic_capital_limit);
+      validateAllocation(result, market, market.fundedCapitalAtoms, market.reservedCapitalAtoms);
+    }
+  }
+  return carryFunding(snapshot, result);
 }
+function validateAllocation(snapshot: AutomaticSnapshot, market: AutomaticMarket, capitalAtoms: number, maxLossAtoms: number) {
+  const global = resolveAutomaticOptions(snapshot, "Global", null);
+  const category = resolveAutomaticOptions(snapshot, "Category", market.categoryId);
+  const others = snapshot.markets.filter(item => item.marketId !== market.marketId);
+  const categoryMarkets = others.filter(item => item.categoryId === market.categoryId);
+  if (capitalAtoms > market.effective.capitalAtoms || others.reduce((sum, item) => sum + item.fundedCapitalAtoms, 0) + capitalAtoms > global.capitalAtoms || categoryMarkets.reduce((sum, item) => sum + item.fundedCapitalAtoms, 0) + capitalAtoms > category.capitalAtoms || others.reduce((sum, item) => sum + item.reservedCapitalAtoms, 0) + maxLossAtoms > global.globalRiskLimitAtoms || categoryMarkets.reduce((sum, item) => sum + item.reservedCapitalAtoms, 0) + maxLossAtoms > category.categoryRiskLimitAtoms || others.filter(item => item.eventId === market.eventId).reduce((sum, item) => sum + item.reservedCapitalAtoms, 0) + maxLossAtoms > market.effective.eventRiskLimitAtoms) throw new Error(automaticErrorMessages.automatic_capital_limit);
+}
+
 export function applyMockAutomaticFunding(snapshot: AutomaticSnapshot, marketId: string, input: AutomaticFundingRequest): AutomaticSnapshot {
   if (!snapshot.canManage) throw new Error(automaticErrorMessages.automatic_super_admin_required);
   const operations = fundingOperations.get(snapshot) ?? new Map<string, string>();
@@ -78,14 +104,10 @@ export function applyMockAutomaticFunding(snapshot: AutomaticSnapshot, marketId:
   if (!market) throw new Error(automaticErrorMessages.automatic_market_not_found);
   const delta = input.capitalAtoms - market.fundedCapitalAtoms;
   if (!snapshot.runtimeEnabled) throw new Error(automaticErrorMessages.automatic_runtime_disabled);
-  if (market.tradingMode !== "Automatic") throw new Error(automaticErrorMessages.automatic_mode_required);
+  if (market.tradingMode === "ClassicMm" && market.mmStatus === "Active") throw new Error("mm_capital_reservations_remain");
   if (market.status !== "Active") throw new Error(automaticErrorMessages.automatic_market_not_tradeable);
   if (![input.capitalAtoms, input.maxLossAtoms, input.completeSets].every(Number.isSafeInteger) || input.capitalAtoms <= 0 || input.maxLossAtoms < 0 || input.maxLossAtoms > input.capitalAtoms || input.maxLossAtoms < market.currentRiskAtoms || delta < 0 || input.completeSets < 0 || input.completeSets > 1_000_000 || input.completeSets * 10_000 > market.availableCapitalAtoms + delta) throw new Error(automaticErrorMessages.automatic_funding_invalid);
-  const global = resolveAutomaticOptions(snapshot, "Global", null);
-  const category = resolveAutomaticOptions(snapshot, "Category", market.categoryId);
-  const others = snapshot.markets.filter(item => item.marketId !== marketId);
-  const categoryMarkets = others.filter(item => item.categoryId === market.categoryId);
-  if (input.capitalAtoms > market.effective.capitalAtoms || others.reduce((sum, item) => sum + item.fundedCapitalAtoms, 0) + input.capitalAtoms > global.capitalAtoms || categoryMarkets.reduce((sum, item) => sum + item.fundedCapitalAtoms, 0) + input.capitalAtoms > category.capitalAtoms || others.reduce((sum, item) => sum + item.reservedCapitalAtoms, 0) + input.maxLossAtoms > global.globalRiskLimitAtoms || categoryMarkets.reduce((sum, item) => sum + item.reservedCapitalAtoms, 0) + input.maxLossAtoms > category.categoryRiskLimitAtoms || others.filter(item => item.eventId === market.eventId).reduce((sum, item) => sum + item.reservedCapitalAtoms, 0) + input.maxLossAtoms > market.effective.eventRiskLimitAtoms) throw new Error(automaticErrorMessages.automatic_capital_limit);
+  validateAllocation(snapshot, market, input.capitalAtoms, input.maxLossAtoms);
   const result = recalculate({ ...snapshot, updatedAt: new Date().toISOString(), markets: snapshot.markets.map(item => item.marketId !== marketId ? item : { ...item, fundedCapitalAtoms: input.capitalAtoms, reservedCapitalAtoms: input.maxLossAtoms, availableCapitalAtoms: item.availableCapitalAtoms + delta - input.completeSets * 10_000, hasOpenMmPositions: item.hasOpenMmPositions || input.completeSets > 0 }) });
   operations.set(input.operationId, fingerprint); fundingOperations.set(result, operations);
   return result;

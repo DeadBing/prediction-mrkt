@@ -44,6 +44,8 @@ public sealed partial class UserAdministrationTests
             { ["lmsrB"] = JsonSerializer.SerializeToElement(0) } };
         Assert.Equal(HttpStatusCode.Conflict, (await privileged.PutAsJsonAsync(route, invalid)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await privileged.GetAsync(route + "/history?limit=1000")).StatusCode);
+        var history = await privileged.GetFromJsonAsync<AutomaticTradingHistoryPage>(route + "/history?source=ClassicMM");
+        Assert.Empty(history!.Items); Assert.Equal(0, history.Total);
         await using var auditScope = host.Factory.Services.CreateAsyncScope();
         var db = auditScope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
         Assert.Single(await db.AutomaticTradingSettingsHistories.ToListAsync());
