@@ -4,7 +4,7 @@ using PredictionMarket.Domain.Common;
 namespace PredictionMarket.Domain.Resolution;
 
 public enum MarketDisputeStatus { PendingReview, Accepted, Rejected, Resolved }
-public enum DisputeBondStatus { Reserved, Released, Forfeited }
+public enum DisputeBondStatus { Reserved, Released, Forfeited, AwaitingDeposit }
 public enum DisputeDecisionKind { Accept, Reject }
 public enum ResolutionIncidentTrigger { AcceptedDispute, ProviderCorrection, Manual }
 public enum ResolutionIncidentStatus { Open, Resolved }
@@ -105,6 +105,20 @@ public sealed class MarketDispute
         DateTimeOffset challengeEndsAt) =>
         new(eventId, marketId, resolutionId, submittedByUserId, accountId, clientRequestId, reason,
             eligibleQuantityAtClose, exposureAtomsAtClose, eligibilitySnapshotJson, submittedAt, challengeEndsAt);
+
+    public void DeferBond()
+    {
+        if (Status != MarketDisputeStatus.PendingReview || BondStatus != DisputeBondStatus.Reserved)
+            throw new DomainException("Only a newly submitted dispute can defer its bond.");
+        BondStatus = DisputeBondStatus.AwaitingDeposit;
+    }
+
+    public void ConfirmDeferredBond()
+    {
+        if (Status != MarketDisputeStatus.PendingReview || BondStatus != DisputeBondStatus.AwaitingDeposit)
+            throw new DomainException("The dispute has no deferred bond.");
+        BondStatus = DisputeBondStatus.Reserved;
+    }
 
     public DisputeDecision Accept(Guid adminUserId, string reason, DateTimeOffset now) =>
         Decide(DisputeDecisionKind.Accept, adminUserId, reason, now);

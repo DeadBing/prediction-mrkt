@@ -22,7 +22,7 @@ export const formatVusdFromAtoms = (atoms: number, compact = false, locale: Admi
 };
 
 export const formatContractPrice = (probabilityPercent: number, locale: AdminLocale = "ru") =>
-  `${new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(probabilityPercent / 100)} VUSD`;
+  `${new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(probabilityPercent / 100)} VUSD`;
 
 export const formatNumber = (value: number, locale: AdminLocale = "ru") =>
   new Intl.NumberFormat(localeTag(locale)).format(value);
@@ -120,7 +120,7 @@ export const formatCelsius = (value: number, locale: AdminLocale = "ru") =>
   `${new Intl.NumberFormat(localeTag(locale), { maximumFractionDigits: 3 }).format(value)} °C`;
 
 export const formatMagnitude = (value: number, locale: AdminLocale = "ru") =>
-  new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
+  new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 1, maximumFractionDigits: 20 }).format(value);
 
 /**
  * A target day is a plain calendar date, so it is formatted from its parsed parts in UTC. Constructing a local `Date`

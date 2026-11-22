@@ -30,3 +30,11 @@ export function orderRuleError(priceAtoms: number | undefined, quantity: number,
   return !Number.isSafeInteger(quantity) || quantity <= 0 || !Number.isSafeInteger(notional) ||
     notional < rules.minimumOrderAtoms || notional > rules.maximumOrderAtoms ? "size" : null;
 }
+
+/** Text fields keep unfinished input. Only exactly representable ticket values reach the API. */
+export function ticketNumber(text: string, fractionalDigits: number): number {
+  const match = /^(\d+)(?:[.,](\d*))?$/.exec(text);
+  if (!match || (match[2]?.length ?? 0) > fractionalDigits || (fractionalDigits === 0 && match[2] !== undefined)) return 0;
+  const value = Number(text.replace(",", "."));
+  return Number.isSafeInteger(Math.round(value * 10 ** fractionalDigits)) ? value : 0;
+}

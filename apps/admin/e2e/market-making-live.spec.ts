@@ -4,8 +4,10 @@ import { expect, test } from "@playwright/test";
 import { mmLimitFields, type BackendMarketMakingSnapshot, type MarketMakingUpdate, type MmAtomOverrides } from "../src/lib/market-making";
 import { createMockTradingFeeSnapshot, applyMockTradingFeeUpdate } from "../src/lib/trading-fees-mock";
 import type { TradingFeeSnapshot, TradingFeeUpdate } from "../src/lib/trading-fees";
-import type { MarketMakerCapitalRequest, MarketMakerCapitalSnapshot, MarketMakerResponse } from "../src/lib/admin-types";
-import { marketMonitor } from "../src/lib/mock-data";
+import type { FootballProtocolView, MarketMakerCapitalRequest, MarketMakerCapitalSnapshot, MarketMakerResponse } from "../src/lib/admin-types";
+import { marketMonitor, whiteLabelCatalog } from "../src/lib/mock-data";
+import { mockClientData } from "../src/lib/client-operations-mock";
+import type { ClientUser } from "../src/lib/client-operations";
 
 import { createMockAutomaticSnapshot, applyMockAutomaticSettings } from "../src/lib/automatic-market-making-mock";
 import type { AutomaticSettingsRequest, AutomaticSnapshot } from "../src/lib/automatic-market-making";
@@ -28,7 +30,20 @@ let valuationError: string | null;
 let valuationModel: string;
 let replacePendingOnPreview: boolean;
 let mmMutations: { path: string; csrf: string | undefined }[];
+let reviewer: string;
+let scopedReader: boolean;
+let protocol: FootballProtocolView | null;
+let monitorReads: string[];
+let loginBlocked: boolean;
+let loginChanges: { path: string; reason: string; csrf: string | undefined }[];
 const mmBase = `/api/admin/markets/${marketMonitor.market.id}`;
+const paidSiblingId = "fixture-settled-away";
+const paidSiblingBase = `/api/admin/markets/${paidSiblingId}`;
+const initialProtocol: FootballProtocolView = {
+  matchId: "fixture-match", homeTeam: "Home United", awayTeam: "Away City", commenceTime: "2026-08-01T12:00:00Z",
+  canPropose: true, reviewsPriorResult: false, proposalId: null, homeScore: null, awayScore: null, sourceUrl: null,
+  proposedBy: null, confirmedBy: null,
+};
 
 function reset() {
   automaticSnapshot = createMockAutomaticSnapshot(); automaticReceived = null;
@@ -52,6 +67,8 @@ function reset() {
           probabilitiesBps: { out_btc_up: 5000, out_btc_not_up: 5000 } } } } };
   refreshedProposal = null; valuationError = null; valuationModel = "price-lognormal-v1";
   replacePendingOnPreview = false; mmMutations = [];
+  reviewer = "admin"; scopedReader = false; protocol = null; monitorReads = [];
+  loginBlocked = false; loginChanges = [];
 }
 
 test.beforeAll(async () => {
@@ -59,9 +76,54 @@ test.beforeAll(async () => {
     response.setHeader("Content-Type", "application/json");
     const path = new URL(request.url ?? "/", apiUrl).pathname;
     // Administrators sign in through their own endpoint (ADR 0004); a normal platform administrator reads these sections by permission.
-    if (path === "/api/admin/auth/me") return response.end(JSON.stringify({ id: "admin", email: "qa@example.test", displayName: "QA admin", role: "Admin", isSuperAdmin: snapshot.canManage, isPlatform: true, permissions: ["dashboard.read", "markets.read", "platform.market-making"] }));
+    if (path === "/api/admin/auth/me") return response.end(JSON.stringify({ id: reviewer, email: "qa@example.test", displayName: "QA admin", role: "Admin", isSuperAdmin: !scopedReader && snapshot.canManage, isPlatform: !scopedReader, permissions: scopedReader ? ["markets.read", "users.read"] : ["dashboard.read", "markets.read", "platform.market-making"] }));
     if (path === "/api/admin/auth/csrf") return response.end(JSON.stringify({ token: "mm-test-csrf", header: "X-CSRF-TOKEN" }));
-    if (path === `${mmBase}/monitor`) return response.end(JSON.stringify(marketMonitor));
+    if (path === "/api/admin/whitelabels/" + whiteLabelCatalog.items[0].id) return response.end(JSON.stringify({
+      ...whiteLabelCatalog.items[0], logoUrl: "http://legacy-assets.example.test/logo.png",
+      logoDarkUrl: "/api/legacy/image", faviconUrl: "ftp://legacy-assets.example.test/favicon.ico",
+    }));
+    if (path === "/api/admin/clients/users") {
+      const data = mockClientData("users", "") as { items: ClientUser[] };
+      const first = data.items.find(user => user.role === "User")!;
+      return response.end(JSON.stringify({ ...data, total: 1, items: [{ ...first, loginAccountId: scopedReader ? null : "fixture-login", loginAccountBlocked: scopedReader ? null : loginBlocked }] }));
+    }
+    if (path.startsWith("/api/admin/accounts/fixture-login/") && request.method === "POST") {
+      let body = ""; request.on("data", chunk => { body += chunk; });
+      request.on("end", () => {
+        loginChanges.push({ path, reason: JSON.parse(body).reason, csrf: request.headers["x-csrf-token"] as string });
+        loginBlocked = path.endsWith("/block");
+        response.writeHead(204).end();
+      });
+      return;
+    }
+    const isPaidSibling = protocol !== null && path.startsWith(paidSiblingBase + "/");
+    const marketBase = isPaidSibling ? paidSiblingBase : mmBase;
+    if (path === `${marketBase}/monitor`) {
+      const redacted = { accountId: null, accountName: null, accountKind: "ExternalParticipant", user: null };
+      return response.end(JSON.stringify({ ...marketMonitor,
+        market: protocol ? { ...marketMonitor.market, template: "FootballMatch", id: isPaidSibling ? paidSiblingId : marketMonitor.market.id,
+          status: isPaidSibling ? "settled" : "resolution_pending" } : marketMonitor.market,
+        openOrders: scopedReader ? marketMonitor.openOrders!.map(order => ({ ...order, ...redacted })) : marketMonitor.openOrders,
+        fills: scopedReader ? marketMonitor.fills.map(fill => ({ ...fill, maker: "Participant", taker: "Participant", makerActor: null, takerActor: null })) : marketMonitor.fills }));
+    }
+    if (scopedReader && path === "/api/admin/trading-fees") { response.writeHead(403).end(); return; }
+    if (path.startsWith(marketBase + "/market-maker") || path === marketBase + "/football-protocol") monitorReads.push(path);
+    if (path === marketBase + "/football-protocol" && protocol) return response.end(JSON.stringify(protocol));
+    if (protocol && path === "/api/admin/football-matches/" + protocol.matchId + "/protocol" && request.method === "POST") {
+      let data = ""; request.on("data", chunk => { data += chunk; });
+      request.on("end", () => {
+        const { homeScore, awayScore, sourceUrl } = JSON.parse(data);
+        csrfHeader = request.headers["x-csrf-token"] as string;
+        protocol = { ...protocol!, homeScore, awayScore, sourceUrl, proposalId: "match-result", proposedBy: reviewer };
+        response.end(JSON.stringify({ proposalId: protocol.proposalId }));
+      });
+      return;
+    }
+    if (protocol && path === "/api/admin/football-matches/" + protocol.matchId + "/protocol/match-result/confirm" && request.method === "POST") {
+      if (protocol.proposedBy === reviewer || request.headers["x-csrf-token"] !== "mm-test-csrf") { response.writeHead(409).end(); return; }
+      protocol = { ...protocol, confirmedBy: reviewer, canPropose: false };
+      response.writeHead(204).end(); return;
+    }
     if (path === `${mmBase}/market-maker` && request.method === "GET") {
       const monitor: MarketMakerResponse = { runtimeEnabled: true, refreshSeconds: 5, activeQuotes: 0,
         reservedQuoteAtoms: 0, fairValueValidUntil: null, acceptsOrders: true, observedAt: new Date().toISOString(),
@@ -141,6 +203,155 @@ test.beforeEach(async ({ page }) => {
   reset();
   await page.route("**/api/**", async (route) => { const url = new URL(route.request().url()); const response = await route.fetch({ url: `${apiUrl}${url.pathname}${url.search}` }); await route.fulfill({ response }); });
 });
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: "wait" });
+});
+
+test("the brand market reader sees redacted identities and a single forbidden redirect", async ({ page }) => {
+  scopedReader = true;
+  protocol = { ...initialProtocol, reviewsPriorResult: true };
+  await page.goto(previewUrl + "/admin/markets/" + marketMonitor.market.id);
+  await expect(page.locator("#individual-orders").getByText("Участник", { exact: true }).first()).toBeVisible();
+  await expect(page.locator(".fills-details-table").getByText("Участник", { exact: true }).first()).toBeVisible();
+  await expect(page.locator("#individual-orders a[href*='/users/']")).toHaveCount(0);
+  await expect(page.locator(".mm-panel")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Официальный протокол матча" })).toHaveCount(0);
+  await expect(page.getByText("Открыть reconciliation JSON")).toHaveCount(0);
+  expect(monitorReads).toEqual([]);
+  await page.goto(previewUrl + "/admin/trading-fees");
+  await expect(page).toHaveURL(previewUrl + "/admin/forbidden");
+  await expect(page.getByRole("heading", { name: "Недостаточно прав" })).toBeVisible();
+});
+
+test("legacy brand images fall back in each admin asset editor and both theme previews", async ({ page }) => {
+  const paths: string[] = [];
+  page.on("request", request => paths.push(request.url()));
+  await page.goto(previewUrl + "/admin/white-labels/" + whiteLabelCatalog.items[0].id);
+  await expect(page.locator(".wl-asset__preview")).toHaveCount(3);
+  await expect(page.locator(".wl-asset__preview img, .wl-preview img")).toHaveCount(0);
+  expect(paths.filter(url => url.includes("legacy-assets.example.test") || url.endsWith("/api/legacy/image"))).toEqual([]);
+});
+
+test("global login access uses the account identifier and only the super admin can act", async ({ page }) => {
+  await page.goto(previewUrl + "/admin/users");
+  const details = page.getByRole("button", { name: "Подробнее", exact: true });
+  const access = page.locator("details").filter({ has: page.getByText("Доступ к учётной записи на всех брендах", { exact: true }) });
+  for (const [action, label] of [["block", "Заблокировать вход на всех брендах"], ["unblock", "Восстановить вход на всех брендах"]]) {
+    await details.click();
+    await access.locator("summary").click();
+    await access.getByLabel("Причина").fill("Confirmed account request");
+    page.once("dialog", dialog => dialog.accept());
+    await access.getByRole("button", { name: label }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect.poll(() => loginChanges.at(-1)).toMatchObject({ path: "/api/admin/accounts/fixture-login/" + action,
+      reason: "Confirmed account request", csrf: "mm-test-csrf" });
+    await page.reload();
+  }
+  scopedReader = true;
+  await page.reload(); await details.click();
+  await expect(access).toHaveCount(0);
+  expect(loginChanges).toHaveLength(2);
+});
+
+test("switching the catalog brand discards late searches and writes to the selected brand", async ({ page }) => {
+  const brands = ["a", "b"].map(id => ({ id, name: "Brand " + id.toUpperCase(), slug: id, status: "Active", isPlatform: false, deactivated: false }));
+  await page.route("**/api/admin/white-label-options", route => route.fulfill({ json: brands }));
+  const writes: string[] = [];
+  let searchStarted = false, secondStarted = false, changed = false;
+  let releaseSearch!: () => void, releaseSecond!: () => void;
+  const oldSearch = new Promise<void>(resolve => { releaseSearch = resolve; });
+  const secondRead = new Promise<void>(resolve => { releaseSecond = resolve; });
+  await page.route(/\/api\/admin\/whitelabels\/[^/]+\/catalog-access(?:[/?]|$)/, async route => {
+    const { pathname, searchParams } = new URL(route.request().url());
+    const id = pathname.split("/")[4];
+    if (route.request().method() === "PUT") {
+      writes.push(pathname);
+      changed = true;
+      return route.fulfill({ json: { allowedByPlatform: true, enabledByTenant: false } });
+    }
+    if (id === "a" && searchParams.get("q")) { searchStarted = true; await oldSearch; }
+    if (id === "b") { secondStarted = true; await secondRead; }
+    return route.fulfill({ json: { whiteLabelId: id, whiteLabelName: "Brand " + id.toUpperCase(), marketsEnabled: true,
+      canManagePlatform: true, canManageTenant: true, categories: [{ id: id + "-category", slug: id, title: "Category " + id,
+        isActive: true, allowedByPlatform: true, enabledByTenant: id === "a" || !changed }], events: [] } });
+  });
+  await page.goto(previewUrl + "/admin/trading-settings");
+  await expect(page.getByText("Category a", { exact: true })).toBeVisible();
+  const search = page.getByRole("textbox", { name: "Поиск события" });
+  await search.fill("pending"); await search.press("Enter");
+  await expect.poll(() => searchStarted).toBe(true);
+  await page.getByRole("combobox", { name: "White Label", exact: true }).selectOption("b");
+  await expect.poll(() => secondStarted).toBe(true);
+  await expect(page.getByRole("checkbox", { name: "Показывать на сайте" })).toHaveCount(0);
+  releaseSecond();
+  const target = page.getByRole("row", { name: /Category b/ });
+  await expect(target).toBeVisible();
+  const delivered = page.waitForResponse(response => new URL(response.url()).searchParams.get("q") === "pending");
+  releaseSearch(); await delivered;
+  await expect(page.getByText("Category a", { exact: true })).toHaveCount(0);
+  await target.getByRole("checkbox", { name: "Показывать на сайте" }).click();
+  await expect(target.getByRole("checkbox", { name: "Показывать на сайте" })).not.toBeChecked();
+  expect(writes).toEqual(["/api/admin/whitelabels/b/catalog-access/categories/b-category"]);
+});
+
+test("the official 90-minute score is proposed and confirmed by different admins for all three markets", async ({ page }) => {
+  protocol = { ...initialProtocol };
+  await page.goto(previewUrl + "/admin/markets/" + marketMonitor.market.id);
+  const panel = page.getByRole("region", { name: "Официальный протокол матча" });
+  await expect(panel).toContainText("90 минут");
+  await expect(panel).not.toContainText("положительную разницу");
+  await panel.getByLabel("Home United").fill("1");
+  await panel.getByLabel("Away City").fill("1");
+  await panel.getByLabel("URL официального протокола").fill("https://example.test/official-match-report");
+  await panel.getByRole("button", { name: "Предложить результат" }).click();
+  await expect(panel).toContainText("Ожидает подтверждения другого администратора.");
+  const confirm = panel.getByRole("button", { name: "Подтвердить результат трёх рынков" });
+  await expect(confirm).toHaveCount(0);
+  expect(protocol).toMatchObject({ homeScore: 1, awayScore: 1, proposedBy: "admin", sourceUrl: "https://example.test/official-match-report" });
+  expect(csrfHeader).toBe("mm-test-csrf");
+  reviewer = "second-admin";
+  await page.reload();
+  await expect(panel.getByRole("link", { name: "Открыть источник" })).toHaveAttribute("href", "https://example.test/official-match-report");
+  await confirm.click();
+  await expect(panel).toContainText("Протокол подтверждён для трёх рынков.");
+  expect(protocol.confirmedBy).toBe("second-admin");
+});
+
+test("an administrator can review a historical result from resolving and settled markets when the server allows it", async ({ page }) => {
+  await page.context().addCookies([{ name: "premarex_locale", value: "en", domain: "127.0.0.1", path: "/" }]);
+  protocol = { ...initialProtocol, reviewsPriorResult: true, canPropose: false };
+  await page.goto(previewUrl + "/admin/markets/" + marketMonitor.market.id);
+  const panel = page.getByRole("region", { name: "Official match report" });
+  const propose = panel.getByRole("button", { name: "Propose result" });
+  await expect(panel).toContainText("An official review of this match result is currently unavailable.");
+  await expect(propose).toHaveCount(0);
+  protocol.canPropose = true;
+  await page.reload();
+  await expect(panel).toContainText("a new five-minute challenge period for unpaid markets");
+  await expect(propose).toBeVisible();
+  await page.goto(previewUrl + "/admin/markets/" + paidSiblingId);
+  await expect(panel).toContainText("For settled markets, Treasury pays participants any additional amount owed.");
+  await panel.getByLabel("Home United").fill("0");
+  await panel.getByLabel("Away City").fill("0");
+  await panel.getByLabel("Official match report URL").fill("https://example.test/results/regulation-time");
+  await propose.click();
+  await expect(panel).toContainText("Awaiting confirmation by a different administrator.");
+  reviewer = "second-admin";
+  await page.goto(previewUrl + "/admin/markets/" + marketMonitor.market.id);
+  const confirm = panel.getByRole("button", { name: "Confirm result for all three markets" });
+  await page.route("**/football-matches/fixture-match/protocol/match-result/confirm", route => route.fulfill({
+    status: 400, contentType: "application/problem+json",
+    json: { title: "Command rejected", detail: "Treasury balance is insufficient for resolution compensation." },
+  }), { times: 1 });
+  await confirm.click();
+  await expect(panel.getByRole("alert")).toHaveText("Treasury has insufficient funds for compensation");
+  expect(protocol.confirmedBy).toBeNull();
+  await confirm.click();
+  await expect(panel).toContainText("The result has been confirmed for all three markets.");
+  expect(protocol).toMatchObject({ homeScore: 0, awayScore: 0, confirmedBy: "second-admin", canPropose: false });
+  await page.goto(previewUrl + "/admin/markets/" + paidSiblingId);
+  await expect(panel).toContainText("The result has been confirmed for all three markets.");
+});
 
 test("Automatic live settings send atoms, explicit inheritance and the administrator CSRF token", async ({ page }) => {
   await page.goto(`${previewUrl}/admin/market-making`);
@@ -195,6 +406,22 @@ test("normal admins monitor exact live metrics with all mutations disabled", asy
   await expect(page.locator("[data-mm-metric=availableCapital]")).toContainText("499,9999 VUSD");
   await expect(page.locator("[data-mm-metric=dailyPnl]")).toContainText("-0,0001 VUSD");
   expect(received).toBeNull();
+});
+
+test("a new MM category can be edited after polling while an unsaved limit is retained", async ({ page }) => {
+  await page.goto(previewUrl + "/admin/market-making");
+  await page.getByRole("button", { name: "Classic MM", exact: true }).click();
+  const capital = page.getByLabel("Капитал MM", { exact: true });
+  const original = await capital.inputValue();
+  await capital.fill("350");
+  snapshot.categories.push({ ...snapshot.categories[0], categoryId: "new-category", slug: "new", title: "New category" });
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const category = page.getByRole("checkbox", { name: "New category" });
+  await expect(category).toBeChecked();
+  await expect(capital).toHaveValue("350");
+  await category.uncheck();
+  await capital.fill(original);
+  await expect(page.getByRole("button", { name: "Проверить и сохранить", exact: true })).toBeEnabled();
 });
 
 test("Trading Fees permits admin reads and disables every rate mutation", async ({ page }) => {

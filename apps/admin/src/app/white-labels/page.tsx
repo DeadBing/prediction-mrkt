@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { redirect } from "next/navigation";
+import { canReadBrands } from "@/lib/auth-api";
 import { Badge, ButtonLink, PageHeader, Stat } from "@/components/ui";
 import { LocalDateTime } from "@/components/local-date-time";
-import { getAdminApi } from "@/lib/admin-api";
+import { getAdminApi, getAdminSession } from "@/lib/admin-api";
 import type { Tone, WhiteLabelStatus, WhiteLabelSummary } from "@/lib/admin-types";
 import { formatNumber } from "@/lib/format";
 import { getAdminI18n } from "@/i18n/server";
@@ -22,6 +24,10 @@ const statusTone: Record<WhiteLabelStatus, Tone> = {
 
 export default async function WhiteLabelsPage() {
   const { locale, t } = await getAdminI18n();
+  const session = await getAdminSession();
+  if (!session) redirect("/login");
+  if (!canReadBrands(session)) redirect("/forbidden");
+  if (!session.isPlatform && session.whiteLabelId) redirect(`/white-labels/${session.whiteLabelId}`);
   const catalog = await getAdminApi().getWhiteLabels();
   const statusLabel: Record<WhiteLabelStatus, string> = {
     Active: t("Опубликован"),

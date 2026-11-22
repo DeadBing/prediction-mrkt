@@ -420,8 +420,10 @@ public sealed class EconomicCalendarAutomationTests
         Assert.Equal(OrderStatus.Expired, (await db.Orders.AsNoTracking().SingleAsync()).Status);
     }
 
-    [Fact]
-    public async Task Flag_off_group_close_failure_leaves_every_variant_closing_and_retry_closes_all_together()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Flag_off_group_close_failure_leaves_every_variant_closing_and_retry_closes_all_together(int failedOrder)
     {
         await using var db = CreateDb();
         await SeedPlatformAsync(db);
@@ -445,13 +447,13 @@ public sealed class EconomicCalendarAutomationTests
             NullLogger<EfMarketLifecycleAutomationService>.Instance);
         Assert.Equal(0, (await generic.RunCycleAsync(10)).Scanned);
 
-        var failSecondExpiration = new FailOnceExpirationOrderService(realOrders, failureAt: 2);
+        var interruptedExpirations = new FailOnceExpirationOrderService(realOrders, failureAt: failedOrder);
         var disabledConfiguration = Configuration(false, new Dictionary<string, string?>
         {
             // Provider-facing settings are irrelevant while disabled and cannot be allowed to strand close risk.
             ["EconomicCalendar:Epsilon"] = "invalid-disabled-value"
         });
-        var failed = await new EfEconomicCalendarAutomationService(db, failSecondExpiration, provider,
+        var failed = await new EfEconomicCalendarAutomationService(db, interruptedExpirations, provider,
             disabledConfiguration, clock, NullLogger<EfEconomicCalendarAutomationService>.Instance)
             .RunMonitorCycleAsync();
 

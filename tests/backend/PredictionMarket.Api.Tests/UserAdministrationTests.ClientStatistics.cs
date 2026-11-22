@@ -113,6 +113,82 @@ public sealed partial class UserAdministrationTests
         }
     }
 
+    [Fact]
+    public async Task Postgres_profile_rank_and_history_preserve_totals_when_only_ten_recent_markets_are_returned()
+    {
+        await using var host = await Host.CreateAsync(postgres: true);
+        if (host is null) return;
+        var owner = await host.SeedUserAsync();
+        await host.WithDbAsync(async db =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            var profile = await db.UserProfiles.SingleAsync(p => p.UserId == owner.Id);
+            profile.Update(null, null, true, now);
+            var wallet = await db.WalletAccounts.SingleAsync(w => w.OwnerUserId == owner.Id);
+            var category = Category.Create("standings", "Standings");
+            var occurrence = PredictionEvent.Create(category.Id, "audit-results", "Tournament", null, now.AddDays(-30));
+            db.AddRange(category, occurrence);
+            for (var i = 0; i < 11; i++)
+            {
+                var market = ProfileEquityContractTests.CreateBinary(occurrence.Id, $"result-{i}", now.AddDays(-30));
+                ProfileEquityContractTests.Settle(market, now.AddDays(-i));
+                db.AddRange(market, ProfileEquityContractTests.Realize(wallet.Id, market.Outcomes.First().Id, 900, 1000));
+            }
+        });
+        using var client = host.Client();
+        var profileResult = await JsonOk(await client.GetAsync($"/api/profiles/{owner.Profile.Handle}"));
+        var stats = profileResult.GetProperty("stats");
+        Assert.Equal(1, stats.GetProperty("rank").GetInt32());
+        Assert.Equal(1100, stats.GetProperty("realizedPnlAtoms").GetInt64());
+        Assert.Equal(11, stats.GetProperty("settledMarkets").GetInt32());
+        Assert.Equal(10, profileResult.GetProperty("recentMarkets").GetArrayLength());
+        var standings = await JsonOk(await client.GetAsync("/api/leaderboard?period=all"));
+        var leader = Assert.Single(standings.GetProperty("entries").EnumerateArray());
+        Assert.Equal(11, leader.GetProperty("streak").GetInt32());
+        Assert.Equal(10000, leader.GetProperty("accuracyBps").GetInt32());
+    }
+
+    [Fact]
+    public async Task Tenancy_upgrade_preserves_both_taken_slugs_and_accepts_platform_registrations_from_the_previous_binary()
+    {
+        await using var host = await Host.CreateAsync(postgres: true);
+        if (host is null) return;
+        var original = Guid.NewGuid();
+        var alternate = Guid.NewGuid();
+        await using var scope = host.Factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+        await db.Database.MigrateAsync("20261017121002_WhiteLabelVisibility");
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO whitelabels ("Id","Slug","Name","Status","IsDefault","CreatedAt","UpdatedAt")
+            VALUES ({original},'premarex','Existing brand','Draft',false,now(),now()),
+                   ({alternate},'premarex-platform','Second existing brand','Draft',false,now(),now())
+            """);
+        var before = await SeedLegacyStatisticsUserAsync(host);
+        var wallet = await db.WalletAccounts.SingleAsync(w => w.OwnerUserId == before.Id);
+        wallet.Credit(12_345, DateTimeOffset.UtcNow);
+        await db.SaveChangesAsync();
+        await TenancyUpgrade.MigrateAsync(db);
+        var platform = PredictionMarket.Domain.Branding.WhiteLabel.PlatformId;
+        Assert.Equal("premarex", (await db.WhiteLabels.FindAsync(original))!.Slug);
+        Assert.Equal("premarex-platform", (await db.WhiteLabels.FindAsync(alternate))!.Slug);
+        Assert.Equal("premarex-platform-2", (await db.WhiteLabels.FindAsync(platform))!.Slug);
+        Assert.Equal(12_345, (await db.WalletAccounts.AsNoTracking().SingleAsync(w => w.OwnerUserId == before.Id)).AvailableAtoms);
+        var after = await SeedLegacyStatisticsUserAsync(host);
+        foreach (var id in new[] { before.Id, after.Id })
+        {
+            var user = await db.Users.AsNoTracking().Include(u => u.Profile).Include(u => u.Account).SingleAsync(u => u.Id == id);
+            Assert.Equal(platform, user.WhiteLabelId);
+            Assert.Equal(platform, user.Profile.WhiteLabelId);
+            Assert.False(string.IsNullOrEmpty(user.Account!.PasswordHash));
+        }
+        var safety = await db.PlatformSafetyStates.SingleAsync();
+        safety.StopForReconciliationDrift(Guid.NewGuid(), ["Test reconciliation drift"], DateTimeOffset.UtcNow);
+        await db.SaveChangesAsync();
+        var rejected = await Assert.ThrowsAsync<PostgresException>(() => SeedLegacyStatisticsUserAsync(host));
+        Assert.Equal(PostgresErrorCodes.CheckViolation, rejected.SqlState);
+        Assert.Equal(2, await db.Users.CountAsync());
+    }
+
     private static async Task<User> SeedLegacyStatisticsUserAsync(Host host, bool admin = false)
     {
         await using var scope = host.Factory.Services.CreateAsyncScope();

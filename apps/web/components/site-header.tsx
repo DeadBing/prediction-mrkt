@@ -3,8 +3,9 @@
 import { SiteLink as Link, useSitePath, useSitePathname } from "@/components/site-link";
 import { usePathname, useRouter } from "next/navigation";
 import { LogOut, Menu, WalletCards, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { getCurrentUser, logout, type AuthenticatedUser } from "@/lib/browser-api";
+import { usePrivateRealtime } from "@/lib/realtime";
 import { formatPoints } from "@/lib/format";
 import type { Theme } from "@/lib/theme";
 import { brandName, sessionChangedEvent } from "@/lib/brand";
@@ -29,7 +30,7 @@ function initialsFor(displayName: string, localeTag: string): string {
  * and the home link; every control below — navigation, language, theme, wallet, session — stays identical, because a
  * brand page is the platform with different paint, not a reduced copy of it.
  */
-export function SiteHeader({ theme, brand = null }: { theme: Theme; brand?: BrandChrome | null }) {
+export function SiteHeader({ theme, liveMode, brand = null }: { theme: Theme; liveMode: boolean; brand?: BrandChrome | null }) {
   const { locale, localeTag, t } = useI18n();
   const siteName = brand?.name ?? brandName;
   const pathname = usePathname();
@@ -41,16 +42,21 @@ export function SiteHeader({ theme, brand = null }: { theme: Theme; brand?: Bran
   const [session, setSession] = useState<SessionState>({ status: "loading", user: null });
   const [logoutPending, setLogoutPending] = useState(false);
 
+  const scheduleWalletRefresh = useCallback(() => window.dispatchEvent(new Event(sessionChangedEvent)), []);
+  usePrivateRealtime(liveMode && session.status === "authenticated", scheduleWalletRefresh);
+
   useEffect(() => {
     let cancelled = false;
+    let version = 0;
     const refreshSession = () => {
+      const current = ++version;
       void getCurrentUser()
         .then((user) => {
-          if (!cancelled) setSession({ status: "authenticated", user });
+          if (!cancelled && current === version) setSession({ status: "authenticated", user });
         })
         .catch(() => {
           // A missing mock API and an anonymous live session both render the honest signed-out state.
-          if (!cancelled) setSession({ status: "anonymous", user: null });
+          if (!cancelled && current === version) setSession({ status: "anonymous", user: null });
         });
     };
 

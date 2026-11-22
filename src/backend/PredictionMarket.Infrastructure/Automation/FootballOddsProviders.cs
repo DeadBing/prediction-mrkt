@@ -93,22 +93,28 @@ internal sealed class OddsApiFootballOddsProvider(
         CancellationToken cancellationToken)
     {
         var now = clock.GetUtcNow().ToUniversalTime();
+        var key = ApiKey;
+        if (string.IsNullOrWhiteSpace(key) || key.Any(char.IsControl))
+            return retryable("Odds API key is missing or invalid.", 0, null, null);
         var reservation = await credits.TryReserveAsync(creditCost, MonthlyLimit, cancellationToken);
         if (!reservation.Acquired)
             return retryable("Odds API monthly credit budget is exhausted.", 0, null, null);
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, ResolveRequestUri(http.BaseAddress, AppendApiKey(relativeUrl)));
+        using var request = new HttpRequestMessage(HttpMethod.Get, ResolveRequestUri(http.BaseAddress, relativeUrl));
+        request.Headers.Add("x-api-key", key);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         HttpResponseMessage response;
         try
         {
-            response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            response = await http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken);
         }
-        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or TimeoutException)
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
+            exception is HttpRequestException or IOException or OperationCanceledException or TimeoutException)
         {
+            const string error = "Odds API request or response transfer failed.";
             await PersistLogAsync(now, RedactedUrl(relativeUrl), requestType, sportKey, creditCost, null, null, false,
-                exception.Message, null, cancellationToken);
-            return retryable(exception.Message, creditCost, null, null);
+                error, null, cancellationToken);
+            return retryable(error, creditCost, null, null);
         }
 
         using (response)
@@ -117,7 +123,6 @@ internal sealed class OddsApiFootballOddsProvider(
             var usedTotal = ReadIntHeader(response, "x-requests-used");
             var lastCost = await ReconcileCreditsAsync(creditCost, ReadIntHeader(response, "x-requests-last"),
                 reservation.PeriodUtc, cancellationToken);
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
             var redacted = RedactedUrl(relativeUrl);
             if (!response.IsSuccessStatusCode)
             {
@@ -129,13 +134,14 @@ internal sealed class OddsApiFootballOddsProvider(
             JsonElement root;
             try
             {
-                using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(body) ? "[]" : body);
+                // SendAsync has already buffered this body within the configured size and time limits.
+                using var document = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(cancellationToken));
                 root = document.RootElement.Clone();
             }
-            catch (JsonException exception)
+            catch (JsonException)
             {
                 await PersistLogAsync(now, redacted, requestType, sportKey, lastCost, remaining, usedTotal, false,
-                    exception.Message, (int)response.StatusCode, cancellationToken);
+                    "Odds API returned a malformed JSON payload.", (int)response.StatusCode, cancellationToken);
                 return retryable("Odds API returned a malformed JSON payload.", lastCost, remaining, usedTotal);
             }
 
@@ -168,7 +174,7 @@ internal sealed class OddsApiFootballOddsProvider(
     {
         if (root.ValueKind != JsonValueKind.Array) return null;
         var fixtures = new List<FootballFixtureEntry>();
-        foreach (var item in root.EnumerateArray())
+        foreach (var item in UniqueEvents(root))
         {
             if (!TryReadRequired(item, "id", out var id) ||
                 !TryReadRequired(item, "home_team", out var home) ||
@@ -182,7 +188,8 @@ internal sealed class OddsApiFootballOddsProvider(
                 ? sportTitle.GetString()
                 : key;
             if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(title)) continue;
-            if (!key.StartsWith("soccer_", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!key.StartsWith("soccer_", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(key, sportKey, StringComparison.OrdinalIgnoreCase)) continue;
             fixtures.Add(new FootballFixtureEntry(id, key.Trim().ToLowerInvariant(), title.Trim(), home, away, commence));
         }
 
@@ -193,7 +200,7 @@ internal sealed class OddsApiFootballOddsProvider(
     {
         if (root.ValueKind != JsonValueKind.Array) return null;
         var quotes = new List<FootballOddsQuoteEntry>();
-        foreach (var item in root.EnumerateArray())
+        foreach (var item in UniqueEvents(root))
         {
             if (!TryReadRequired(item, "id", out var id) ||
                 !item.TryGetProperty("bookmakers", out var bookmakers) ||
@@ -211,7 +218,7 @@ internal sealed class OddsApiFootballOddsProvider(
                     : DateTimeOffset.UnixEpoch;
                 foreach (var market in markets.EnumerateArray())
                 {
-                    if (!market.TryGetProperty("key", out var marketKey) ||
+                    if (market.ValueKind != JsonValueKind.Object || !market.TryGetProperty("key", out var marketKey) ||
                         marketKey.ValueKind != JsonValueKind.String ||
                         !string.Equals(marketKey.GetString(), "h2h", StringComparison.OrdinalIgnoreCase))
                         continue;
@@ -239,7 +246,7 @@ internal sealed class OddsApiFootballOddsProvider(
     {
         if (root.ValueKind != JsonValueKind.Array) return null;
         var scores = new List<FootballScoreEntry>();
-        foreach (var item in root.EnumerateArray())
+        foreach (var item in UniqueEvents(root))
         {
             if (!TryReadRequired(item, "id", out var id) ||
                 !TryReadRequired(item, "home_team", out var home) ||
@@ -262,12 +269,18 @@ internal sealed class OddsApiFootballOddsProvider(
                         !score.TryGetProperty("score", out var value) ||
                         !TryReadScore(value, out var goals))
                         continue;
-                    if (string.Equals(name, home, StringComparison.OrdinalIgnoreCase)) homeScore = goals;
-                    else if (string.Equals(name, away, StringComparison.OrdinalIgnoreCase)) awayScore = goals;
+                    if (string.Equals(name, home, StringComparison.OrdinalIgnoreCase) && homeScore is null) homeScore = goals;
+                    else if (string.Equals(name, away, StringComparison.OrdinalIgnoreCase) && awayScore is null) awayScore = goals;
+                    else
+                    {
+                        homeScore = awayScore = null;
+                        break;
+                    }
                 }
             }
 
-            scores.Add(new FootballScoreEntry(id, key, home, away, completed, homeScore, awayScore, lastUpdate));
+            scores.Add(new FootballScoreEntry(id, key, home, away, completed, homeScore, awayScore, lastUpdate,
+                TryReadTime(item, "commence_time", out var kickoff) ? kickoff : null));
         }
 
         return scores;
@@ -278,12 +291,14 @@ internal sealed class OddsApiFootballOddsProvider(
         IReadOnlyList<FootballScoreEntry> second)
     {
         var confirmed = new List<FootballScoreEntry>();
-        foreach (var left in first)
+        var rightById = second.ToLookup(entry => entry.ExternalEventId, StringComparer.OrdinalIgnoreCase);
+        foreach (var readings in first.GroupBy(entry => entry.ExternalEventId, StringComparer.OrdinalIgnoreCase))
         {
-            var right = second.SingleOrDefault(candidate =>
-                string.Equals(candidate.ExternalEventId, left.ExternalEventId, StringComparison.OrdinalIgnoreCase));
-            if (right is null) continue;
+            if (readings.Count() != 1 || rightById[readings.Key].Count() != 1) continue;
+            var left = readings.Single();
+            var right = rightById[readings.Key].Single();
             if (!string.Equals(left.SportKey, right.SportKey, StringComparison.OrdinalIgnoreCase) ||
+                left.Kickoff != right.Kickoff ||
                 !string.Equals(left.HomeTeam, right.HomeTeam, StringComparison.Ordinal) ||
                 !string.Equals(left.AwayTeam, right.AwayTeam, StringComparison.Ordinal) ||
                 left.Completed != right.Completed ||
@@ -306,15 +321,6 @@ internal sealed class OddsApiFootballOddsProvider(
         if (actual != reserved)
             await credits.ReconcileAsync(reserved, actual, MonthlyLimit, reservedAt, cancellationToken);
         return actual;
-    }
-
-    private string AppendApiKey(string relativeUrl)
-    {
-        var key = ApiKey;
-        if (string.IsNullOrEmpty(key))
-            throw new InvalidOperationException("FootballOdds:ApiKey is required when FootballOdds:Mode is OddsApi.");
-        var separator = relativeUrl.Contains('?', StringComparison.Ordinal) ? '&' : '?';
-        return $"{relativeUrl}{separator}apiKey={Uri.EscapeDataString(key)}";
     }
 
     internal static Uri ResolveRequestUri(Uri? baseAddress, string relativeUrl)
@@ -351,14 +357,20 @@ internal sealed class OddsApiFootballOddsProvider(
 
     private static int? ReadIntHeader(HttpResponseMessage response, string name) =>
         response.Headers.TryGetValues(name, out var values) &&
-        int.TryParse(values.FirstOrDefault(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+        int.TryParse(values.FirstOrDefault(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed >= 0
             ? parsed
             : null;
+
+    private static IEnumerable<JsonElement> UniqueEvents(JsonElement array) =>
+        array.EnumerateArray().Where(item => TryReadRequired(item, "id", out _))
+            .GroupBy(item => item.GetProperty("id").GetString()!.Trim(), StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() == 1).Select(group => group.Single());
 
     private static bool TryReadRequired(JsonElement element, string name, out string value)
     {
         value = string.Empty;
-        if (!element.TryGetProperty(name, out var property) || property.ValueKind != JsonValueKind.String) return false;
+        if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty(name, out var property) ||
+            property.ValueKind != JsonValueKind.String) return false;
         var text = property.GetString()?.Trim();
         if (string.IsNullOrEmpty(text)) return false;
         value = text;
@@ -400,6 +412,7 @@ internal sealed class OddsApiFootballOddsProvider(
 internal sealed class MockFootballOddsProvider(TimeProvider clock) : IFootballOddsProvider
 {
     public string Name => "mock";
+    public bool SuppliesRegulationTimeScores => true;
 
     public Task<FootballEventsFetchResult> FetchEventsAsync(string sportKey, CancellationToken cancellationToken = default)
     {

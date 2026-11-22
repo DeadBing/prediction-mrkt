@@ -31,7 +31,7 @@ internal sealed class AutomaticExecutionRecordConfiguration : IEntityTypeConfigu
         b.Property(x => x.MmStatus).HasMaxLength(20);
         b.HasIndex(x => new { x.MarketId, x.CreatedAt });
         b.HasIndex(x => new { x.AccountId, x.CreatedAt }); b.HasIndex(x => x.OrderId);
-        b.HasIndex(x => new { x.OrderId, x.FillId }).IsUnique();
+        b.HasIndex(x => new { x.OrderId, x.FillId }).IsUnique().AreNullsDistinct(false);
         b.HasOne<Order>().WithMany().HasForeignKey(x => x.OrderId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<Fill>().WithMany().HasForeignKey(x => x.FillId).OnDelete(DeleteBehavior.Restrict);
     }

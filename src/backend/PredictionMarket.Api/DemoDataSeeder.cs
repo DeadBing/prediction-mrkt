@@ -44,9 +44,8 @@ public sealed class DemoDataSeeder(
         var demoPassword = ReadRequiredSeedPassword(configuration, "Seed:DemoPassword");
         if (string.Equals(adminPassword, demoPassword, StringComparison.Ordinal))
             throw new InvalidOperationException("Seed admin and demo accounts must use different passwords.");
-        _ = GetWelcomeGrantAtoms(configuration);
-        _ = GetTreasuryBootstrapAtoms(configuration);
-        _ = GetSystemCollateralBootstrapAtoms(configuration);
+        if (GetTreasuryBootstrapAtoms(configuration) - GetSystemCollateralBootstrapAtoms(configuration) < GetWelcomeGrantAtoms(configuration))
+            throw new InvalidOperationException("Seed Treasury cannot fund the system collateral and welcome grants.");
     }
 
     public async Task SeedAsync(CancellationToken cancellationToken = default)
@@ -58,6 +57,7 @@ public sealed class DemoDataSeeder(
             return;
         }
 
+        await using var transaction = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         var now = clock.GetUtcNow();
         var welcomeGrantAtoms = GetWelcomeGrantAtoms(configuration);
         var treasuryBootstrapAtoms = GetTreasuryBootstrapAtoms(configuration);
@@ -83,6 +83,7 @@ public sealed class DemoDataSeeder(
             configuration["Seed:DemoUsername"] ?? "demo_trader", "Демо-трейдер", treasury, welcomeGrantAtoms, now, cancellationToken);
         await EnsureCategoryAsync("crypto", "Криптовалюты", 0, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         logger.LogInformation("Launch infrastructure bootstrap is ready. Admin: {AdminEmail}; demo user: {DemoEmail}. Hourly automation owns launch market creation.",
             adminEmail, demoEmail);
     }
@@ -121,7 +122,7 @@ public sealed class DemoDataSeeder(
         foreach (var definition in AdminPermissions.SystemRoles)
             if (!await db.AdminRoles.AnyAsync(x => x.Id == definition.Id, ct))
                 db.AdminRoles.Add(AdminRole.CreateSystem(definition, now));
-        if (db.ChangeTracker.HasChanges()) await db.SaveChangesAsync(ct);
+
     }
 
     private async Task EnsureUserAsync(string email, string password, string handle, string displayName, WalletAccount treasury,
@@ -141,6 +142,8 @@ public sealed class DemoDataSeeder(
         }
         else
         {
+            if (user is null || !await db.LedgerJournals.AnyAsync(x => x.IdempotencyKey == $"seed:user:{user.Id}", ct))
+                throw new InvalidOperationException("The configured demo email belongs to an existing participant.");
             var verification = string.IsNullOrWhiteSpace(account.PasswordHash)
                 ? PasswordVerificationResult.Failed
                 : passwordHasher.VerifyHashedPassword(account, account.PasswordHash, password);

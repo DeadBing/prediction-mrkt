@@ -376,7 +376,7 @@ public sealed class Worker(IServiceScopeFactory scopes, IConfiguration configura
             configuration.GetValue("MarketMaker:RefreshCycleDeadlineSeconds", 60), 10, 600));
         // Keep settlement latency independent from the launch-disabled market maker.
         var tickSeconds = Math.Min(safetySeconds, Math.Min(refreshSeconds, Math.Min(automationSeconds, lifecycleSeconds)));
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(tickSeconds));
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(tickSeconds), clock);
         var runImmediately = true;
         while (!stoppingToken.IsCancellationRequested &&
                (runImmediately || await timer.WaitForNextTickAsync(stoppingToken)))

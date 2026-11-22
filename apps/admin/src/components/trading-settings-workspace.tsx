@@ -1,11 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAdminI18n } from "@/i18n/provider";
-import {
-  AdminClientApiError, getCatalogAccess, getWhiteLabelOptions, setCategoryAccess, setEventAccess, setMarketsEnabled,
-  type CatalogAccessChange, type CatalogAccessSnapshot, type WhiteLabelOption,
-} from "@/lib/admin-client-api";
+import * as liveSettings from "@/lib/admin-client-api";
+import { AdminClientApiError, type WhiteLabelOption,
+  type CatalogAccessChange, type CatalogAccessSnapshot } from "@/lib/admin-client-api";
+import { createDemoSettings, type DemoSettingsSeed, type SettingsApi } from "@/lib/admin-settings-demo";
 import { useAdminSession } from "./admin-shell";
 import { LocalDateTime } from "./local-date-time";
 import { Badge } from "./ui";
@@ -15,47 +15,77 @@ import { Badge } from "./ui";
  * categories and events; the white label switches off what it does not want inside that set. Everything is shown
  * by default, and hiding never touches existing positions: holders can still sell, and markets settle as usual.
  */
-export function TradingSettingsWorkspace() {
+export function TradingSettingsWorkspace({ demo }: { demo?: DemoSettingsSeed }) {
+  const [api] = useState<SettingsApi>(() => demo ? createDemoSettings(demo) : liveSettings);
   const { t } = useAdminI18n();
   const session = useAdminSession();
   const isPlatform = session?.isPlatform === true;
   const [whiteLabels, setWhiteLabels] = useState<WhiteLabelOption[]>([]);
   const [whiteLabelId, setWhiteLabelId] = useState<string>(isPlatform ? "" : session?.whiteLabelId ?? "");
-  const [snapshot, setSnapshot] = useState<CatalogAccessSnapshot | null>(null);
-  const [search, setSearch] = useState("");
-  const [pending, setPending] = useState(false);
-  const [feedback, setFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
-
   useEffect(() => {
     if (!isPlatform) return;
     let cancelled = false;
-    void getWhiteLabelOptions().then((options) => {
+    void api.getWhiteLabelOptions().then((options) => {
       if (cancelled) return;
       setWhiteLabels(options);
       setWhiteLabelId((current) => current || options.find((option) => !option.isPlatform)?.id || options[0]?.id || "");
     }).catch(() => undefined);
     return () => { cancelled = true; };
-  }, [isPlatform]);
+  }, [api, isPlatform]);
+
+  return (
+    <div className="page-stack">
+      <header className="page-header">
+        <div>
+          <div className="eyebrow">{t("White Label")}</div>
+          <h1>{t("Настройки торговли")}</h1>
+          <p>{t("Какие категории и события общего каталога показывает сайт White Label. Скрытие не затрагивает открытые позиции: их можно продать, и рынки рассчитываются как обычно.")}</p>
+        </div>
+      </header>
+
+      {isPlatform ? (
+        <section className="panel">
+          <label className="ops-field"><span>{t("White Label")}</span>
+            <select value={whiteLabelId} onChange={(event) => setWhiteLabelId(event.target.value)} aria-label={t("White Label")}>
+              {whiteLabels.map((option) => <option key={option.id} value={option.id}>{option.name}{option.isPlatform ? ` · ${t("платформа")}` : ""}</option>)}
+            </select>
+          </label>
+        </section>
+      ) : null}
+
+      {whiteLabelId && <CatalogSettings key={whiteLabelId} whiteLabelId={whiteLabelId} api={api} isPlatformBrand={whiteLabels.some(brand => brand.id === whiteLabelId && brand.isPlatform)} />}
+    </div>
+  );
+}
+
+function CatalogSettings({ whiteLabelId, api, isPlatformBrand }: { whiteLabelId: string; api: SettingsApi; isPlatformBrand: boolean }) {
+  const { t } = useAdminI18n();
+  const requestVersion = useRef(0);
+  const [snapshot, setSnapshot] = useState<CatalogAccessSnapshot | null>(null);
+  const [search, setSearch] = useState("");
+  const [pending, setPending] = useState(false);
+  const [feedback, setFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
 
   const load = useCallback(async (query: string) => {
-    if (!whiteLabelId) return;
+    const version = ++requestVersion.current;
     try {
-      setSnapshot(await getCatalogAccess(whiteLabelId, query));
+      const result = await api.getCatalogAccess(whiteLabelId, query);
+      if (version === requestVersion.current && result.whiteLabelId === whiteLabelId) setSnapshot(result);
     } catch (error) {
-      setFeedback({ tone: "error", text: error instanceof AdminClientApiError ? error.message : "Не удалось загрузить настройки" });
+      if (version === requestVersion.current) setFeedback({ tone: "error", text: error instanceof AdminClientApiError ? error.message : "Не удалось загрузить настройки" });
     }
-  }, [whiteLabelId]);
+  }, [api, whiteLabelId]);
 
   useEffect(() => {
-    if (!whiteLabelId) return;
+    const version = ++requestVersion.current;
     let cancelled = false;
-    void getCatalogAccess(whiteLabelId)
-      .then((result) => { if (!cancelled) setSnapshot(result); })
-      .catch((error: unknown) => {
-        if (!cancelled) setFeedback({ tone: "error", text: error instanceof AdminClientApiError ? error.message : "Не удалось загрузить настройки" });
-      });
+    api.getCatalogAccess(whiteLabelId).then(result => {
+      if (!cancelled && version === requestVersion.current && result.whiteLabelId === whiteLabelId) setSnapshot(result);
+    }).catch((error: unknown) => {
+      if (!cancelled && version === requestVersion.current) setFeedback({ tone: "error", text: error instanceof AdminClientApiError ? error.message : "Не удалось загрузить настройки" });
+    });
     return () => { cancelled = true; };
-  }, [whiteLabelId]);
+  }, [api, whiteLabelId]);
 
   const change = async (action: () => Promise<unknown>) => {
     setPending(true);
@@ -81,34 +111,15 @@ export function TradingSettingsWorkspace() {
     </>
   );
 
-  return (
-    <div className="page-stack">
-      <header className="page-header">
-        <div>
-          <div className="eyebrow">{t("White Label")}</div>
-          <h1>{t("Настройки торговли")}</h1>
-          <p>{t("Какие категории и события общего каталога показывает сайт White Label. Скрытие не затрагивает открытые позиции: их можно продать, и рынки рассчитываются как обычно.")}</p>
-        </div>
-      </header>
-
-      {isPlatform ? (
-        <section className="panel">
-          <label className="ops-field"><span>{t("White Label")}</span>
-            <select value={whiteLabelId} onChange={(event) => setWhiteLabelId(event.target.value)} aria-label={t("White Label")}>
-              {whiteLabels.map((option) => <option key={option.id} value={option.id}>{option.name}{option.isPlatform ? ` · ${t("платформа")}` : ""}</option>)}
-            </select>
-          </label>
-        </section>
-      ) : null}
-
+  return <>
       {feedback ? <p className={`inline-feedback inline-feedback--${feedback.tone}`} role="status">{feedback.text}</p> : null}
 
       {snapshot ? <>
         <section className="panel">
           <div className="panel__header"><div><h2>{t("Доступ к рынкам")}</h2>
             <p>{t("Выключенный доступ скрывает весь каталог на сайте {name}. Решение принимает платформа.", { name: snapshot.whiteLabelName })}</p></div>
-            <label className="checkbox-row"><input type="checkbox" checked={snapshot.marketsEnabled} disabled={pending || !snapshot.canManagePlatform}
-              onChange={(event) => void change(() => setMarketsEnabled(snapshot.whiteLabelId, event.target.checked))} /> {t(snapshot.marketsEnabled ? "Включён" : "Выключен")}</label>
+            <label className="checkbox-row"><input type="checkbox" checked={snapshot.marketsEnabled} disabled={pending || !snapshot.canManagePlatform || isPlatformBrand}
+              onChange={(event) => void change(() => api.setMarketsEnabled(snapshot.whiteLabelId, event.target.checked))} /> {t(snapshot.marketsEnabled ? "Включён" : "Выключен")}</label>
           </div>
         </section>
 
@@ -118,7 +129,7 @@ export function TradingSettingsWorkspace() {
             <thead><tr><th>{t("Категория")}</th><th>{t("Разрешено платформой")}</th><th>{t("Показывать на сайте")}</th><th>{t("Итог")}</th></tr></thead>
             <tbody>{snapshot.categories.map((category) => (
               <tr key={category.id}><td><strong>{category.title}</strong><br /><small className="muted-value">{category.slug}</small></td>
-                {switches(category.allowedByPlatform, category.enabledByTenant, (value) => setCategoryAccess(snapshot.whiteLabelId, category.id, value))}</tr>
+                {switches(category.allowedByPlatform, category.enabledByTenant, (value) => api.setCategoryAccess(snapshot.whiteLabelId, category.id, value))}</tr>
             ))}</tbody>
           </table></div>
         </section>
@@ -135,13 +146,12 @@ export function TradingSettingsWorkspace() {
               <tr key={item.id}>
                 <td><strong>{item.title}</strong><br /><small className="muted-value">{t("Открытых рынков: {count}", { count: item.openMarkets })} · <LocalDateTime value={item.createdAt} /></small></td>
                 <td>{snapshot.categories.find((category) => category.id === item.categoryId)?.title ?? "—"}</td>
-                {switches(item.allowedByPlatform, item.enabledByTenant, (value) => setEventAccess(snapshot.whiteLabelId, item.id, value))}
+                {switches(item.allowedByPlatform, item.enabledByTenant, (value) => api.setEventAccess(snapshot.whiteLabelId, item.id, value))}
               </tr>
             ))}
             {snapshot.events.length === 0 ? <tr><td colSpan={5}><div className="table-empty"><strong>{t("События не найдены")}</strong></div></td></tr> : null}</tbody>
           </table></div>
         </section>
       </> : null}
-    </div>
-  );
+  </>;
 }

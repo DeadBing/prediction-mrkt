@@ -103,3 +103,5 @@ const legacyBook = { outcomes: mixedBook.outcomes, orderBooks: {
 assert.deepEqual(executableBookForOutcome(legacyBook, "yes").asks, []);
 
 console.log("market-trading tests passed");
+
+assert.equal(marketAcceptsOrders("open", opensAt, closesAt, tradingClosesAt, Date.parse(opensAt), opensAt), false);

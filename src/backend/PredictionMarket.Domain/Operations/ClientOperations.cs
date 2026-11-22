@@ -71,28 +71,30 @@ public sealed class VerificationDocument
     public string FileName { get; private set; } = "";
     public string ContentType { get; private set; } = "";
     public byte[] Content { get; private set; } = [];
+    public string? StoredSha256 { get; private set; }
     public DocumentStatus Status { get; private set; }
     public DateTimeOffset UploadedAt { get; private set; }
     public DateTimeOffset? ExpiresAt { get; private set; }
     public DateTimeOffset? ReviewedAt { get; private set; }
     public Guid? ReviewerId { get; private set; }
+    public Guid? SubmittedByAdminId { get; private set; }
     public string? ReviewReason { get; private set; }
     public long Revision { get; private set; }
 
     public static VerificationDocument Submit(Guid userId, DocumentType type, string number, string country,
-        string fileName, string contentType, byte[] content, DateTimeOffset? expiresAt, DateTimeOffset now)
+        string fileName, string contentType, byte[] content, DateTimeOffset? expiresAt, DateTimeOffset now, Guid? submittedByAdminId = null)
     {
         if (!Enum.IsDefined(type) || content.Length is < 1 or > 5_000_000 || expiresAt <= now)
             throw new DomainException("operations_invalid_document");
         return new() { Id = Guid.NewGuid(), UserId = userId, Type = type,
             Number = OperationsInput.Text(number, 2, 80), Country = OperationsInput.Country(country) ?? throw new DomainException("operations_invalid_country"),
             FileName = OperationsInput.Text(fileName, 1, 160), ContentType = contentType, Content = content,
-            UploadedAt = now, ExpiresAt = expiresAt, Status = DocumentStatus.Pending };
+            UploadedAt = now, SubmittedByAdminId = submittedByAdminId, ExpiresAt = expiresAt, Status = DocumentStatus.Pending };
     }
 
     public void Review(DocumentStatus status, Guid actorId, string reason, DateTimeOffset now)
     {
-        if (actorId == UserId) throw new DomainException("operations_self_review_forbidden");
+        if (actorId == UserId || actorId == SubmittedByAdminId) throw new DomainException("operations_self_review_forbidden");
         if (status is not (DocumentStatus.Approved or DocumentStatus.Rejected or DocumentStatus.ResubmissionRequired)
             || Status is not (DocumentStatus.Pending or DocumentStatus.Approved) || ExpiresAt <= now)
             throw new DomainException("operations_invalid_transition");

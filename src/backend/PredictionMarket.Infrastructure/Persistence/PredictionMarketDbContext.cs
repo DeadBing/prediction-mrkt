@@ -22,6 +22,7 @@ public sealed class PredictionMarketDbContext(DbContextOptions<PredictionMarketD
     public DbSet<MarketMakerValuation> MarketMakerValuations => Set<MarketMakerValuation>();
     public DbSet<User> Users => Set<User>();
     public DbSet<Account> Accounts => Set<Account>();
+    public DbSet<AdminSession> AdminSessions => Set<AdminSession>();
     public DbSet<AdminAccount> AdminAccounts => Set<AdminAccount>();
     public DbSet<AdminRole> AdminRoles => Set<AdminRole>();
     public DbSet<WhiteLabelCategoryAccess> WhiteLabelCategoryAccess => Set<WhiteLabelCategoryAccess>();
@@ -93,6 +94,12 @@ public sealed class PredictionMarketDbContext(DbContextOptions<PredictionMarketD
     public DbSet<ResolutionPayout> ResolutionPayouts => Set<ResolutionPayout>();
     public DbSet<PlatformSafetyState> PlatformSafetyStates => Set<PlatformSafetyState>();
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
+
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+    {
+        if (optionsBuilder.Options.Extensions.Any(x => x.Info.IsDatabaseProvider && x.GetType().Assembly == typeof(NpgsqlDbContextOptionsBuilderExtensions).Assembly))
+            optionsBuilder.ReplaceService<Microsoft.EntityFrameworkCore.Migrations.IMigrationsSqlGenerator, ProtectedDowngradeSqlGenerator>();
+    }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.ApplyConfigurationsFromAssembly(typeof(PredictionMarketDbContext).Assembly);
 }

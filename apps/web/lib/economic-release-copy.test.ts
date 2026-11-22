@@ -110,6 +110,9 @@ for (const locale of ["ru", "en"] as const) {
 
   const rules = economicReleaseRules(facts(), closesAt, locale);
   assert.equal(rules.length, 8);
+  const earlyCutoff = economicReleaseRules(facts(), "2026-08-13T12:03:00Z", locale);
+  assert.ok(earlyCutoff.some(rule => rule.includes("12:03 UTC")));
+  assert.ok(earlyCutoff.every(rule => !/five minutes|пять минут/i.test(rule)));
   assert.ok(rules.every((rule) => rule.trim().length > 0));
   assert.ok(rules.some((rule) => rule.includes("-0.4%")), "the rules name the frozen previous value");
   assert.ok(

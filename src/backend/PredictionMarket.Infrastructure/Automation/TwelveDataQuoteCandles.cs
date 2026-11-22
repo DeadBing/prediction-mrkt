@@ -59,7 +59,7 @@ public sealed class TwelveDataLiveQuoteStore
         return false;
     }
 
-    public bool TryGetLatest(string symbol, out TwelveDataPriceEvent price)
+    public bool TryGetLatest(string symbol, out TwelveDataPriceEvent price, DateTimeOffset? atOrBefore = null)
     {
         TwelveDataSymbols.RequireSupportedInternalSymbol(symbol);
         lock (sync)
@@ -67,7 +67,13 @@ public sealed class TwelveDataLiveQuoteStore
             if (ticks.TryGetValue(symbol, out var symbolTicks) && symbolTicks.Count > 0)
             {
                 price = symbolTicks.Last().Value;
-                return true;
+                if (atOrBefore is null || price.Timestamp <= atOrBefore) return true;
+                foreach (var tick in symbolTicks.Reverse())
+                {
+                    if (tick.Key > atOrBefore) continue;
+                    price = tick.Value;
+                    return true;
+                }
             }
         }
 

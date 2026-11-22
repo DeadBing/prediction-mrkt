@@ -254,3 +254,7 @@ The constructor groups its palette controls by the part of the site they paint: 
 - `IsDefault` over HTTP, for the per-row index reason above.
 - Retention/collection of unreferenced image versions after abandoned uploads.
 - A link to the constructor from the site header. It is reachable by address and from a brand page.
+
+### Brand upload retention
+
+Brand images returned by the media endpoints have immutable content URLs. Staging a new upload starts a 30-day allowance for the editor to save it. Attaching an image as any brand's light logo, dark logo or favicon protects it. Detaching it starts a new 30-day period. The cleanup process rechecks all brand references immediately before retiring a key. An expired upload returns `brand_asset_expired` on attachment and can be uploaded again. The first inventory after upgrade gives older objects of unknown age the same grace period.

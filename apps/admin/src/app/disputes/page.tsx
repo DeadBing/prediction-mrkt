@@ -38,25 +38,26 @@ export default async function DisputesPage() {
       />
       <div className="summary-row">
         <Stat label={t("Ожидают проверки")} value={formatNumber(pending.length, locale)} hint={t("блокируют settlement")} tone={pending.length ? "warning" : "positive"} />
-        <Stat label={t("Приняты")} value={formatNumber(disputes.filter((dispute) => dispute.status === "Accepted").length, locale)} hint={t("открытых инцидентов · {count}", { count: formatNumber(incidents.length, locale) })} tone="info" />
+        <Stat label={t("Приняты")} value={formatNumber(disputes.filter((dispute) => dispute.status === "Accepted").length, locale)} hint={platform ? t("открытых инцидентов · {count}", { count: formatNumber(incidents.length, locale) }) : t("по текущему снимку")} tone="info" />
         <Stat label={t("Залог в резерве")} value={formatVusdFromAtoms(reservedBondAtoms, true, locale)} hint={t("по текущему снимку")} tone={reservedBondAtoms ? "warning" : "positive"} />
         <Stat label={t("Всего в выборке")} value={formatNumber(disputes.length, locale)} hint={t("последние 100 споров")} tone="neutral" />
       </div>
       <section className="panel panel--flush">
         <DisputeQueue
+          canManage={platform}
           initialDisputes={disputes}
           openIncidentIds={incidents.map((incident) => incident.id)}
           proposedCorrectionIncidentIds={corrections.map((correction) => correction.incidentId)}
           mockMode={isAdminMockMode()}
         />
       </section>
-      <section className="panel panel--flush" aria-labelledby="correction-review-heading">
+      {platform && <section className="panel panel--flush" aria-labelledby="correction-review-heading">
         <div className="panel__header">
           <div><h2 id="correction-review-heading">{t("Correction proposals")}</h2><p>{t("Append-only revisions: подтверждение выполняет второй администратор, отклонение оставляет инцидент открытым.")}</p></div>
           <Badge tone={corrections.length ? "warning" : "positive"} dot>{t("На проверке · {count}", { count: formatNumber(corrections.length, locale) })}</Badge>
         </div>
         <CorrectionReviewQueue initialCorrections={corrections} mockMode={isAdminMockMode()} />
-      </section>
+      </section>}
     </div>
   );
 }

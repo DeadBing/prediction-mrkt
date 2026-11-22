@@ -9,10 +9,12 @@ using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Identity;
+using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Domain.Safety;
 using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Settlement;
 using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Infrastructure.Tests;
@@ -177,7 +179,7 @@ public sealed class PostgresFootballOddsSchemaTests
             await SeedAutomationPlatformAsync(seed);
 
         var configuration = FootballConfiguration();
-            var provider = new CoordinatedFootballOddsProvider(
+        var provider = new CoordinatedFootballOddsProvider(
             [Fixture()], Quotes(), expectedEventFetches: 2);
         var first = RunSyncAsync(database, "football-sync-io-a", provider, configuration);
         var second = RunSyncAsync(database, "football-sync-io-b", provider, configuration);
@@ -284,14 +286,17 @@ public sealed class PostgresFootballOddsSchemaTests
 
         var stallProvider = new IncompleteScoreProvider();
         var resolveProvider = new CompletedScoreProvider();
-        var extra = new Dictionary<string, string?> { ["FootballOdds:StallAfterHours"] = "2" };
-        var clock = new FixedClock(Kickoff.AddHours(2));
+        var extra = new Dictionary<string, string?> { ["FootballOdds:StallAfterHours"] = "3" };
+        var clock = new MutableClock(Kickoff.AddHours(2));
         // The stall worker leaves the monitor try-lock before score I/O. Start the resolver only after that
         // so both the stall write and the resolve write can contend for the match row.
         var stalling = RunMonitorAsync(database, "football-stall-io-a", stallProvider, clock, extra);
         await stallProvider.ScoreFetchEntered.WaitAsync(TimeSpan.FromSeconds(10));
         var resolving = RunMonitorAsync(database, "football-stall-io-b", resolveProvider, clock, extra);
-        await Task.WhenAll(stalling, resolving);
+        await resolving.WaitAsync(TimeSpan.FromSeconds(10));
+        clock.Advance(TimeSpan.FromHours(1));
+        stallProvider.ReleaseScoreFetch();
+        await stalling.WaitAsync(TimeSpan.FromSeconds(10));
 
         await using var verify = database.CreateDbContext();
         var match = await verify.FootballMatches.AsNoTracking().SingleAsync();
@@ -435,6 +440,392 @@ public sealed class PostgresFootballOddsSchemaTests
         return await CreateService(db, provider, clock).RunSyncCycleAsync();
     }
 
+    [Fact]
+    public async Task Losing_the_football_monitor_lock_releases_its_database_connection()
+    {
+        await using var database = await FootballOddsDatabase.TryCreateAsync();
+        if (database is null) return;
+        await using var owner = database.CreateDbContext();
+        await using var waiting = database.CreateDbContext();
+        const string monitor = "prediction-market:football-odds-monitor:v1";
+        Assert.True(await CycleAdvisoryLock.TryAcquireAsync(owner, monitor, default));
+        try
+        {
+            var result = await CreateService(waiting, new UnusedFootballOddsProvider(), new FixedClock(Now), enabled: false)
+                .RunMonitorCycleAsync();
+            Assert.False(result.LockAcquired);
+            Assert.Equal(System.Data.ConnectionState.Closed, waiting.Database.GetDbConnection().State);
+        }
+        finally
+        {
+            await CycleAdvisoryLock.ReleaseAsync(owner, monitor);
+            await owner.Database.CloseConnectionAsync();
+        }
+    }
+
+    [Fact]
+    public async Task An_orphan_football_market_cannot_enter_a_single_market_dispute_or_settlement_scope()
+    {
+        await using var database = await FootballOddsDatabase.TryCreateAsync();
+        if (database is null) return;
+        await using var db = database.CreateDbContext();
+        var (_, _, markets) = await SeedMatchWithMarketsAsync(db, FootballMatchStatus.MarketsCreated);
+        await db.FootballMatchMarkets.Where(l => l.MarketId == markets[0]).ExecuteDeleteAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        await Assert.ThrowsAsync<DomainException>(() => GroupedMarketTransactionLock.LoadScopeMarketIdsAsync(db, markets[0], default));
+        await Assert.ThrowsAsync<DomainException>(() => GroupedMarketTransactionLock.AcquireAndLoadAsync(db, markets[0], default));
+        await Assert.ThrowsAsync<DomainException>(() => GroupedMarketTransactionLock.AcquireAndLoadAsync(db, markets[1], default));
+    }
+
+    [Fact]
+    public async Task Group_close_waits_for_fixture_before_market_locks_used_by_disputes()
+    {
+        await using var database = await FootballOddsDatabase.TryCreateAsync();
+        if (database is null) return;
+        await using var owner = database.CreateDbContext();
+        await SeedAutomationPlatformAsync(owner);
+        var (matchId, _, markets) = await SeedMatchWithMarketsAsync(owner, FootballMatchStatus.MarketsCreated);
+        await using var transaction = await owner.Database.BeginTransactionAsync();
+        await owner.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM football_matches WHERE \"Id\" = {matchId} FOR UPDATE");
+        await using var workerDb = database.CreateDbContext("football-close-wait");
+        var closing = CreateService(workerDb, new UnusedFootballOddsProvider(), new FixedClock(Kickoff), enabled: false)
+            .RunMonitorCycleAsync();
+        await WaitForLockAsync(database, "football-close-wait");
+        // A dispute owns the fixture first and can still acquire the complete market group while close is queued.
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var group = await FootballMatchMarketTransactionLock.TryAcquireAndLoadAsync(owner, markets[0], deadline.Token);
+        Assert.Equal(3, group!.MarketIds.Count);
+        await transaction.CommitAsync();
+        Assert.Equal(3, (await closing.WaitAsync(TimeSpan.FromSeconds(10))).MarketsClosed);
+    }
+
+    [Fact]
+    public async Task Competing_official_reviews_confirm_one_90_minute_result_and_pay_each_variant_after_the_full_challenge()
+    {
+        await using var database = await FootballOddsDatabase.TryCreateAsync();
+        if (database is null) return;
+        await using var db = database.CreateDbContext();
+        await SeedAutomationPlatformAsync(db);
+        var proposer = await db.AdminAccounts.AsNoTracking().SingleAsync();
+        var reviewer = TestAdmins.Platform("first@premarex.test", "First reviewer", Now);
+        var otherReviewer = TestAdmins.Platform("second@premarex.test", "Second reviewer", Now);
+        reviewer.SetPasswordHash("reviewer-password-hash", Now);
+        otherReviewer.SetPasswordHash("reviewer-password-hash", Now);
+        db.AdminAccounts.AddRange(reviewer, otherReviewer);
+        var clock = new MutableClock(Now);
+        var yesOwner = User.Register("yes@premarex.test", "Yes buyer", Now);
+        var noOwner = User.Register("no@premarex.test", "No buyer", Now);
+        yesOwner.SetPasswordHash("participant-password-hash", Now);
+        noOwner.SetPasswordHash("participant-password-hash", Now);
+        var yesWallet = WalletAccount.CreateUser(yesOwner.Id, Now);
+        var noWallet = WalletAccount.CreateUser(noOwner.Id, Now);
+        yesWallet.Credit(100_000, Now);
+        noWallet.Credit(100_000, Now);
+        db.Users.AddRange(yesOwner, noOwner);
+        db.WalletAccounts.AddRange(yesWallet, noWallet);
+        await db.SaveChangesAsync();
+        var fixtures = new CoordinatedFootballOddsProvider([Fixture()], Quotes(), expectedEventFetches: 1);
+        fixtures.ReleaseEventFetches();
+        var created = await CreateService(db, fixtures, clock).RunSyncCycleAsync();
+        Assert.Equal(1, created.MarketGroupsCreated);
+        var matchId = await db.FootballMatches.Select(m => m.Id).SingleAsync();
+        var marketIds = await db.FootballMatchMarkets.Select(link => link.MarketId).ToArrayAsync();
+        var orders = new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build());
+        foreach (var market in await db.Markets.AsNoTracking().Include(m => m.Outcomes).ToListAsync())
+        {
+            await orders.PlaceAsync(new PlaceOrderCommand(yesWallet.Id, market.Id, market.Outcomes.Single(o => o.Slug == "yes").Id,
+                OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 6_000, 1, Guid.NewGuid()));
+            await orders.PlaceAsync(new PlaceOrderCommand(noWallet.Id, market.Id, market.Outcomes.Single(o => o.Slug == "no").Id,
+                OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_000, 1, Guid.NewGuid()));
+        }
+        var before = await db.WalletAccounts.AsNoTracking().Where(w => w.Id == yesWallet.Id || w.Id == noWallet.Id)
+            .ToDictionaryAsync(w => w.Id, w => w.AvailableAtoms);
+        var service = CreateService(db, new UnusedFootballOddsProvider(), clock, enabled: false);
+        clock.Set(Kickoff.AddHours(2).AddTicks(-1));
+        await service.RunMonitorCycleAsync();
+        var request = new FootballProtocolRequest(1, 1, "https://league.example/results/regulation-match");
+        await Assert.ThrowsAsync<DomainException>(() => service.ProposeAsync(matchId, request, proposer.Id, default));
+        clock.Set(Kickoff.AddHours(2));
+        var match = await db.FootballMatches.SingleAsync();
+        match.RecordScore(2, 1, "https://league.example/final-with-overtime", null, clock.GetUtcNow());
+        await db.SaveChangesAsync();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var wrong = await service.ProposeAsync(matchId, request with { HomeScore = 2 }, proposer.Id, default);
+        var proposal = await service.ProposeAsync(matchId, request, proposer.Id, default);
+        await Assert.ThrowsAsync<DomainException>(() => service.ConfirmAsync(matchId, wrong, reviewer.Id, default));
+        await Assert.ThrowsAsync<DomainException>(() => service.ConfirmAsync(matchId, proposal, proposer.Id, default));
+
+        await using var retained = database.CreateDbContext();
+        await using var blocker = await retained.Database.BeginTransactionAsync();
+        await MarketTransactionLock.AcquireAsync(retained, marketIds.Order().Last(), default);
+        await using var first = database.CreateDbContext("protocol-first");
+        await using var second = database.CreateDbContext("protocol-second");
+        var firstReview = CreateService(first, new UnusedFootballOddsProvider(), clock).ConfirmAsync(matchId, proposal, reviewer.Id, default);
+        await WaitForLockAsync(database, "protocol-first");
+        var secondReview = CreateService(second, new UnusedFootballOddsProvider(), clock).ConfirmAsync(matchId, proposal, otherReviewer.Id, default);
+        await WaitForLockAsync(database, "protocol-second");
+        clock.Advance(TimeSpan.FromSeconds(23));
+        await blocker.CommitAsync();
+        await firstReview;
+        await Assert.ThrowsAsync<DomainException>(() => secondReview);
+        await service.ConfirmAsync(matchId, proposal, reviewer.Id, default);
+        Assert.Equal(1, await db.OutboxMessages.CountAsync(m => m.Type == "admin.football-protocol-confirmed"));
+        Assert.Equal(3, await db.OutboxMessages.CountAsync(m => m.Type == "market.resolution-confirmed"));
+        var history = await db.Set<FootballProtocol>().AsNoTracking().OrderBy(p => p.HomeScore).ToListAsync();
+        Assert.Equal(2, history.Count);
+        Assert.Equal(reviewer.Id, history[0].ConfirmedBy);
+        Assert.Equal(history[0].ProposedAt, (await db.FootballMatches.AsNoTracking().SingleAsync()).ScoreObservedAt);
+        Assert.NotNull(history[1].SupersededAt);
+        var rows = await db.MarketResolutions.AsNoTracking().Include(r => r.Payouts).ToListAsync();
+        Assert.Equal(3, rows.Count);
+        Assert.Single(rows.Select(r => r.EvidenceJson).Distinct());
+        foreach (var row in rows)
+        {
+            var variant = await db.FootballMatchMarkets.Where(l => l.MarketId == row.MarketId).Select(l => l.Variant).SingleAsync();
+            var winner = await db.Outcomes.Where(o => o.Id == row.WinningOutcomeId).Select(o => o.Slug).SingleAsync();
+            Assert.Equal(variant == FootballMatchWinner.Draw ? "yes" : "no", winner);
+            Assert.Equal(proposer.Id, row.ProposedByUserId);
+            Assert.Equal(clock.GetUtcNow(), row.ConfirmedAt);
+            Assert.Equal(MarketConstants.PayoutAtoms, row.Payouts.Single(p => p.OutcomeId == row.WinningOutcomeId).PayoutAtoms);
+            Assert.Equal(0, row.Payouts.Single(p => p.OutcomeId != row.WinningOutcomeId).PayoutAtoms);
+            Assert.Contains("final-with-overtime", row.EvidenceJson, StringComparison.Ordinal);
+        }
+        var settlement = new EfMarketSettlementService(db, orders, clock, NullLogger<EfMarketSettlementService>.Instance);
+        clock.Set(rows[0].GetSettlementEligibleAt().AddTicks(-1));
+        foreach (var marketId in marketIds)
+            await Assert.ThrowsAsync<DomainException>(() => settlement.SettleAsync(marketId));
+        clock.Advance(TimeSpan.FromTicks(1));
+        foreach (var marketId in marketIds)
+        {
+            Assert.Equal(MarketConstants.PayoutAtoms, (await settlement.SettleAsync(marketId)).PaidAtoms);
+            Assert.True((await settlement.SettleAsync(marketId)).AlreadyTerminal);
+        }
+        var after = await db.WalletAccounts.AsNoTracking().Where(w => w.Id == yesWallet.Id || w.Id == noWallet.Id)
+            .ToDictionaryAsync(w => w.Id, w => w.AvailableAtoms);
+        Assert.Equal(MarketConstants.PayoutAtoms, after[yesWallet.Id] - before[yesWallet.Id]);
+        Assert.Equal(2 * MarketConstants.PayoutAtoms, after[noWallet.Id] - before[noWallet.Id]);
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 10_000)]
+    [InlineData(3, 20_000)]
+    public async Task Legacy_live_final_requires_group_revision_and_pays_only_positive_Treasury_differences(
+        int previouslySettled, long compensationAtoms)
+    {
+        await using var database = await FootballOddsDatabase.TryCreateAsync();
+        if (database is null) return;
+        await using var db = database.CreateDbContext();
+        await SeedAutomationPlatformAsync(db);
+        var proposer = await db.AdminAccounts.SingleAsync();
+        var reviewer = TestAdmins.Platform("reviewer@premarex.test", "Reviewer", Now);
+        reviewer.SetPasswordHash("test-hash", Now);
+        db.AdminAccounts.Add(reviewer);
+        var participants = new List<WalletAccount>();
+        foreach (var side in new[] { "yes", "no" })
+        {
+            var user = User.Register($"{side}@premarex.test", $"{side} buyer", Now);
+            user.SetPasswordHash("test-hash", Now);
+            var wallet = WalletAccount.CreateUser(user.Id, Now);
+            wallet.Credit(100_000, Now);
+            db.Users.Add(user);
+            db.WalletAccounts.Add(wallet);
+            participants.Add(wallet);
+        }
+        await db.SaveChangesAsync();
+        var clock = new MutableClock(Now);
+        var fixtures = new CoordinatedFootballOddsProvider([Fixture()], Quotes(), expectedEventFetches: 1) { Name = "oddsapi" };
+        fixtures.ReleaseEventFetches();
+        Assert.Equal(1, (await CreateService(db, fixtures, clock).RunSyncCycleAsync()).MarketGroupsCreated);
+        var group = await db.FootballMatchMarkets.OrderBy(l => l.MarketId).ToListAsync();
+        var marketIds = group.OrderBy(l => l.Variant == FootballMatchWinner.Home ? 0 : l.Variant == FootballMatchWinner.Draw ? 1 : 2)
+            .Select(l => l.MarketId).ToArray();
+        var orders = new EfOrderCommandService(db, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build());
+        var settlement = new EfMarketSettlementService(db, orders, clock, NullLogger<EfMarketSettlementService>.Instance);
+        var service = CreateService(db, fixtures, clock, enabled: false);
+        var markets = await db.Markets.Include(m => m.Outcomes).AsNoTracking().ToListAsync();
+        foreach (var market in markets)
+        {
+            await orders.PlaceAsync(new PlaceOrderCommand(participants[0].Id, market.Id, market.Outcomes.Single(o => o.Slug == "yes").Id,
+                OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 6_000, 1, Guid.NewGuid()));
+            await orders.PlaceAsync(new PlaceOrderCommand(participants[1].Id, market.Id, market.Outcomes.Single(o => o.Slug == "no").Id,
+                OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_000, 1, Guid.NewGuid()));
+        }
+        clock.Set(Kickoff.AddHours(2));
+        Assert.Equal(3, (await service.RunMonitorCycleAsync()).MarketsClosed);
+        var match = await db.FootballMatches.SingleAsync();
+        var matchId = match.Id;
+        const string oldEvidence = """{"HomeScore":2,"AwayScore":1,"Winner":"Home"}""";
+        foreach (var link in await db.FootballMatchMarkets.ToListAsync())
+        {
+            var market = await db.Markets.Include(m => m.Outcomes).SingleAsync(m => m.Id == link.MarketId);
+            var paying = market.Outcomes.Single(o => o.Slug == (link.Variant == FootballMatchWinner.Home ? "yes" : "no")).Id;
+            var original = MarketResolution.Propose(market.Id, ResolutionMethod.OddsApiScores, paying, proposer.Id,
+                """{"Scope":"regulation-time","HomeScore":2,"AwayScore":1,"Winner":"Home"}""", null, clock.GetUtcNow());
+            foreach (var o in market.Outcomes) original.AddPayout(o.Id, o.Id == paying ? MarketConstants.PayoutAtoms : 0);
+            original.Confirm(clock.GetUtcNow());
+            db.MarketResolutions.Add(original);
+            market.BeginResolving(clock.GetUtcNow());
+            link.MarkResolved(original.Id, clock.GetUtcNow());
+        }
+        match.RecordScore(2, 1, "https://results.example/final", "https://results.example/final", clock.GetUtcNow());
+        match.MarkResolved(FootballMatchWinner.Home, oldEvidence, clock.GetUtcNow());
+        await db.SaveChangesAsync();
+        clock.Advance(MarketResolution.SettlementChallengeWindow);
+        foreach (var id in marketIds.Take(previouslySettled)) await settlement.SettleAsync(id);
+        // Reproduce the already-paid and still-unpaid rows that could coexist at upgrade. Restore the actual
+        // pre-migration JSON in this isolated database before running either version of the payout checks.
+        await using (var fixture = await db.Database.BeginTransactionAsync())
+        {
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE market_resolutions DISABLE TRIGGER premarex_require_regulation_score");
+            await db.Database.ExecuteSqlRawAsync("""UPDATE market_resolutions SET "EvidenceJson"="EvidenceJson"-'Scope'""");
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE market_resolutions ENABLE TRIGGER premarex_require_regulation_score");
+            await fixture.CommitAsync();
+        }
+        db.ChangeTracker.Clear();
+        var originalRows = await db.MarketResolutions.AsNoTracking().ToDictionaryAsync(r => r.Id, r => r.EvidenceJson);
+        if (previouslySettled == 0)
+        {
+            var downgrade = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync("20261120205806_MarketMakingReportedCosts"));
+            Assert.Contains("Unpaid legacy football results", downgrade.MessageText);
+            await db.Database.MigrateAsync();
+        }
+        Assert.Empty(await EfMarketSettlementService.LoadEligibleMarketIdsAsync(db, clock.GetUtcNow(), 20, default));
+        foreach (var id in marketIds.Skip(previouslySettled))
+        {
+            Assert.Equal("football_protocol_required", (await Assert.ThrowsAsync<DomainException>(() => settlement.SettleAsync(id))).Message);
+            var oldWorker = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE markets SET \"Status\"='Settled' WHERE \"Id\"={id}"));
+            Assert.Equal("ck_legacy_football_payout_protocol", oldWorker.ConstraintName);
+        }
+        foreach (var id in marketIds)
+        {
+            var view = (await service.GetAsync(id, default))!;
+            Assert.True(view.CanPropose);
+            Assert.True(view.ReviewsPriorResult);
+        }
+        var proposal = await service.ProposeAsync(matchId, new FootballProtocolRequest(1, 1, "https://league.example/official"),
+            proposer.Id, default);
+        await Assert.ThrowsAsync<DomainException>(() => service.ConfirmAsync(matchId, proposal, proposer.Id, default));
+        (await db.PlatformSafetyStates.SingleAsync()).StopForReconciliationDrift(marketIds[0], ["test drift"], clock.GetUtcNow());
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<DomainException>(() => service.ConfirmAsync(matchId, proposal, reviewer.Id, default));
+        Assert.Empty(await db.Set<ResolutionCorrection>().ToListAsync());
+        (await db.PlatformSafetyStates.SingleAsync()).Recover(reviewer.Id, "Test reconciliation completed", clock.GetUtcNow());
+        await db.SaveChangesAsync();
+        if (compensationAtoms > 0)
+        {
+            var partialFunding = previouslySettled == 3 ? MarketConstants.PayoutAtoms : 0;
+            if (partialFunding > 0)
+            {
+                (await db.WalletAccounts.SingleAsync(w => w.Kind == WalletAccountKind.Treasury)).Credit(partialFunding, clock.GetUtcNow());
+                await db.SaveChangesAsync();
+            }
+            await Assert.ThrowsAsync<DomainException>(() => service.ConfirmAsync(matchId, proposal, reviewer.Id, default));
+            Assert.False(await db.Set<ResolutionCorrection>().AnyAsync());
+            Assert.False(await db.Set<ResolutionIncident>().AnyAsync());
+            Assert.Null((await db.Set<FootballProtocol>().AsNoTracking().SingleAsync()).ConfirmedAt);
+            var treasury = await db.WalletAccounts.SingleAsync(w => w.Kind == WalletAccountKind.Treasury);
+            Assert.Equal(partialFunding, treasury.AvailableAtoms);
+            treasury.Credit(compensationAtoms - partialFunding, clock.GetUtcNow());
+            await db.SaveChangesAsync();
+        }
+        var paidBefore = await db.WalletAccounts.AsNoTracking().Where(w => w.Kind == WalletAccountKind.User).ToDictionaryAsync(w => w.Id, w => w.AvailableAtoms);
+        await service.ConfirmAsync(matchId, proposal, reviewer.Id, default);
+        await service.ConfirmAsync(matchId, proposal, reviewer.Id, default);
+        var revised = await db.Set<ResolutionCorrection>().AsNoTracking().ToListAsync();
+        Assert.Equal(3, revised.Count);
+        var confirmed = (await service.GetAsync(marketIds[0], default))!;
+        Assert.False(confirmed.CanPropose);
+        Assert.True(confirmed.ReviewsPriorResult);
+        Assert.All(revised, r => Assert.Equal(clock.GetUtcNow(), r.ConfirmedAt));
+        Assert.Equal(compensationAtoms, revised.Sum(r => r.CompensationAtoms));
+        Assert.Equal(compensationAtoms, await db.Set<ResolutionCompensationPayment>().SumAsync(p => (long?)p.PaidAtoms) ?? 0);
+        var paidAfter = await db.WalletAccounts.AsNoTracking().Where(w => w.Kind == WalletAccountKind.User)
+            .ToDictionaryAsync(w => w.Id, w => w.AvailableAtoms);
+        Assert.Equal(previouslySettled == 3 ? MarketConstants.PayoutAtoms : 0, paidAfter[participants[0].Id] - paidBefore[participants[0].Id]);
+        Assert.Equal(previouslySettled >= 1 ? MarketConstants.PayoutAtoms : 0, paidAfter[participants[1].Id] - paidBefore[participants[1].Id]);
+        Assert.Equal(0, (await db.WalletAccounts.AsNoTracking().SingleAsync(w => w.Kind == WalletAccountKind.Treasury)).AvailableAtoms);
+        Assert.Equal(FootballMatchWinner.Draw, (await db.FootballMatches.AsNoTracking().SingleAsync()).Result);
+        foreach (var row in await db.MarketResolutions.AsNoTracking().ToListAsync()) Assert.Equal(originalRows[row.Id], row.EvidenceJson);
+        foreach (var id in marketIds.Skip(previouslySettled)) await Assert.ThrowsAsync<DomainException>(() => settlement.SettleAsync(id));
+        clock.Advance(MarketResolution.SettlementChallengeWindow);
+        Assert.Equal(3 - previouslySettled, (await EfMarketSettlementService.LoadEligibleMarketIdsAsync(db, clock.GetUtcNow(), 20, default)).Count);
+        foreach (var id in marketIds.Skip(previouslySettled)) Assert.Equal(MarketConstants.PayoutAtoms, (await settlement.SettleAsync(id)).PaidAtoms);
+        Assert.All(await db.Markets.AsNoTracking().ToListAsync(), m => Assert.Equal(MarketStatus.Settled, m.Status));
+        Assert.True((await settlement.SettleAsync(marketIds[0])).AlreadyTerminal);
+    }
+
+    [Fact]
+    public async Task Publication_commits_the_three_markets_and_their_original_odds_together()
+    {
+        await using var database = await FootballOddsDatabase.TryCreateAsync();
+        if (database is null) return;
+        await using var db = database.CreateDbContext();
+        await SeedAutomationPlatformAsync(db);
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE FUNCTION fail_test_odds_write() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'test odds evidence write unavailable'; END $$;
+            CREATE TRIGGER test_odds_write BEFORE INSERT ON football_odds_quotes
+                FOR EACH ROW EXECUTE FUNCTION fail_test_odds_write();
+            """);
+        var clock = new MutableClock(Now);
+        var fixtures = new CoordinatedFootballOddsProvider([Fixture()], Quotes(), expectedEventFetches: 1);
+        fixtures.ReleaseEventFetches();
+        var service = CreateService(db, fixtures, clock);
+        var failed = await service.RunSyncCycleAsync();
+        Assert.Equal(1, failed.Failed);
+        Assert.False(await db.Markets.AnyAsync());
+        Assert.False(await db.Events.AnyAsync());
+        Assert.False(await db.OutboxMessages.AnyAsync());
+        await db.Database.ExecuteSqlRawAsync("DROP TRIGGER test_odds_write ON football_odds_quotes");
+        clock.Advance(TimeSpan.FromMinutes(30));
+        var recovered = await service.RunSyncCycleAsync();
+        Assert.Equal(1, recovered.MarketGroupsCreated);
+        Assert.Equal(3, recovered.OddsQuotesStored);
+        Assert.Equal(3, await db.FootballMatchMarkets.CountAsync());
+        Assert.Equal(3, await db.FootballOddsQuotes.CountAsync());
+    }
+
+    [Fact]
+    public async Task Old_worker_cannot_insert_an_unqualified_live_final_during_rollout()
+    {
+        await using var database = await FootballOddsDatabase.TryCreateAsync();
+        if (database is null) return;
+        await using var db = database.CreateDbContext();
+        await SeedAutomationPlatformAsync(db);
+        var (_, _, marketIds) = await SeedMatchWithMarketsAsync(db, FootballMatchStatus.AwaitingScore);
+        var market = await db.Markets.Include(m => m.Outcomes).SingleAsync(m => m.Id == marketIds[0]);
+        var actor = await db.AdminAccounts.Select(a => a.Id).SingleAsync();
+        var outcomes = market.Outcomes.OrderBy(o => o.SortOrder).ToArray();
+        var legacy = MarketResolution.Propose(market.Id, ResolutionMethod.OddsApiScores, outcomes[0].Id, actor,
+            """{"HomeScore":2,"AwayScore":1,"Confirmations":2}""", null, Kickoff.AddHours(2));
+        legacy.AddPayout(outcomes[0].Id, MarketConstants.PayoutAtoms);
+        legacy.AddPayout(outcomes[1].Id, 0);
+        legacy.Confirm(Kickoff.AddHours(2));
+        db.MarketResolutions.Add(legacy);
+        var rejected = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        Assert.Equal(PostgresErrorCodes.CheckViolation, Assert.IsType<PostgresException>(rejected.InnerException).SqlState);
+        Assert.False(await db.MarketResolutions.AsNoTracking().AnyAsync());
+    }
+
+    private static async Task WaitForLockAsync(FootballOddsDatabase database, string application)
+    {
+        await using var connection = database.OpenConnection();
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("""
+            SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                WHERE datname = current_database() AND application_name = @application AND wait_event_type = 'Lock')
+            """, connection);
+        command.Parameters.AddWithValue("application", application);
+        for (var i = 0; i < 200; i++)
+        {
+            if ((bool)(await command.ExecuteScalarAsync())!) return;
+            await Task.Delay(25);
+        }
+        Assert.Fail($"The football transaction {application} did not wait for its expected lock.");
+    }
+
     private static async Task<bool> HasGrantedAdvisoryLockAsync(
         FootballOddsDatabase database,
         string applicationNamePrefix)
@@ -535,9 +926,12 @@ public sealed class PostgresFootballOddsSchemaTests
     {
         private readonly TaskCompletionSource _scoreFetchEntered =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _releaseScoreFetch = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public string Name => "mock";
+        public bool SuppliesRegulationTimeScores => true;
         public Task ScoreFetchEntered => _scoreFetchEntered.Task;
+        public void ReleaseScoreFetch() => _releaseScoreFetch.TrySetResult();
 
         public Task<FootballEventsFetchResult> FetchEventsAsync(
             string sportKey, CancellationToken cancellationToken = default) =>
@@ -547,21 +941,23 @@ public sealed class PostgresFootballOddsSchemaTests
             string sportKey, IReadOnlyList<string> eventIds, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Stall race must not fetch football odds.");
 
-        public Task<FootballScoresFetchResult> FetchConfirmedScoresAsync(
+        public async Task<FootballScoresFetchResult> FetchConfirmedScoresAsync(
             string sportKey, IReadOnlyList<string> eventIds, int daysFrom, CancellationToken cancellationToken = default)
         {
             _scoreFetchEntered.TrySetResult();
-            return Task.FromResult(FootballScoresFetchResult.Available(
+            await _releaseScoreFetch.Task.WaitAsync(cancellationToken);
+            return FootballScoresFetchResult.Available(
             [
                 new FootballScoreEntry(ExternalId, "soccer_germany_bundesliga", "Bayern Munich", "Borussia Dortmund",
                     false, null, null, null)
-            ], "mock://scores", "mock://scores#verify", 2, 498, 2));
+            ], "mock://scores", "mock://scores#verify", 2, 498, 2);
         }
     }
 
     private sealed class CompletedScoreProvider : IFootballOddsProvider
     {
         public string Name => "mock";
+        public bool SuppliesRegulationTimeScores => true;
 
         public Task<FootballEventsFetchResult> FetchEventsAsync(
             string sportKey, CancellationToken cancellationToken = default) =>
@@ -583,6 +979,7 @@ public sealed class PostgresFootballOddsSchemaTests
     private sealed class UnusedFootballOddsProvider : IFootballOddsProvider
     {
         public string Name => "mock";
+        public bool SuppliesRegulationTimeScores => true;
 
         public Task<FootballEventsFetchResult> FetchEventsAsync(string sportKey, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Disabled close must not fetch football events.");
@@ -607,6 +1004,7 @@ public sealed class PostgresFootballOddsSchemaTests
         private int _scoreFetches;
 
         public string Name => "mock";
+        public bool SuppliesRegulationTimeScores => true;
         public Task FirstScoreFetchEntered => _firstScoreFetchEntered.Task;
         public Task AllScoreFetchesEntered => _allScoreFetchesEntered.Task;
 
@@ -648,7 +1046,8 @@ public sealed class PostgresFootballOddsSchemaTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _eventFetches;
 
-        public string Name => "mock";
+        public string Name { get; init; } = "mock";
+        public bool SuppliesRegulationTimeScores => true;
         public int EventFetches => Volatile.Read(ref _eventFetches);
         public Task AllEventFetchesEntered => _allEventFetchesEntered.Task;
 

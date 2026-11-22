@@ -82,6 +82,12 @@ internal sealed partial class EfAutomaticTradingControlService(PredictionMarketD
         var affectedIds = markets.Select(x => x.Market.Id).ToArray();
         var states = await db.AutomaticMarketStates.Where(x => affectedIds.Contains(x.MarketId)).ToDictionaryAsync(x => x.MarketId, ct);
         var activating = NeedsConfirmation(beforeScope, scopeOptions);
+        var recovering = request.ConfirmActivation && scopeOptions.TradingMode == "Automatic" && scopeOptions.AutomaticEnabled &&
+            (beforeScope.TradingMode != "Automatic" || !beforeScope.AutomaticEnabled);
+        if (recovering && await db.Set<AutomaticLossStop>().SingleOrDefaultAsync(x => x.ScopeKey == key, ct) is { } stop)
+            db.Remove(stop);
+        var enteringUnfundedScope = false;
+        var hasFundedBinary = false;
         var leavingClassic = new List<Guid>();
         foreach (var row in markets)
         {
@@ -92,10 +98,25 @@ internal sealed partial class EfAutomaticTradingControlService(PredictionMarketD
             if (old.TradingMode == "ClassicMm" && options.TradingMode != "ClassicMm")
                 leavingClassic.Add(row.Market.Id);
             states.TryGetValue(row.Market.Id, out var state);
+            if (recovering && state?.StopReason is { } reason && AutomaticLossLimits.IsStop(reason) &&
+                AutomaticLossLimits.KeyFor(reason, row.CategoryId, row.Market.Id) == key)
+                state.SetStatus("Disabled", null, now);
+            if (row.Market.Status is not (MarketStatus.Open or MarketStatus.Scheduled or MarketStatus.Suspended) ||
+                row.Market.TradingEndedAt.HasValue || (row.Market.TradingClosesAt ?? row.Market.ClosesAt) <= now) continue;
             if (options.TradingMode == "Automatic")
             {
                 var outcomeIds = await db.Outcomes.Where(x => x.MarketId == row.Market.Id)
                     .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).Select(x => x.Id).ToArrayAsync(ct);
+                if (request.Scope != "Market")
+                {
+                    if (outcomeIds.Length != 2) continue;
+                    if (!await db.MarketMakerCapitals.AnyAsync(c => c.MarketId == row.Market.Id && c.ReturnedAt == null, ct))
+                    {
+                        enteringUnfundedScope |= old.TradingMode != "Automatic" && options.AutomaticEnabled;
+                        continue;
+                    }
+                    hasFundedBinary = true;
+                }
                 if (outcomeIds.Length != 2) throw new DomainException("automatic_binary_market_required");
                 if (old.TradingMode != "Automatic" || (!old.AutomaticEnabled && options.AutomaticEnabled))
                 {
@@ -117,12 +138,15 @@ internal sealed partial class EfAutomaticTradingControlService(PredictionMarketD
                     if (ownsPositions) throw new DomainException("automatic_lmsr_state_in_use");
                     state.Reconfigure(options.LmsrB, options.InitialYesPriceAtoms, now);
                 }
+                if (AutomaticLossLimits.IsStop(state.StopReason)) continue;
                 if (options.TradingMode != "Automatic" || !options.AutomaticEnabled)
                     state.SetStatus("Disabled", "automatic_disabled", now);
                 else if ((old.TradingMode != "Automatic" || !old.AutomaticEnabled) && options.AutoMmActivation)
                     state.SetStatus("Active", null, now);
             }
         }
+        if (enteringUnfundedScope && !hasFundedBinary && beforeScope.TradingMode != "Automatic")
+            throw new DomainException("automatic_capital_required");
         if (activating)
         {
             if (!request.ConfirmActivation) throw new DomainException("automatic_activation_confirmation_required");
@@ -235,6 +259,10 @@ internal sealed partial class EfAutomaticTradingControlService(PredictionMarketD
         var markets = await (from m in db.Markets.AsNoTracking() join e in db.Events on m.EventId equals e.Id
                              orderby m.CreatedAt descending select new { Market = m, e.CategoryId }).ToArrayAsync(ct);
         var states = await db.AutomaticMarketStates.AsNoTracking().ToDictionaryAsync(x => x.MarketId, ct);
+        var lossStops = await db.Set<AutomaticLossStop>().AsNoTracking().ToDictionaryAsync(x => x.ScopeKey, x => x.Reason, ct);
+        foreach (var row in markets)
+            if (states.GetValueOrDefault(row.Market.Id)?.StopReason is { } reason && AutomaticLossLimits.IsStop(reason))
+                lossStops.TryAdd(AutomaticLossLimits.KeyFor(reason, row.CategoryId, row.Market.Id), reason);
         var capitals = await db.MarketMakerCapitals.AsNoTracking().ToDictionaryAsync(x => x.MarketId, ct);
         var capitalCash = await (from c in db.MarketMakerCapitals.AsNoTracking() join w in db.WalletAccounts on c.AccountId equals w.Id
                                  select new { c.MarketId, Cash = w.AvailableAtoms + w.ReservedAtoms + c.ReturnedAtoms })
@@ -266,10 +294,12 @@ internal sealed partial class EfAutomaticTradingControlService(PredictionMarketD
                          select new { MarketId = g.Key, Pnl = g.Sum(x => x.RealizedPnlAtoms ?? 0) }).ToDictionaryAsync(x => x.MarketId, x => x.Pnl, ct);
         var views = markets.Select(row =>
         {
-            var m = row.Market; var policy = AutomaticMarketPolicy.Resolve(baseline, profiles, row.CategoryId, m.Id); var o = policy.Options;
+            var m = row.Market;
+            var binary = outcomes.Where(x => x.MarketId == m.Id).ToArray();
+            var policy = AutomaticMarketPolicy.ForOutcomeCount(AutomaticMarketPolicy.Resolve(baseline, profiles, row.CategoryId, m.Id), binary.Length);
+            var o = policy.Options;
             var state = states.GetValueOrDefault(m.Id); var capital = capitals.GetValueOrDefault(m.Id);
             var risk = risks.GetValueOrDefault(m.Id); var u = usage.GetValueOrDefault(m.Id); var blockers = new List<string>();
-            var binary = outcomes.Where(x => x.MarketId == m.Id).ToArray();
             if (o.TradingMode == "Automatic")
             {
                 if (!RuntimeEnabled) blockers.Add("automatic_runtime_disabled");
@@ -282,20 +312,22 @@ internal sealed partial class EfAutomaticTradingControlService(PredictionMarketD
                     blockers.Add("automatic_positive_limits_required");
                 if (safety?.IsStopped == true) blockers.Add("mm_platform_stopped");
                 if (!m.AcceptsOrdersAt(now)) blockers.Add("automatic_market_not_tradeable");
+                foreach (var key in new[] { "Global", AutomaticTradingProfile.Key("Category", row.CategoryId), AutomaticTradingProfile.Key("Market", m.Id) })
+                    if (lossStops.TryGetValue(key, out var stop)) blockers.Add(stop);
                 if (state?.StopReason is { } reason && !blockers.Contains(reason)) blockers.Add(reason);
             }
             var yesId = state?.YesOutcomeId ?? binary.FirstOrDefault()?.Id;
             var noId = state?.NoOutcomeId ?? binary.Skip(1).FirstOrDefault()?.Id;
             var yesResult = risk?.Risk.Outcomes.FirstOrDefault(x => x.OutcomeId == yesId)?.ProfitLossAtoms ?? 0;
             var noResult = risk?.Risk.Outcomes.FirstOrDefault(x => x.OutcomeId == noId)?.ProfitLossAtoms ?? 0;
-            if (m.Status == MarketStatus.Settled && capital is not null)
+            if (m.Status is (MarketStatus.Settled or MarketStatus.Cancelled) && capital is not null)
                 yesResult = noResult = checked(capitalCash.GetValueOrDefault(m.Id) - capital.FundedAtoms);
             var yes = state is null ? o.InitialYesPriceAtoms : (int)Math.Round(10000 * LmsrQuoteEngine.YesProbability(state.B,
                 state.InitialYesPriceBps, state.NetYesContracts, state.NetNoContracts));
             var mmStatus = o.TradingMode != "Automatic" || !o.AutomaticEnabled ? "Disabled" :
                 blockers.Any(x => x is "automatic_runtime_disabled" or "automatic_kill_switch" or "automatic_category_disabled" or
                     "mm_platform_stopped" or "automatic_market_not_tradeable") ? "Disabled" :
-                capital is null ? "RiskLimited" : state?.Status ?? "Active";
+                capital is null || blockers.Any(AutomaticLossLimits.IsStop) ? "RiskLimited" : state?.Status ?? "Active";
             if (o.TradingMode == "ClassicMm" && classicConfigs.TryGetValue(m.Id, out var config) && config.Enabled &&
                 !config.KillSwitch && classicRuntime.Enabled && classicSettings?.Mode == SystemTradingSettings.ExchangeWithMm &&
                 classicCategories.GetValueOrDefault(row.CategoryId)?.Enabled == true && m.AcceptsOrdersAt(now) && safety?.IsStopped != true)

@@ -57,13 +57,13 @@ export function AutomaticMarketMakingControl({ initial, classic, mockMode }: { i
     catch (failure) { if (version === readVersion.current) setError(failure instanceof Error ? failure.message : "Не удалось обновить Automatic."); }
   }
   async function save(input: AutomaticSettingsRequest) {
-    if (saving.current) return;
+    if (saving.current) throw new Error("Дождитесь завершения текущей операции.");
     saving.current = true; ++readVersion.current; setBusy(true); setError(""); setNotice("");
-    try { const next = mockMode ? applyMockAutomaticSettings(snapshot, input) : await updateAutomaticMarketMaking(input); setSnapshot(next); setNotice("Настройки Automatic сохранены."); }
+    try { const next = mockMode ? applyMockAutomaticSettings(snapshot, input) : await updateAutomaticMarketMaking(input); setSnapshot(next); setNotice("Настройки Automatic сохранены."); setHistoryRevision(value => value + 1); }
     finally { saving.current = false; setBusy(false); }
   }
   async function fund(marketId: string, input: AutomaticFundingRequest) {
-    if (saving.current) return;
+    if (saving.current) throw new Error("Дождитесь завершения текущей операции.");
     saving.current = true; ++readVersion.current; setBusy(true); setError(""); setNotice("");
     try { const next = mockMode ? applyMockAutomaticFunding(snapshot, marketId, input) : await fundAutomaticMarketMaking(marketId, input); setSnapshot(next); setNotice("Капитал Smart MM выделен."); }
     finally { saving.current = false; setBusy(false); }
@@ -102,7 +102,7 @@ export function AutomaticMarketMakingControl({ initial, classic, mockMode }: { i
 function FundingForm({ snapshot, market, busy, onFund }: { snapshot: AutomaticSnapshot; market: AutomaticMarket; busy: boolean; onFund: (marketId: string, input: AutomaticFundingRequest) => Promise<void> }) {
   const { t, locale } = useAdminI18n();
   const [capital, setCapital] = useState(""); const [loss, setLoss] = useState(""); const [sets, setSets] = useState(""); const [reason, setReason] = useState(""); const [confirmed, setConfirmed] = useState(false); const [error, setError] = useState("");
-  const operation = useRef<string | null>(null);
+  const operation = useRef<AutomaticFundingRequest | null>(null);
   const disabled = busy || !snapshot.canManage || !snapshot.runtimeEnabled || market.status !== "Active" || (market.tradingMode === "ClassicMm" && market.mmStatus === "Active");
   function changed() { operation.current = null; setConfirmed(false); setError(""); }
   async function submit() {
@@ -110,8 +110,9 @@ function FundingForm({ snapshot, market, busy, onFund }: { snapshot: AutomaticSn
       setError("");
       const capitalAtoms = mmVusdToAtoms(capital); const maxLossAtoms = mmVusdToAtoms(loss);
       if (!confirmed || capitalAtoms <= 0 || maxLossAtoms < 0 || maxLossAtoms > capitalAtoms || !/^\d+$/.test(sets) || !Number.isSafeInteger(Number(sets)) || Number(sets) * 10_000 > capitalAtoms || reason.trim().length < 5) throw new Error("Проверьте капитал, лимит потерь, полные наборы и причину");
-      operation.current ??= crypto.randomUUID();
-      await onFund(market.marketId, { expectedRevision: snapshot.revision, operationId: operation.current, capitalAtoms, maxLossAtoms, completeSets: Number(sets), reason: reason.trim() });
+      operation.current ??= { expectedRevision: snapshot.revision, operationId: crypto.randomUUID(), capitalAtoms, maxLossAtoms, completeSets: Number(sets), reason: reason.trim() };
+      await onFund(market.marketId, operation.current);
+      operation.current = null;
       setConfirmed(false);
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Не удалось выделить капитал Smart MM."); }
   }

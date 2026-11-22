@@ -60,19 +60,22 @@ public static partial class WhiteLabelEndpoints
             if (scope.IsPlatform) return Results.Ok(await LoadWhiteLabelsAsync(db, ct));
             var rows = await LoadAdminRowsAsync(db.WhiteLabels.AsNoTracking().Where(x => x.Id == scope.WhiteLabelId), db, ct);
             return Results.Ok(new AdminWhiteLabelListResponse(rows.Count, MaximumListSize, rows));
-        });
-        admin.MapGet("/whitelabels/{id:guid}", GetAdminWhiteLabelAsync).AddEndpointFilter(OwnWhiteLabelOnly);
-        admin.MapPost("/whitelabels", CreateWhiteLabelAsync)
+        }).AddEndpointFilter(RequireBrandRead);
+        admin.MapGet("/whitelabels/{id:guid}", GetAdminWhiteLabelAsync).AddEndpointFilter(RequireBrandRead).AddEndpointFilter(OwnWhiteLabelOnly);
+        admin.MapPost("/whitelabels", (WhiteLabelRequest request, PredictionMarketDbContext db, TimeProvider clock, ClaimsPrincipal principal, CancellationToken ct) =>
+            CreateWhiteLabelAsync(request, db, clock, ct, principal.GetUserId()))
             .RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.PlatformWhiteLabels).RequireAntiforgery();
-        admin.MapPut("/whitelabels/{id:guid}", UpdateWhiteLabelAsync)
+        admin.MapPut("/whitelabels/{id:guid}", (Guid id, WhiteLabelUpdateRequest request, ClaimsPrincipal principal,
+            PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct) =>
+            UpdateWhiteLabelAsync(id, request, db, clock, ct, AdminScope.From(principal).IsSuperAdmin, principal.GetUserId()))
             .RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.WhiteLabelSettingsManage)
-            .AddEndpointFilter(OwnWhiteLabelOnly).AddEndpointFilter(PublicationSuperAdminOnly).RequireAntiforgery();
+            .RequireAntiforgery().AddEndpointFilter(OwnWhiteLabelOnly).AddEndpointFilter(PublicationSuperAdminOnly);
         admin.MapPost("/whitelabels/{id:guid}/colorschemes", SaveColorSchemeAsync)
             .RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.WhiteLabelSettingsManage)
-            .AddEndpointFilter(OwnWhiteLabelOnly).RequireAntiforgery();
-        admin.MapPost("/whitelabels/{id:guid}/disable", DisableWhiteLabelAsync).RequireAuthorization(AuthPolicies.SuperAdmin)
-            .AddEndpointFilter(CancelOrdersAfterDeactivation).RequireAntiforgery();
-        admin.MapPost("/whitelabels/{id:guid}/enable", EnableWhiteLabelAsync).RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
+            .RequireAntiforgery().AddEndpointFilter(OwnWhiteLabelOnly);
+        admin.MapPost("/whitelabels/{id:guid}/disable", (Guid id, PredictionMarketDbContext db, TimeProvider clock, ClaimsPrincipal principal, CancellationToken ct) => SetVisibilityAsync(id, true, db, clock, ct, principal.GetUserId())).RequireAuthorization(AuthPolicies.SuperAdmin)
+            .RequireAntiforgery().AddEndpointFilter(CancelOrdersAfterDeactivation);
+        admin.MapPost("/whitelabels/{id:guid}/enable", (Guid id, PredictionMarketDbContext db, TimeProvider clock, ClaimsPrincipal principal, CancellationToken ct) => SetVisibilityAsync(id, false, db, clock, ct, principal.GetUserId())).RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
         WhiteLabelCatalogAccessEndpoints.Map(admin);
         return endpoints;
     }
@@ -160,23 +163,36 @@ public static partial class WhiteLabelEndpoints
 
     // ---------------------------------------------------------------- self-service constructor
 
+    private static ValueTask<object?> RequireBrandRead(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    {
+        var scope = AdminScope.From(context.HttpContext.User);
+        return scope.Has(PredictionMarket.Domain.Administration.AdminPermissions.PlatformWhiteLabels) ||
+            scope.Has(PredictionMarket.Domain.Administration.AdminPermissions.WhiteLabelSettingsManage) ||
+            scope.Has(PredictionMarket.Domain.Administration.AdminPermissions.MarketVisibilityManage)
+            ? next(context) : ValueTask.FromResult<object?>(Results.Forbid());
+    }
+
     internal static async Task<IResult> CreateDraftAsync(WhiteLabelDraftRequest request, ClaimsPrincipal principal,
         PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var ownerUserId = principal.GetUserId();
+        foreach (var url in new[] { request.LogoUrl, request.LogoDarkUrl, request.FaviconUrl }.Where(x => !string.IsNullOrEmpty(x)))
+            if (!url!.StartsWith("/api/media/white-labels/", StringComparison.Ordinal) ||
+                !PredictionMarket.Application.Media.MediaObjectNameValidator.TryValidate(url["/api/media/".Length..], out _))
+                return Results.BadRequest(new { error = "invalid_asset_url" });
         var rejection = ValidateSchemes(request.ColorSchemes);
         if (rejection is not null) return rejection;
 
         await using var transaction = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct) : null;
-        // Serialize the count and insert for this author using the existing user row, not a new advisory namespace.
-        // No existing brand row is locked on this path, so this cannot reverse the trading/user lock order.
-        if (db.Database.IsRelational())
-            await db.Users.FromSqlRaw("SELECT * FROM users WHERE \"Id\" = {0} FOR UPDATE", ownerUserId)
-                .AsNoTracking().SingleAsync(ct);
-
-        var kept = await db.WhiteLabels
-            .CountAsync(x => x.OwnerUserId == ownerUserId && x.Status == WhiteLabelStatus.Draft, ct);
+        var loginId = await db.Users.AsNoTracking().Where(u => u.Id == ownerUserId).Select(u => (Guid?)u.AccountId).SingleOrDefaultAsync(ct);
+        if (db.Database.IsNpgsql())
+        {
+            if (loginId is null) return Results.Unauthorized();
+            await db.Accounts.FromSqlInterpolated($"""SELECT * FROM accounts WHERE "Id" = {loginId.Value} FOR UPDATE""").AsNoTracking().SingleAsync(ct);
+        }
+        var kept = await db.WhiteLabels.CountAsync(x => x.Status == WhiteLabelStatus.Draft &&
+            (x.OwnerUserId == ownerUserId || db.Users.Any(u => u.Id == x.OwnerUserId && u.AccountId == loginId)), ct);
         if (kept >= MaximumDraftsPerUser)
             return Results.Conflict(new { error = "whitelabel_draft_limit_reached", limit = MaximumDraftsPerUser });
 
@@ -203,6 +219,10 @@ public static partial class WhiteLabelEndpoints
         PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var ownerUserId = principal.GetUserId();
+        foreach (var url in new[] { request.LogoUrl, request.LogoDarkUrl, request.FaviconUrl }.Where(x => !string.IsNullOrEmpty(x)))
+            if (!url!.StartsWith("/api/media/white-labels/", StringComparison.Ordinal) ||
+                !PredictionMarket.Application.Media.MediaObjectNameValidator.TryValidate(url["/api/media/".Length..], out _))
+                return Results.BadRequest(new { error = "invalid_asset_url" });
         var rejection = ValidateSchemes(request.ColorSchemes);
         if (rejection is not null) return rejection;
 
@@ -381,7 +401,7 @@ public static partial class WhiteLabelEndpoints
     /// active tenant begins serving a host to real visitors.
     /// </summary>
     internal static async Task<IResult> CreateWhiteLabelAsync(WhiteLabelRequest request, PredictionMarketDbContext db,
-        TimeProvider clock, CancellationToken ct)
+        TimeProvider clock, CancellationToken ct, Guid? actorId = null)
     {
         var slug = WhiteLabel.NormalizeSlug(request.Slug);
         var host = WhiteLabel.NormalizeHost(request.Host);
@@ -395,6 +415,7 @@ public static partial class WhiteLabelEndpoints
         whiteLabel.SetBranding(request.LogoUrl, request.LogoDarkUrl, request.FaviconUrl, request.SupportEmail, now);
         db.WhiteLabels.Add(whiteLabel);
 
+        if (actorId is { } actor) db.OutboxMessages.Add(AdminActionAudit.WhiteLabelAccess(actor, whiteLabel.Id, "create", "previous", whiteLabel.Status.ToString(), now));
         var conflict = await TrySaveAsync(db, ct);
         return conflict ?? Results.Created($"/api/whitelabels/{whiteLabel.Slug}",
             new WhiteLabelCreatedResponse(whiteLabel.Id, whiteLabel.Slug, whiteLabel.Status));
@@ -405,13 +426,15 @@ public static partial class WhiteLabelEndpoints
     /// starting state: a tenant that has been served cannot be rewound into a state where a host is optional.
     /// </summary>
     internal static async Task<IResult> UpdateWhiteLabelAsync(Guid id, WhiteLabelUpdateRequest request,
-        PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
+        PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct, bool mayPublish, Guid? actorId = null)
     {
         await using var transaction = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct) : null;
         await LockWhiteLabelAsync(db, id, ct);
         var whiteLabel = await db.WhiteLabels.SingleOrDefaultAsync(x => x.Id == id, ct);
         if (whiteLabel is null) return Results.NotFound();
+        if (!mayPublish && (request.Status != whiteLabel.Status || WhiteLabel.NormalizeHost(request.Host) != whiteLabel.Host))
+            return Results.Json(new { error = "whitelabel_publication_super_admin_only" }, statusCode: StatusCodes.Status403Forbidden);
         if (!Enum.IsDefined(request.Status))
             return Results.BadRequest(new { error = "unknown_whitelabel_status" });
         if (request.Status == WhiteLabelStatus.Draft && whiteLabel.Status != WhiteLabelStatus.Draft)
@@ -431,6 +454,7 @@ public static partial class WhiteLabelEndpoints
         if (request.Status == WhiteLabelStatus.Active) whiteLabel.Activate(now);
         else if (request.Status == WhiteLabelStatus.Suspended) whiteLabel.Suspend(now);
 
+        if (actorId is { } actor) db.OutboxMessages.Add(AdminActionAudit.WhiteLabelAccess(actor, whiteLabel.Id, "update", "previous", whiteLabel.Status.ToString(), now));
         var conflict = await TrySaveAsync(db, ct);
         if (conflict is null && transaction is not null) await transaction.CommitAsync(ct);
         return conflict ?? Results.NoContent();
@@ -483,7 +507,7 @@ public static partial class WhiteLabelEndpoints
         CancellationToken ct) => SetVisibilityAsync(id, disabled: false, db, clock, ct);
 
     private static async Task<IResult> SetVisibilityAsync(Guid id, bool disabled, PredictionMarketDbContext db,
-        TimeProvider clock, CancellationToken ct)
+        TimeProvider clock, CancellationToken ct, Guid? actorId = null)
     {
         await using var transaction = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct) : null;
@@ -498,6 +522,7 @@ public static partial class WhiteLabelEndpoints
         if (disabled) whiteLabel.Disable(now);
         else whiteLabel.Enable(now);
 
+        if (actorId is { } actor) db.OutboxMessages.Add(AdminActionAudit.WhiteLabelAccess(actor, whiteLabel.Id, "visibility", "previous", whiteLabel.Status.ToString(), now));
         var conflict = await TrySaveAsync(db, ct);
         if (conflict is null && transaction is not null) await transaction.CommitAsync(ct);
         return conflict ?? Results.Ok(new WhiteLabelVisibilityResponse(whiteLabel.Id, whiteLabel.DisabledAt));
@@ -680,6 +705,10 @@ public static partial class WhiteLabelEndpoints
         {
             await db.SaveChangesAsync(ct);
             return null;
+        }
+        catch (DbUpdateException error) when (error.InnerException is PostgresException { ConstraintName: "ck_brand_asset_retired" })
+        {
+            return Results.Conflict(new { error = "brand_asset_expired" });
         }
         catch (DbUpdateException error) when (UniqueViolationCode(error) is { } code)
         {

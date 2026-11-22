@@ -290,7 +290,7 @@ public sealed class PublicMarketContractTests : IClassFixture<WebApplicationFact
 
     private sealed class StaticMarketQueryService(MarketSummaryDto market) : IMarketQueryService
     {
-        public Task<IReadOnlyList<MarketSummaryDto>> GetMarketsAsync(CancellationToken cancellationToken = default) =>
+        public Task<IReadOnlyList<MarketSummaryDto>> GetMarketsAsync(CancellationToken cancellationToken = default, Guid? whiteLabelId = null) =>
             Task.FromResult<IReadOnlyList<MarketSummaryDto>>([market]);
 
         public Task<MarketSummaryDto?> GetMarketAsync(Guid marketId, CancellationToken cancellationToken = default) =>

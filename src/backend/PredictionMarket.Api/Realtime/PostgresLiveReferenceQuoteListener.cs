@@ -40,36 +40,39 @@ public sealed class PostgresLiveReferenceQuoteListener(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var delivery = DeliverLoopAsync(stoppingToken);
+        if (!options.Enabled) return;
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var listening = ReconnectAsync(lifetime.Token);
+        var delivering = DeliverLoopAsync(lifetime.Token);
+        await Task.WhenAny(listening, delivering);
+        await lifetime.CancelAsync();
+        try { await Task.WhenAll(listening, delivering); }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
+    }
+
+    private async Task ReconnectAsync(CancellationToken stoppingToken)
+    {
         var reconnectDelay = TimeSpan.FromSeconds(1);
-        try
+        while (!stoppingToken.IsCancellationRequested)
         {
-            while (!stoppingToken.IsCancellationRequested)
+            try
             {
-                try
-                {
-                    await ListenAsync(stoppingToken);
-                    reconnectDelay = TimeSpan.FromSeconds(1);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (Exception exception)
-                {
-                    logger.LogWarning(exception,
-                        "Live reference quote relay listener failed; reconnecting in {DelaySeconds} seconds",
-                        reconnectDelay.TotalSeconds);
-                    await Task.Delay(reconnectDelay, clock, stoppingToken);
-                    reconnectDelay = TimeSpan.FromSeconds(Math.Min(
-                        MaximumReconnectDelay.TotalSeconds, reconnectDelay.TotalSeconds * 2));
-                }
+                await ListenAsync(stoppingToken);
+                reconnectDelay = TimeSpan.FromSeconds(1);
             }
-        }
-        finally
-        {
-            try { await delivery; }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception exception)
+            {
+                logger.LogWarning(exception,
+                    "Live reference quote relay listener failed; reconnecting in {DelaySeconds} seconds",
+                    reconnectDelay.TotalSeconds);
+                await Task.Delay(reconnectDelay, clock, stoppingToken);
+                reconnectDelay = TimeSpan.FromSeconds(Math.Min(
+                    MaximumReconnectDelay.TotalSeconds, reconnectDelay.TotalSeconds * 2));
+            }
         }
     }
 

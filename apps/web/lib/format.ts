@@ -26,7 +26,7 @@ export function formatSignedPoints(value: number, locale: Locale): string {
 }
 
 export function formatContractPriceNumber(value: number, locale: Locale): string {
-  return new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
+  return new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(value);
 }
 
 export function formatContractPrice(value: number, locale: Locale): string {
@@ -35,4 +35,12 @@ export function formatContractPrice(value: number, locale: Locale): string {
 
 export function formatProbability(value: number): string {
   return `${Math.round(value)}%`;
+}
+
+export function marketsLabel(count: number, locale: "ru" | "en"): string {
+  if (locale === "en") return `${count} ${count === 1 ? "market" : "markets"}`;
+  const tens = count % 100;
+  const ones = count % 10;
+  const word = tens >= 11 && tens <= 14 ? "рынков" : ones === 1 ? "рынок" : ones >= 2 && ones <= 4 ? "рынка" : "рынков";
+  return `${count} ${word}`;
 }

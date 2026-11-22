@@ -7,6 +7,9 @@ import {
   type HubConnection,
 } from "@microsoft/signalr";
 import { useEffect, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
+import { browserApiFetch, browserApiPath } from "./browser-api";
+import { brandIdFromPath, whiteLabelToken } from "./white-label-path";
 import { createSequenceDeduper } from "./realtime-sequence";
 import {
   appendReferencePriceTick,
@@ -65,9 +68,13 @@ const reconnectDelays = [0, 2_000, 5_000, 10_000, 30_000];
 const noReferencePriceTrace: readonly ReferencePricePoint[] = [];
 const maxRecentTrades = 50;
 
-export function createConnection(): HubConnection {
+export function useRealtimeWhiteLabel(): string {
+  return whiteLabelToken(brandIdFromPath(usePathname()));
+}
+
+export function createConnection(whiteLabel: string): HubConnection {
   return new HubConnectionBuilder()
-    .withUrl("/hubs/market", { withCredentials: true })
+    .withUrl(`/hubs/market?whiteLabel=${encodeURIComponent(whiteLabel)}`, { withCredentials: true })
     .withAutomaticReconnect(reconnectDelays)
     .configureLogging(LogLevel.None)
     .build();
@@ -177,12 +184,16 @@ export function useMarketRealtime({
   referencePriceSymbol,
   initialOrderBooks,
   initialRecentTrades,
+  onMarketChange,
+  refreshOnTrade,
 }: {
   enabled: boolean;
   marketId: string;
   referencePriceSymbol?: string | null;
   initialOrderBooks: MarketOrderBooks;
   initialRecentTrades: RecentTrade[];
+  onMarketChange: () => void;
+  refreshOnTrade: boolean;
 }) {
   const validatedReferenceSymbol = realtimeReferencePriceSymbol(referencePriceSymbol);
   const [orderBooks, setOrderBooks] = useState(initialOrderBooks);
@@ -198,9 +209,11 @@ export function useMarketRealtime({
     enabled && validatedReferenceSymbol ? "connecting" : "disabled",
   );
   const [lastSequence, setLastSequence] = useState(0);
+  const whiteLabel = useRealtimeWhiteLabel();
   const [lastTradeSequence, setLastTradeSequence] = useState(0);
   const [historyRefreshRevision, setHistoryRefreshRevision] = useState(0);
-  const lastSequenceRef = useRef(0);
+  const onChangeRef = useRef(onMarketChange);
+  useEffect(() => { onChangeRef.current = onMarketChange; }, [onMarketChange]);
   const lastBookVersionRef = useRef(-1);
   const refreshRequestRef = useRef<((delay?: number) => void) | null>(null);
   if (referencePriceUpdate !== null && (
@@ -214,7 +227,7 @@ export function useMarketRealtime({
   useEffect(() => {
     if (!enabled) return;
 
-    const connection = createConnection();
+    const connection = createConnection(whiteLabel);
     let disposed = false;
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -222,12 +235,22 @@ export function useMarketRealtime({
     let fetchController: AbortController | undefined;
     let retryIndex = 0;
     let referenceRetryIndex = 0;
+    const acceptSequence = createSequenceDeduper();
+    let refreshAgain = false;
+    let pageTimer: ReturnType<typeof setTimeout> | undefined;
+    function schedulePageRefresh() {
+      if (pageTimer || disposed) return;
+      pageTimer = setTimeout(() => {
+        pageTimer = undefined;
+        if (!disposed) onChangeRef.current();
+      }, 250);
+    }
 
     const refreshSnapshot = async () => {
-      fetchController?.abort();
+      if (fetchController) { refreshAgain = true; return; }
       fetchController = new AbortController();
       try {
-        const response = await fetch(`/api/markets/${encodeURIComponent(marketId)}/book`, {
+        const response = await browserApiFetch(browserApiPath(`/markets/${encodeURIComponent(marketId)}/book`), {
           credentials: "include",
           cache: "no-store",
           headers: { Accept: "application/json" },
@@ -252,21 +275,30 @@ export function useMarketRealtime({
         if (!(error instanceof DOMException && error.name === "AbortError")) {
           // A transient REST failure must not tear down a healthy hub connection.
         }
+      } finally {
+        fetchController = undefined;
+        if (refreshAgain && !disposed) {
+          refreshAgain = false;
+          scheduleRefresh();
+        }
       }
     };
 
     const scheduleRefresh = (delay = 140) => {
-      if (refreshTimer) clearTimeout(refreshTimer);
-      refreshTimer = setTimeout(() => void refreshSnapshot(), delay);
+      if (refreshTimer || disposed) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = undefined;
+        void refreshSnapshot();
+      }, delay);
     };
     refreshRequestRef.current = scheduleRefresh;
 
     const onMarketEvent = (event: RealtimeEventEnvelope) => {
-      if (!Number.isSafeInteger(event.sequence) || event.sequence <= lastSequenceRef.current) return;
-      lastSequenceRef.current = event.sequence;
-      setLastSequence(event.sequence);
+      if (disposed || !acceptSequence(event.sequence)) return;
+      setLastSequence((previous) => Math.max(previous, event.sequence));
+      if (event.type !== "market.book-changed" && (event.type !== "market.trades" || refreshOnTrade)) schedulePageRefresh();
       if (event.type === "market.trades") {
-        setLastTradeSequence(event.sequence);
+        setLastTradeSequence((revision) => revision + 1);
         const nextTrades = mapTradeEvent(event.payload, event.sequence, marketId);
         if (nextTrades.length > 0) setRecentTrades((current) => mergeRecentTrades(current, nextTrades));
       }
@@ -336,6 +368,7 @@ export function useMarketRealtime({
         await joinReferenceSymbol();
         if (disposed) return;
         setHistoryRefreshRevision((revision) => revision + 1);
+        schedulePageRefresh();
         retryIndex = 0;
         setConnectionState("connected");
         scheduleRefresh(0);
@@ -363,6 +396,7 @@ export function useMarketRealtime({
         await joinReferenceSymbol();
         if (disposed) return;
         setHistoryRefreshRevision((revision) => revision + 1);
+        schedulePageRefresh();
         setConnectionState("connected");
         scheduleRefresh(0);
       } catch {
@@ -388,6 +422,7 @@ export function useMarketRealtime({
       if (refreshTimer) clearTimeout(refreshTimer);
       if (retryTimer) clearTimeout(retryTimer);
       if (referenceRetryTimer) clearTimeout(referenceRetryTimer);
+      if (pageTimer) clearTimeout(pageTimer);
       fetchController?.abort();
       refreshRequestRef.current = null;
       connection.off("marketEvent", onMarketEvent);
@@ -403,12 +438,12 @@ export function useMarketRealtime({
       };
       void stop();
     };
-  }, [enabled, marketId, validatedReferenceSymbol]);
+  }, [enabled, marketId, validatedReferenceSymbol, refreshOnTrade, whiteLabel]);
 
   return {
     orderBooks,
     recentTrades,
-    connectionState,
+    connectionState: enabled ? connectionState : "disabled" as RealtimeConnectionState,
     referenceConnectionState: enabled && validatedReferenceSymbol ? referenceConnectionState : "disabled" as RealtimeConnectionState,
     referencePricePoint: enabled
       && referencePriceUpdate?.marketId === marketId
@@ -428,6 +463,7 @@ export function useMarketRealtime({
 }
 
 export function usePrivateRealtime(enabled: boolean, refresh: () => void): RealtimeConnectionState {
+  const whiteLabel = useRealtimeWhiteLabel();
   const [connectionState, setConnectionState] = useState<RealtimeConnectionState>(enabled ? "connecting" : "disabled");
   const refreshRef = useRef(refresh);
 
@@ -438,7 +474,7 @@ export function usePrivateRealtime(enabled: boolean, refresh: () => void): Realt
   useEffect(() => {
     if (!enabled) return;
 
-    const connection = createConnection();
+    const connection = createConnection(whiteLabel);
     let disposed = false;
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -447,8 +483,9 @@ export function usePrivateRealtime(enabled: boolean, refresh: () => void): Realt
     const acceptSequence = createSequenceDeduper();
 
     const scheduleRefresh = () => {
-      if (refreshTimer) clearTimeout(refreshTimer);
+      if (refreshTimer || disposed) return;
       refreshTimer = setTimeout(() => {
+        refreshTimer = undefined;
         if (!disposed) refreshRef.current();
       }, 250);
     };
@@ -515,7 +552,7 @@ export function usePrivateRealtime(enabled: boolean, refresh: () => void): Realt
       connection.off("privateEvent", onPrivateEvent);
       void connection.stop();
     };
-  }, [enabled]);
+  }, [enabled, whiteLabel]);
 
-  return connectionState;
+  return enabled ? connectionState : "disabled";
 }

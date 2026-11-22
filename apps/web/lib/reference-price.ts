@@ -1,4 +1,4 @@
-import { browserApiPath } from "./browser-api";
+import { browserApiFetch, browserApiPath } from "./browser-api";
 
 const BINANCE_REST_URL = "https://data-api.binance.vision/api/v3/klines";
 const BINANCE_STREAM_URL = "wss://data-stream.binance.vision:443/ws";
@@ -330,7 +330,7 @@ export async function fetchBackendReferencePriceHistory(
   const duration = (RANGE_DURATION_MS as Record<string, number | undefined>)[range];
   if (!duration) throw new ReferencePriceError("Unsupported backend reference history range.");
   const fromTime = Math.floor(effectiveTo / (15 * 60 * 1_000)) * (15 * 60 * 1_000) - duration;
-  const response = await fetch(backendReferencePriceHistoryUrl(marketId, range, effectiveTo), {
+  const response = await browserApiFetch(backendReferencePriceHistoryUrl(marketId, range, effectiveTo), {
     credentials: "include",
     cache: "no-store",
     headers: { Accept: "application/json" },

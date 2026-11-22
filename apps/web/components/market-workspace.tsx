@@ -7,13 +7,14 @@ import { useSitePath } from "@/components/site-link";
 import { ArrowDown, ArrowUp, Check, ChevronDown, Info, Minus, Plus, Radio, RotateCcw, Zap } from "lucide-react";
 import { BrowserApiError, getAccountPositionCosts, placeOrder, type PlaceOrderInput } from "@/lib/browser-api";
 import { formatAtomAmount, formatContractPrice, formatProbability } from "@/lib/format";
-import { buyReserveAtoms, currentPositionCostAtoms, estimateFeeExecution, maximumTradingFeeAtoms, quantityWithinBuyBudget, type PositionCostQuote } from "@/lib/trading-fees";
+import { buyReserveAtoms, currentPositionCostAtoms, estimateFeeExecution, maximumTradingFeeAtoms, limitPriceFeeAtoms, quantityWithinBuyBudget, type PositionCostQuote } from "@/lib/trading-fees";
 import { useMarketRealtime, usePrivateRealtime, type RealtimeConnectionState } from "@/lib/realtime";
 import { sessionChangedEvent } from "@/lib/brand";
 import type { MarketDetail, MarketStatus, OrderSide, OrderTimeInForce, Outcome, TradingFeeProfile } from "@/lib/types";
 import { executableBookForOutcome, type ExecutableBook, marketAcceptsOrders, quickOrderHasNoFill, initialOutcomeId as resolveInitialOutcomeId } from "@/lib/market-trading";
 import { shouldShowConfirmedOutcomePresentation } from "@/lib/settled-display";
-import { effectiveOrderRules, normalizeOrderPrice, orderRuleError, protectedOrderPrice, type MarketOrderRules } from "@/lib/order-rules";
+import { effectiveOrderRules, normalizeOrderPrice, orderRuleError, protectedOrderPrice, ticketNumber, type MarketOrderRules } from "@/lib/order-rules";
+import { useSharedClock } from "./countdown";
 import { LocalDateTime } from "./local-date-time";
 import { useI18n } from "./i18n-provider";
 import { ProbabilityChart } from "./probability-chart";
@@ -157,13 +158,17 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
   const rules = effectiveOrderRules(marketRules);
   const simpleFee = tradingFees?.feeModel === "ExecutedNotional";
   const maximumOrderVusd = rules.maximumOrderAtoms / 10_000;
-  const priceDecimals = rules.priceTickAtoms >= 100 ? 2 : rules.priceTickAtoms >= 10 ? 3 : 4;
+  const priceDecimals = rules.priceTickAtoms % 100 === 0 ? 2 : rules.priceTickAtoms % 10 === 0 ? 3 : 4;
   const tick = rules.priceTickAtoms / 10_000;
   const [mode, setMode] = useState<TicketMode>(rules.tradingMode === "Automatic" ? "limit" : "quick");
   const [side, setSide] = useState<OrderSide>("buy");
-  const [limitPrice, setLimitPrice] = useState(normalizeOrderPrice(outcome.probability / 100, rules.priceTickAtoms));
-  const [quantity, setQuantity] = useState(25);
-  const [amount, setAmount] = useState(25);
+  const [priceText, setPriceText] = useState(() => normalizeOrderPrice(outcome.probability / 100, rules.priceTickAtoms).toFixed(priceDecimals));
+  const [quantityText, setQuantityText] = useState("25");
+  const [amountText, setAmountText] = useState("25");
+  const limitPrice = ticketNumber(priceText, 4);
+  const quantity = ticketNumber(quantityText, 0);
+  const amount = ticketNumber(amountText, 4);
+  const setLimitPrice = (value: number) => setPriceText(normalizeOrderPrice(value, rules.priceTickAtoms).toFixed(priceDecimals));
   const [guard, setGuard] = useState(0.02);
   const [timeInForce, setTimeInForce] = useState<OrderTimeInForce>("GTC");
   const [notice, setNotice] = useState("");
@@ -191,12 +196,12 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
     : rules.tradingMode === "Automatic"
     ? protectedOrderPrice(Math.round(immediatePrice * 10_000), Math.round(guard * 10_000), rules.priceTickAtoms, side)
     : normalizeOrderPrice(side === "buy" ? Math.min(0.99, immediatePrice + guard) : Math.max(0.01, immediatePrice - guard), rules.priceTickAtoms);
-  const quickQuantity = side === "buy" && guardedPrice && tradingFees
+  const quickQuantity = side === "buy" && amount <= maximumOrderVusd && guardedPrice && tradingFees
     ? quantityWithinBuyBudget(Math.round(amount * 10_000), Math.round(guardedPrice * 10_000), tradingFees)
     : side === "buy" ? 0 : quantity;
   const submitPrice = mode === "quick" ? guardedPrice : limitPrice;
   const submitQuantity = mode === "quick" ? quickQuantity : quantity;
-  const maximumQuantity = submitPrice === undefined ? 1 : Math.max(1, Math.floor(maximumOrderVusd / submitPrice));
+  const maximumQuantity = !submitPrice ? 1 : Math.max(1, Math.floor(maximumOrderVusd / submitPrice));
   const submitPriceAtoms = submitPrice === undefined ? undefined : Math.round(submitPrice * 10_000);
   const ruleError = orderRuleError(submitPriceAtoms, submitQuantity, rules);
   const automaticPreview = rules.tradingMode === "Automatic" && liveMode;
@@ -223,7 +228,8 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
   const showEstimate = mode === "quick" || automaticPreview;
   const displayedQuantity = showEstimate ? execution.filledQuantity : submitQuantity;
   const orderValueAtoms = showEstimate ? execution.grossAtoms : (submitPriceAtoms ?? 0) * submitQuantity;
-  const displayedFeeAtoms = showEstimate ? execution.feeAtoms : maximumFee;
+  const displayedFeeAtoms = showEstimate ? execution.feeAtoms : tradingFees && submitPriceAtoms !== undefined && !ruleError
+    ? limitPriceFeeAtoms(submitQuantity, submitPriceAtoms, tradingFees) : 0;
   const totalAtoms = orderValueAtoms + (side === "buy" ? displayedFeeAtoms : -displayedFeeAtoms);
   const payoutAtoms = side === "buy" ? displayedQuantity * 10_000 : 0;
   const estimateReady = !automaticPreview || !!estimate;
@@ -316,7 +322,9 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
       });
       setRetryIntent(null);
       setNoticeTone(result.filledQuantity > 0 ? "success" : "neutral");
-      if (result.filledQuantity === 0) {
+      if (result.selfTradePrevented) {
+        setNotice(t(`Совпадение с собственной заявкой остановило исполнение. Исполнено контрактов: ${result.filledQuantity}. Остаток снят.`, `Self-trade prevention stopped execution. Contracts filled: ${result.filledQuantity}. The remainder was cancelled.`));
+      } else if (result.filledQuantity === 0) {
         setNotice(result.status === "Cancelled" || result.status === "Expired"
           ? t("Сделка не состоялась: подходящей встречной цены не было. Резерв полностью освобождён.", "No trade occurred because no matching price was available. The reserve was fully released.")
           : t(`Заявка принята, сделок пока 0. В книге ожидает ${result.remainingQuantity} контрактов.`, `Order accepted with 0 trades so far. ${result.remainingQuantity} contracts are resting in the book.`));
@@ -327,6 +335,7 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
       } else {
         setNotice(t(`Сделка подтверждена: исполнено ${result.filledQuantity} контрактов.`, `Trade confirmed: ${result.filledQuantity} contracts filled.`));
       }
+      window.dispatchEvent(new Event(sessionChangedEvent));
       onOrderPlaced();
       if (rules.tradingMode === "Automatic") router.refresh();
       refreshPositionCost();
@@ -378,15 +387,15 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
             <div className="ticket-field">
               <div className="field-label"><label htmlFor="quick-amount">{t("Сколько использовать", "Amount to use")}</label><span>VUSD</span></div>
               <div className="number-control quick-amount-control">
-                <button type="button" aria-label={t("Уменьшить сумму", "Decrease amount")} onClick={() => setAmount((value) => normalizeAmount(value - 5, maximumOrderVusd))}><Minus size={17} /></button>
-                <input id="quick-amount" inputMode="decimal" value={amount} onChange={(event) => setAmount(normalizeAmount(Number(event.target.value.replace(",", ".")), maximumOrderVusd))} />
+                <button type="button" aria-label={t("Уменьшить сумму", "Decrease amount")} onClick={() => setAmountText(String(normalizeAmount(amount - 5, maximumOrderVusd)))}><Minus size={17} /></button>
+                <input id="quick-amount" inputMode="decimal" value={amountText} onChange={(event) => setAmountText(event.target.value)} />
                 <span>VUSD</span>
-                <button type="button" aria-label={t("Увеличить сумму", "Increase amount")} onClick={() => setAmount((value) => normalizeAmount(value + 5, maximumOrderVusd))}><Plus size={17} /></button>
+                <button type="button" aria-label={t("Увеличить сумму", "Increase amount")} onClick={() => setAmountText(String(normalizeAmount(amount + 5, maximumOrderVusd)))}><Plus size={17} /></button>
               </div>
-              <div className="quantity-presets">{[5, 10, 15, 25].map((value) => <button key={value} type="button" onClick={() => setAmount(value)}>{value}</button>)}</div>
+              <div className="quantity-presets">{[5, 10, 15, 25].map((value) => <button key={value} type="button" onClick={() => setAmountText(String(value))}>{value}</button>)}</div>
             </div>
           ) : (
-            <QuantityField quantity={quantity} setQuantity={setQuantity} maximum={maximumQuantity} maximumOrderVusd={maximumOrderVusd} />
+            <QuantityField text={quantityText} setText={setQuantityText} maximum={maximumQuantity} maximumOrderVusd={maximumOrderVusd} />
           )}
           <div className="tif-row">
             <span>{t("Защита цены", "Price protection")} <button type="button" className="info-button" title={t("Заявка не исполнится хуже указанной максимальной или минимальной цены.", "The order will not fill beyond the specified maximum or minimum price.")} aria-label={t("Что такое защита цены", "What is price protection?")}><Info size={14} /></button></span>
@@ -406,13 +415,13 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
           <div className="ticket-field">
             <div className="field-label"><label htmlFor="order-price">{t("Лимитная цена", "Limit price")}</label><span>{side === "buy" ? t("не выше", "at most") : t("не ниже", "at least")}</span></div>
             <div className="number-control">
-              <button type="button" aria-label={t("Уменьшить цену", "Decrease price")} onClick={() => setLimitPrice((value) => normalizeOrderPrice(value - tick, rules.priceTickAtoms))}><Minus size={17} /></button>
-              <input id="order-price" inputMode="decimal" value={limitPrice.toFixed(priceDecimals)} onChange={(event) => setLimitPrice(normalizeOrderPrice(Number(event.target.value.replace(",", ".")), rules.priceTickAtoms))} />
+              <button type="button" aria-label={t("Уменьшить цену", "Decrease price")} onClick={() => setLimitPrice(limitPrice - tick)}><Minus size={17} /></button>
+              <input id="order-price" inputMode="decimal" value={priceText} onChange={(event) => setPriceText(event.target.value)} />
               <span>VUSD</span>
-              <button type="button" aria-label={t("Увеличить цену", "Increase price")} onClick={() => setLimitPrice((value) => normalizeOrderPrice(value + tick, rules.priceTickAtoms))}><Plus size={17} /></button>
+              <button type="button" aria-label={t("Увеличить цену", "Increase price")} onClick={() => setLimitPrice(limitPrice + tick)}><Plus size={17} /></button>
             </div>
           </div>
-          <QuantityField quantity={quantity} setQuantity={setQuantity} maximum={maximumQuantity} maximumOrderVusd={maximumOrderVusd} />
+          <QuantityField text={quantityText} setText={setQuantityText} maximum={maximumQuantity} maximumOrderVusd={maximumOrderVusd} />
           <div className="tif-row">
             <span>{t("Срок заявки", "Order duration")} <button type="button" className="info-button" title={t("«До отмены» может ждать встречную сторону; IOC снимет неисполненный остаток. FOK исполнится полностью за одну операцию или отменится без сделок.", "Good-till-cancelled may wait for a counterparty; IOC cancels the remainder. FOK fills the entire order in one operation or cancels with no trades.")} aria-label={t("Подробнее о сроке заявки", "About order duration")}><Info size={14} /></button></span>
             <div className="select-wrap">
@@ -447,7 +456,7 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
         ? <a href={sitePath("/login")}>{t("Войдите для расчёта заявки.", "Sign in for an order estimate.")}</a>
         : preview?.error || t("Рассчитываем исполнение…", "Estimating execution…")}</p>}
       {tradingFees ? <p className="ticket-order-warning">{simpleFee
-        ? t(`Торговая комиссия: ${tradingFees.takerFeeRate * 100}%.`, `Trading fee: ${tradingFees.takerFeeRate * 100}%.`)
+        ? t(`Торговая комиссия: ${Number((tradingFees.takerFeeRate * 100).toFixed(4))}%.`, `Trading fee: ${Number((tradingFees.takerFeeRate * 100).toFixed(4))}%.`)
         : t(`Ставки: taker ${tradingFees.takerFeeRate} · maker ${tradingFees.makerFeeRate}.`, `Rates: taker ${tradingFees.takerFeeRate} · maker ${tradingFees.makerFeeRate}.`)} {automaticPreview ? t("Оценка включает P2P и Smart MM по текущим ценам и лимитам.", "Estimate includes P2P and Smart MM at current prices and limits.") : mode === "limit"
         ? simpleFee
           ? t("Расчёт для полного исполнения по лимитной цене с максимальной комиссией. Фактическая сумма зависит от цены, количества и числа исполнений. Только исполненная часть облагается комиссией.", "Calculated for a full fill at the limit price with the maximum fee. Actual prices, quantity, and number of fills determine the cost. Only executed quantities incur a fee.")
@@ -480,18 +489,19 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
   );
 }
 
-function QuantityField({ quantity, setQuantity, maximum, maximumOrderVusd }: { quantity: number; setQuantity: (value: number | ((current: number) => number)) => void; maximum: number; maximumOrderVusd: number }) {
+function QuantityField({ text, setText, maximum, maximumOrderVusd }: { text: string; setText: (value: string) => void; maximum: number; maximumOrderVusd: number }) {
   const { t } = useI18n();
+  const quantity = ticketNumber(text, 0);
   const presets = [...new Set([5, 10, 25, maximum].filter((value) => value <= maximum))].sort((left, right) => left - right);
   return (
     <div className="ticket-field">
       <div className="field-label"><label htmlFor="order-quantity">{t("Контрактов", "Contracts")}</label><span>{t("целое количество", "whole number")}</span></div>
       <div className="number-control quantity-control">
-        <button type="button" aria-label={t("Уменьшить количество", "Decrease quantity")} onClick={() => setQuantity((value) => normalizeQuantity(value - 10, maximum))}><Minus size={17} /></button>
-        <input id="order-quantity" inputMode="numeric" value={quantity} onChange={(event) => setQuantity(normalizeQuantity(Number(event.target.value), maximum))} />
-        <button type="button" aria-label={t("Увеличить количество", "Increase quantity")} onClick={() => setQuantity((value) => normalizeQuantity(value + 10, maximum))}><Plus size={17} /></button>
+        <button type="button" aria-label={t("Уменьшить количество", "Decrease quantity")} onClick={() => setText(String(normalizeQuantity(quantity - 10, maximum)))}><Minus size={17} /></button>
+        <input id="order-quantity" inputMode="numeric" value={text} onChange={(event) => setText(event.target.value)} />
+        <button type="button" aria-label={t("Увеличить количество", "Increase quantity")} onClick={() => setText(String(normalizeQuantity(quantity + 10, maximum)))}><Plus size={17} /></button>
       </div>
-      <div className="quantity-presets">{presets.map((value) => <button key={value} type="button" onClick={() => setQuantity(value)}>{value}</button>)}</div>
+      <div className="quantity-presets">{presets.map((value) => <button key={value} type="button" onClick={() => setText(String(value))}>{value}</button>)}</div>
       <small className="field-help">{t(`Максимум при этой цене: ${maximum} контрактов · не более ${maximumOrderVusd} VUSD на заявку.`, `Maximum at this price: ${maximum} contracts · no more than ${maximumOrderVusd} VUSD per order.`)}</small>
     </div>
   );
@@ -519,28 +529,16 @@ export function MarketWorkspace({ market, liveMode = false, initialOutcomeId }: 
     ? referenceSymbol
     : null;
   const [chartView, setChartView] = useState<"reference" | "contract">(referenceSymbol ? "reference" : "contract");
-  const [now, setNow] = useState<number | null>(null);
+  const now = useSharedClock();
   const realtime = useMarketRealtime({
-    enabled: liveMode && market.status === "open" && guidPattern.test(market.id),
+    enabled: liveMode && market.status !== "draft" && guidPattern.test(market.id),
     marketId: market.id,
     referencePriceSymbol: realtimeReferenceSymbol,
+    onMarketChange: () => router.refresh(),
+    refreshOnTrade: market.tradingMode === "Automatic",
     initialOrderBooks: market.orderBooks,
     initialRecentTrades: market.recentTrades,
   });
-
-  useEffect(() => {
-    if (!liveMode || market.tradingMode !== "Automatic" ||
-      (realtime.lastTradeSequence === 0 && realtime.historyRefreshRevision === 0)) return;
-    const timer = window.setTimeout(() => router.refresh(), 150);
-    return () => window.clearTimeout(timer);
-  }, [liveMode, market.tradingMode, realtime.lastTradeSequence, realtime.historyRefreshRevision, router]);
-
-  useEffect(() => {
-    const update = () => setNow(Date.now());
-    update();
-    const timer = window.setInterval(update, 1_000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   const liveOutcomes = useMemo(() => {
     if (shouldShowConfirmedOutcomePresentation(market.status, market.resolution)) return market.outcomes;
@@ -556,7 +554,7 @@ export function MarketWorkspace({ market, liveMode = false, initialOutcomeId }: 
   const outcome = liveOutcomes.find((item) => item.id === outcomeId) ?? liveOutcomes[0];
   const tradeable = now === null
     ? market.acceptsOrders
-    : marketAcceptsOrders(market.status, market.opensAt, market.closesAt, market.tradingClosesAt, now);
+    : marketAcceptsOrders(market.status, market.opensAt, market.closesAt, market.tradingClosesAt, now, market.tradingEndedAt);
   const visibleMarket: MarketDetail = { ...market, outcomes: liveOutcomes, orderBooks: realtime.orderBooks, recentTrades: realtime.recentTrades };
   const executableBook = executableBookForOutcome(visibleMarket, outcome.id);
 
@@ -589,7 +587,7 @@ export function MarketWorkspace({ market, liveMode = false, initialOutcomeId }: 
       </div>
       {tradeable
         ? <OrderTicket key={outcome.id} outcome={outcome} marketId={market.id} book={executableBook} tradingFees={market.tradingFees} marketRules={market} smartMmQuote={market.smartMmQuote} bookSequence={realtime.lastSequence} liveMode={liveMode} onOrderPlaced={realtime.refreshOrderBook} outcomes={liveOutcomes} selectedOutcomeId={outcomeId} onSelectOutcome={setOutcomeId} />
-        : <TradingUnavailable status={market.status} opensAt={market.opensAt} expired={market.status === "open"} outcomes={liveOutcomes} selectedOutcomeId={outcomeId} onSelectOutcome={setOutcomeId} />}
+        : <TradingUnavailable status={market.status} opensAt={market.opensAt} expired={market.status === "open" && (market.tradingEndedAt != null || (now ?? market.tradingAsOf ?? 0) >= Date.parse(market.opensAt))} outcomes={liveOutcomes} selectedOutcomeId={outcomeId} onSelectOutcome={setOutcomeId} />}
     </div>
   );
 }
@@ -620,7 +618,7 @@ function TradingUnavailable({ status, opensAt, expired = false, outcomes, select
       <span className="section-kicker">{t("Торговля недоступна", "Trading unavailable")}</span>
       <h2 id="ticket-unavailable-title">{expired ? t("Время торгов истекло", "Trading window ended") : t("Книга только для просмотра", "View-only order book")}</h2>
       <OutcomeSwitch outcomes={outcomes} selectedOutcomeId={selectedOutcomeId} onSelectOutcome={onSelectOutcome} />
-      <p>{status === "scheduled"
+      <p>{status === "scheduled" || (status === "open" && !expired)
         ? <>{t("Торги и наблюдение автоматически начнутся", "Trading and observation will begin automatically")} <LocalDateTime value={opensAt} />.</>
         : unavailableTradingCopy[status]}</p>
       <div className="resolution-note"><Check size={18} /><span>{t("Заявка и сделка — разные события: в позиции попадут только подтверждённые исполнения.", "Orders and trades are different events: only confirmed executions become positions.")}</span></div>

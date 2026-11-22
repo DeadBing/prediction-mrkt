@@ -84,7 +84,8 @@ public sealed class AdminAccount
     private void SetEmail(string value)
     {
         var trimmed = value?.Trim() ?? string.Empty;
-        if (trimmed.Length is 0 or > MaximumEmailLength || trimmed.IndexOf('@') <= 0)
+        if (trimmed.Length is 0 or > MaximumEmailLength || trimmed.IndexOf('@') <= 0 ||
+            trimmed.EndsWith("@admin.invalid", StringComparison.OrdinalIgnoreCase))
             throw new DomainException("admin_email_invalid");
         Email = trimmed;
         NormalizedEmail = trimmed.ToUpperInvariant();

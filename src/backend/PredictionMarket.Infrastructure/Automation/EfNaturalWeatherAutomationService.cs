@@ -74,7 +74,10 @@ internal sealed class EfNaturalWeatherAutomationService(
                          join market in db.Markets.AsNoTracking() on link.MarketId equals market.Id
                          where market.Template == MarketTemplate.NaturalWeather &&
                                (market.Status == MarketStatus.Open || market.Status == MarketStatus.Suspended ||
-                                market.Status == MarketStatus.Closing)
+                                market.Status == MarketStatus.Closing) &&
+                               (market.ClosesAt <= now || ((market.TradingClosesAt ?? market.ClosesAt) <= now &&
+                                (market.TradingEndedAt == null || db.Orders.Any(o => o.MarketId == market.Id &&
+                                  (o.Status == OrderStatus.Open || o.Status == OrderStatus.PartiallyFilled)))))
                          orderby market.ClosesAt, market.Id
                          select new { market.Id, market.ClosesAt, market.TradingClosesAt, market.TradingEndedAt })
             .Take(400).ToListAsync(cancellationToken);
@@ -95,7 +98,7 @@ internal sealed class EfNaturalWeatherAutomationService(
                 // Betting stops a configured buffer before the local target day begins, but the market keeps observing
                 // it. Resting orders are released at that boundary instead of holding reservations for another day.
                 var bettingClosesAt = market.TradingClosesAt ?? market.ClosesAt;
-                if (now >= bettingClosesAt && market.TradingEndedAt is null)
+                if (now >= bettingClosesAt)
                     await NaturalMarketOperations.EndBettingAsync(db, orderCommands, market.Id, now, cancellationToken);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
@@ -121,7 +124,6 @@ internal sealed class EfNaturalWeatherAutomationService(
         var cities = await db.NaturalWeatherCities.AsNoTracking()
             .Where(x => x.IsActive)
             .OrderBy(x => x.SortOrder).ThenBy(x => x.Code)
-            .Take(settings.MaximumCitiesPerCycle)
             .ToListAsync(cancellationToken);
         if (cities.Count == 0) return new ProvisioningPassResult(0, 0, 0, 0);
 
@@ -129,10 +131,13 @@ internal sealed class EfNaturalWeatherAutomationService(
         var skipped = 0;
         var retried = 0;
         var failed = 0;
-        foreach (var city in cities)
+        // Rotate the first candidate so a persistent provider failure for one city cannot monopolize the budget.
+        var startIndex = (int)((clock.GetUtcNow().ToUnixTimeSeconds() / 60) % cities.Count);
+        foreach (var city in cities.Skip(startIndex).Concat(cities.Take(startIndex)))
         {
             try
             {
+                if (created + retried + failed >= settings.MaximumCitiesPerCycle) break;
                 var outcome = await TryProvisionCityAsync(city, settings, cancellationToken);
                 switch (outcome)
                 {
@@ -413,13 +418,12 @@ internal sealed class EfNaturalWeatherAutomationService(
             // The cycle coordinator is released before any provider call; per-occurrence and per-market locks make
             // every persisted effect idempotent.
             await CycleAdvisoryLock.ReleaseAsync(db, SettlementAdvisoryLockName);
-            var settings = NaturalWeatherSettings.Read(configuration);
-            return await SettleDueOccurrencesAsync(settings, cancellationToken);
         }
         finally
         {
             await NaturalMarketOperations.CloseCycleConnectionAsync(db);
         }
+        return await SettleDueOccurrencesAsync(NaturalWeatherSettings.Read(configuration), cancellationToken);
     }
 
     private async Task<NaturalWeatherSettlementResult> SettleDueOccurrencesAsync(
@@ -577,6 +581,10 @@ internal sealed class EfNaturalWeatherAutomationService(
             // The actual reading is compared unrounded; only the published threshold was ever rounded.
             var maximumYes = NaturalWeatherResolver.MaximumYes(actualMaximum, occurrence.MaximumThresholdCelsius);
             var minimumYes = NaturalWeatherResolver.MinimumYes(actualMinimum, occurrence.MinimumThresholdCelsius);
+            var resolutionMarketIds = markets.Select(x => x.Id).ToArray();
+            var groupOutcomes = await db.Outcomes.Where(x => resolutionMarketIds.Contains(x.MarketId))
+                .OrderBy(x => x.SortOrder).ToListAsync(cancellationToken);
+            now = clock.GetUtcNow().ToUniversalTime();
             var evidenceJson = JsonSerializer.Serialize(new
             {
                 Family = "natural-weather",
@@ -620,8 +628,7 @@ internal sealed class EfNaturalWeatherAutomationService(
             foreach (var link in links)
             {
                 var market = markets.Single(candidate => candidate.Id == link.MarketId);
-                var outcomes = await db.Outcomes.Where(x => x.MarketId == market.Id).OrderBy(x => x.SortOrder)
-                    .ToListAsync(cancellationToken);
+                var outcomes = groupOutcomes.Where(x => x.MarketId == market.Id).ToList();
                 if (outcomes.Count != 2 || outcomes.All(x => x.Slug != "yes") || outcomes.All(x => x.Slug != "no"))
                     throw new DomainException("A weather market must expose exactly the yes and no outcomes.");
                 var yes = link.Kind == NaturalWeatherMarketKind.MaximumTemperature ? maximumYes : minimumYes;

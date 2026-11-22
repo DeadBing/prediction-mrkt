@@ -1,9 +1,11 @@
-import { SiteLink as Link } from "@/components/site-link";
+import NextLink from "next/link";
+import { SiteLink } from "@/components/site-link";
 import { ArrowLeft } from "lucide-react";
 import { pick } from "@/lib/locale";
 import { getServerLocale } from "@/lib/server-locale";
 
-export async function NotFoundContent() {
+export async function NotFoundContent({ platform = false }: { platform?: boolean } = {}) {
+  const Link = platform ? NextLink : SiteLink;
   const locale = await getServerLocale();
   return (
     <div className="shell not-found-page">

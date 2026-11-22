@@ -17,6 +17,10 @@ export function maximumTradingFeeAtoms(quantity: number, limitPriceAtoms: number
   return quantity * tradingFeeAtoms(1, peakPrice, Math.max(profile.takerFeeRate, profile.makerFeeRate), profile.feeModel);
 }
 
+export function limitPriceFeeAtoms(quantity: number, priceAtoms: number, profile: TradingFeeProfile): number {
+  return quantity * tradingFeeAtoms(1, priceAtoms, Math.max(profile.takerFeeRate, profile.makerFeeRate), profile.feeModel);
+}
+
 export function buyReserveAtoms(quantity: number, limitPriceAtoms: number, profile: TradingFeeProfile): number {
   return quantity * limitPriceAtoms + maximumTradingFeeAtoms(quantity, limitPriceAtoms, "buy", profile);
 }

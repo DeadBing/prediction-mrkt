@@ -1,30 +1,22 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useSharedClock } from "./countdown";
 import { marketAcceptsOrders } from "@/lib/market-trading";
 import type { MarketSummary } from "@/lib/types";
 import { useI18n } from "./i18n-provider";
 
 export type TradingWindowMarket = Pick<
   MarketSummary,
-  "status" | "opensAt" | "closesAt" | "tradingClosesAt" | "acceptsOrders"
+  "status" | "opensAt" | "closesAt" | "tradingClosesAt" | "tradingEndedAt" | "acceptsOrders"
 >;
 
+function acceptsAt(market: TradingWindowMarket, now: number | null) {
+  return now === null ? market.acceptsOrders : marketAcceptsOrders(
+    market.status, market.opensAt, market.closesAt, market.tradingClosesAt, now, market.tradingEndedAt);
+}
+
 export function useMarketAcceptsOrders(market: TradingWindowMarket): boolean {
-  const [acceptsOrders, setAcceptsOrders] = useState(market.acceptsOrders);
-
-  useEffect(() => {
-    const update = () => setAcceptsOrders(marketAcceptsOrders(
-      market.status,
-      market.opensAt,
-      market.closesAt,
-      market.tradingClosesAt,
-    ));
-    const timer = window.setInterval(update, 250);
-    return () => window.clearInterval(timer);
-  }, [market.closesAt, market.opensAt, market.status, market.tradingClosesAt]);
-
-  return acceptsOrders;
+  return acceptsAt(market, useSharedClock());
 }
 
 export function MarketTradingStatus({ market }: { market: TradingWindowMarket }) {
@@ -38,18 +30,7 @@ export function MarketTradingStatus({ market }: { market: TradingWindowMarket })
 
 export function OpenMarketsCount({ markets }: { markets: TradingWindowMarket[] }) {
   const { localeTag } = useI18n();
-  const [count, setCount] = useState(() => markets.filter((market) => market.acceptsOrders).length);
-
-  useEffect(() => {
-    const update = () => setCount(markets.filter((market) => marketAcceptsOrders(
-      market.status,
-      market.opensAt,
-      market.closesAt,
-      market.tradingClosesAt,
-    )).length);
-    const timer = window.setInterval(update, 250);
-    return () => window.clearInterval(timer);
-  }, [markets]);
-
+  const now = useSharedClock();
+  const count = markets.filter((market) => acceptsAt(market, now)).length;
   return <>{count.toLocaleString(localeTag)}</>;
 }

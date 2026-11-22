@@ -76,19 +76,23 @@ assert.ok(enRules.some((rule) => rule.includes("Yes wins when Bayern Munich wins
 assert.ok(enRules.some((rule) => rule.includes("Score equality belongs to DRAW")));
 assert.ok(enRules.some((rule) => rule.includes("frozen consensus")));
 assert.ok(enRules.some((rule) => rule.includes("never selects a winner")));
+assert.ok(enRules.some(rule => rule.includes("two different administrators") && rule.includes("90 minutes")));
+assert.ok(enRules.some(rule => rule.includes("live Odds API supplies only the overall score")));
 
 const ruFallback = footballRules(facts({ variant: "Draw", probabilitySource: "Fallback" }), tradingClosesAt, expectedResolutionAt, "ru");
 assert.ok(ruFallback.some((rule) => rule.includes("вничью в основное время")));
 assert.ok(ruFallback.some((rule) => rule.includes("40/20/40")));
+assert.ok(ruFallback.some(rule => rule.includes("два разных администратора") && rule.includes("трёх рынков")));
+assert.ok(ruFallback.some(rule => rule.includes("The Odds API сообщает только итоговый счёт")));
 
 assert.equal(footballScoreLabel(facts(), "en"), null);
 assert.equal(
   footballScoreLabel(facts({ homeScore: 2, awayScore: 1, result: "Home" }), "en"),
-  "Final 2–1 — Bayern Munich",
+  "Recorded score 2–1 — Bayern Munich",
 );
 assert.equal(
   footballScoreLabel(facts({ homeScore: 1, awayScore: 1, result: "Draw" }), "ru"),
-  "Счёт 1:1 — Ничья",
+  "Зафиксированный счёт 1:1 — Ничья",
 );
 assert.equal(footballScoreEvidence(facts({ homeScore: 0, awayScore: 3, result: "Away" }), "en")?.label, "Confirmed score");
 

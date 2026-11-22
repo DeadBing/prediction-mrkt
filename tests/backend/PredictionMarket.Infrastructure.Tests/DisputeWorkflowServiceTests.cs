@@ -20,6 +20,33 @@ public sealed class DisputeWorkflowServiceTests
     private static readonly DateTimeOffset Now = ConfirmedAt.AddMinutes(1);
 
     [Fact]
+    public async Task Safe_stop_accepts_a_timely_dispute_without_moving_its_bond_and_recovery_reserves_it_once()
+    {
+        await using var fixture = await Fixture.CreateAsync(Now);
+        var safety = PredictionMarket.Domain.Safety.PlatformSafetyState.CreateOperational(Now);
+        safety.StopForReconciliationDrift(fixture.Market.Id, ["test drift"], Now);
+        fixture.Db.PlatformSafetyStates.Add(safety);
+        await fixture.Db.SaveChangesAsync();
+
+        var result = await fixture.SubmitAsync();
+        Assert.Equal(DisputeBondStatus.AwaitingDeposit, result.BondStatus);
+        Assert.Equal(MarketDisputeStatus.PendingReview, result.Status);
+        Assert.Equal(result, await fixture.SubmitAsync());
+        Assert.Equal(0, fixture.UserWallet.ReservedAtoms);
+        Assert.False(await fixture.Db.LedgerJournals.AnyAsync(x => x.Type == LedgerJournalType.DisputeBondReserve));
+        var error = await Assert.ThrowsAsync<DisputeWorkflowException>(() => fixture.Service.DecideAsync(
+            new(result.Id, fixture.Admin.Id, DisputeDecisionKind.Reject, "Reviewed official result")));
+        Assert.Equal("platform_safe_stop", error.Code);
+
+        await EfDisputeWorkflowService.ReserveDeferredBondsAsync(fixture.Db, Now.AddHours(2), default);
+        await fixture.Db.SaveChangesAsync();
+        await EfDisputeWorkflowService.ReserveDeferredBondsAsync(fixture.Db, Now.AddHours(2), default);
+        Assert.Equal(60_000, fixture.UserWallet.ReservedAtoms);
+        Assert.Single(await fixture.Db.LedgerJournals.Where(x => x.Type == LedgerJournalType.DisputeBondReserve).ToListAsync());
+        Assert.Equal(DisputeBondStatus.Reserved, (await fixture.SubmitAsync()).BondStatus);
+    }
+
+    [Fact]
     public async Task Eligibility_uses_max_positive_outcome_quantity_for_exposure_and_bond()
     {
         await using var fixture = await Fixture.CreateAsync(Now);

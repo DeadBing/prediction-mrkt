@@ -36,6 +36,11 @@ public sealed class RealtimeOutboxPublisherTests
         Assert.Null(rows[1].ProcessedAt);
         Assert.Contains(LogLevel.Error, logger.Levels);
         Assert.DoesNotContain(LogLevel.Critical, logger.Levels);
+        Assert.True(rows[0].NextDispatchAt > DateTimeOffset.UtcNow);
+        Assert.Null(rows[0].DispatchLeaseId);
+        Assert.Null(rows[1].NextDispatchAt);
+        Assert.Equal(0, await publisher.PublishBatchAsync(CancellationToken.None));
+        Assert.Equal(1, (await db.OutboxMessages.AsNoTracking().SingleAsync(x => x.Id == poison.Id)).Attempts);
     }
 
     [Fact]

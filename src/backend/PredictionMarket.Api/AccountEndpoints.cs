@@ -54,7 +54,7 @@ public static class AccountEndpoints
             }));
         });
 
-        account.MapGet("/orders", async (ClaimsPrincipal principal, OrderStatus? status, int? take, PredictionMarketDbContext db, CancellationToken ct) =>
+        account.MapGet("/orders", async (ClaimsPrincipal principal, OrderStatus? status, int? take, bool? activeOnly, Guid? afterId, PredictionMarketDbContext db, CancellationToken ct) =>
         {
             var wallet = await GetWalletAsync(principal, db, ct); var limit = Math.Clamp(take ?? 100, 1, 200);
             var query = from order in db.Orders.AsNoTracking()
@@ -63,7 +63,16 @@ public static class AccountEndpoints
                         where order.AccountId == wallet.Id
                         select new { order, outcome, market };
             if (status.HasValue) query = query.Where(x => x.order.Status == status.Value);
-            return Results.Ok(await query.OrderByDescending(x => x.order.CreatedAt).Take(limit).Select(x => new
+            if (activeOnly == true) query = query.Where(x => x.order.Status == OrderStatus.Open || x.order.Status == OrderStatus.PartiallyFilled);
+            if (afterId is { } cursor)
+            {
+                var at = await db.Orders.AsNoTracking().Where(x => x.AccountId == wallet.Id && x.Id == cursor)
+                    .Select(x => (DateTimeOffset?)x.CreatedAt).SingleOrDefaultAsync(ct);
+                if (!at.HasValue) return Results.BadRequest(new { error = "operations_invalid_cursor" });
+                query = query.Where(x => x.order.CreatedAt < at.Value || (x.order.CreatedAt == at.Value && x.order.Id.CompareTo(cursor) < 0));
+            }
+            var fillsPerOrder = Math.Min(200, 1000 / limit);
+            return Results.Ok(await query.OrderByDescending(x => x.order.CreatedAt).ThenByDescending(x => x.order.Id).Take(limit).Select(x => new
             {
                 x.order.Id, x.order.MarketId, MarketSlug = x.market.Slug, MarketTitle = x.market.Title,
                 x.order.OutcomeId, OutcomeTitle = x.outcome.Title, OutcomeSortOrder = x.outcome.SortOrder,
@@ -75,7 +84,7 @@ public static class AccountEndpoints
                 FillCount = db.Fills.Count(fill => fill.BuyOrderId == x.order.Id || fill.SellOrderId == x.order.Id),
                 Fills = db.Fills.Where(fill => fill.BuyOrderId == x.order.Id || fill.SellOrderId == x.order.Id)
                     .OrderByDescending(fill => fill.CreatedAt).ThenByDescending(fill => fill.MatchSequence)
-                    .ThenByDescending(fill => fill.ExecutionIndex).ThenByDescending(fill => fill.Id).Take(200)
+                    .ThenByDescending(fill => fill.ExecutionIndex).ThenByDescending(fill => fill.Id).Take(fillsPerOrder)
                     .Select(fill => new { fill.Id, fill.PriceAtoms, fill.Quantity, fill.CreatedAt,
                         FeeAtoms = fill.BuyOrderId == x.order.Id ? fill.BuyerFeeAtoms : fill.SellerFeeAtoms,
                         AppliedFeeRate = (fill.BuyOrderId == x.order.Id ? fill.BuyerAppliedFeeRate : fill.SellerAppliedFeeRate)
@@ -87,10 +96,10 @@ public static class AccountEndpoints
             }).ToListAsync(ct));
         });
 
-        account.MapGet("/fills", async (ClaimsPrincipal principal, int? take, PredictionMarketDbContext db, CancellationToken ct) =>
+        account.MapGet("/fills", async (ClaimsPrincipal principal, int? take, Guid? orderId, Guid? afterId, PredictionMarketDbContext db, CancellationToken ct) =>
         {
             var wallet = await GetWalletAsync(principal, db, ct); var limit = Math.Clamp(take ?? 100, 1, 200);
-            return Results.Ok(await LoadFillsAsync(wallet.Id, limit, db, ct));
+            return Results.Ok(await LoadFillsAsync(wallet.Id, limit, db, ct, orderId, afterId));
         });
 
         account.MapGet("/ledger", async (ClaimsPrincipal principal, int? take, PredictionMarketDbContext db, CancellationToken ct) =>
@@ -107,12 +116,21 @@ public static class AccountEndpoints
         return endpoints;
     }
 
-    internal static Task<List<AccountFillResponse>> LoadFillsAsync(Guid accountId, int limit, PredictionMarketDbContext db, CancellationToken ct)
+    internal static async Task<List<AccountFillResponse>> LoadFillsAsync(Guid accountId, int limit, PredictionMarketDbContext db, CancellationToken ct, Guid? orderId = null, Guid? afterId = null)
     {
-        return (from fill in db.Fills.AsNoTracking()
+        var fills = db.Fills.AsNoTracking().Where(fill => fill.BuyerAccountId == accountId || (fill.Kind == FillKind.Trade && fill.SellerAccountId == accountId));
+        if (orderId is { } order) fills = fills.Where(f => f.BuyOrderId == order || f.SellOrderId == order);
+        if (afterId is { } cursor)
+        {
+            var row = await fills.Where(f => f.Id == cursor).Select(f => new { f.CreatedAt, f.MatchSequence, f.ExecutionIndex }).SingleOrDefaultAsync(ct);
+            if (row is null) throw new DomainException("operations_invalid_cursor");
+            fills = fills.Where(f => f.CreatedAt < row.CreatedAt || (f.CreatedAt == row.CreatedAt &&
+                (f.MatchSequence < row.MatchSequence || (f.MatchSequence == row.MatchSequence &&
+                 (f.ExecutionIndex < row.ExecutionIndex || (f.ExecutionIndex == row.ExecutionIndex && f.Id.CompareTo(cursor) < 0))))));
+        }
+        return await (from fill in fills
                 join outcome in db.Outcomes.AsNoTracking() on fill.OutcomeId equals outcome.Id
                 join market in db.Markets.AsNoTracking() on fill.MarketId equals market.Id
-                where fill.BuyerAccountId == accountId || (fill.Kind == FillKind.Trade && fill.SellerAccountId == accountId)
                 orderby fill.CreatedAt descending, fill.MatchSequence descending, fill.ExecutionIndex descending, fill.Id descending
                 select new AccountFillResponse(
                     fill.Id,

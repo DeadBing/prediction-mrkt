@@ -317,12 +317,32 @@ public sealed partial class PostgresTradingRaceTests
         resolution.Confirm(clock.GetUtcNow()); market.BeginResolving(clock.GetUtcNow()); db.MarketResolutions.Add(resolution);
         await db.SaveChangesAsync();
         clock.SetUtcNow(clock.GetUtcNow().Add(MarketResolution.SettlementChallengeWindow));
+        var controls = new EfAutomaticTradingControlService(db, commands, SmartRuntime, clock);
+        await controls.SaveAsync(seed.AdminId, new(1, "Global", null, SmartOverrides(new
+        { tradingMode = "Automatic", automaticEnabled = true, dailyStopLossAtoms = 1 }), true, "Protect settlement loss"));
         var settlements = new EfMarketSettlementService(db, commands, clock, NullLogger<EfMarketSettlementService>.Instance);
         Assert.False((await settlements.SettleAsync(market.Id)).AlreadyTerminal);
         Assert.True((await settlements.SettleAsync(market.Id)).AlreadyTerminal);
         Assert.True((await settlements.ReconcileAsync(market.Id)).IsValid);
         Assert.Equal(5_000_000 + expectedPnl, (await db.WalletAccounts.AsNoTracking().SingleAsync(x => x.Id == seed.AccountId)).AvailableAtoms);
         Assert.Equal(expectedPnl, await db.PositionMovements.Where(x => x.FromAccountId == seed.AccountId).SumAsync(x => x.RealizedPnlAtoms ?? 0));
+        var held = (await MarketMakingControlReadModel.ReadRisksAsync(db, default)).Single(r => r.MarketId == seed.MarketId);
+        Assert.Equal(Math.Max(0, -expectedPnl), held.Risk.WorstLossAtoms);
+        if (expectedPnl < 0)
+        {
+            Assert.Contains(await db.Set<AutomaticLossStop>().ToArrayAsync(), x => x.ScopeKey == "Global");
+            clock.SetUtcNow(clock.GetUtcNow().AddDays(1));
+            var marketState = await db.AutomaticMarketStates.AsNoTracking().SingleAsync();
+            await controls.SaveAsync(seed.AdminId, new(2, "Global", null, SmartOverrides(new
+            { tradingMode = "Automatic", automaticEnabled = false, dailyStopLossAtoms = 1 }), false, "Explicit global disable"));
+            await controls.SaveAsync(seed.AdminId, new(3, "Global", null, SmartOverrides(new
+            { tradingMode = "Automatic", automaticEnabled = true, dailyStopLossAtoms = 1, lmsrB = 300 }), true, "Explicit global recovery"));
+            Assert.Empty(await db.Set<AutomaticLossStop>().ToArrayAsync());
+            Assert.Equal(marketState.B, (await db.AutomaticMarketStates.AsNoTracking().SingleAsync()).B);
+        }
+        await new EfMarketMakerCapitalService(db, commands, SmartRuntime, clock).ReturnSettledAsync(10);
+        var returnedRisk = (await MarketMakingControlReadModel.ReadRisksAsync(db, default)).SingleOrDefault(r => r.MarketId == seed.MarketId);
+        Assert.Equal(held.Risk.WorstLossAtoms, returnedRisk?.Risk.WorstLossAtoms ?? 0);
         Assert.Equal(sumBefore, await db.WalletAccounts.SumAsync(x => x.AvailableAtoms + x.ReservedAtoms));
         await AssertBalancedJournalsAsync(db);
     }

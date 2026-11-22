@@ -75,6 +75,7 @@ public sealed class PredictionEvent
     public void Update(string title, string? description, string? imageUrl, DateTimeOffset? startsAt, DateTimeOffset now)
     {
         Title = Category.Required(title, 200); Description = string.IsNullOrWhiteSpace(description) ? null : description.Trim();
+        if (!string.IsNullOrWhiteSpace(imageUrl) && !AssetUrl.IsAllowed(imageUrl.Trim())) throw new DomainException("invalid_asset_url");
         if (imageUrl?.Length > 2048) throw new DomainException("Image URL is too long.");
         ImageUrl = string.IsNullOrWhiteSpace(imageUrl) ? null : imageUrl.Trim(); StartsAt = startsAt; UpdatedAt = now;
     }

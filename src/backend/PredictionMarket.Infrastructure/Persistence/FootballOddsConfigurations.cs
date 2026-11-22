@@ -139,3 +139,23 @@ internal sealed class FootballOddsMonthlyCreditUsageConfiguration : IEntityTypeC
         b.HasKey(x => new { x.UtcYear, x.UtcMonth });
     }
 }
+
+internal sealed class FootballProtocolConfiguration : IEntityTypeConfiguration<FootballProtocol>
+{
+    public void Configure(EntityTypeBuilder<FootballProtocol> b)
+    {
+        b.ToTable("football_protocols", table =>
+        {
+            table.HasCheckConstraint("ck_football_protocol_confirm", """
+                ("ConfirmedBy" IS NULL AND "ConfirmedAt" IS NULL) OR
+                ("ConfirmedBy" IS NOT NULL AND "ConfirmedAt" IS NOT NULL AND "ConfirmedBy" <> "ProposedBy" AND "SupersededAt" IS NULL)
+                """);
+        });
+        b.HasKey(x => x.Id);
+        b.HasOne<FootballMatch>().WithMany().HasForeignKey(x => x.MatchId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<PredictionMarket.Domain.Administration.AdminAccount>().WithMany().HasForeignKey(x => x.ProposedBy).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<PredictionMarket.Domain.Administration.AdminAccount>().WithMany().HasForeignKey(x => x.ConfirmedBy).OnDelete(DeleteBehavior.Restrict);
+        b.HasIndex(x => x.MatchId).IsUnique().HasFilter("\"SupersededAt\" IS NULL");
+        b.Property(x => x.SourceUrl).HasMaxLength(500);
+    }
+}

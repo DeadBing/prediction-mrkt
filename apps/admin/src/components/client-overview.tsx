@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { getAdminI18n } from "@/i18n/server";
-import { getClientData } from "@/lib/admin-api";
+import { hasPermission } from "@/lib/auth-api";
+import { getAdminSession, getClientData } from "@/lib/admin-api";
 import { metricNames, queryString, statisticViews, type ClientDashboard, type ClientMetric, type ClientStatistics, type SearchValues } from "@/lib/client-operations";
 import { formatNumber, formatVusdFromAtoms } from "@/lib/format";
 import { Icon } from "./icon";
@@ -10,12 +11,17 @@ import { PageHeader } from "./ui";
 
 export async function ClientMetricCards({ metrics }: { metrics: ClientMetric[] }) {
   const { t, locale } = await getAdminI18n();
+  const session = await getAdminSession();
   return <div className="ops-metrics">{metrics.map(metric => {
     const suffix = metric.id.endsWith("Today") ? "Today" : metric.id.endsWith("30d") ? "30d" : metric.id.endsWith("7d") ? "7d" : "";
     const label = metricNames[metric.id] ?? metricNames[suffix ? metric.id.slice(0, -suffix.length) : metric.id] ?? metric.id;
-    return <Link className="ops-metric" href={metric.href} key={metric.id}><div><span>{t(label)}</span><Icon name="arrow-right" width={16} height={16} /></div>
+    const destination = metric.href.split("/")[1];
+    const permission = destination === "trading-fees" ? "platform.market-making" : destination === "statistics" ? "statistics.read" : destination === "users" && metric.href.startsWith("/users/support") ? "support.read" : `${destination}.read`;
+    const linked = hasPermission(session, permission);
+    const content = <><div><span>{t(label)}</span>{linked && <Icon name="arrow-right" width={16} height={16} />}</div>
       <strong className={metric.value != null && metric.value < 0 ? "ops-negative" : ""}>{metric.value == null ? "—" : metric.unit === "atoms" ? formatVusdFromAtoms(metric.value, false, locale) : formatNumber(metric.value, locale)}</strong>
-      <small>{t(suffix === "Today" ? "Сегодня · UTC" : suffix === "7d" ? "За 7 дней" : suffix === "30d" ? "За 30 дней" : metric.id === "activeUsers" ? "Исполненные сделки" : metric.unit === "atoms" ? "VUSD" : "Пользователи и операции")}</small></Link>;
+      <small>{t(suffix === "Today" ? "Сегодня · UTC" : suffix === "7d" ? "За 7 дней" : suffix === "30d" ? "За 30 дней" : metric.id === "activeUsers" ? "Исполненные сделки" : metric.unit === "atoms" ? "VUSD" : "Пользователи и операции")}</small></>;
+    return linked ? <Link className="ops-metric" href={metric.href} key={metric.id}>{content}</Link> : <article className="ops-metric" key={metric.id}>{content}</article>;
   })}</div>;
 }
 export async function ClientDashboardView() {

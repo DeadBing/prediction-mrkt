@@ -107,8 +107,10 @@ public sealed class HourlyMarketAutomationLifecycleTests
         Assert.Equal(MarketStatus.Closed, (await db.Markets.AsNoTracking().SingleAsync(x => x.Id == stillOpen.Market.Id)).Status);
     }
 
-    [Fact]
-    public async Task Hourly_close_expires_open_order_and_releases_its_reserve()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Hourly_close_expires_open_order_and_releases_its_reserve(bool familyEnabled)
     {
         await using var db = CreateDb();
         var hourly = CreateScheduledMarket("order-expiry", new DateTimeOffset(2026, 8, 11, 11, 0, 0, TimeSpan.Zero));
@@ -128,14 +130,17 @@ public sealed class HourlyMarketAutomationLifecycleTests
 
         var commands = new EfOrderCommandService(db, new OrderMatchingEngine(), new FixedTimeProvider(Now),
             new ConfigurationBuilder().Build());
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["HourlyAutomation:Enabled"] = familyEnabled.ToString(), ["ForexAutomation:Enabled"] = "false",
+            ["ForexAutomation:Symbols:0"] = "retired-unsupported", ["ForexAutomation:CandleGraceMinutes"] = "obsolete"
+        }).Build();
         var service = new EfHourlyMarketAutomationService(
-            db, commands, new RejectingReferencePriceProvider(), new ConfigurationBuilder().Build(),
+            db, commands, new RejectingReferencePriceProvider(), config,
             new FixedTimeProvider(Now), NullLogger<EfHourlyMarketAutomationService>.Instance);
-        var settings = new HourlyAutomationSettings(true, ["BTC-USDT"], 1, 1, TimeSpan.Zero, TimeSpan.FromMinutes(1));
-
-        var result = await service.AdvanceLifecycleAsync(settings, CancellationToken.None);
-
-        Assert.Equal(new EfHourlyMarketAutomationService.LifecyclePassResult(0, 1, 0, 0, 0), result);
+        var result = await service.RunMaintenanceCycleAsync();
+        Assert.Equal(familyEnabled, result.Enabled);
+        Assert.Equal(1, result.MarketsClosed);
         Assert.Equal(MarketStatus.Closed, (await db.Markets.AsNoTracking().SingleAsync()).Status);
         Assert.Equal(OrderStatus.Expired, (await db.Orders.AsNoTracking().SingleAsync()).Status);
         var releasedWallet = await db.WalletAccounts.AsNoTracking().SingleAsync();

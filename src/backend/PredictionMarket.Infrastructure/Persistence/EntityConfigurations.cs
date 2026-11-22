@@ -283,6 +283,7 @@ internal sealed class WalletAccountConfiguration : IEntityTypeConfiguration<Wall
         });
         b.HasKey(x => x.Id); b.Property(x => x.Kind).HasConversion<string>().HasMaxLength(30); b.Property(x => x.Name).HasMaxLength(120).IsRequired();
         b.HasData(WalletAccount.CreateTradingFeeRevenue());
+        b.HasIndex(x => x.Kind).IsUnique().HasFilter("\"Kind\" IN ('Treasury', 'TradingFeeRevenue')");
         b.HasIndex(x => x.OwnerUserId).IsUnique().HasFilter("\"OwnerUserId\" IS NOT NULL");
         b.HasOne<User>().WithOne().HasForeignKey<WalletAccount>(x => x.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
     }
@@ -294,7 +295,7 @@ internal sealed class LedgerJournalConfiguration : IEntityTypeConfiguration<Ledg
     {
         b.ToTable("ledger_journals"); b.HasKey(x => x.Id); b.Property(x => x.Type).HasConversion<string>().HasMaxLength(30);
         b.Property(x => x.Reference).HasMaxLength(200).IsRequired(); b.Property(x => x.IdempotencyKey).HasMaxLength(200).IsRequired();
-        b.HasIndex(x => x.IdempotencyKey).IsUnique(); b.HasMany(x => x.Entries).WithOne().HasForeignKey(x => x.JournalId).OnDelete(DeleteBehavior.Cascade);
+        b.HasIndex(x => x.IdempotencyKey).IsUnique(); b.HasMany(x => x.Entries).WithOne().HasForeignKey(x => x.JournalId).OnDelete(DeleteBehavior.Restrict);
         b.Navigation(x => x.Entries).UsePropertyAccessMode(PropertyAccessMode.Field);
     }
 }
@@ -329,6 +330,8 @@ internal sealed class OrderConfiguration : IEntityTypeConfiguration<Order>
         b.Ignore(x => x.RemainingQuantity); b.Ignore(x => x.IsOpen); b.HasIndex(x => new { x.AccountId, x.ClientOrderId }).IsUnique();
         b.HasIndex(x => new { x.OutcomeId, x.BookSequence }).IsUnique();
         b.HasIndex(x => new { x.OutcomeId, x.Side, x.Status, x.LimitPriceAtoms, x.BookSequence });
+        b.HasIndex(x => new { x.AccountId, x.CreatedAt, x.Id });
+        b.HasIndex(x => new { x.AccountId, x.Status, x.CreatedAt });
         b.HasOne<WalletAccount>().WithMany().HasForeignKey(x => x.AccountId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<Market>().WithMany().HasForeignKey(x => x.MarketId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<Outcome>().WithMany().HasForeignKey(x => x.OutcomeId).OnDelete(DeleteBehavior.Restrict);
@@ -359,6 +362,14 @@ internal sealed class FillConfiguration : IEntityTypeConfiguration<Fill>
         b.HasOne<TradingFeeProfile>().WithMany().HasForeignKey(x => x.SellerFeeProfileId).OnDelete(DeleteBehavior.Restrict);
         b.HasIndex(x => new { x.OutcomeId, x.CreatedAt, x.MatchSequence, x.ExecutionIndex });
         b.HasIndex(x => new { x.MarketId, x.CreatedAt, x.MatchSequence, x.ExecutionIndex });
+        b.HasIndex(x => new { x.BuyerAccountId, x.CreatedAt });
+        b.HasIndex(x => new { x.SellerAccountId, x.CreatedAt });
+        b.HasOne<Market>().WithMany().HasForeignKey(x => x.MarketId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<Outcome>().WithMany().HasForeignKey(x => x.OutcomeId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<WalletAccount>().WithMany().HasForeignKey(x => x.BuyerAccountId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<WalletAccount>().WithMany().HasForeignKey(x => x.SellerAccountId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<Order>().WithMany().HasForeignKey(x => x.MakerOrderId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<Order>().WithMany().HasForeignKey(x => x.TakerOrderId).OnDelete(DeleteBehavior.Restrict);
         b.HasIndex(x => x.ExecutionGroupId); b.HasIndex(x => x.TakerOrderId);
         b.HasOne<Order>().WithMany().HasForeignKey(x => x.BuyOrderId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<Order>().WithMany().HasForeignKey(x => x.SellOrderId).OnDelete(DeleteBehavior.Restrict);
@@ -385,6 +396,11 @@ internal sealed class PositionMovementConfiguration : IEntityTypeConfiguration<P
     public void Configure(EntityTypeBuilder<PositionMovement> b)
     {
         b.ToTable("position_movements", t => t.HasCheckConstraint("ck_position_movements_quantity", "\"Quantity\" > 0")); b.HasKey(x => x.Id);
+        b.HasIndex(x => new { x.FromAccountId, x.CreatedAt });
+        b.HasIndex(x => new { x.ToAccountId, x.CreatedAt });
+        b.HasOne<Outcome>().WithMany().HasForeignKey(x => x.OutcomeId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<WalletAccount>().WithMany().HasForeignKey(x => x.FromAccountId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<WalletAccount>().WithMany().HasForeignKey(x => x.ToAccountId).OnDelete(DeleteBehavior.Restrict);
         b.Property(x => x.Type).HasConversion<string>().HasMaxLength(20); b.Property(x => x.Reference).HasMaxLength(200).IsRequired(); b.HasIndex(x => new { x.OutcomeId, x.CreatedAt });
     }
 }
@@ -437,7 +453,7 @@ internal sealed class MarketResolutionConfiguration : IEntityTypeConfiguration<M
         b.ToTable("market_resolutions"); b.HasKey(x => x.Id); b.Property(x => x.Method).HasConversion<string>().HasMaxLength(30);
         b.Property(x => x.Status).HasConversion<string>().HasMaxLength(20); b.Property(x => x.EvidenceJson).HasColumnType("jsonb"); b.Property(x => x.SourceUrl).HasMaxLength(2048);
         b.HasIndex(x => x.MarketId).IsUnique(); b.HasOne<Market>().WithOne().HasForeignKey<MarketResolution>(x => x.MarketId).OnDelete(DeleteBehavior.Restrict);
-        b.HasMany(x => x.Payouts).WithOne().HasForeignKey(x => x.ResolutionId).OnDelete(DeleteBehavior.Cascade); b.Navigation(x => x.Payouts).UsePropertyAccessMode(PropertyAccessMode.Field);
+        b.HasMany(x => x.Payouts).WithOne().HasForeignKey(x => x.ResolutionId).OnDelete(DeleteBehavior.Restrict); b.Navigation(x => x.Payouts).UsePropertyAccessMode(PropertyAccessMode.Field);
     }
 }
 
@@ -457,6 +473,8 @@ internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outb
         b.ToTable("outbox_messages", t => t.HasCheckConstraint("ck_outbox_audience", "(\"Audience\" = 'System' AND \"MarketId\" IS NULL AND \"UserId\" IS NULL) OR (\"Audience\" = 'PublicMarket' AND \"MarketId\" IS NOT NULL AND \"UserId\" IS NULL) OR (\"Audience\" = 'PrivateUser' AND \"MarketId\" IS NULL AND \"UserId\" IS NOT NULL)"));
         b.HasKey(x => x.Id); b.Property(x => x.Type).HasMaxLength(200).IsRequired(); b.Property(x => x.PayloadJson).HasColumnType("jsonb"); b.Property(x => x.LastError).HasMaxLength(2000);
         b.Property(x => x.Sequence).UseIdentityByDefaultColumn(); b.Property(x => x.Audience).HasConversion<string>().HasMaxLength(20).HasDefaultValue(OutboxAudience.System);
+        b.HasIndex(x => x.OccurredAt);
+        b.HasIndex(x => x.DispatchLeaseId).HasFilter("\"DispatchLeaseId\" IS NOT NULL");
         b.HasIndex(x => x.Sequence).IsUnique(); b.HasIndex(x => new { x.ProcessedAt, x.Sequence }); b.HasIndex(x => new { x.UserId, x.ProcessedAt });
     }
 }

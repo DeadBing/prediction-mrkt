@@ -18,7 +18,142 @@ namespace PredictionMarket.Api.Tests;
 /// <summary>ADR 0004: clients, sessions, administrators and catalog visibility are scoped to one white label.</summary>
 public sealed partial class UserAdministrationTests
 {
+    [Fact]
+    public async Task Private_socket_delivery_follows_the_brand_and_stops_at_logout()
+    {
+        await using var host = await Host.CreateAsync(postgres: true);
+        if (host is null) return;
+        var brand = await host.SeedWhiteLabelAsync("socket-brand");
+        var user = await host.SeedUserAsync(whiteLabelId: brand);
+        using var client = host.Client();
+        client.DefaultRequestHeaders.Add(WhiteLabelContext.HeaderName, brand.ToString());
+        await CsrfAsync(client);
+        var login = await client.PostAsJsonAsync("/api/auth/login", new { user.Email, password = Password });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        var cookie = login.Headers.GetValues("Set-Cookie").Single(h => h.StartsWith("prediction_market_session=", StringComparison.Ordinal)).Split(';')[0];
+        await CsrfAsync(client);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var ct = timeout.Token;
+
+        async Task<System.Net.WebSockets.WebSocket> ConnectAsync(string tenant)
+        {
+            var connector = host.Factory.Server.CreateWebSocketClient();
+            connector.ConfigureRequest = request => request.Headers.Cookie = cookie;
+            var socket = await connector.ConnectAsync(new Uri($"ws://localhost/hubs/market?whiteLabel={tenant}"), ct);
+            await LiveReferenceQuoteRelayTests.SendSignalRAsync(socket, """{"protocol":"json","version":1}""", ct);
+            await LiveReferenceQuoteRelayTests.ReceiveSignalRFrameAsync(socket, ct);
+            return socket;
+        }
+
+        async Task PublishWithBarrierAsync(string marker)
+        {
+            var message = PredictionMarket.Domain.Integration.OutboxMessage.CreateUser("user.portfolio-updated", user.Id, "{}", DateTimeOffset.UtcNow);
+            await host.WithDbAsync(db => { db.OutboxMessages.Add(message); return Task.CompletedTask; });
+            await using var scope = host.Factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+            while (!await db.OutboxMessages.AnyAsync(x => x.Id == message.Id && x.ProcessedAt != null, ct)) await Task.Delay(15, ct);
+            var hub = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.SignalR.IHubContext<Realtime.MarketHub>>();
+            await hub.Clients.All.SendCoreAsync(marker, [], ct);
+        }
+
+        async Task<string?> NextMessageAsync(System.Net.WebSockets.WebSocket socket, string marker) =>
+            (await LiveReferenceQuoteRelayTests.ReceiveSignalRFrameAsync(socket, ct, frame =>
+                frame.TryGetProperty("target", out var target) && (target.GetString() == "privateEvent" || target.GetString() == marker))).GetProperty("target").GetString();
+
+        using var own = await ConnectAsync(brand.ToString());
+        using var foreign = await ConnectAsync("platform");
+        await PublishWithBarrierAsync("beforeLogout");
+        Assert.Equal("privateEvent", await NextMessageAsync(own, "beforeLogout"));
+        Assert.Equal("beforeLogout", await NextMessageAsync(foreign, "beforeLogout"));
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsync("/api/auth/logout", null)).StatusCode);
+        await PublishWithBarrierAsync("afterLogout");
+        Assert.Equal("afterLogout", await NextMessageAsync(own, "afterLogout"));
+    }
+
+    [Fact]
+    public async Task Password_change_replaces_the_current_ticket_and_account_unblocking_preserves_the_client_block()
+    {
+        await using var host = await Host.CreateAsync(postgres: true);
+        if (host is null) return;
+        var user = await host.SeedUserAsync();
+        var admin = await host.SeedUserAsync(superAdmin: true);
+        using var current = host.Client();
+        using var earlier = host.Client();
+        using var operatorClient = host.Client();
+        await LoginAsync(current, user.Email);
+        await LoginAsync(earlier, user.Email);
+        await LoginAsync(operatorClient, admin.Email);
+        var changed = await current.PostAsJsonAsync("/api/auth/password", new { currentPassword = Password, newPassword = Password + "-new" });
+        Assert.Equal(HttpStatusCode.NoContent, changed.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await current.GetAsync("/api/auth/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await earlier.GetAsync("/api/auth/me")).StatusCode);
+        var reason = new { reason = Reason };
+        Assert.Equal(HttpStatusCode.OK, (await operatorClient.PostAsJsonAsync($"/api/admin/accounts/{user.AccountId}/block", reason)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await current.GetAsync("/api/auth/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await earlier.GetAsync($"/api/profiles/{user.Profile.Handle}")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await operatorClient.PostAsJsonAsync($"/api/admin/users/{user.Id}/block", reason)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await operatorClient.PostAsJsonAsync($"/api/admin/accounts/{user.AccountId}/unblock", reason)).StatusCode);
+        await host.WithDbAsync(async db =>
+        {
+            Assert.False((await db.Accounts.SingleAsync(a => a.Id == user.AccountId)).IsBlocked);
+            Assert.True((await db.Users.SingleAsync(u => u.Id == user.Id)).IsBlocked);
+        });
+    }
+
     private const string Header = "X-Premarex-White-Label";
+
+    [Fact]
+    public async Task Draft_and_safety_stop_preserve_the_treasury_and_create_no_new_login_or_wallet()
+    {
+        await using var host = await Host.CreateAsync(postgres: true);
+        if (host is null) return;
+        await host.SeedTreasuryAsync();
+        var draft = await host.SeedWhiteLabelAsync("staged-brand", active: false);
+        var active = await host.SeedWhiteLabelAsync("registered-brand");
+        var email = $"not-funded-{Guid.NewGuid():N}@example.test";
+        async Task AttemptAsync(Guid brand)
+        {
+            using var visitor = host.BrandClient(brand);
+            await CsrfAsync(visitor);
+            var result = await visitor.PostAsJsonAsync("/api/auth/register", new { email, handle = "staged", displayName = "Staged", password = Password });
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, result.StatusCode);
+        }
+        await AttemptAsync(draft);
+        await host.WithDbAsync(async db =>
+        {
+            var state = await db.PlatformSafetyStates.SingleAsync();
+            state.StopForReconciliationDrift(Guid.NewGuid(), ["test drift"], DateTimeOffset.UtcNow);
+        });
+        await AttemptAsync(active);
+        await host.WithDbAsync(async db =>
+        {
+            Assert.False(await db.Accounts.AnyAsync(a => a.Email == email));
+            Assert.False(await db.Users.AnyAsync(u => u.Email == email));
+            Assert.False(await db.LedgerJournals.AnyAsync(j => j.Type == PredictionMarket.Domain.Common.LedgerJournalType.Grant));
+        });
+    }
+
+    [Fact]
+    public async Task Logging_out_revokes_only_the_presented_admin_session_on_the_server()
+    {
+        await using var host = await Host.CreateAsync(postgres: true);
+        if (host is null) return;
+        var admin = await host.SeedUserAsync(admin: true);
+        using var one = host.Client();
+        using var two = host.Client();
+        await LoginAsync(one, admin.Email);
+        await LoginAsync(two, admin.Email);
+        var logout = await one.PostAsync("/api/admin/auth/logout", null);
+        Assert.True(logout.IsSuccessStatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await two.GetAsync("/api/admin/auth/me")).StatusCode);
+        await host.WithDbAsync(async db =>
+        {
+            var sessions = await db.AdminSessions.Where(s => s.AdminId == admin.Id).ToListAsync();
+            Assert.Equal(2, sessions.Count);
+            Assert.Single(sessions, s => s.RevokedAt.HasValue);
+            Assert.All(sessions, s => Assert.InRange(s.ExpiresAt, DateTimeOffset.UtcNow.AddHours(7.9), DateTimeOffset.UtcNow.AddHours(8.1)));
+        });
+    }
 
     [Fact]
     public async Task Registration_on_a_brand_binds_the_client_and_a_second_brand_is_joined_with_the_same_password()
@@ -323,9 +458,10 @@ public sealed partial class UserAdministrationTests
             db.WalletAccounts.Add(treasury);
         });
 
-        public async Task<Guid> SeedWhiteLabelAsync(string slug, string? host = null)
+        public async Task<Guid> SeedWhiteLabelAsync(string slug, string? host = null, bool active = true)
         {
-            var label = WhiteLabel.Create($"{slug}-{Guid.NewGuid():N}"[..40], slug, host, "ru", DateTimeOffset.UtcNow);
+            var label = WhiteLabel.Create($"{slug}-{Guid.NewGuid():N}"[..40], slug, host ?? (active ? $"{slug}.example.test" : null), "ru", DateTimeOffset.UtcNow);
+            if (active) label.Activate(DateTimeOffset.UtcNow);
             await WithDbAsync(db => { db.WhiteLabels.Add(label); return Task.CompletedTask; });
             return label.Id;
         }

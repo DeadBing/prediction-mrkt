@@ -9,7 +9,13 @@ using PredictionMarket.Infrastructure.Persistence;
 namespace PredictionMarket.Infrastructure.Trading;
 
 public sealed record AutomaticResolvedPolicy(AutomaticTradingOptions Options, AutomaticTradingOptions GlobalOptions,
-    AutomaticTradingOptions CategoryOptions, Guid CategoryId, long Revision, bool IsConfigured);
+    AutomaticTradingOptions CategoryOptions, Guid CategoryId, long Revision, bool IsConfigured)
+{
+    internal bool CategoryDailyStopConfigured { get; init; }
+    internal bool CategoryMonthlyStopConfigured { get; init; }
+    internal bool MarketDailyStopConfigured { get; init; }
+    internal bool MarketMonthlyStopConfigured { get; init; }
+}
 public sealed record AutomaticPolicyBaseline(AutomaticTradingOptions Defaults, MarketMakingLimits? CentralLimits,
     IReadOnlyDictionary<Guid, MarketMakingLimitOverrides> CategoryOverrides);
 
@@ -28,7 +34,45 @@ public static class AutomaticMarketPolicy
     {
         var categoryId = await db.Events.Where(x => x.Id == market.EventId).Select(x => (Guid?)x.CategoryId).SingleOrDefaultAsync(ct) ?? Guid.Empty;
         var profiles = await db.AutomaticTradingProfiles.AsNoTracking().ToArrayAsync(ct);
-        return Resolve(await ReadBaselineAsync(db, ct), profiles, categoryId, market.Id);
+        var policy = Resolve(await ReadBaselineAsync(db, ct), profiles, categoryId, market.Id);
+        return policy.Options.TradingMode == "Automatic"
+            ? ForOutcomeCount(policy, await db.Outcomes.CountAsync(x => x.MarketId == market.Id, ct)) : policy;
+    }
+
+    internal static AutomaticResolvedPolicy ForOutcomeCount(AutomaticResolvedPolicy policy, int outcomeCount) =>
+        policy.Options.TradingMode == "Automatic" && outcomeCount != 2
+            ? policy with { Options = policy.Options with { TradingMode = "P2POnly" } } : policy;
+
+    // Bind capital to the immutable funding operation. The same super administrator may approve
+    // either channel, and a later mode change does not move a historical loss between envelopes.
+    internal static IQueryable<MarketMakerCapital> ClassicApprovedCapital(PredictionMarketDbContext db)
+    {
+        if (db.Database.IsNpgsql())
+            return db.MarketMakerCapitals.FromSqlRaw("""
+                SELECT c.* FROM market_maker_capital c
+                WHERE NOT EXISTS (SELECT 1 FROM outbox_messages a WHERE a."Type" = 'admin.automatic-trading-funded'
+                    AND a."PayloadJson"->>'OperationId' = c."ApprovedProposalId"::text)
+                """);
+        var smartIds = db.OutboxMessages.AsNoTracking().Where(a => a.Type == "admin.automatic-trading-funded")
+            .Select(a => a.PayloadJson).AsEnumerable().Select(json =>
+            {
+                using var payload = JsonDocument.Parse(json);
+                return payload.RootElement.GetProperty("OperationId").GetGuid();
+            }).ToHashSet();
+        return db.MarketMakerCapitals.Where(c => !smartIds.Contains(c.ApprovedProposalId));
+    }
+
+    internal static async Task<HashSet<Guid>> ClassicMarketsAsync(PredictionMarketDbContext db, DateTimeOffset now, CancellationToken ct)
+    {
+        var markets = await (from c in ClassicApprovedCapital(db) join m in db.Markets on c.MarketId equals m.Id
+            join e in db.Events on m.EventId equals e.Id
+            where c.ReturnedAt == null && m.Status == MarketStatus.Open && m.OpensAt <= now && m.ClosesAt > now &&
+                (m.TradingClosesAt == null || m.TradingClosesAt > now) && m.TradingEndedAt == null
+            select new { m.Id, e.CategoryId }).ToArrayAsync(ct);
+        var profiles = await db.AutomaticTradingProfiles.AsNoTracking().ToArrayAsync(ct);
+        var baseline = await ReadBaselineAsync(db, ct);
+        return markets.Where(m => Resolve(baseline, profiles, m.CategoryId, m.Id).Options.TradingMode == "ClassicMm")
+            .Select(m => m.Id).ToHashSet();
     }
 
     public static async Task<AutomaticPolicyBaseline> ReadBaselineAsync(PredictionMarketDbContext db, CancellationToken ct)
@@ -59,11 +103,19 @@ public static class AutomaticMarketPolicy
         var marketRow = profiles.SingleOrDefault(x => x.Scope == "Market" && x.ScopeId == marketId);
         var global = Merge(baseline.Defaults, Read(globalRow));
         if (baseline.CentralLimits is { } central) global = CentralCeiling(global, central);
-        var inheritedCategory = InheritCategory(global, baseline.CategoryOverrides.GetValueOrDefault(categoryId));
-        var category = Ceiling(Merge(inheritedCategory, Read(categoryRow)), global);
-        var market = Ceiling(Merge(category, Read(marketRow)), global);
+        var centralCategory = baseline.CategoryOverrides.GetValueOrDefault(categoryId);
+        var categoryOverrides = Read(categoryRow);
+        var marketOverrides = Read(marketRow);
+        var category = Ceiling(Merge(InheritCategory(global, centralCategory), categoryOverrides), global);
+        var market = Ceiling(Merge(category, marketOverrides), global);
         return new(market, global, category, categoryId, globalRow?.Revision ?? 0,
-            globalRow is not null || categoryRow is not null || marketRow is not null);
+            globalRow is not null || categoryRow is not null || marketRow is not null)
+        {
+            CategoryDailyStopConfigured = centralCategory?.DailyStopLossAtoms.HasValue == true || categoryOverrides.ContainsKey("dailyStopLossAtoms"),
+            CategoryMonthlyStopConfigured = centralCategory?.MonthlyStopLossAtoms.HasValue == true || categoryOverrides.ContainsKey("monthlyStopLossAtoms"),
+            MarketDailyStopConfigured = marketOverrides.ContainsKey("dailyStopLossAtoms"),
+            MarketMonthlyStopConfigured = marketOverrides.ContainsKey("monthlyStopLossAtoms")
+        };
     }
 
     private static AutomaticTradingOptions InheritCategory(AutomaticTradingOptions global, MarketMakingLimitOverrides? existing) => existing is null ? global : global with
@@ -96,11 +148,10 @@ public static class AutomaticMarketPolicy
     {
         var shared = await ActiveSmartGlobalOptionsAsync(db, ct);
         if (shared is null) return classic;
-        var finalizedLoss = await db.MarketMakerCapitals.SumAsync(x => (long?)x.FinalLossAtoms, ct) ?? 0;
         return classic with
         {
-            CapitalAtoms = Math.Min(classic.CapitalAtoms, Math.Max(0, shared.CapitalAtoms - finalizedLoss)),
-            GlobalRiskLimitAtoms = Math.Min(classic.GlobalRiskLimitAtoms, Math.Max(0, shared.GlobalRiskLimitAtoms - finalizedLoss)),
+            CapitalAtoms = Math.Min(classic.CapitalAtoms, shared.CapitalAtoms),
+            GlobalRiskLimitAtoms = Math.Min(classic.GlobalRiskLimitAtoms, shared.GlobalRiskLimitAtoms),
             EventRiskLimitAtoms = Math.Min(classic.EventRiskLimitAtoms, shared.EventRiskLimitAtoms),
             DailyVolumeLimitAtoms = Math.Min(classic.DailyVolumeLimitAtoms, shared.DailyVolumeLimitAtoms),
             MonthlyVolumeLimitAtoms = Math.Min(classic.MonthlyVolumeLimitAtoms, shared.MonthlyVolumeLimitAtoms),

@@ -1,3 +1,4 @@
+import { isLiveApiConfigured } from "@/lib/api";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 import { pick } from "@/lib/locale";
@@ -17,7 +18,7 @@ export async function SiteFrame({ children, brand = null }: Readonly<{ children:
     <div className="site-document" style={scheme ? paletteStyle(scheme.palette, scheme.extraTokens) : undefined} data-brand={brand?.slug}>
       <a className="skip-link" href="#main-content">{pick(locale, "Перейти к содержанию", "Skip to content")}</a>
       <div className="app-frame">
-        <SiteHeader theme={theme} brand={chrome} />
+        <SiteHeader key={brand?.id ?? "platform"} theme={theme} brand={chrome} liveMode={isLiveApiConfigured} />
         <main id="main-content">{children}</main>
         <SiteFooter brand={chrome} />
       </div>

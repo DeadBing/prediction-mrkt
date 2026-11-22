@@ -7,7 +7,7 @@ import { economicReleaseEventTitle } from "@/lib/economic-release-copy";
 import { pick } from "@/lib/locale";
 import { localizedNaturalEventTitle } from "@/lib/natural-copy";
 import { getServerLocale } from "@/lib/server-locale";
-import { pageMetadata } from "@/lib/seo";
+import { sitePageMetadata as pageMetadata } from "@/lib/server-page-metadata";
 
 export const dynamic = "force-dynamic";
 

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
@@ -28,11 +29,14 @@ public sealed class MarketQueryServiceTests
         var global = AutomaticTradingProfile.Create("Global", null);
         global.Update("{\"tradingFeeRate\":0.03}", 7, now);
         var policy = AutomaticTradingProfile.Create("Market", market.Id);
-        policy.Update("{\"tradingMode\":\"Automatic\",\"maximumOrderAtoms\":10000000,\"priceTickAtoms\":100}", 7, now);
+        policy.Update("{\"tradingMode\":\"Automatic\",\"automaticEnabled\":true,\"maximumOrderAtoms\":10000000,\"priceTickAtoms\":100}", 7, now);
         var state = AutomaticMarketState.Create(market.Id, yes.Id, no.Id, 200, 5000, now);
         state.Apply(yes.Id, OrderSide.Buy, 10, now.AddMinutes(1));
         db.AddRange(category, occurrence, market, global, policy, state); await db.SaveChangesAsync();
-        var detail = await new EfMarketQueryService(db).GetMarketAsync(market.Id);
+        Assert.Null((await new EfMarketQueryService(db).GetMarketAsync(market.Id))!.SmartMmQuote);
+        var runtime = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["AutomaticMarketMaking:Enabled"] = "true" }).Build();
+        var detail = await new EfMarketQueryService(db, configuration: runtime).GetMarketAsync(market.Id);
         Assert.NotNull(detail);
         Assert.Equal("Automatic", detail.TradingMode);
         Assert.Equal(10_000_000, detail.MaximumOrderAtoms);

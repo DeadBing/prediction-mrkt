@@ -38,7 +38,7 @@ internal sealed partial class EfOrderCommandService
         }
         if (state.YesOutcomeId != outcomes[0] || state.NoOutcomeId != outcomes[1])
             throw new DomainException("automatic_outcome_binding_changed");
-        var savedLatch = IsAutomaticStop(state.StopReason) || state.StopReason is "automatic_lmsr_calculation_failed" or
+        var savedLatch = AutomaticLossLimits.IsStop(state.StopReason) || state.StopReason is "automatic_lmsr_calculation_failed" or
             "automatic_risk_calculation_failed" ? state.StopReason : null;
         var initialPrice = ProbabilityAtoms(state.B, state.InitialYesPriceBps, state.NetYesContracts, state.NetNoContracts);
         var trial = order.CopyForMatching();
@@ -57,16 +57,9 @@ internal sealed partial class EfOrderCommandService
             capital.PnlBasisVersion < 1 ? "mm_pnl_basis_legacy" :
             state.B != options.LmsrB || state.InitialYesPriceBps != options.InitialYesPriceAtoms ? "automatic_lmsr_state_in_use" :
             state.StopReason is "automatic_lmsr_calculation_failed" or "automatic_risk_calculation_failed" ||
-                IsAutomaticStop(state.StopReason) ? state.StopReason : null;
-        if (reason is null)
-        {
-            var stopped = await (from s in db.AutomaticMarketStates.AsNoTracking()
-                join m in db.Markets on s.MarketId equals m.Id join e in db.Events on m.EventId equals e.Id
-                where s.StopReason != null select new { s.StopReason, e.CategoryId }).ToArrayAsync(ct);
-            reason = stopped.Where(x => IsAutomaticStop(x.StopReason) &&
-                (x.StopReason!.StartsWith("automatic_global_", StringComparison.Ordinal) || x.CategoryId == policy.CategoryId))
-                .Select(x => x.StopReason).FirstOrDefault();
-        }
+                AutomaticLossLimits.IsStop(state.StopReason) ? state.StopReason : null;
+        var inheritedStop = reason is null ? await AutomaticLossLimits.ActiveAsync(db, policy.CategoryId, market.Id, ct) : null;
+        reason ??= inheritedStop;
         if (reason is null && await db.MarketMakerConfigs.AsNoTracking().AnyAsync(x => x.MarketId == market.Id && x.KillSwitch, ct))
             reason = "automatic_kill_switch";
         if (reason is null && !await db.Categories.AsNoTracking().AnyAsync(x => x.Id == policy.CategoryId && x.IsActive, ct))
@@ -83,7 +76,7 @@ internal sealed partial class EfOrderCommandService
             recent.Where(x => x.LiquiditySource == "SmartMM").Sum(x => x.GrossAtoms));
         var enoughHistory = recent.Select(x => x.OrderId).Distinct().Count() >= options.MinimumOrdersForEvaluation;
         var (depth, spread) = await ReadAutomaticLiquidityAsync(order, p2p, ct);
-        var healthyBook = options.P2pEnabled && depth >= options.MinimumP2pDepth && spread.HasValue && spread <= options.MaximumSpreadAtoms;
+        var healthyBook = options.P2pEnabled && depth >= options.MinimumP2pDepth && spread is > 0 && spread <= options.MaximumSpreadAtoms;
         var reactivation = !healthyBook || (enoughHistory && p2pRate <= options.P2pReactivationThreshold) ||
             trial.IsOpen; // Exhausted locked matching is authoritative over any historical/book estimate.
         var standby = options.AutoSwitching && options.AutoMmDeactivation && !trial.IsOpen && healthyBook &&
@@ -123,7 +116,7 @@ internal sealed partial class EfOrderCommandService
         if (allOrNothing && plannedQuantity != order.Quantity)
         {
             if (p2p.SelfTradePrevented) order.PreventSelfTrade(now); else order.Cancel(now);
-            state.SetStatus(reason is null ? "Active" : "RiskLimited", savedLatch ?? reason, now);
+            // Rejected all-or-nothing plans incur no Smart MM loss and cannot latch a portfolio stop.
             return new(new([], [], p2p.SelfTradePrevented), [], state, new Dictionary<Guid, AutomaticTrace>(),
                 initialPrice, initialRisk.TradingRiskAtoms, "automatic_full_fill_unavailable", now);
         }
@@ -158,8 +151,8 @@ internal sealed partial class EfOrderCommandService
         if (order.IsOpen && (order.TimeInForce == OrderTimeInForce.ImmediateOrCancel || !options.KeepUnfilledOrders)) order.Cancel(now);
         var status = reason is "automatic_runtime_disabled" or "automatic_disabled" or "automatic_kill_switch" ? "Disabled" :
             reason == "automatic_standby" || standby ? "Standby" : reason is not null && order.RemainingQuantity > 0 ? "RiskLimited" : "Active";
-        if (IsAutomaticStop(reason) || reason is "automatic_lmsr_calculation_failed" or "automatic_risk_calculation_failed") status = "RiskLimited";
-        state.SetStatus(status, savedLatch ?? reason, now);
+        if (AutomaticLossLimits.IsStop(reason) || reason is "automatic_lmsr_calculation_failed" or "automatic_risk_calculation_failed") status = "RiskLimited";
+        state.SetStatus(status, savedLatch ?? (AutomaticLossLimits.IsStop(reason) ? null : reason), now);
         return new(new(fills, p2p.CompleteSetExecutions, p2p.SelfTradePrevented), smartMakers, state, traces,
             initialPrice, initialRisk.TradingRiskAtoms, reason, now);
     }
@@ -172,7 +165,6 @@ internal sealed partial class EfOrderCommandService
         var o = policy.Options; var global = policy.GlobalOptions; var category = policy.CategoryOptions;
         var risks = await MarketMakingControlReadModel.ReadRisksAsync(db, ct);
         var other = risks.Where(x => x.MarketId != market.Id).ToArray();
-        var finalLoss = await db.MarketMakerCapitals.SumAsync(x => (long?)x.FinalLossAtoms, ct) ?? 0;
         var allocated = await (from c in db.MarketMakerCapitals.AsNoTracking()
             join m in db.Markets on c.MarketId equals m.Id join e in db.Events on m.EventId equals e.Id
             select new { e.CategoryId, Atoms = c.ReturnedAt == null ? c.FundedAtoms : c.FinalLossAtoms }).ToArrayAsync(ct);
@@ -181,8 +173,8 @@ internal sealed partial class EfOrderCommandService
             return ([], "automatic_capital_limit");
         var maxRisk = new[] { capital.MaxLossAtoms, o.EventRiskLimitAtoms - other.Where(x => x.EventId == market.EventId).Sum(x => x.Risk.WorstLossAtoms),
             Math.Min(o.CategoryRiskLimitAtoms, category.CategoryRiskLimitAtoms) - other.Where(x => x.CategoryId == policy.CategoryId).Sum(x => x.Risk.WorstLossAtoms),
-            global.GlobalRiskLimitAtoms - other.Sum(x => x.Risk.WorstLossAtoms) - finalLoss,
-            global.CapitalAtoms - other.Sum(x => x.Risk.WorstLossAtoms) - finalLoss }.Min();
+            global.GlobalRiskLimitAtoms - other.Sum(x => x.Risk.WorstLossAtoms),
+            global.CapitalAtoms - other.Sum(x => x.Risk.WorstLossAtoms) }.Min();
         var usage = await MarketMakingControlReadModel.ReadUsageAsync(db, now, ct);
         var categoryUsage = usage.Categories.GetValueOrDefault(policy.CategoryId) ?? new(0, 0, 0, 0, 0);
         var userStart = now.AddSeconds(-o.UserExposureWindowSeconds);
@@ -209,19 +201,10 @@ internal sealed partial class EfOrderCommandService
         long realized = 0, virtualQuantity = position?.Quantity ?? 0, virtualBasis = position?.CostBasisAtoms ?? 0;
         bool reducedRisk = false;
         string? reason = null;
-        bool StopsAllow(long pnl) => usage.DailyPnlAtoms + pnl >= -global.DailyStopLossAtoms &&
-            usage.MonthlyPnlAtoms + pnl >= -global.MonthlyStopLossAtoms &&
-            categoryUsage.DailyPnlAtoms + pnl >= -Math.Min(o.DailyStopLossAtoms, category.DailyStopLossAtoms) &&
-            categoryUsage.MonthlyPnlAtoms + pnl >= -Math.Min(o.MonthlyStopLossAtoms, category.MonthlyStopLossAtoms);
-        string StopReason(long pnl) => usage.MonthlyPnlAtoms + pnl <= -global.MonthlyStopLossAtoms ? "automatic_global_monthly_stop_loss" :
-            categoryUsage.MonthlyPnlAtoms + pnl <= -Math.Min(o.MonthlyStopLossAtoms, category.MonthlyStopLossAtoms) ? "automatic_category_monthly_stop_loss" :
-            usage.DailyPnlAtoms + pnl <= -global.DailyStopLossAtoms ? "automatic_global_daily_stop_loss" : "automatic_category_daily_stop_loss";
-        if (global.DailyStopLossAtoms <= 0 || global.MonthlyStopLossAtoms <= 0)
-            return (bands, "automatic_positive_limits_required");
-        if (usage.DailyPnlAtoms <= -global.DailyStopLossAtoms || usage.MonthlyPnlAtoms <= -global.MonthlyStopLossAtoms ||
-            categoryUsage.DailyPnlAtoms <= -Math.Min(o.DailyStopLossAtoms, category.DailyStopLossAtoms) ||
-            categoryUsage.MonthlyPnlAtoms <= -Math.Min(o.MonthlyStopLossAtoms, category.MonthlyStopLossAtoms))
-            return (bands, StopReason(0));
+        var lossLimits = await AutomaticLossLimits.ReadAsync(db, market.Id, policy, usage, now, ct);
+        if (lossLimits.Any(x => x.Limit <= 0)) return (bands, "automatic_positive_limits_required");
+        var reached = lossLimits.FirstOrDefault(x => x.Reached());
+        if (reached is not null) return (bands, reached.Reason);
         void Flush()
         {
             if (bandQuantity == 0) return;
@@ -236,45 +219,63 @@ internal sealed partial class EfOrderCommandService
             }
             bandQuantity = 0;
         }
-        for (long i = 0; i < order.RemainingQuantity; i++)
+        var left = order.RemainingQuantity;
+        var delta = order.Side == OrderSide.Buy ? 1L : -1L;
+        while (left > 0)
         {
-            var price = LmsrQuoteEngine.NextContractPrice(state.B, state.InitialYesPriceBps, qy, qn, yes,
+            ct.ThrowIfCancellationRequested();
+            int? PriceAt(long offset) => LmsrQuoteEngine.NextContractPrice(state.B, state.InitialYesPriceBps,
+                checked(qy + (yes ? delta * offset : 0)), checked(qn + (yes ? 0 : delta * offset)), yes,
                 order.Side, o.MinimumPriceAtoms, o.MaximumPriceAtoms, o.PriceTickAtoms);
-            if (price is null) { reason = "automatic_price_boundary"; break; }
+            if (PriceAt(0) is not int price) { reason = "automatic_price_boundary"; break; }
             if (bandQuantity > 0 && bandPrice != price) Flush();
             if (order.Side == OrderSide.Buy ? price > order.LimitPriceAtoms : price < order.LimitPriceAtoms)
             { reason = "automatic_limit_price"; break; }
             if (price > volumeLeft) { reason = "automatic_volume_or_user_limit"; break; }
-            if (order.Side == OrderSide.Buy ? availableInventory == 0 : remainingCash < price)
-            { reason = "automatic_capital_insufficient"; break; }
-            var after = AutomaticRiskEngine.Apply(risk, yes, order.Side, price.Value, 1);
-            // When a hedge has reached its minimum risk, retain its risk-reducing portion instead
-            // of immediately opening the opposite directional exposure in the same order.
-            if (o.RiskReductionPriority && reducedRisk && after.TradingRiskAtoms > risk.TradingRiskAtoms)
-            { reason = "automatic_risk_reduction_priority"; break; }
-            if (!AutomaticRiskEngine.Allows(risk, after, maxRisk, o.GuaranteedLossProtection))
-            { reason = after.GuaranteedLossAtoms > risk.GuaranteedLossAtoms ? "automatic_guaranteed_loss" : "automatic_risk_limit"; break; }
-            // Preview the exact final fill band using the same proportional integer basis as SettleSale.
-            // Rounded basis is never independently charged per token, so the maximal whole quantity is retained.
-            var candidateQuantity = bandQuantity + 1;
-            var releasedBasis = order.Side != OrderSide.Buy ? 0 : candidateQuantity == virtualQuantity ? virtualBasis :
-                (long)((decimal)virtualBasis * candidateQuantity / virtualQuantity);
-            var candidateRealized = order.Side == OrderSide.Buy ? checked(realized + price.Value * candidateQuantity - releasedBasis) : realized;
-            if (!StopsAllow(candidateRealized)) { reason = StopReason(candidateRealized); break; }
+            var capacity = order.Side == OrderSide.Buy ? availableInventory : remainingCash / price;
+            if (capacity == 0) { reason = "automatic_capital_insufficient"; break; }
+            var upper = Math.Min(left, Math.Min(capacity, volumeLeft / price));
+            // At a fixed price both outcome P&Ls are linear. Split where their ordering changes so
+            // the risk and guaranteed-loss checks are monotone throughout this prefix.
+            var toIntersection = ((decimal)risk.ResultYesAtoms - risk.ResultNoAtoms) * (yes ? delta : -delta) / 10_000m;
+            if (toIntersection > 0 && toIntersection < upper) upper = Math.Max(1, (long)toIntersection);
+            string? RiskRefusal(long quantity)
+            {
+                var after = AutomaticRiskEngine.Apply(risk, yes, order.Side, price, quantity);
+                if (o.RiskReductionPriority && reducedRisk && after.TradingRiskAtoms > risk.TradingRiskAtoms)
+                    return "automatic_risk_reduction_priority";
+                if (!AutomaticRiskEngine.Allows(risk, after, maxRisk, o.GuaranteedLossProtection))
+                    return after.GuaranteedLossAtoms > risk.GuaranteedLossAtoms ? "automatic_guaranteed_loss" : "automatic_risk_limit";
+                var candidate = bandQuantity + quantity;
+                var released = order.Side != OrderSide.Buy ? 0 : candidate == virtualQuantity ? virtualBasis :
+                    (long)((decimal)virtualBasis * candidate / virtualQuantity);
+                var pnl = order.Side == OrderSide.Buy ? checked(realized + price * candidate - released) : realized;
+                return lossLimits.Any(x => x.Exceeded(pnl)) ? "automatic_loss_limit" : null;
+            }
+            reason = RiskRefusal(1);
+            if (reason is not null) break;
+            bool Accepts(long quantity) => PriceAt(quantity - 1) == price && RiskRefusal(quantity) is null;
+            var quantity = upper;
+            if (upper > 1 && !Accepts(upper))
+            {
+                long low = 1, high = upper - 1;
+                while (low < high)
+                {
+                    var middle = low + (high - low + 1) / 2;
+                    if (Accepts(middle)) low = middle; else high = middle - 1;
+                }
+                quantity = low;
+            }
             if (bandQuantity == 0)
-            { bandPrice = price.Value; bandRiskBefore = risk.TradingRiskAtoms; bandPriceBefore = ProbabilityAtoms(state.B, state.InitialYesPriceBps, qy, qn); }
-            bandQuantity++; reducedRisk |= after.TradingRiskAtoms < risk.TradingRiskAtoms;
-            risk = after; volumeLeft -= price.Value;
-            if (order.Side == OrderSide.Buy) availableInventory--; else remainingCash -= price.Value;
-            var delta = order.Side == OrderSide.Buy ? 1 : -1;
-            if (yes) qy = checked(qy + delta); else qn = checked(qn + delta);
+            { bandPrice = price; bandRiskBefore = risk.TradingRiskAtoms; bandPriceBefore = ProbabilityAtoms(state.B, state.InitialYesPriceBps, qy, qn); }
+            var next = AutomaticRiskEngine.Apply(risk, yes, order.Side, price, quantity);
+            bandQuantity += quantity; reducedRisk |= next.TradingRiskAtoms < risk.TradingRiskAtoms;
+            risk = next; left -= quantity; volumeLeft -= price * quantity;
+            if (order.Side == OrderSide.Buy) availableInventory -= quantity; else remainingCash -= price * quantity;
+            if (yes) qy = checked(qy + delta * quantity); else qn = checked(qn + delta * quantity);
         }
         Flush();
-        if (reason is null && (usage.DailyPnlAtoms + realized <= -global.DailyStopLossAtoms ||
-            usage.MonthlyPnlAtoms + realized <= -global.MonthlyStopLossAtoms ||
-            categoryUsage.DailyPnlAtoms + realized <= -Math.Min(o.DailyStopLossAtoms, category.DailyStopLossAtoms) ||
-            categoryUsage.MonthlyPnlAtoms + realized <= -Math.Min(o.MonthlyStopLossAtoms, category.MonthlyStopLossAtoms)))
-            reason = StopReason(realized);
+        reason = lossLimits.FirstOrDefault(x => x.Reached(realized))?.Reason ?? reason;
         return (bands, reason);
     }
 
@@ -333,6 +334,4 @@ internal sealed partial class EfOrderCommandService
 
     private static int ProbabilityAtoms(decimal b, int initial, long yes, long no) =>
         (int)Math.Round(LmsrQuoteEngine.YesProbability(b, initial, yes, no) * 10_000, MidpointRounding.AwayFromZero);
-    private static bool IsAutomaticStop(string? reason) => reason is "automatic_global_daily_stop_loss" or
-        "automatic_global_monthly_stop_loss" or "automatic_category_daily_stop_loss" or "automatic_category_monthly_stop_loss";
 }

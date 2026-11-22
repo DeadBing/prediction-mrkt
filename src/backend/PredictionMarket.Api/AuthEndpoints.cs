@@ -12,6 +12,7 @@ using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Identity;
 using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Safety;
 
 namespace PredictionMarket.Api;
 
@@ -25,6 +26,7 @@ public static class AuthPolicies
     public const string OrderRateLimit = "orders";
     public const string MediaRateLimit = "media";
     public const string HistoryRateLimit = "history";
+    public const string RealtimeRateLimit = "realtime";
     public const string WhiteLabelRateLimit = "whitelabel";
 }
 
@@ -62,6 +64,29 @@ public static class AuthEndpoints
             var tokens = antiforgery.GetAndStoreTokens(context);
             return Results.Ok(new { token = tokens.RequestToken, header = "X-CSRF-TOKEN" });
         });
+        auth.MapPost("/password", async (ChangePasswordRequest request, HttpContext http, PredictionMarketDbContext db,
+            IPasswordHasher<Account> hasher, TimeProvider clock, CancellationToken ct) =>
+        {
+            ValidatePassword(request.NewPassword);
+            var user = await db.Users.Include(x => x.Profile).SingleAsync(x => x.Id == http.User.GetUserId(), ct);
+            var verified = await VerifyPasswordAsync(user.Email, request.CurrentPassword, http, db, hasher, clock, user.WhiteLabelId, ct);
+            if (verified is null) return Results.Unauthorized();
+            var priorHash = verified.PasswordHash;
+            db.Entry(verified).State = EntityState.Detached;
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            var account = db.Database.IsNpgsql() ? await db.Accounts.FromSqlRaw(AccountLockSql, user.AccountId).SingleAsync(ct)
+                : await db.Accounts.SingleAsync(x => x.Id == user.AccountId, ct);
+            if (account.IsBlocked || account.PasswordHash != priorHash) return Results.Unauthorized();
+            var now = clock.GetUtcNow();
+            account.SetPasswordHash(hasher.HashPassword(account, request.NewPassword), now);
+            var activeSessions = await db.ClientSessions.Where(s => s.RevokedAt == null &&
+                db.Users.Any(u => u.AccountId == account.Id && u.Id == s.UserId)).ToListAsync(ct);
+            foreach (var session in activeSessions) session.Revoke(now);
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            await SignInAsync(http, user, account);
+            return Results.NoContent();
+        }).RequireAuthorization(AuthPolicies.User).RequireAntiforgery().RequireRateLimiting(AuthPolicies.AuthRateLimit);
         auth.MapPost("/register", RegisterAsync).RequireAntiforgery().RequireRateLimiting(AuthPolicies.AuthRateLimit);
         auth.MapPost("/login", LoginAsync).RequireAntiforgery().RequireRateLimiting(AuthPolicies.AuthRateLimit);
         auth.MapPost("/join", JoinAsync).RequireAntiforgery().RequireRateLimiting(AuthPolicies.AuthRateLimit);
@@ -90,7 +115,7 @@ public static class AuthEndpoints
         ValidatePassword(request.Password);
         var whiteLabelId = WhiteLabelContext.Effective(context);
         if (!await WhiteLabelContext.AcceptsVisitorsAsync(db, whiteLabelId, cancellationToken)) return WhiteLabelUnavailable();
-        var normalized = request.Email.Trim().ToUpperInvariant();
+        var normalized = Account.NormalizeEmailDisplay(request.Email).ToUpperInvariant();
         var handle = UserProfile.NormalizeHandle(request.Handle);
         if (await RegistrationConflictAsync(db, normalized, handle, whiteLabelId, cancellationToken) is { } conflict) return conflict;
 
@@ -99,6 +124,7 @@ public static class AuthEndpoints
         try
         {
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+            if (!await MayCreateClientAsync(db, whiteLabelId, cancellationToken)) return RegistrationUnavailable();
             var now = clock.GetUtcNow();
             var account = Account.CreateWithPassword(request.Email, now);
             account.SetPasswordHash(hasher.HashPassword(account, request.Password), now);
@@ -125,14 +151,7 @@ public static class AuthEndpoints
     {
         var account = await db.Accounts.AsNoTracking()
             .Where(x => x.NormalizedEmail == normalizedEmail && x.PasswordLoginEnabled).Select(x => (Guid?)x.Id).SingleOrDefaultAsync(ct);
-        if (account is { } accountId)
-        {
-            // The email already has a login. Registering again would claim it without proof; the person signs in
-            // with the existing password instead, and is offered to join this white label if they are not on it yet.
-            return await db.Users.AnyAsync(x => x.AccountId == accountId && x.WhiteLabelId == whiteLabelId, ct)
-                ? Results.Conflict(new { error = "email_already_registered" })
-                : Results.Conflict(new { error = "account_exists_join_required" });
-        }
+        if (account.HasValue) return Results.Conflict(new { error = "account_exists_join_required" });
         if (await db.UserProfiles.AnyAsync(x => x.WhiteLabelId == whiteLabelId && x.Handle == handle, ct))
             return Results.Conflict(new { error = "handle_already_registered" });
         return null;
@@ -177,12 +196,15 @@ public static class AuthEndpoints
     private static async Task<Account?> VerifyPasswordAsync(string email, string password, HttpContext context,
         PredictionMarketDbContext db, IPasswordHasher<Account> hasher, TimeProvider clock, Guid whiteLabelId, CancellationToken ct)
     {
+        if (password is null || password.Length > 256 || email is null or { Length: > 320 }) return null;
         var normalized = email.Trim().ToUpperInvariant();
+        if (!context.RequestServices.GetRequiredService<PasswordAttempts>().TryStart("client", normalized)) return null;
         var account = await db.Accounts.SingleOrDefaultAsync(x => x.NormalizedEmail == normalized && x.PasswordLoginEnabled, ct);
         var clientId = account is null ? null : await db.Users.Where(x => x.AccountId == account.Id && x.WhiteLabelId == whiteLabelId)
             .Select(x => (Guid?)x.Id).SingleOrDefaultAsync(ct);
         if (account is null || account.IsBlocked || string.IsNullOrEmpty(account.PasswordHash))
         {
+            PasswordAttempts.VerifyDummy(hasher, password);
             await ClientSessionTracking.FailedAsync(context, clientId);
             return null;
         }
@@ -192,11 +214,19 @@ public static class AuthEndpoints
             await ClientSessionTracking.FailedAsync(context, clientId);
             return null;
         }
+        var verifiedHash = account.PasswordHash;
+        await using var transaction = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
+        db.Entry(account).State = EntityState.Detached;
+        account = db.Database.IsNpgsql()
+            ? await db.Accounts.FromSqlRaw(AccountLockSql, account.Id).SingleAsync(ct)
+            : await db.Accounts.SingleAsync(x => x.Id == account.Id, ct);
+        if (account.IsBlocked || account.PasswordHash != verifiedHash) return null;
         if (result == PasswordVerificationResult.SuccessRehashNeeded)
         {
             account.SetPasswordHash(hasher.HashPassword(account, password), clock.GetUtcNow());
             await db.SaveChangesAsync(ct);
         }
+        if (transaction is not null) await transaction.CommitAsync(ct);
         return account;
     }
 
@@ -231,8 +261,12 @@ public static class AuthEndpoints
         try
         {
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            if (!await MayCreateClientAsync(db, whiteLabelId, ct)) return new(null, null, RegistrationUnavailable());
             if (db.Database.IsRelational())
-                await db.Accounts.FromSqlRaw(AccountLockSql, account.Id).AsNoTracking().SingleAsync(ct);
+            {
+                var current = await db.Accounts.FromSqlRaw(AccountLockSql, account.Id).AsNoTracking().SingleAsync(ct);
+                if (current.IsBlocked || current.PasswordHash != account.PasswordHash) return new(null, null, Results.Unauthorized());
+            }
             if (await ExistingAsync() is { } raced) return raced;
             var now = clock.GetUtcNow();
             var user = User.JoinWhiteLabel(account, whiteLabelId, handle ?? User.GeneratedHandle(Guid.NewGuid()), displayName, now);
@@ -353,6 +387,7 @@ public static class AuthEndpoints
                 try
                 {
                     await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+                    if (!await MayCreateClientAsync(db, whiteLabelId, cancellationToken)) return Results.Redirect(Error("registration_unavailable"));
                     var now = clock.GetUtcNow();
                     account = Account.CreateExternal(email, now);
                     user = User.RegisterNew(account, whiteLabelId, User.GeneratedHandle(account.Id), GetGoogleDisplayName(principal, email), now);
@@ -405,6 +440,17 @@ public static class AuthEndpoints
         {
             await context.SignOutAsync(ExternalCookieScheme);
         }
+    }
+
+    private static async Task<bool> MayCreateClientAsync(PredictionMarketDbContext db, Guid brandId, CancellationToken ct)
+    {
+        if (!await PlatformSafetyGate.CanProvisionAsync(db, ct)) return false;
+        if (brandId == WhiteLabel.PlatformId) return true;
+        var labels = db.Database.IsNpgsql()
+            ? db.WhiteLabels.FromSqlInterpolated($"SELECT * FROM whitelabels WHERE \"Id\" = {brandId} FOR SHARE")
+            : db.WhiteLabels.Where(x => x.Id == brandId);
+        var label = await labels.AsNoTracking().SingleOrDefaultAsync(ct);
+        return label is { Status: WhiteLabelStatus.Active, DisabledAt: null };
     }
 
     private static async Task<NewUserRegistration> StageNewUserAsync(User user, UserExternalLogin? externalLogin,
@@ -624,7 +670,7 @@ public static class AuthEndpoints
 
     internal static void ValidatePassword(string password)
     {
-        if (password.Length < 10 || !password.Any(char.IsUpper) || !password.Any(char.IsLower) || !password.Any(char.IsDigit) || !password.Any(c => !char.IsLetterOrDigit(c)))
+        if (string.IsNullOrEmpty(password) || password.Length is < 10 or > 256 || !password.Any(char.IsUpper) || !password.Any(char.IsLower) || !password.Any(char.IsDigit) || !password.Any(c => !char.IsLetterOrDigit(c)))
             throw new DomainException("Password must contain at least 10 characters, upper and lower case letters, a number and a symbol.");
     }
 
@@ -646,3 +692,5 @@ public sealed record JoinRequest(string Email, string Password, string? Handle =
 public sealed record AuthenticatedUserResponse(Guid Id, string Email, string Handle, string DisplayName, string? AvatarUrl,
     string? Bio, bool IsPublic, UserRole Role, Guid WalletId, long AvailableAtoms, long ReservedAtoms,
     decimal AvailableVusd, decimal ReservedVusd, bool IsSuperAdmin = false, Guid? WhiteLabelId = null);
+
+public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);

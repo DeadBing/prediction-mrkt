@@ -68,6 +68,9 @@ export const isAdminSession = (session: AdminSession) =>
 export const hasPermission = (session: AdminSession | null | undefined, permission: string) =>
   !!session && (session.isSuperAdmin === true || (session.permissions ?? []).includes(permission));
 
+export const canReadBrands = (session: AdminSession | null | undefined) =>
+  ["platform.white-labels", "wl-settings.manage", "market-visibility.manage"].some(permission => hasPermission(session, permission));
+
 export async function getCurrentAdmin(): Promise<AdminSession> {
   const response = await fetch(`${adminAuthBase}/me`, {
     credentials: "include",

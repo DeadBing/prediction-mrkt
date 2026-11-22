@@ -16,7 +16,8 @@ export default async function ClientSectionPage({ params, searchParams }: Props)
   if (Object.hasOwn(operationModules, key)) return <OperationsPage moduleKey={key} values={values} />;
   if (section[0] === "statistics" && section.length === 2 && Object.hasOwn(statisticViews, section[1])) return <ClientStatisticsView view={section[1]} values={values} />;
   if (section.length === 4 && section.slice(0, 3).join("/") === "users/support/chat" && /^[a-f0-9-]{36}$/i.test(section[3])) {
-    const data = await getClientData<ChatDetail>(`support/${section[3]}`); return <SupportWorkspace key={data.conversation.id} data={data} mockMode={isAdminMockMode()} />;
+    const data = await getClientData<ChatDetail | null>(`support/${section[3]}`); if (!data) notFound();
+    return <SupportWorkspace key={data.conversation.id} data={data} mockMode={isAdminMockMode()} />;
   }
   notFound();
 }

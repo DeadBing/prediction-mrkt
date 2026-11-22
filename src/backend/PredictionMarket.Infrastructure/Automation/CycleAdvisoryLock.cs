@@ -14,10 +14,19 @@ internal static class CycleAdvisoryLock
     {
         if (!db.Database.IsNpgsql()) return true;
         await db.Database.OpenConnectionAsync(cancellationToken);
-        await using var command = ((NpgsqlConnection)db.Database.GetDbConnection()).CreateCommand();
-        command.CommandText = "SELECT pg_try_advisory_lock(hashtextextended(@lock_name, 0))";
-        command.Parameters.AddWithValue("lock_name", lockName);
-        return (bool)(await command.ExecuteScalarAsync(cancellationToken) ?? false);
+        var acquired = false;
+        try
+        {
+            await using var command = ((NpgsqlConnection)db.Database.GetDbConnection()).CreateCommand();
+            command.CommandText = "SELECT pg_try_advisory_lock(hashtextextended(@lock_name, 0))";
+            command.Parameters.AddWithValue("lock_name", lockName);
+            acquired = (bool)(await command.ExecuteScalarAsync(cancellationToken) ?? false);
+            return acquired;
+        }
+        finally
+        {
+            if (!acquired) await db.Database.CloseConnectionAsync();
+        }
     }
 
     public static async Task ReleaseAsync(PredictionMarketDbContext db, string lockName)

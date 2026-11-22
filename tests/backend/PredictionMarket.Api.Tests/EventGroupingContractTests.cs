@@ -125,7 +125,7 @@ public sealed class EventGroupingContractTests : IClassFixture<WebApplicationFac
 
     private sealed class StaticEventQueryService(EventSummaryDto? predictionEvent) : IMarketQueryService
     {
-        public Task<IReadOnlyList<MarketSummaryDto>> GetMarketsAsync(CancellationToken cancellationToken = default) =>
+        public Task<IReadOnlyList<MarketSummaryDto>> GetMarketsAsync(CancellationToken cancellationToken = default, Guid? whiteLabelId = null) =>
             Task.FromResult<IReadOnlyList<MarketSummaryDto>>(predictionEvent?.Markets ?? []);
 
         public Task<MarketSummaryDto?> GetMarketAsync(Guid marketId, CancellationToken cancellationToken = default) =>

@@ -18,9 +18,23 @@ public sealed class OutboxMessage
     public DateTimeOffset? ProcessedAt { get; private set; }
     public int Attempts { get; private set; }
     public string? LastError { get; private set; }
+    public Guid? DispatchLeaseId { get; private set; }
+    public DateTimeOffset? NextDispatchAt { get; private set; }
     public static OutboxMessage CreateSystem(string type, string payloadJson, DateTimeOffset now) => new(type, payloadJson, OutboxAudience.System, null, null, now);
     public static OutboxMessage CreateMarket(string type, Guid marketId, string payloadJson, DateTimeOffset now) => new(type, payloadJson, OutboxAudience.PublicMarket, marketId, null, now);
     public static OutboxMessage CreateUser(string type, Guid userId, string payloadJson, DateTimeOffset now) => new(type, payloadJson, OutboxAudience.PrivateUser, null, userId, now);
     public void MarkProcessed(DateTimeOffset now) => ProcessedAt = now;
     public void MarkFailed(string error) { Attempts = checked(Attempts + 1); LastError = error.Length <= 2000 ? error : error[..2000]; }
+
+    public void ClaimDispatch(Guid lease, DateTimeOffset expiresAt)
+    {
+        DispatchLeaseId = lease;
+        NextDispatchAt = expiresAt;
+    }
+
+    public void ReleaseDispatch(DateTimeOffset? retryAt = null)
+    {
+        DispatchLeaseId = null;
+        NextDispatchAt = retryAt;
+    }
 }

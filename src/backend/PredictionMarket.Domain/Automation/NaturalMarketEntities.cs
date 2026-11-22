@@ -257,6 +257,7 @@ public sealed class NaturalEarthquakeObservation
     /// <summary>The country-boundary dataset that assigned this quake. A different version is a different question.</summary>
     public string GeoVersion { get; private set; } = string.Empty;
     public DateTimeOffset FirstSeenAt { get; private set; }
+    public DateTimeOffset? WithdrawnAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
 
     public static NaturalEarthquakeObservation Create(string provider, string externalId, string countryCode,
@@ -273,15 +274,29 @@ public sealed class NaturalEarthquakeObservation
         decimal longitude, decimal? depthKm, string? place, DateTimeOffset? sourceUpdatedAt, string geoVersion,
         DateTimeOffset now)
     {
-        CountryCode = NaturalMarketLimits.NormalizeCountryCode(countryCode);
+        if (sourceUpdatedAt < SourceUpdatedAt) return;
+        var normalizedCountry = NaturalMarketLimits.NormalizeCountryCode(countryCode);
+        var normalizedVersion = NaturalMarketLimits.Text(geoVersion, NaturalMarketLimits.MaximumGeoVersionLength, "Geography version is invalid.");
+        RequireMagnitude(magnitude);
+        RequireLatitude(latitude);
+        RequireLongitude(longitude);
         OccurredAt = NaturalMarketLimits.RequireUtc(occurredAt, "Earthquake time must be stored in UTC.");
-        Magnitude = RequireMagnitude(magnitude);
-        Latitude = RequireLatitude(latitude);
-        Longitude = RequireLongitude(longitude);
+        CountryCode = normalizedCountry;
+        Magnitude = magnitude;
+        Latitude = latitude;
+        Longitude = longitude;
         DepthKm = depthKm;
         Place = TruncatePlace(place);
         SourceUpdatedAt = sourceUpdatedAt?.ToUniversalTime();
-        GeoVersion = NaturalMarketLimits.Text(geoVersion, NaturalMarketLimits.MaximumGeoVersionLength, "Geography version is invalid.");
+        GeoVersion = normalizedVersion;
+        WithdrawnAt = null;
+        UpdatedAt = now;
+    }
+
+    public void Withdraw(DateTimeOffset now)
+    {
+        if (WithdrawnAt.HasValue) return;
+        WithdrawnAt = now;
         UpdatedAt = now;
     }
 
@@ -361,7 +376,7 @@ public sealed class NaturalEarthquakeIngestion
         decimal minimumMagnitude, string geoVersion, DateTimeOffset now) =>
         new(provider, windowStart, windowEnd, minimumMagnitude, geoVersion, now);
 
-    public void RecordSuccess(int eventsStored, DateTimeOffset now)
+    public void RecordSuccess(int eventsStored, DateTimeOffset now, DateTimeOffset? readStartedAt = null)
     {
         if (eventsStored < 0) throw new DomainException("Stored event count must not be negative.");
         EventsStored = eventsStored;
@@ -371,7 +386,7 @@ public sealed class NaturalEarthquakeIngestion
         LastSuccessAt = now;
         LastError = null;
         // Only a window that has already ended can be final; the open window keeps receiving new quakes.
-        if (now >= WindowEnd) CompletedAt ??= now;
+        if ((readStartedAt ?? now) >= WindowEnd) CompletedAt ??= now;
         UpdatedAt = now;
     }
 
@@ -555,7 +570,7 @@ public sealed class NaturalEarthquakeOccurrence
     {
         if (Status is NaturalOccurrenceStatus.Resolved) return;
         if (!HasMarkets) throw new DomainException("Only an occurrence with markets can record an observation.");
-        if (observedMaximumMagnitude < 0m) throw new DomainException("Observed maximum magnitude must not be negative.");
+        if (observedMaximumMagnitude is < 0m or > 12m) throw new DomainException("Observed maximum magnitude is out of range.");
         if (observedCount < 0) throw new DomainException("Observed count must not be negative.");
         ObservedMaximumMagnitude = observedMaximumMagnitude;
         ObservedCount = observedCount;
@@ -571,7 +586,7 @@ public sealed class NaturalEarthquakeOccurrence
         if (Status == NaturalOccurrenceStatus.Resolved) return;
         if (ObservedMaximumMagnitude is null || ObservedCount is null)
             throw new DomainException("An occurrence cannot resolve without a confirmed full-period observation.");
-        if (string.IsNullOrWhiteSpace(evidenceJson) || evidenceJson.Length > NaturalMarketLimits.MaximumEvidenceLength)
+        if (string.IsNullOrWhiteSpace(evidenceJson))
             throw new DomainException("Earthquake evidence is invalid.");
         MagnitudeResult = magnitudeResult;
         CountResult = countResult;

@@ -1,3 +1,4 @@
+import { safeBrandAssets } from "../../../shared/asset-url";
 import "server-only";
 import { cookies, headers } from "next/headers";
 import type { AdminSession } from "./auth-api";
@@ -14,6 +15,7 @@ import type {
   NaturalConfig,
   FootballMatchStatus,
   FootballOddsDashboard,
+  FootballProtocolView,
   NaturalEarthquakeDashboard,
   NaturalOccurrenceStatus,
   NaturalWeatherDashboard,
@@ -55,11 +57,12 @@ class MockAdminApi implements AdminApi {
   }
 
   async getWhiteLabels(): Promise<WhiteLabelCatalog> {
-    return whiteLabelCatalog;
+    return { ...whiteLabelCatalog, items: whiteLabelCatalog.items.map(brand => safeBrandAssets(brand)) };
   }
 
   async getWhiteLabel(id: string): Promise<WhiteLabelSummary | null> {
-    return whiteLabelCatalog.items.find((brand) => brand.id === id) ?? null;
+    const brand = whiteLabelCatalog.items.find((item) => item.id === id);
+    return brand ? safeBrandAssets(brand) : null;
   }
 
   async getEvents(options?: { type?: string }): Promise<EventSummary[]> {
@@ -72,7 +75,15 @@ class MockAdminApi implements AdminApi {
   }
 
   async getMarket(id: string, options?: { openOrdersPage?: number; openOrdersPageSize?: number }): Promise<MarketMonitor> {
-    const market = marketRows.find((candidate) => candidate.id === id) ?? { ...marketMonitor.market, id };
+    const football = footballOddsDashboard.matches.find(match => match.markets.some(row => row.marketId === id));
+    const variant = football?.markets.find(row => row.marketId === id);
+    const eventMarket = football && eventRows.find(event => event.id === football.predictionEventId)?.markets?.find(row => row.id === id);
+    const market: MarketMonitor["market"] = football && variant && eventMarket ? {
+      id, eventId: football.predictionEventId ?? undefined, eventTitle: `${football.homeTeam} — ${football.awayTeam}`, title: variant.title,
+      category: football.leagueTitle, categorySlug: "sports", template: "FootballMatch",
+      status: ["Closed", "Resolving"].includes(variant.status) ? "resolution_pending" : variant.status.toLowerCase() as MarketMonitor["market"]["status"],
+      yesPrice: 50, noPrice: 50, volumeAtoms: eventMarket.volumeAtoms, volumeVusd: eventMarket.volumeVusd, openOrders: eventMarket.openOrders, closeAt: variant.closesAt, expectedResolutionAt: variant.expectedResolutionAt, risk: "neutral",
+    } : marketRows.find(candidate => candidate.id === id) ?? { ...marketMonitor.market, id };
     if (market.openOrders === 0) {
       return {
         ...marketMonitor,
@@ -180,6 +191,18 @@ class MockAdminApi implements AdminApi {
     return naturalConfig;
   }
 
+  async getFootballProtocol(marketId: string): Promise<FootballProtocolView | null> {
+    const match = footballOddsDashboard.matches.find(item => item.markets.some(row => row.marketId === marketId));
+    if (!match) return null;
+    const canPropose = match.markets.length === 3 && match.markets.every(row => row.status === "Closed" &&
+      row.expectedResolutionAt && Date.parse(row.expectedResolutionAt) <= Date.now() && !row.resolutionId);
+    const proposal = canPropose && match.id === "fb-bayern-dortmund-20260912"
+      ? { proposalId: "demo-football-proposal", homeScore: 2, awayScore: 1, sourceUrl: "https://example.test/official/match-report", proposedBy: "demo-match-reviewer" }
+      : { proposalId: null, homeScore: null, awayScore: null, sourceUrl: null, proposedBy: null };
+    return { matchId: match.id, homeTeam: match.homeTeam, awayTeam: match.awayTeam, commenceTime: match.commenceTime,
+      canPropose, reviewsPriorResult: false, confirmedBy: null, ...proposal };
+  }
+
   async getFootballOdds(options?: { status?: FootballMatchStatus; limit?: number }): Promise<FootballOddsDashboard> {
     return {
       ...footballOddsDashboard,
@@ -216,7 +239,9 @@ class HttpAdminApi implements AdminApi {
     // A platform administrator may narrow every client view to one white label; the API ignores the filter for a
     // white-label administrator, whose scope always comes from the session (ADR 0004).
     const scoped = withWhiteLabelFilter(query, await selectedWhiteLabel());
-    return this.request<T>(`/admin/clients/${resource}${scoped ? `?${scoped}` : ""}`);
+    const path = `/admin/clients/${resource}${scoped ? `?${scoped}` : ""}`;
+    if (resource.startsWith("support/")) return await this.requestOptional<T>(path) as T;
+    return this.request<T>(path);
   }
 
   async session(): Promise<AdminSession | null> {
@@ -235,9 +260,9 @@ class HttpAdminApi implements AdminApi {
       },
     });
 
-    if (redirectOnDenied && response.status === 401) redirect("/admin/login");
+    if (redirectOnDenied && response.status === 401) redirect("/login");
     // A signed-in administrator without the permission sees a notice instead of being sent back to sign in.
-    if (redirectOnDenied && response.status === 403) redirect("/admin/forbidden");
+    if (redirectOnDenied && response.status === 403) redirect("/forbidden");
 
     return response;
   }
@@ -263,12 +288,14 @@ class HttpAdminApi implements AdminApi {
     return this.request<DashboardData>("/admin/dashboard");
   }
 
-  getWhiteLabels() {
-    return this.request<WhiteLabelCatalog>("/admin/whitelabels");
+  async getWhiteLabels() {
+    const catalog = await this.request<WhiteLabelCatalog>("/admin/whitelabels");
+    return { ...catalog, items: catalog.items.map(brand => safeBrandAssets(brand)) };
   }
 
-  getWhiteLabel(id: string) {
-    return this.requestOptional<WhiteLabelSummary>(`/admin/whitelabels/${encodeURIComponent(id)}`);
+  async getWhiteLabel(id: string) {
+    const brand = await this.requestOptional<WhiteLabelSummary>(`/admin/whitelabels/${encodeURIComponent(id)}`);
+    return brand ? safeBrandAssets(brand) : null;
   }
 
   getEvents(options?: { type?: string }) {
@@ -321,6 +348,10 @@ class HttpAdminApi implements AdminApi {
 
   getNaturalConfig() {
     return this.request<NaturalConfig>("/admin/natural/config");
+  }
+
+  getFootballProtocol(marketId: string) {
+    return this.requestOptional<FootballProtocolView>(`/admin/markets/${encodeURIComponent(marketId)}/football-protocol`);
   }
 
   getFootballOdds(options?: { status?: FootballMatchStatus; limit?: number }) {

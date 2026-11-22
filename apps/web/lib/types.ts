@@ -158,6 +158,8 @@ export interface MarketSummary {
   opensAt: string;
   closesAt: string;
   tradingClosesAt?: string | null;
+  tradingEndedAt?: string | null;
+  tradingAsOf?: number;
   acceptsOrders: boolean;
   outcomes: Outcome[];
   volume: number;

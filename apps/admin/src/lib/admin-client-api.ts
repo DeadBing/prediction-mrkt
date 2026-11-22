@@ -1,5 +1,5 @@
+import { safeAssetUrl, safeBrandAssets } from "../../../shared/asset-url";
 import type {
-  AdminDispute,
   AdminActionInput,
   CategoryOption,
   CreateEventInput,
@@ -45,7 +45,29 @@ export class AdminClientApiError extends Error {
 }
 
 const adminErrorMessages: Record<string, string> = {
+  invalid_football_protocol: "Укажите счёт и HTTPS-ссылку на официальный протокол.",
+  football_protocol_closed: "Протокол уже изменён или матч ещё недоступен для ручного результата.",
+  football_protocol_required: "Для расчёта трёх рынков два разных администратора должны подтвердить счёт за 90 минут по официальному протоколу матча.",
   ...tradingFeeErrorMessages,
+  invalid_asset_url: "Проверьте адрес изображения.",
+  brand_asset_expired: "Срок хранения загруженного изображения истёк. Загрузите файл ещё раз.",
+  platform_markets_required: "Каталог платформы должен оставаться включённым.",
+  operations_self_review: "Собственный документ должен проверить другой администратор.",
+  platform_safe_stop: "Операция отложена до восстановления платформы.",
+  admin_duplicate: "Администратор с такой почтой уже существует.",
+  colorscheme_duplicate_mode: "Цветовая схема для этого режима уже существует.",
+  invalid_dispute_status: "Недопустимый статус спора.",
+  invalid_market_template: "Неизвестный шаблон рынка.",
+  observation_in_progress: "Период наблюдения продолжается.",
+  operations_invalid_cursor: "Обновите страницу для продолжения просмотра.",
+  operations_invalid_date: "Проверьте границы периода.",
+  operations_invalid_user: "Проверьте идентификатор пользователя.",
+  resolution_not_due: "Срок определения результата ещё не наступил.",
+  unknown_football_status: "Неизвестный статус футбольного матча.",
+  unknown_occurrence_status: "Неизвестный статус наблюдения.",
+  unknown_release_status: "Неизвестный статус публикации.",
+  whitelabel_draft_limit_reached: "Достигнут предел черновиков бренда.",
+  whitelabel_slug_taken: "Этот адрес бренда уже занят.",
   ...automaticErrorMessages,
   admin_email_taken: "Администратор с таким email уже существует.",
   admin_password_weak: "Пароль: минимум 10 символов, заглавная и строчная буквы, цифра и специальный знак.",
@@ -112,7 +134,7 @@ const adminErrorMessages: Record<string, string> = {
   natural_market_resolution_automation_only: "Рынки природных событий рассчитываются только автоматикой по данным источника",
   football_match_automation_only: "Футбольные рынки создаются только автоматикой как целая группа из трёх исходов матча.",
   football_match_group_lifecycle_required: "Рынками футбольного матча можно управлять только целой группой из трёх исходов.",
-  football_match_group_resolution_required: "Футбольный рынок разрешается только автоматикой целой группой из трёх исходов.",
+  football_match_group_resolution_required: "Результат определяется сразу для трёх рынков матча. Для ручного решения откройте официальный протокол на карточке рынка.",
   football_match_group_correction_required: "Футбольный рынок исправляется только целой группой из трёх исходов.",
   economic_release_group_correction_required: "Экономический релиз исправляется только целой группой из трёх вариантов.",
   natural_city_time_zone_unavailable: "Часовой пояс города недоступен на этом хосте, город нельзя активировать",
@@ -244,7 +266,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
 
   if (!response.ok) {
-    if (typeof window !== "undefined" && (response.status === 401 || response.status === 403)) {
+    if (typeof window !== "undefined" && response.status === 401) {
       window.dispatchEvent(new CustomEvent("puls:admin-auth-error", { detail: { status: response.status } }));
     }
     throw new AdminClientApiError(response.status, await readError(response, "Не удалось выполнить запрос к API"));
@@ -275,7 +297,7 @@ async function csrfRequest<T>(path: string, init: RequestInit): Promise<T> {
   });
 }
 
-export const getCategories = () => request<CategoryOption[]>("/api/catalog/categories");
+export const getCategories = () => request<CategoryOption[]>("/api/admin/categories");
 export const clientOperation = <T,>(resource: string, body: object | FormData, method = "POST") =>
   csrfRequest<T>(`/api/admin/clients/${resource}`, { method, body: body instanceof FormData ? body : JSON.stringify(body) });
 export const readClientOperation = <T,>(resource: string) => {
@@ -296,8 +318,8 @@ export const uploadEventImage = (eventId: string, file: File) => {
   return csrfRequest<unknown>(`/api/admin/events/${encodeURIComponent(eventId)}/image`, { method: "POST", body: form });
 };
 
-export const getWhiteLabel = (id: string) =>
-  request<WhiteLabelSummary>(`/api/admin/whitelabels/${encodeURIComponent(id)}`);
+export const getWhiteLabel = async (id: string) =>
+  safeBrandAssets(await request<WhiteLabelSummary>(`/api/admin/whitelabels/${encodeURIComponent(id)}`));
 
 export const updateWhiteLabel = (id: string, input: WhiteLabelUpdateInput) =>
   csrfRequest<void>(`/api/admin/whitelabels/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(input) });
@@ -316,13 +338,16 @@ export const setWhiteLabelVisibility = (id: string, action: "enable" | "disable"
   });
 
 /** Stores the file and returns its URL; the brand only changes when that URL is saved with `updateWhiteLabel`. */
-export const uploadWhiteLabelMedia = (id: string, asset: WhiteLabelAsset, file: File) => {
+export const uploadWhiteLabelMedia = async (id: string, asset: WhiteLabelAsset, file: File) => {
   const form = new FormData();
   form.append("file", file, file.name);
-  return csrfRequest<{ mediaUrl: string }>(`/api/admin/whitelabels/${encodeURIComponent(id)}/media/${asset}`, {
+  const result = await csrfRequest<{ mediaUrl: string }>(`/api/admin/whitelabels/${encodeURIComponent(id)}/media/${asset}`, {
     method: "POST",
     body: form,
   });
+  const mediaUrl = safeAssetUrl(result.mediaUrl);
+  if (!mediaUrl) throw new AdminClientApiError(502, "Проверьте адрес изображения.");
+  return { mediaUrl };
 };
 
 export const createMarket = (input: CreateMarketInput) =>
@@ -345,9 +370,6 @@ export const confirmResolution = (resolutionId: string) =>
     method: "POST",
     body: "{}",
   });
-
-export const getAdminDisputes = () =>
-  request<AdminDispute[]>("/api/admin/disputes?take=100");
 
 export const decideDispute = (disputeId: string, decision: "accept" | "reject", reason: string) =>
   csrfRequest<DisputeDecisionResult>(`/api/admin/disputes/${encodeURIComponent(disputeId)}/${decision}`, {
@@ -372,6 +394,9 @@ export const rejectResolutionCorrection = (correctionId: string) =>
     method: "POST",
     body: "{}",
   });
+
+export const changeLoginAccountBlock = (accountId: string, blocked: boolean, reason: string) =>
+  csrfRequest<unknown>(`/api/admin/accounts/${encodeURIComponent(accountId)}/${blocked ? "block" : "unblock"}`, { method: "POST", body: JSON.stringify({ reason }) });
 
 export const changeUserBlock = (userId: string, action: "block" | "unblock", input: AdminActionInput) =>
   csrfRequest<void>(`/api/admin/users/${encodeURIComponent(userId)}/${action}`, {
@@ -490,3 +515,9 @@ export const setEventAccess = (whiteLabelId: string, eventId: string, change: Ca
 export const setMarketsEnabled = (whiteLabelId: string, enabled: boolean) =>
   csrfRequest<{ id: string; marketsEnabled: boolean }>(`/api/admin/whitelabels/${encodeURIComponent(whiteLabelId)}/markets-enabled`,
     { method: "PUT", body: JSON.stringify({ enabled }) });
+
+export const proposeFootballProtocol = (matchId: string, input: { homeScore: number; awayScore: number; sourceUrl: string }) =>
+  csrfRequest<{ proposalId: string }>(`/api/admin/football-matches/${encodeURIComponent(matchId)}/protocol`, { method: "POST", body: JSON.stringify(input) });
+
+export const confirmFootballProtocol = (matchId: string, proposalId: string) =>
+  csrfRequest<void>(`/api/admin/football-matches/${encodeURIComponent(matchId)}/protocol/${encodeURIComponent(proposalId)}/confirm`, { method: "POST", body: "{}" });

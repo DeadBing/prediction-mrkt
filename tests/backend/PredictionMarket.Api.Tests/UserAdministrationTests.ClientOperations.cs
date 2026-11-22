@@ -13,6 +13,34 @@ namespace PredictionMarket.Api.Tests;
 
 public sealed partial class UserAdministrationTests
 {
+    [Fact]
+    public async Task Legacy_client_uploads_keep_their_actor_and_cannot_push_operator_actions_out_of_the_audit_window()
+    {
+        await using var host = await Host.CreateAsync(postgres: true);
+        if (host is null) return;
+        var admin = await host.SeedUserAsync(superAdmin: true);
+        var customer = await host.SeedUserAsync();
+        var now = DateTimeOffset.UtcNow;
+        var action = AdminActionAudit.Administration(admin.Id, "category", Guid.NewGuid(), "create", "absent", "published", now);
+        await host.WithDbAsync(db =>
+        {
+            db.OutboxMessages.Add(action);
+            for (var i = 1; i <= 205; i++)
+            {
+                var at = now.AddMilliseconds(i);
+                var payload = System.Text.Json.JsonSerializer.Serialize(new { actorId = customer.Id, entityType = "client-operation",
+                    entityId = Guid.NewGuid(), action = "document-upload", before = "None", after = "Pending", reason = "Document submitted", timestamp = at });
+                db.OutboxMessages.Add(PredictionMarket.Domain.Integration.OutboxMessage.CreateSystem("admin.client-operation", payload, at));
+            }
+            return Task.CompletedTask;
+        });
+        using var reader = host.Client();
+        await LoginAsync(reader, admin.Email);
+        var audit = await JsonOk(await reader.GetAsync("/api/admin/audit"));
+        Assert.Contains(audit.EnumerateArray(), row => row.GetProperty("id").GetGuid() == action.Id && row.GetProperty("actorType").GetString() == "admin");
+        Assert.Equal(20, audit.EnumerateArray().Count(row => row.GetProperty("actorType").GetString() == "client"));
+    }
+
     private const string Clients = "/api/admin/clients";
     private static async Task<JsonElement> JsonOk(HttpResponseMessage response)
     {
@@ -79,7 +107,9 @@ public sealed partial class UserAdministrationTests
         var created = await JsonOk(await owner.PostAsync("/api/account/verification", form)); var id = created.GetProperty("id").GetGuid();
         Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/account/verification/{id}/file")).StatusCode);
         var file = await client.GetAsync($"{Clients}/documents/{id}/file"); Assert.Equal(HttpStatusCode.OK, file.StatusCode);
-        Assert.Equal("no-store", file.Headers.CacheControl?.ToString()); Assert.Equal("attachment", file.Content.Headers.ContentDisposition?.DispositionType);
+        Assert.True(file.Headers.CacheControl?.NoStore);
+        Assert.True(file.Headers.CacheControl?.Private);
+        Assert.Equal("attachment", file.Content.Headers.ContentDisposition?.DispositionType);
         var review = new { status = "Approved", reason = "Identity document checked", revision = 0 };
         await JsonOk(await client.PostAsJsonAsync($"{Clients}/documents/{id}/review", review));
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync($"{Clients}/documents/{id}/review", review)).StatusCode);
@@ -113,6 +143,11 @@ public sealed partial class UserAdministrationTests
         await JsonOk(await client.PostAsJsonAsync($"{Clients}/support/{id}/messages", reply));
         await JsonOk(await client.PostAsJsonAsync($"{Clients}/support/{id}/messages", reply));
         var detail = await JsonOk(await owner.GetAsync($"/api/account/support/{id}"));
+        Assert.False(detail.GetProperty("conversation").TryGetProperty("managerId", out _));
+        Assert.All(detail.GetProperty("messages").EnumerateArray(), msg => {
+            Assert.False(msg.TryGetProperty("authorId", out _));
+            Assert.False(msg.TryGetProperty("idempotencyKey", out _));
+        });
         Assert.Equal(2, detail.GetProperty("messages").GetArrayLength()); Assert.Equal(user.Id, detail.GetProperty("conversation").GetProperty("userId").GetGuid());
         await JsonOk(await client.PostAsJsonAsync($"{Clients}/support/{id}/close", new { status = "Closed", reason = "Question fully answered", revision = detail.GetProperty("conversation").GetProperty("revision").GetInt64() }));
         Assert.Equal(HttpStatusCode.BadRequest, (await owner.PostAsJsonAsync($"/api/account/support/{id}/messages", new { text = "Again", idempotencyKey = "after-close-1" })).StatusCode);

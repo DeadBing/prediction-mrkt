@@ -367,6 +367,21 @@ public sealed class TwelveDataProtocolTests
     }
 
     [Fact]
+    public async Task Refused_daily_background_reservations_leave_the_minute_capacity_for_a_market()
+    {
+        var clock = new MutableTimeProvider(Start);
+        var limiter = new TwelveDataCreditLimiter(clock, creditsPerMinute: 4, creditsPerDay: 12);
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.True((await limiter.TryAcquireAsync(3, background: false)).Acquired);
+            clock.Advance(TimeSpan.FromMinutes(1));
+        }
+        for (var i = 0; i < 3; i++)
+            Assert.False((await limiter.TryAcquireAsync(1, background: true)).Acquired);
+        Assert.True((await limiter.TryAcquireAsync(3, background: false)).Acquired);
+    }
+
+    [Fact]
     public void Background_recovery_reserves_minute_and_daily_capacity_for_market_critical_requests()
     {
         var clock = new MutableTimeProvider(Start);

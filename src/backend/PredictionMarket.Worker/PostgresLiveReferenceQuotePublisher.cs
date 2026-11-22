@@ -24,6 +24,7 @@ public sealed class PostgresLiveReferenceQuotePublisher(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (!options.Enabled) return;
         using var timer = new PeriodicTimer(PublishInterval, clock);
         try
         {
@@ -42,6 +43,7 @@ public sealed class PostgresLiveReferenceQuotePublisher(
 
     internal async Task RunOnceAsync(CancellationToken stoppingToken)
     {
+        if (!options.Enabled) return;
         var now = clock.GetUtcNow();
         var batch = quotes.Drain();
         var pruneDue = now >= nextPruneAt;

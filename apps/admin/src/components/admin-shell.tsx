@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useAdminI18n } from "@/i18n/provider";
-import { AuthRequestError, getCurrentAdmin, hasPermission, logoutAdmin, type AdminSession } from "@/lib/auth-api";
+import { AuthRequestError, getCurrentAdmin, canReadBrands, hasPermission, logoutAdmin, type AdminSession } from "@/lib/auth-api";
 import { getWhiteLabelOptions, type WhiteLabelOption } from "@/lib/admin-client-api";
 import { browserSelectedWhiteLabel, setBrowserSelectedWhiteLabel } from "@/lib/white-label-scope";
 import { BrandMark, BrandWord } from "./brand-logo";
@@ -86,6 +86,7 @@ export function useAdminSession(): AdminSession | null {
 }
 
 const titles: Record<string, string> = {
+  "trading-fees": "Trading Fees",
   "market-making": "Market Making",
   events: "События и рынки",
   markets: "Мониторинг рынка",
@@ -119,6 +120,7 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
   const { t } = useAdminI18n();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [logoutPending, setLogoutPending] = useState(false);
+  const authGeneration = useRef(0);
   const [authAttempt, setAuthAttempt] = useState(0);
   const [auth, setAuth] = useState<
     | { state: "checking" }
@@ -130,14 +132,14 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
   const navigationPath = pathname.startsWith("/markets/") ? "/events" : pathname;
   const currentSession = auth.state === "authenticated" ? auth.session : null;
   // A white-label administrator edits its own brand; the catalog of every brand belongs to the platform.
-  const ownBrandItem: NavigationItem | null = currentSession && !currentSession.isPlatform && hasPermission(currentSession, "wl-settings.manage")
+  const ownBrandItem: NavigationItem | null = currentSession && !currentSession.isPlatform && canReadBrands(currentSession)
     ? { href: `/white-labels/${currentSession.whiteLabelId}`, label: "Настройки бренда", icon: "layers", permission: "wl-settings.manage" }
     : null;
   const visibleNavigation = navigation
     .map((group) => ({
       ...group,
       items: [...group.items, ...(group.label === "White Label" && ownBrandItem ? [ownBrandItem] : [])]
-        .filter((item) => mockMode || hasPermission(currentSession, item.permission)),
+        .filter((item) => item.href === "/white-labels" ? !!currentSession?.isPlatform && canReadBrands(currentSession) : item === ownBrandItem || mockMode || hasPermission(currentSession, item.permission)),
     }))
     .filter((group) => group.items.length > 0);
   const [whiteLabels, setWhiteLabels] = useState<WhiteLabelOption[]>([]);
@@ -154,10 +156,16 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
     setLogoutPending(true);
     try {
       if (!mockMode) await logoutAdmin();
+      authGeneration.current++;
+      setAuth(mockMode ? { state: "authenticated", session: mockSession } : { state: "checking" });
+      setWhiteLabels([]);
+      setSelectedWhiteLabel("");
+      setBrowserSelectedWhiteLabel(null);
       router.replace("/login");
       router.refresh();
     } catch {
       setAuth({ state: "unavailable", message: "Не удалось выйти из панели" });
+    } finally {
       setLogoutPending(false);
     }
   };
@@ -165,11 +173,13 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
   useEffect(() => {
     if (isLoginPage || mockMode) return;
     let cancelled = false;
+    const generation = authGeneration.current;
     void getCurrentAdmin()
-      .then((session) => { if (!cancelled) setAuth({ state: "authenticated", session }); })
+      .then((session) => { if (!cancelled && generation === authGeneration.current) setAuth({ state: "authenticated", session }); })
       .catch((error: unknown) => {
-        if (cancelled) return;
+        if (cancelled || generation !== authGeneration.current) return;
         if (error instanceof AuthRequestError && error.status === 401) {
+          setWhiteLabels([]); setSelectedWhiteLabel(""); setBrowserSelectedWhiteLabel(null);
           setAuth({ state: "unauthorized", message: "Сессия не найдена или истекла" });
         } else if (error instanceof AuthRequestError && error.status === 403) {
           setAuth({ state: "forbidden", message: error.message });
@@ -183,8 +193,9 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
   useEffect(() => {
     if (mockMode || isLoginPage || currentSession?.isPlatform !== true) return;
     let cancelled = false;
+    const generation = authGeneration.current;
     void getWhiteLabelOptions().then((options) => {
-      if (cancelled) return;
+      if (cancelled || generation !== authGeneration.current) return;
       setWhiteLabels(options);
       setSelectedWhiteLabel(browserSelectedWhiteLabel() ?? "");
     }).catch(() => { if (!cancelled) setWhiteLabels([]); });
@@ -201,6 +212,8 @@ export function AdminShell({ children, mockMode }: { children: ReactNode; mockMo
     if (mockMode || isLoginPage) return;
     const handleAuthError = (event: Event) => {
       const status = (event as CustomEvent<{ status?: number }>).detail?.status;
+      authGeneration.current++;
+      setWhiteLabels([]); setSelectedWhiteLabel(""); setBrowserSelectedWhiteLabel(null);
       setAuth(status === 403
         ? { state: "forbidden", message: "Аккаунт не имеет доступа к административным операциям" }
         : { state: "unauthorized", message: "Сессия истекла. Войдите снова." });

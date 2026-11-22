@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { Fragment, useEffect, useState } from "react";
+import { isPublicSourceUrl } from "@/lib/source-url";
+import { Fragment, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAdminI18n } from "@/i18n/provider";
-import { AdminClientApiError, decideDispute, getAdminDisputes, getMarketOutcomes, proposeResolutionCorrection } from "@/lib/admin-client-api";
+import { AdminClientApiError, decideDispute, getMarketOutcomes, proposeResolutionCorrection } from "@/lib/admin-client-api";
 import type { AdminDispute, DisputeStatus, Tone } from "@/lib/admin-types";
 import { formatNumber, formatVusdFromAtoms } from "@/lib/format";
 import { Icon } from "./icon";
@@ -22,8 +23,9 @@ const statusConfig: Record<DisputeStatus, { label: string; tone: Tone }> = {
 };
 
 const bondConfig: Record<AdminDispute["bondStatus"], { label: string; tone: Tone }> = {
+  AwaitingDeposit: { label: "Залог отложен до восстановления", tone: "warning" },
   Reserved: { label: "В резерве", tone: "warning" },
-  Released: { label: "Возвращён", tone: "positive" },
+  Released: { label: "Залог возвращён", tone: "positive" },
   Forfeited: { label: "Списан", tone: "danger" },
 };
 
@@ -43,16 +45,6 @@ const isJsonObject = (value: string) => {
   }
 };
 
-const isValidSourceUrl = (value: string) => {
-  if (!value.trim()) return true;
-  try {
-    const url = new URL(value.trim());
-    return value.trim().length <= 2_048 && (url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password;
-  } catch {
-    return false;
-  }
-};
-
 const formatSnapshot = (value: string) => {
   try {
     return JSON.stringify(JSON.parse(value), null, 2);
@@ -63,11 +55,13 @@ const formatSnapshot = (value: string) => {
 
 export function DisputeQueue({
   initialDisputes,
+  canManage,
   openIncidentIds,
   proposedCorrectionIncidentIds,
   mockMode,
 }: {
   initialDisputes: AdminDispute[];
+  canManage: boolean;
   openIncidentIds: string[];
   proposedCorrectionIncidentIds: string[];
   mockMode: boolean;
@@ -89,7 +83,11 @@ export function DisputeQueue({
   const proposedIncidents = new Set(proposedCorrectionIncidentIds);
   const busy = pendingId !== null || outcomesLoadingId !== null || proposalPendingId !== null;
 
-  useEffect(() => setDisputes(initialDisputes), [initialDisputes]);
+  const [previousDisputes, setPreviousDisputes] = useState(initialDisputes);
+  if (previousDisputes !== initialDisputes) {
+    setPreviousDisputes(initialDisputes);
+    setDisputes(initialDisputes);
+  }
 
   const beginDecision = (id: string, action: DecisionAction) => {
     setEditor({ id, action });
@@ -144,7 +142,7 @@ export function DisputeQueue({
     const evidenceJson = proposalForm.evidenceJson.trim();
     const sourceUrl = proposalForm.sourceUrl.trim();
     const isVoid = proposalForm.outcome === "__void__";
-    if (!incidentId || !isMeaningfulReason(reason, 2_000) || !isJsonObject(evidenceJson) || !isValidSourceUrl(sourceUrl) || (!isVoid && !proposalForm.outcome)) {
+    if (!incidentId || !isMeaningfulReason(reason, 2_000) || !isJsonObject(evidenceJson) || (!!sourceUrl && !isPublicSourceUrl(sourceUrl)) || (!isVoid && !proposalForm.outcome)) {
       setFeedback((current) => ({
         ...current,
         [dispute.id]: { tone: "error", text: t("Проверьте исход, содержательную причину, JSON evidence и HTTP(S) URL источника.") },
@@ -180,15 +178,6 @@ export function DisputeQueue({
       }));
     } finally {
       setProposalPendingId(null);
-    }
-  };
-
-  const refreshAfterConflict = async () => {
-    if (mockMode) return;
-    try {
-      setDisputes(await getAdminDisputes());
-    } catch {
-      router.refresh();
     }
   };
 
@@ -247,7 +236,7 @@ export function DisputeQueue({
           text: t(error instanceof AdminClientApiError ? error.message : "Не удалось сохранить решение по спору"),
         },
       }));
-      if (error instanceof AdminClientApiError && error.status === 409) await refreshAfterConflict();
+      if (error instanceof AdminClientApiError && error.status === 409) router.refresh();
     } finally {
       setPendingId(null);
     }
@@ -311,7 +300,7 @@ export function DisputeQueue({
                     <td>{dispute.decision ? <div className="dispute-existing-decision"><Badge tone={dispute.decision.kind === "Accept" ? "info" : "danger"}>{t(decisionLabel[dispute.decision.kind])}</Badge><span>{dispute.decision.reason}</span><small><LocalDateTime value={dispute.decision.createdAt} /></small></div> : dispute.status === "Resolved" ? <div className="dispute-existing-decision"><Badge tone="positive">{t("Разрешён коррекцией")}</Badge>{dispute.resolvedByResolutionId ? <small>{dispute.resolvedByResolutionId}</small> : null}</div> : <span className="muted-value">{t("Не рассмотрен")}</span>}</td>
                     <td>
                       <div className="dispute-actions">
-                        {dispute.status === "PendingReview" ? (
+                        {dispute.bondStatus === "AwaitingDeposit" ? <span className="muted-value">{t("Залог отложен до восстановления")}</span> : !canManage ? <span className="muted-value">{t("Только просмотр")}</span> : dispute.status === "PendingReview" ? (
                           <>
                             <button className="button button--primary" type="button" onClick={() => beginDecision(dispute.id, "accept")} disabled={busy || editor !== null || proposalEditor !== null}><Icon name="check" width={13} height={13} /> {t("Принять")}</button>
                             <button className="button button--danger" type="button" onClick={() => beginDecision(dispute.id, "reject")} disabled={busy || editor !== null || proposalEditor !== null}><Icon name="x" width={13} height={13} /> {t("Отклонить")}</button>
@@ -397,7 +386,7 @@ export function DisputeQueue({
                           <div className="correction-proposal-editor__actions">
                             <small>{t("Reason: 5–2000 символов · evidence: JSON object · source: HTTP(S)")}</small>
                             <button className="button button--ghost" type="button" onClick={() => closeProposal()} disabled={proposalPendingId !== null}>{t("Отмена")}</button>
-                            <button className="button button--primary" type="button" onClick={() => void submitProposal(dispute)} disabled={proposalPendingId !== null || !isMeaningfulReason(proposalForm.reason, 2_000) || !isJsonObject(proposalForm.evidenceJson) || !isValidSourceUrl(proposalForm.sourceUrl)}>{proposalPendingId === dispute.id ? <span className="button-spinner" /> : <Icon name="arrow-right" width={14} height={14} />} {t(proposalPendingId === dispute.id ? "Создаём proposal…" : "Отправить второму admin")}</button>
+                            <button className="button button--primary" type="button" onClick={() => void submitProposal(dispute)} disabled={proposalPendingId !== null || !isMeaningfulReason(proposalForm.reason, 2_000) || !isJsonObject(proposalForm.evidenceJson) || (!!proposalForm.sourceUrl && !isPublicSourceUrl(proposalForm.sourceUrl))}>{proposalPendingId === dispute.id ? <span className="button-spinner" /> : <Icon name="arrow-right" width={14} height={14} />} {t(proposalPendingId === dispute.id ? "Создаём proposal…" : "Отправить второму admin")}</button>
                           </div>
                         </div>
                       </td>

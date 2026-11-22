@@ -20,6 +20,7 @@ namespace PredictionMarket.Api;
 public static class AdminAuth
 {
     public const string Scheme = "Admin";
+    public const string SessionClaim = "premarex:admin-session";
     public const string CookieName = "prediction_market_admin_session";
     public const string AdminClaim = "premarex:admin";
     public const string WhiteLabelClaim = "premarex:admin-white-label";
@@ -73,8 +74,14 @@ public static class AdminAuthEndpoints
             return Results.Ok(new { token = tokens.RequestToken, header = "X-CSRF-TOKEN" });
         });
         auth.MapPost("/login", LoginAsync).RequireAntiforgery().RequireRateLimiting(AuthPolicies.AuthRateLimit);
-        auth.MapPost("/logout", async (HttpContext context) =>
+        auth.MapPost("/logout", async (HttpContext context, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct) =>
         {
+            if (Guid.TryParse(context.User.FindFirstValue(AdminAuth.SessionClaim), out var sessionId) &&
+                await db.AdminSessions.SingleOrDefaultAsync(x => x.Id == sessionId, ct) is { } session)
+            {
+                session.Revoke(clock.GetUtcNow());
+                await db.SaveChangesAsync(ct);
+            }
             await context.SignOutAsync(AdminAuth.Scheme);
             return Results.NoContent();
         }).RequireAuthorization(AuthPolicies.Admin).RequireAntiforgery();
@@ -86,25 +93,44 @@ public static class AdminAuthEndpoints
         IPasswordHasher<AdminAccount> hasher, TimeProvider clock, ILogger<AdminAccount> logger, CancellationToken ct)
     {
         var normalized = (request.Email ?? string.Empty).Trim().ToUpperInvariant();
-        var admin = await db.AdminAccounts.SingleOrDefaultAsync(x => x.NormalizedEmail == normalized, ct);
-        if (admin is null || admin.Status != AdminAccountStatus.Active || string.IsNullOrEmpty(admin.PasswordHash))
+        if (normalized.Length > 320 || request.Password is null or { Length: > 256 } ||
+            !context.RequestServices.GetRequiredService<PasswordAttempts>().TryStart("admin", normalized))
             return Results.Unauthorized();
+        var admin = await db.AdminAccounts.AsNoTracking().SingleOrDefaultAsync(x => x.NormalizedEmail == normalized, ct);
+        if (admin is null || admin.Status != AdminAccountStatus.Active || normalized.EndsWith("@ADMIN.INVALID", StringComparison.Ordinal) || string.IsNullOrEmpty(admin.PasswordHash))
+        {
+            PasswordAttempts.VerifyDummy(hasher, request.Password);
+            return Results.Unauthorized();
+        }
         var result = hasher.VerifyHashedPassword(admin, admin.PasswordHash, request.Password ?? string.Empty);
         if (result == PasswordVerificationResult.Failed)
         {
             logger.LogWarning("Administrator sign-in failed for {AdminId}", admin.Id);
             return Results.Unauthorized();
         }
+        var verifiedHash = admin.PasswordHash;
+        await using var transaction = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
+        var accounts = db.Database.IsNpgsql()
+            ? db.AdminAccounts.FromSqlInterpolated($"SELECT * FROM admin_accounts WHERE \"Id\" = {admin.Id} FOR UPDATE")
+            : db.AdminAccounts.Where(x => x.Id == admin.Id);
+        var current = await accounts.SingleOrDefaultAsync(ct);
+        if (current?.PasswordHash != verifiedHash || current.Status != AdminAccountStatus.Active)
+            return Results.Unauthorized();
         if (result == PasswordVerificationResult.SuccessRehashNeeded)
         {
-            admin.SetPasswordHash(hasher.HashPassword(admin, request.Password!), clock.GetUtcNow());
+            current.SetPasswordHash(hasher.HashPassword(current, request.Password!), clock.GetUtcNow());
             await db.SaveChangesAsync(ct);
         }
         var loaded = await LoadAsync(db, admin.Id, ct);
-        if (loaded is null) return Results.Unauthorized();
-        var principal = new ClaimsPrincipal(new ClaimsIdentity(Claims(loaded), AdminAuth.Scheme));
+        if (loaded is null || loaded.WhiteLabelDeactivated) return Results.Unauthorized();
+        var session = AdminSession.Start(admin.Id, clock.GetUtcNow());
+        db.AdminSessions.Add(session);
+        db.OutboxMessages.Add(AdminActionAudit.Administration(admin.Id, "administrator", admin.Id, "login", "signed-out", "signed-in", clock.GetUtcNow()));
+        await db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(Claims(loaded, session.Id), AdminAuth.Scheme));
         await context.SignInAsync(AdminAuth.Scheme, principal, new AuthenticationProperties
-        { IsPersistent = true, AllowRefresh = true, ExpiresUtc = DateTimeOffset.UtcNow.AddHours(8) });
+        { IsPersistent = true, AllowRefresh = false, ExpiresUtc = session.ExpiresAt });
         return Results.Ok(ToResponse(loaded));
     }
 
@@ -121,7 +147,7 @@ public static class AdminAuthEndpoints
     internal static async Task<LoadedAdmin?> LoadAsync(PredictionMarketDbContext db, Guid id, CancellationToken ct)
     {
         var admin = await db.AdminAccounts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
-        if (admin is null || admin.Status != AdminAccountStatus.Active) return null;
+        if (admin is null || admin.Status != AdminAccountStatus.Active || admin.NormalizedEmail.EndsWith("@ADMIN.INVALID", StringComparison.Ordinal)) return null;
         // System role rows exist for referential integrity only; their permissions always come from the catalog.
         var role = await db.AdminRoles.AsNoTracking().SingleOrDefaultAsync(x => x.Id == admin.RoleId, ct)
             ?? (AdminPermissions.SystemRole(admin.RoleId) is { } definition ? AdminRole.CreateSystem(definition, admin.CreatedAt) : null);
@@ -138,8 +164,9 @@ public static class AdminAuthEndpoints
         return new LoadedAdmin(row.admin, row.role, whiteLabel?.Name ?? WhiteLabel.PlatformName, deactivated, permissions);
     }
 
-    private static IEnumerable<Claim> Claims(LoadedAdmin loaded)
+    private static IEnumerable<Claim> Claims(LoadedAdmin loaded, Guid sessionId)
     {
+        yield return new Claim(AdminAuth.SessionClaim, sessionId.ToString());
         yield return new Claim(ClaimTypes.NameIdentifier, loaded.Admin.Id.ToString());
         yield return new Claim(ClaimTypes.Email, loaded.Admin.Email);
         yield return new Claim(ClaimTypes.Name, loaded.Admin.DisplayName);
@@ -169,13 +196,17 @@ public static class AdminAuthEndpoints
         var db = context.HttpContext.RequestServices.GetRequiredService<PredictionMarketDbContext>();
         var loaded = await LoadAsync(db, id, context.HttpContext.RequestAborted);
         var credentialVersion = context.Principal.FindFirstValue(AuthEndpoints.CredentialVersionClaim);
-        if (loaded is null || loaded.WhiteLabelDeactivated || !CredentialVersionMatches(loaded.Admin, credentialVersion))
+        var now = context.HttpContext.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow();
+        if (loaded is null || loaded.WhiteLabelDeactivated || !CredentialVersionMatches(loaded.Admin, credentialVersion) ||
+            !Guid.TryParse(context.Principal.FindFirstValue(AdminAuth.SessionClaim), out var sessionId) ||
+            !await db.AdminSessions.AnyAsync(x => x.Id == sessionId && x.AdminId == id && x.RevokedAt == null && x.ExpiresAt > now,
+                context.HttpContext.RequestAborted))
         {
             context.RejectPrincipal();
             await context.HttpContext.SignOutAsync(AdminAuth.Scheme);
             return;
         }
-        context.ReplacePrincipal(new ClaimsPrincipal(new ClaimsIdentity(Claims(loaded), AdminAuth.Scheme)));
+        context.ReplacePrincipal(new ClaimsPrincipal(new ClaimsIdentity(Claims(loaded, sessionId), AdminAuth.Scheme)));
     }
 
     internal static string CredentialVersion(AdminAccount admin) =>

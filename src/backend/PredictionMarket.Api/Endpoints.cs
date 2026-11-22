@@ -16,8 +16,11 @@ public static class Endpoints
 
         var markets = endpoints.MapGroup("/api/markets").WithTags("Markets");
         markets.MapGet("/", async (HttpContext context, PredictionMarketDbContext db, IMarketQueryService queries, CancellationToken ct) =>
-            Results.Ok(await WhiteLabelContext.FilterVisibleAsync(db, WhiteLabelContext.Effective(context),
-                await queries.GetMarketsAsync(ct), x => x.EventId, ct)));
+        {
+            var brand = WhiteLabelContext.Effective(context);
+            if (!await WhiteLabelContext.AcceptsVisitorsAsync(db, brand, ct)) return Results.NotFound();
+            return Results.Ok(await queries.GetMarketsAsync(ct, brand));
+        });
         markets.MapGet("/by-slug/{slug}", async (string slug, IMarketQueryService queries, CancellationToken ct) =>
             await queries.GetMarketBySlugAsync(slug, ct) is { } market ? Results.Ok(market) : Results.NotFound());
         markets.MapGet("/{marketId:guid}/history", async (Guid marketId, string? range, HttpContext context, IMarketHistoryQueryService queries, CancellationToken ct) =>
@@ -59,8 +62,8 @@ public static class Endpoints
         foreach (var preview in new[] { false, true })
         {
             orders.MapPost(preview ? "/preview" : "/", (PlaceOrderRequest request, HttpContext context,
-                PredictionMarketDbContext db, IOrderCommandService commands, CancellationToken ct) =>
-                ProcessOrderAsync(preview, request, context, db, commands, ct))
+                PredictionMarketDbContext db, IOrderCommandService commands, IOrderPreviewService estimates, CancellationToken ct) =>
+                ProcessOrderAsync(preview, request, context, db, commands, estimates, ct))
                 .RequireAuthorization(AuthPolicies.User).RequireAntiforgery().RequireRateLimiting(AuthPolicies.OrderRateLimit);
         }
         orders.MapDelete("/{orderId:guid}", async (Guid orderId, ClaimsPrincipal principal, PredictionMarketDbContext db, IOrderCommandService commands, CancellationToken ct) =>
@@ -73,7 +76,7 @@ public static class Endpoints
     }
 
     private static async Task<IResult> ProcessOrderAsync(bool preview, PlaceOrderRequest request, HttpContext context,
-        PredictionMarketDbContext db, IOrderCommandService commands, CancellationToken ct)
+        PredictionMarketDbContext db, IOrderCommandService commands, IOrderPreviewService estimates, CancellationToken ct)
     {
         context.Response.Headers.CacheControl = "no-store";
         var userId = context.User.GetUserId();
@@ -92,11 +95,7 @@ public static class Endpoints
             request.ExpectedFeeProfileId, request.ExpectedFeeProfileRevision);
         if (!preview) return Results.Ok(await commands.PlaceAsync(command, ct));
         if (!db.Database.IsRelational()) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
-        // PlaceAsync enlists in this outer transaction. Even its early exits and outbox writes roll back.
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var estimate = await commands.PlaceAsync(command with { ClientOrderId = Guid.NewGuid() }, ct);
-        await tx.RollbackAsync(ct);
-        db.ChangeTracker.Clear();
+        var estimate = await estimates.PreviewAsync(command, ct);
         return Results.Ok(new OrderExecutionEstimate(estimate.FilledQuantity, estimate.Fills.Sum(f => f.GrossAtoms),
             estimate.Fills.Sum(f => f.FeeAtoms)));
     }

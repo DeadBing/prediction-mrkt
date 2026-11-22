@@ -13,6 +13,9 @@ internal static class TenancyTestModel
 {
     public static void IgnoreTenancy(ModelBuilder model)
     {
+        var outbox = model.Entity<PredictionMarket.Domain.Integration.OutboxMessage>();
+        outbox.Ignore(x => x.DispatchLeaseId);
+        outbox.Ignore(x => x.NextDispatchAt);
         // Remove the relationships first: an ignored CLR property would otherwise come back as a shadow foreign key.
         var user = model.Entity<User>().Metadata;
         foreach (var foreignKey in user.GetForeignKeys()

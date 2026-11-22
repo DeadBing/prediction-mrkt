@@ -3,7 +3,7 @@
 import type { CSSProperties } from "react";
 import { SiteLink as Link } from "@/components/site-link";
 import { ArrowUpRight, Clock3, Layers, UsersRound } from "lucide-react";
-import { formatCompactPoints } from "@/lib/format";
+import { formatCompactPoints, marketsLabel } from "@/lib/format";
 import { groupTotals } from "@/lib/discovery-grouping";
 import { economicReleaseEventTitle } from "@/lib/economic-release-copy";
 import { groupedEventEyebrow, groupedMarketRowLabel } from "@/lib/grouped-market-copy";
@@ -33,7 +33,7 @@ export function EventPageContent({ event }: { event: EventDetail }) {
         {event.description ? <p className="event-page-description">{event.description}</p> : null}
         <div className="event-page-meta">
           <span>
-            <Layers size={15} aria-hidden="true" /> {event.markets.length.toLocaleString(localeTag)} {t("рынка", "markets")}
+            <Layers size={15} aria-hidden="true" /> {marketsLabel(event.markets.length, locale)}
           </span>
           <span>{formatCompactPoints(totals.volume, locale)} {t("объём", "volume")}</span>
           <span>

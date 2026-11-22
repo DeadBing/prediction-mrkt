@@ -15,12 +15,21 @@ import { MarketWorkspace } from "./market-workspace";
 import { MarketTradingStatus } from "./market-trading-status";
 import { DisputeWorkflow } from "./dispute-workflow";
 
+function evidenceLink(url?: string | null): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return ["https:", "http:"].includes(parsed.protocol) && !parsed.username && !parsed.password ? parsed.href : null;
+  } catch { return null; }
+}
+
 export async function MarketPageContent({ market, liveMode, initialOutcomeId }: {
   market: MarketDetail;
   liveMode: boolean;
   initialOutcomeId?: string;
 }) {
   const locale = await getServerLocale();
+  const sourceUrl = evidenceLink(market.resolution?.sourceUrl);
   const marketStatusLabels: Record<MarketStatus, string> = {
     draft: pick(locale, "Черновик", "Draft"),
     scheduled: pick(locale, "Торги запланированы", "Trading scheduled"),
@@ -142,7 +151,7 @@ export async function MarketPageContent({ market, liveMode, initialOutcomeId }: 
               return <span key={payout.outcomeId}>{outcome?.shortLabel ?? pick(locale, "Исход", "Outcome")}<strong>{formatContractPrice(payout.payout, locale)}</strong></span>;
             })}</div>
             {resolution.compensatedAt && resolution.compensation > 0 && <p className="resolution-compensation-note">{pick(locale, `Всего доплачено участникам рынка: ${resolution.compensation.toLocaleString(localeTag(locale))} VUSD.`, `Total additionally paid to market participants: ${resolution.compensation.toLocaleString(localeTag(locale))} VUSD.`)}</p>}
-            {resolution.sourceUrl && <a className="source-contract-label" href={resolution.sourceUrl} target="_blank" rel="noreferrer">{pick(locale, "Открыть первичное доказательство", "Open primary evidence")}</a>}
+            {sourceUrl && <a className="source-contract-label" href={sourceUrl} target="_blank" rel="noreferrer">{pick(locale, "Открыть первичное доказательство", "Open primary evidence")}</a>}
             <div className="resolution-note"><ShieldCheck size={18} /><span>{terminal && resolution.confirmedAt
               ? <>{pick(locale, "Финальный результат подтверждён", "Final result confirmed")} <LocalDateTime value={resolution.confirmedAt} />.</>
               : challengeEndsAt

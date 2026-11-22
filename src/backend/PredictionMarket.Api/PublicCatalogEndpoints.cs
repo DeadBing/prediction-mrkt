@@ -1,3 +1,4 @@
+using PredictionMarket.Infrastructure.Markets;
 using Microsoft.EntityFrameworkCore;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Infrastructure.Persistence;
@@ -13,13 +14,15 @@ public static class PublicCatalogEndpoints
         // the requested white label; a market reached by its ID stays readable so a holder can always exit.
         catalog.MapGet("/categories", async (HttpContext context, PredictionMarketDbContext db, CancellationToken ct) =>
         {
+            if (!await WhiteLabelContext.AcceptsVisitorsAsync(db, WhiteLabelContext.Effective(context), ct)) return Results.NotFound();
             var hidden = WhiteLabelContext.HiddenCategoryIds(db, WhiteLabelContext.Effective(context));
             return Results.Ok(await db.Categories.AsNoTracking().Where(x => x.IsActive && !hidden.Contains(x.Id))
                 .OrderBy(x => x.SortOrder).ThenBy(x => x.Title).Select(x => new { x.Id, x.Slug, x.Title }).ToListAsync(ct));
         });
         catalog.MapGet("/events", async (Guid? categoryId, HttpContext context, PredictionMarketDbContext db, CancellationToken ct) =>
         {
-            var hiddenEvents = WhiteLabelContext.HiddenEventIds(db, WhiteLabelContext.Effective(context));
+            if (!await WhiteLabelContext.AcceptsVisitorsAsync(db, WhiteLabelContext.Effective(context), ct)) return Results.NotFound();
+            var hiddenEvents = MarketCatalogVisibility.HiddenEventIds(db, WhiteLabelContext.Effective(context));
             var query = db.Events.AsNoTracking().Where(x => !hiddenEvents.Contains(x.Id));
             if (categoryId.HasValue) query = query.Where(x => x.CategoryId == categoryId.Value);
 
@@ -64,8 +67,9 @@ public static class PublicCatalogEndpoints
         endpoints.MapGet("/api/home", async (HttpContext context, PredictionMarketDbContext db, CancellationToken ct) =>
         {
             var whiteLabelId = WhiteLabelContext.Effective(context);
+            if (!await WhiteLabelContext.AcceptsVisitorsAsync(db, WhiteLabelContext.Effective(context), ct)) return Results.NotFound();
             var hiddenCategories = WhiteLabelContext.HiddenCategoryIds(db, whiteLabelId);
-            var hiddenEvents = WhiteLabelContext.HiddenEventIds(db, whiteLabelId);
+            var hiddenEvents = MarketCatalogVisibility.HiddenEventIds(db, whiteLabelId);
             var categories = await db.Categories.AsNoTracking().Where(x => x.IsActive && !hiddenCategories.Contains(x.Id)).OrderBy(x => x.SortOrder).Take(10).Select(x => new { x.Id, x.Slug, x.Title }).ToListAsync(ct);
             var markets = await db.Markets.AsNoTracking().Where(x => x.Status == MarketStatus.Open && !hiddenEvents.Contains(x.EventId)).OrderBy(x => x.ClosesAt).Take(12)
                 .Select(x => new { x.Id, x.EventId, x.Slug, x.Title, x.Template, x.ClosesAt, x.BookVersion }).ToListAsync(ct);

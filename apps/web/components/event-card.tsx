@@ -3,7 +3,7 @@
 import { memo, type CSSProperties } from "react";
 import { SiteLink as Link } from "@/components/site-link";
 import { ArrowUpRight, CalendarDays, UsersRound } from "lucide-react";
-import { formatCompactPoints, formatContractPrice, formatContractPriceNumber } from "@/lib/format";
+import { marketsLabel, formatCompactPoints, formatContractPrice, formatContractPriceNumber } from "@/lib/format";
 import { groupTotals } from "@/lib/discovery-grouping";
 import { economicReleaseEventTitle } from "@/lib/economic-release-copy";
 import { footballVariantLabel, type FootballMatchWinner } from "@/lib/football-copy";
@@ -30,14 +30,6 @@ function yesChance(market: MarketSummary): number {
 
 function initials(name: string): string {
   return name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toLocaleUpperCase();
-}
-
-function marketsLabel(count: number, locale: "ru" | "en"): string {
-  if (locale === "en") return `${count} ${count === 1 ? "market" : "markets"}`;
-  const tens = count % 100;
-  const ones = count % 10;
-  const word = tens >= 11 && tens <= 14 ? "рынков" : ones === 1 ? "рынок" : ones >= 2 && ones <= 4 ? "рынка" : "рынков";
-  return `${count} ${word}`;
 }
 
 /**

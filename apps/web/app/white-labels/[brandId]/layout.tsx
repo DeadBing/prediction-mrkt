@@ -16,9 +16,11 @@ export async function generateMetadata({ params }: Pick<BrandLayoutProps, "param
   return {
     title: { default: brand.name, template: `%s · ${brand.name}` },
     applicationName: brand.name,
-    openGraph: { siteName: brand.name },
+    description: brand.name,
+    openGraph: { siteName: brand.name, title: brand.name, images: [] },
+    twitter: { card: "summary", title: brand.name, images: [] },
     robots: { index: false, follow: false },
-    ...(brand.faviconUrl ? { icons: { icon: brand.faviconUrl } } : {}),
+    icons: brand.faviconUrl ? { icon: brand.faviconUrl } : {},
   };
 }
 

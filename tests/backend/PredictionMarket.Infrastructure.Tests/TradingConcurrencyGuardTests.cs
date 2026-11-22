@@ -46,6 +46,6 @@ public sealed class TradingConcurrencyGuardTests
         Assert.Contains("pg_advisory_xact_lock", MarketTransactionLock.AdvisorySql, StringComparison.Ordinal);
         Assert.EndsWith("FOR UPDATE", EfOrderCommandService.CloseOrderLockSql, StringComparison.Ordinal);
         Assert.Contains("ANY (@user_ids)", EfOrderCommandService.TradingUsersLockSql, StringComparison.Ordinal);
-        Assert.EndsWith("FOR UPDATE", EfOrderCommandService.TradingUsersLockSql, StringComparison.Ordinal);
+        Assert.EndsWith("ORDER BY \"Id\" FOR SHARE", EfOrderCommandService.TradingUsersLockSql, StringComparison.Ordinal);
     }
 }

@@ -99,6 +99,44 @@ public sealed class NaturalEarthquakeAutomationTests
         Assert.Equal(1, await db.NaturalEarthquakeObservations.CountAsync());
     }
 
+    [Fact]
+    public async Task Complete_refresh_withdraws_a_missing_quake_and_a_new_reading_reactivates_it()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(PeriodStart.AddDays(2));
+        var settings = Settings(("NaturalEarthquake:MaxWindowsPerCycle", "40"));
+        var reading = Quake("revised", 5.004m, PeriodStart.AddDays(1), JapanLatitude, JapanLongitude);
+        var catalogue = new StubCatalogue { Readings = [reading] };
+        var service = CreateService(db, catalogue, clock, settings);
+        await service.RunIngestionCycleAsync();
+        catalogue.Readings = [];
+        clock.Advance(TimeSpan.FromHours(12));
+        await service.RunIngestionCycleAsync();
+        var withdrawn = await db.NaturalEarthquakeObservations.AsNoTracking().SingleAsync();
+        Assert.Equal(clock.GetUtcNow(), withdrawn.WithdrawnAt);
+        Assert.Equal(5.004m, withdrawn.Magnitude);
+        catalogue.Readings = [reading];
+        clock.Advance(TimeSpan.FromHours(12));
+        await service.RunIngestionCycleAsync();
+        Assert.Null((await db.NaturalEarthquakeObservations.AsNoTracking().SingleAsync()).WithdrawnAt);
+    }
+
+    [Fact]
+    public async Task Final_history_requires_a_read_started_after_month_end()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(PeriodEnd.AddSeconds(-1));
+        var settings = Settings(("NaturalEarthquake:MaxWindowsPerCycle", "40"));
+        var catalogue = new StubCatalogue { OnRead = start => { if (start == PeriodStart) clock.Set(PeriodEnd); } };
+        var service = CreateService(db, catalogue, clock, settings);
+        await service.RunIngestionCycleAsync();
+        Assert.Null((await db.NaturalEarthquakeIngestions.AsNoTracking().SingleAsync(x => x.WindowStart == PeriodStart)).CompletedAt);
+        await service.RunIngestionCycleAsync();
+        Assert.NotNull((await db.NaturalEarthquakeIngestions.AsNoTracking().SingleAsync(x => x.WindowStart == PeriodStart)).CompletedAt);
+    }
+
     /// <summary>A history window that has already ended is final: it is not re-read on every cycle.</summary>
     [Fact]
     public async Task A_completed_history_window_is_not_read_again()
@@ -392,6 +430,23 @@ public sealed class NaturalEarthquakeAutomationTests
         Assert.Contains("резервное значение", rules, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task A_changed_magnitude_filter_cannot_reuse_an_earlier_historical_threshold()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(JustAfterMonthStart);
+        await CreateOccurrenceAsync(db, clock);
+        clock.Set(PeriodEnd.AddMinutes(3));
+        await CreateService(db, new StubCatalogue { WindowError = "missing" }, clock,
+            Settings(("NaturalEarthquake:MinimumMagnitude", "3.005"))).RunMarketCycleAsync();
+        var next = await db.NaturalEarthquakeOccurrences.AsNoTracking().SingleAsync(x => x.PeriodStart == PeriodEnd);
+        Assert.Equal(NaturalThresholdSource.Default, next.MagnitudeThresholdSource);
+        Assert.Equal(3.005m, next.MinimumMagnitude);
+        var rules = await db.Markets.Where(x => x.ClosesAt == PeriodEnd.AddMonths(1)).Select(x => x.Rules).FirstAsync();
+        Assert.Contains("3.005", rules);
+    }
+
     /// <summary>A fallback reuses the last successful calculation and never overwrites it.</summary>
     [Fact]
     public async Task An_unavailable_catalogue_reuses_the_last_successful_calculation()
@@ -660,6 +715,40 @@ public sealed class NaturalEarthquakeAutomationTests
             Assert.NotNull(link.ResolutionId);
             Assert.True(link.Result);
         });
+    }
+
+    [Fact]
+    public async Task Busy_month_preserves_every_event_and_confirms_both_markets_with_compact_evidence()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(JustAfterMonthStart);
+        var catalogue = await CreateOccurrenceAsync(db, clock);
+        catalogue.Readings = Enumerable.Range(0, 600).Select(i =>
+            Quake($"active-{i:D4}", 6.001m, PeriodStart.AddHours(i), JapanLatitude, JapanLongitude)).ToArray();
+        clock.Set(AfterMonthEnd);
+        await CreateService(db, catalogue, clock).RunMarketCycleAsync();
+        clock.Set(ResolutionBoundary);
+        var result = await CreateService(db, catalogue, clock).RunMarketCycleAsync();
+        Assert.Equal(1, result.OccurrencesResolved);
+        var occurrence = await db.NaturalEarthquakeOccurrences.AsNoTracking().SingleAsync();
+        Assert.Equal(600, occurrence.ObservedCount);
+        using var full = JsonDocument.Parse(occurrence.EvidenceJson!);
+        var events = full.RootElement.GetProperty("Events");
+        Assert.Equal(600, events.GetArrayLength());
+        Assert.True(events.GetRawText().Length > NaturalMarketLimits.MaximumEvidenceLength);
+        var canonical = string.Concat(events.EnumerateArray().Select(row => FormattableString.Invariant(
+            $"{row.GetProperty("ExternalId").GetString()}|{row.GetProperty("OccurredAt").GetDateTimeOffset().UtcDateTime:O}|{row.GetProperty("Magnitude").GetDecimal():G29}|{row.GetProperty("Latitude").GetDecimal():G29}|{row.GetProperty("Longitude").GetDecimal():G29}\n")));
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(canonical)));
+        var resolutions = await db.MarketResolutions.AsNoTracking().ToListAsync();
+        Assert.Equal(2, resolutions.Count);
+        foreach (var resolution in resolutions)
+        {
+            Assert.True(resolution.EvidenceJson.Length < NaturalMarketLimits.MaximumEvidenceLength);
+            using var compact = JsonDocument.Parse(resolution.EvidenceJson);
+            Assert.Equal(occurrence.Id, compact.RootElement.GetProperty("OccurrenceId").GetGuid());
+            Assert.Equal(digest, compact.RootElement.GetProperty("EventsSha256").GetString());
+        }
     }
 
     /// <summary>
@@ -1022,6 +1111,7 @@ public sealed class NaturalEarthquakeAutomationTests
     {
         public string Name => "usgs";
         public IReadOnlyList<NaturalEarthquakeReading> Readings { get; set; } = [];
+        public Action<DateTimeOffset>? OnRead { get; set; }
         public string? WindowError { get; set; }
         public string? ConfirmedError { get; set; }
         /// <summary>Simulates confirmed reads that both contain features the parser could not read.</summary>
@@ -1036,6 +1126,7 @@ public sealed class NaturalEarthquakeAutomationTests
             DateTimeOffset endExclusive, decimal minimumMagnitude, CancellationToken cancellationToken = default)
         {
             WindowFetches++;
+            OnRead?.Invoke(startInclusive);
             if (WindowError is not null) return Task.FromResult(NaturalEarthquakeFetchResult.Retryable(WindowError));
             if (TruncateWindowsLongerThan is { } limit && endExclusive - startInclusive > limit)
                 return Task.FromResult(NaturalEarthquakeFetchResult.Retryable(

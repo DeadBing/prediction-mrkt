@@ -32,7 +32,8 @@ internal static class ClientSessionTracking
         {
             deviceId = Guid.NewGuid().ToString("N");
             context.Response.Cookies.Append(DeviceCookie, protector.Protect(deviceId), new CookieOptions
-            { HttpOnly = true, Secure = context.Request.IsHttps, SameSite = SameSiteMode.Lax, Path = "/", MaxAge = TimeSpan.FromDays(365) });
+            { HttpOnly = true, Secure = context.Request.IsHttps || context.RequestServices.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationDefaults.AuthenticationScheme).Cookie.SecurePolicy == CookieSecurePolicy.Always, SameSite = SameSiteMode.Lax, Path = "/", MaxAge = TimeSpan.FromDays(365) });
         }
         var ip = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
         var agent = context.Request.Headers.UserAgent.ToString();

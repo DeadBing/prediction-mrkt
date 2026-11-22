@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { SiteLink as Link } from "@/components/site-link";
 import { ArrowLeft, RefreshCw } from "lucide-react";
 import { useEffect } from "react";
 import { useI18n } from "@/components/i18n-provider";

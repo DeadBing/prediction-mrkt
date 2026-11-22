@@ -9,3 +9,15 @@ public interface IMediaStorage
 
     Task<MediaBlob?> GetAsync(string objectName, CancellationToken cancellationToken = default);
 }
+
+public interface IPrivateDocumentStorage
+{
+    Task PutDocumentAsync(Guid documentId, byte[] content, string contentType, CancellationToken ct);
+    Task<MediaBlob?> GetDocumentAsync(Guid documentId, CancellationToken ct);
+}
+
+public interface IBrandMediaMaintenance
+{
+    IAsyncEnumerable<string> ListBrandAssetsAsync(CancellationToken ct);
+    Task RemoveBrandAssetAsync(string objectName, CancellationToken ct);
+}

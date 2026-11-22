@@ -33,7 +33,12 @@ export function AutomaticSettingsEditor({ snapshot, section, selectedMarket, bus
   const affectedMarkets = snapshot.markets.filter(market => scope === "Global" || scope === "Category" && market.categoryId === scopeId || scope === "Market" && market.marketId === scopeId);
   const lmsrLocked = affectedMarkets.some(market => market.hasOpenMmPositions);
   const title = scope === "Global" ? t("Глобальные настройки") : scope === "Category" ? snapshot.categories.find(category => category.id === scopeId)?.title : snapshot.markets.find(market => market.marketId === scopeId)?.title;
-  function edit(key: string, value: string) { setError(""); setDrafts(current => ({ ...current, [draftKey]: { revision: entry?.revision ?? snapshot.revision, draft: { ...draft, [key]: value }, costs: entry?.costs, reason } })); }
+  function edit(key: string, value?: string) {
+    const next = { ...draft };
+    if (value === undefined) delete next[key]; else next[key] = value;
+    setError("");
+    setDrafts(current => ({ ...current, [draftKey]: { revision: entry?.revision ?? snapshot.revision, draft: next, costs: entry?.costs, reason } }));
+  }
   function changeScope(nextScope: AutomaticScope, nextId: string | null) { setScope(nextScope); setScopeId(nextId); setError(""); }
   function reset() { setDrafts(current => { const next = { ...current }; delete next[draftKey]; return next; }); setError(""); }
   function prepare() {
@@ -59,7 +64,7 @@ export function AutomaticSettingsEditor({ snapshot, section, selectedMarket, bus
       <div className="amm-scope-grid">
         <div className="ops-field"><label htmlFor="amm-scope">{t("Уровень настроек")}</label><select id="amm-scope" value={scope} disabled={busy} onChange={event => { const value = event.target.value as AutomaticScope; changeScope(value, value === "Global" ? null : value === "Category" ? snapshot.categories[0]?.id ?? null : snapshot.markets[0]?.marketId ?? null); }}><option value="Global">{t("Глобальные настройки")}</option><option value="Category" disabled={!snapshot.categories.length}>{t("Категория")}</option><option value="Market" disabled={!snapshot.markets.length}>{t("Рынок")}</option></select></div>
         {scope !== "Global" && <div className="ops-field"><label htmlFor="amm-scope-id">{t(scope === "Category" ? "Категория" : "Рынок")}</label><select id="amm-scope-id" value={scopeId ?? ""} disabled={busy} onChange={event => changeScope(scope, event.target.value)}>{scope === "Category" ? snapshot.categories.map(category => <option value={category.id} key={category.id}>{t(category.title)}</option>) : snapshot.markets.map(market => <option value={market.marketId} key={market.marketId}>{t(market.title)}</option>)}</select></div>}
-        <div className="ops-field"><span className="mm-field-label"><label htmlFor="amm-trading-mode">{t("Режим исполнения")}</label><MmInfo label={t("Режим исполнения")} tip={automaticInfo.mode} /></span><select id="amm-trading-mode" value={draft.tradingMode} disabled={!snapshot.canManage || busy} onChange={event => edit("tradingMode", event.target.value)}><option value="">{t("Наследовать")} · {automaticModes.find(mode => mode.value === inherited.tradingMode)?.label}</option>{automaticModes.map(mode => <option key={mode.value} value={mode.value}>{mode.label}</option>)}</select></div>
+        <div className="ops-field"><span className="mm-field-label"><label htmlFor="amm-trading-mode">{t("Режим исполнения")}</label><MmInfo label={t("Режим исполнения")} tip={automaticInfo.mode} /></span><select id="amm-trading-mode" value={draft.tradingMode ?? ""} disabled={!snapshot.canManage || busy} onChange={event => edit("tradingMode", event.target.value || undefined)}><option value="">{t("Наследовать")} · {automaticModes.find(mode => mode.value === inherited.tradingMode)?.label}</option>{automaticModes.map(mode => <option key={mode.value} value={mode.value}>{mode.label}</option>)}</select></div>
       </div>
       <p className="amm-effective">{t("Действующий режим: {mode}", { mode: automaticModes.find(mode => mode.value === effective.tradingMode)?.label ?? effective.tradingMode })}</p>
       {section === "p2p" && effective.tradingMode === "ClassicMm" && <p className="ops-notice">{t("Classic MM сохраняет действующие комиссии и правила исполнения. Эти параметры применяются к новым заявкам P2P Only и Automatic.")}</p>}
@@ -69,15 +74,15 @@ export function AutomaticSettingsEditor({ snapshot, section, selectedMarket, bus
       {automaticFields.filter(field => field.section === group || group === "lmsr" && field.key === "priceTickAtoms").map(field => {
         const key = field.key as keyof AutomaticTradingOptions;
         const inheritedText = automaticFieldText(field, inherited[key]);
-        const isInherited = !draft[key];
+        const isInherited = draft[key] === undefined;
         const locked = lmsrLocked && (key === "lmsrB" || key === "initialYesPriceAtoms");
         const disabled = !snapshot.canManage || busy || locked || scope !== "Global" && key === "globalRiskLimitAtoms";
         const ceiling = scope === "Global" ? automaticCentralCeiling(snapshot, key) : automaticCeilingKeys.includes(key as typeof automaticCeilingKeys[number]) ? global[key] as number : undefined;
         return <div className="ops-field amm-field" key={key}>
           <span className="mm-field-label"><label htmlFor={`amm-${key}`}>{t(field.label)}</label><MmInfo label={t(field.label)} tip={field.tip} /></span>
-          {field.kind === "boolean" ? <select id={`amm-${key}`} value={draft[key]} disabled={disabled} onChange={event => edit(key, event.target.value)}><option value="">{t("Наследовать")} · {t(inherited[key] ? "Включено" : "Отключено")}</option><option value="true">{t("Включено")}</option><option value="false">{t("Отключено")}</option></select> : <>
-            <div className="amm-inherit"><label><input type="checkbox" checked={isInherited} disabled={disabled} onChange={event => edit(key, event.target.checked ? "" : inheritedText)} />{t(key === "tradingFeeRate" && scope === "Market" ? "Наследовать комиссию категории" : "Наследовать")}</label>{key === "tradingFeeRate" && scope === "Market" && <MmInfo label={t("Наследовать комиссию категории")} tip={automaticInfo.inheritFee} />}</div>
-            <div className="mm-money-input"><input id={`amm-${key}`} type="number" value={draft[key] || inheritedText} disabled={disabled || isInherited} min={field.min} max={field.max ?? 900_000_000_000} step={field.step ?? "any"} onChange={event => edit(key, event.target.value)} />{field.kind === "atoms" && <span>VUSD</span>}{field.kind === "percent" && <span>%</span>}</div>
+          {field.kind === "boolean" ? <select id={`amm-${key}`} value={draft[key] ?? ""} disabled={disabled} onChange={event => edit(key, event.target.value || undefined)}><option value="">{t("Наследовать")} · {t(inherited[key] ? "Включено" : "Отключено")}</option><option value="true">{t("Включено")}</option><option value="false">{t("Отключено")}</option></select> : <>
+            <div className="amm-inherit"><label><input type="checkbox" checked={isInherited} disabled={disabled} onChange={event => edit(key, event.target.checked ? undefined : inheritedText)} />{t(key === "tradingFeeRate" && scope === "Market" ? "Наследовать комиссию категории" : "Наследовать")}</label>{key === "tradingFeeRate" && scope === "Market" && <MmInfo label={t("Наследовать комиссию категории")} tip={automaticInfo.inheritFee} />}</div>
+            <div className="mm-money-input"><input id={`amm-${key}`} type="number" value={draft[key] ?? inheritedText} disabled={disabled || isInherited} min={field.min} max={field.max ?? 900_000_000_000} step={field.step ?? "any"} onChange={event => edit(key, event.target.value)} />{field.kind === "atoms" && <span>VUSD</span>}{field.kind === "percent" && <span>%</span>}</div>
             <small>{t("Диапазон: {min} — {max}", { min: field.min ?? 0, max: field.max ?? 900_000_000_000 })}</small>
             {ceiling != null && <small>{t("Глобальный предел: {value} VUSD", { value: formatAutomaticAtoms(ceiling, locale, false) })}</small>}
           </>}

@@ -2,11 +2,10 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { useAdminI18n } from "@/i18n/provider";
-import {
-  AdminClientApiError, createAdminRole, createAdministrator, deleteAdminRole, getAdminPermissions, getAdminRoles,
-  getAdministrators, getWhiteLabelOptions, resetAdministratorPassword, updateAdminRole, updateAdministrator,
-  type AdminPermissionDefinition, type AdminRoleRow, type AdministratorRow, type WhiteLabelOption,
-} from "@/lib/admin-client-api";
+import * as liveSettings from "@/lib/admin-client-api";
+import { AdminClientApiError, type AdminPermissionDefinition, type AdminRoleRow, type AdministratorRow, type WhiteLabelOption,
+  } from "@/lib/admin-client-api";
+import { createDemoSettings, type DemoSettingsSeed, type SettingsApi } from "@/lib/admin-settings-demo";
 import { hasPermission } from "@/lib/auth-api";
 import { useAdminSession } from "./admin-shell";
 import { Badge } from "./ui";
@@ -20,7 +19,8 @@ const errorText = (error: unknown, fallback: string) => error instanceof AdminCl
  * an Owner or another administrator with `admins.manage` manages the staff of its own white label. The API enforces
  * every rule shown here; the page only hides what the session cannot do.
  */
-export function AdministratorsWorkspace() {
+export function AdministratorsWorkspace({ demo }: { demo?: DemoSettingsSeed }) {
+  const [api] = useState<SettingsApi>(() => demo ? createDemoSettings(demo) : liveSettings);
   const { locale, t } = useAdminI18n();
   const session = useAdminSession();
   const canManage = hasPermission(session, "admins.manage");
@@ -32,17 +32,18 @@ export function AdministratorsWorkspace() {
   const [catalog, setCatalog] = useState<AdminPermissionDefinition[]>([]);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<Feedback>(null);
+  const [passwordId, setPasswordId] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [roleDraft, setRoleDraft] = useState<{ id: string | null; name: string; permissions: string[] } | null>(null);
   const targetWhiteLabel = isPlatform ? scope || session?.whiteLabelId || "" : session?.whiteLabelId ?? "";
   const targetIsPlatform = whiteLabels.find((item) => item.id === targetWhiteLabel)?.isPlatform ?? isPlatform;
 
   const fetchAll = useCallback(() => Promise.all([
-    getAdministrators(isPlatform ? scope || null : null),
-    getAdminRoles(isPlatform ? targetWhiteLabel || null : null),
-    getAdminPermissions(),
-    getWhiteLabelOptions(),
-  ]), [isPlatform, scope, targetWhiteLabel]);
+    api.getAdministrators(isPlatform ? scope || null : null),
+    api.getAdminRoles(isPlatform ? scope || null : null),
+    api.getAdminPermissions(),
+    api.getWhiteLabelOptions(),
+  ]), [api, isPlatform, scope]);
 
   const apply = useCallback(([adminRows, roleRows, permissions, options]: Awaited<ReturnType<typeof fetchAll>>) => {
     setAdmins(adminRows);
@@ -90,7 +91,7 @@ export function AdministratorsWorkspace() {
     const form = new FormData(event.currentTarget);
     const target = event.currentTarget;
     void run(async () => {
-      await createAdministrator({
+      await api.createAdministrator({
         email: String(form.get("email") ?? ""),
         displayName: String(form.get("displayName") ?? ""),
         password: String(form.get("password") ?? ""),
@@ -106,8 +107,8 @@ export function AdministratorsWorkspace() {
     if (!roleDraft) return;
     const input = { name: roleDraft.name, permissions: roleDraft.permissions };
     void run(async () => {
-      if (roleDraft.id) await updateAdminRole(roleDraft.id, input);
-      else await createAdminRole({ ...input, whiteLabelId: isPlatform ? targetWhiteLabel || null : null });
+      if (roleDraft.id) await api.updateAdminRole(roleDraft.id, input);
+      else await api.createAdminRole({ ...input, whiteLabelId: isPlatform ? targetWhiteLabel || null : null });
       setRoleDraft(null);
     }, roleDraft.id ? "Роль сохранена" : "Роль создана");
   };
@@ -128,7 +129,11 @@ export function AdministratorsWorkspace() {
         <section className="panel">
           <label className="ops-field">
             <span>{t("White Label")}</span>
-            <select value={scope} onChange={(event) => setScope(event.target.value)} aria-label={t("White Label")}>
+            <select value={scope} disabled={pending} onChange={(event) => {
+              setScope(event.target.value);
+              setRoleDraft(null); setPasswordId(null); setFeedback(null);
+              setLoading(true); setAdmins([]); setRoles([]);
+            }} aria-label={t("White Label")}>
               <option value="">{t("Все White Label")}</option>
               {whiteLabels.map((option) => <option key={option.id} value={option.id}>{option.name}{option.isPlatform ? ` · ${t("платформа")}` : ""}</option>)}
             </select>
@@ -152,7 +157,7 @@ export function AdministratorsWorkspace() {
                     {admin.isSuperAdmin ? <Badge tone="info">SUPER_ADMIN</Badge> : null}{" "}
                     {canManage && !admin.isSelf && !admin.isSuperAdmin ? (
                       <select aria-label={t("Роль · {email}", { email: admin.email })} value={admin.roleId} disabled={pending}
-                        onChange={(event) => void run(() => updateAdministrator(admin.id, { roleId: event.target.value }), "Роль изменена")}>
+                        onChange={(event) => void run(() => api.updateAdministrator(admin.id, { roleId: event.target.value }), "Роль изменена")}>
                         {roles.filter((role) => role.id === admin.roleId || (role.assignable &&
                           (role.isSystem ? !role.platformOnly || admin.isPlatform : role.whiteLabelId === admin.whiteLabelId)))
                           .map((role) => <option key={role.id} value={role.id}>{roleName(role)}</option>)}
@@ -166,14 +171,23 @@ export function AdministratorsWorkspace() {
                         onClick={() => {
                           const disable = admin.status === "Active";
                           if (disable && !window.confirm(t("Отключить {email}? Его сессия завершится на следующем запросе.", { email: admin.email }))) return;
-                          void run(() => updateAdministrator(admin.id, { status: disable ? "Disabled" : "Active" }), disable ? "Администратор отключён" : "Администратор включён");
+                          void run(() => api.updateAdministrator(admin.id, { status: disable ? "Disabled" : "Active" }), disable ? "Администратор отключён" : "Администратор включён");
                         }}>{t(admin.status === "Active" ? "Отключить" : "Включить")}</button>
                     ) : null}{" "}
                     {canManage && (admin.isSelf || !admin.isSuperAdmin) ? (
-                      <button className="button button--ghost" type="button" disabled={pending} onClick={() => {
-                        const password = window.prompt(t("Новый пароль для {email}: минимум 10 символов, Aa, цифра и символ.", { email: admin.email }));
-                        if (password) void run(() => resetAdministratorPassword(admin.id, password), "Пароль изменён");
-                      }}>{t("Сменить пароль")}</button>
+                      passwordId === admin.id ? <form onSubmit={event => {
+                        event.preventDefault();
+                        const form = event.currentTarget;
+                        const password = String(new FormData(form).get("password") ?? "");
+                        void run(async () => {
+                          await api.resetAdministratorPassword(admin.id, password);
+                          form.reset(); setPasswordId(null);
+                        }, "Пароль изменён");
+                      }}><label>{t("Новый пароль для {email}: минимум 10 символов, Aa, цифра и символ.", { email: admin.email })}
+                        <input autoFocus type="password" name="password" minLength={10} autoComplete="new-password" required /></label>
+                        <button className="button button--secondary" disabled={pending}>{t("Сохранить")}</button>
+                        <button type="button" className="button button--ghost" disabled={pending} onClick={() => setPasswordId(null)}>{t("Отмена")}</button>
+                      </form> : <button className="button button--ghost" type="button" disabled={pending} onClick={() => setPasswordId(admin.id)}>{t("Сменить пароль")}</button>
                     ) : null}
                   </td>
                 </tr>
@@ -220,7 +234,7 @@ export function AdministratorsWorkspace() {
                   <td>{canManage && !role.isSystem ? <>
                     <button className="button button--ghost" type="button" onClick={() => setRoleDraft({ id: role.id, name: role.name, permissions: role.permissions })}>{t("Изменить")}</button>{" "}
                     <button className="button button--danger" type="button" disabled={pending} onClick={() => {
-                      if (window.confirm(t("Удалить роль «{name}»?", { name: role.name }))) void run(() => deleteAdminRole(role.id), "Роль удалена");
+                      if (window.confirm(t("Удалить роль «{name}»?", { name: role.name }))) void run(() => api.deleteAdminRole(role.id), "Роль удалена");
                     }}>{t("Удалить")}</button>
                   </> : null}</td>
                 </tr>

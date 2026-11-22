@@ -1,14 +1,14 @@
 name: prediction-market
 
 x-dotnet-environment: &dotnet-environment
-  ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
-  DOTNET_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
+  ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+  DOTNET_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
   ASPNETCORE_URLS: http://+:8080
   ConnectionStrings__Postgres: ${DATABASE_URL:-Host=postgres;Port=5432;Database=prediction_market;Username=prediction_market;Password=prediction_market_local}
   Auth__PublicUrl: ${APP_PUBLIC_URL}
   Cors__Enabled: "false"
-  ReverseProxy__TrustAllForLocalGateway: "true"
-  Seed__Enabled: ${SEED_ENABLED:-true}
+  ReverseProxy__GatewayAddress: ${GATEWAY_INTERNAL_IP:-172.30.112.2}
+  Seed__Enabled: ${SEED_ENABLED:-false}
   Seed__AdminEmail: ${SEED_ADMIN_EMAIL:-admin@forecast.local}
   Seed__AdminUsername: ${SEED_ADMIN_USERNAME:-admin}
   Seed__AdminIsSuperAdmin: ${SEED_ADMIN_IS_SUPER_ADMIN:-false}
@@ -56,6 +56,8 @@ x-dotnet-environment: &dotnet-environment
 
 x-api-environment: &api-environment
   <<: *dotnet-environment
+  Media__ArchiveDocuments: ${KYC_ARCHIVE_ENABLED:-true}
+  ConnectionStrings__SignalR: ${SIGNALR_REDIS_CONNECTION:-}
   Auth__Google__ClientId: ${GOOGLE_CLIENT_ID:-}
   Auth__Google__ClientSecret: ${GOOGLE_CLIENT_SECRET:-}
   # API previews use the same provider accounts and durable credit ledgers as Worker.
@@ -83,7 +85,10 @@ services:
     restart: unless-stopped
 
   minio:
-    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    build:
+      context: ./infra/minio
+      target: server
+    security_opt: [no-new-privileges:true]
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-prediction_market}
@@ -93,14 +98,17 @@ services:
     volumes:
       - minio-data:/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9000/minio/health/ready"]
       interval: 5s
       timeout: 5s
       retries: 20
     restart: unless-stopped
 
   minio-init:
-    image: minio/mc:RELEASE.2025-08-13T08-35-41Z
+    build:
+      context: ./infra/minio
+      target: client
+    security_opt: [no-new-privileges:true]
     depends_on:
       minio:
         condition: service_healthy
@@ -129,8 +137,17 @@ services:
       dockerfile: src/backend/Dockerfile
       target: api-runtime
     command: ["--migrate-only"]
+    security_opt: [no-new-privileges:true]
     environment:
-      <<: *api-environment
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+      ConnectionStrings__Postgres: ${DATABASE_URL:-Host=postgres;Port=5432;Database=prediction_market;Username=prediction_market;Password=prediction_market_local}
+      Seed__Enabled: ${SEED_ENABLED:-false}
+      Seed__AdminEmail: ${SEED_ADMIN_EMAIL:-admin@forecast.local}
+      Seed__AdminUsername: ${SEED_ADMIN_USERNAME:-admin}
+      Seed__AdminIsSuperAdmin: ${SEED_ADMIN_IS_SUPER_ADMIN:-false}
+      Seed__WelcomeGrantVusd: ${WELCOME_GRANT_VUSD:-10000}
+      Seed__TreasuryBootstrapVusd: ${TREASURY_BOOTSTRAP_VUSD:-1000000}
+      Seed__SystemCollateralBootstrapVusd: ${SYSTEM_COLLATERAL_BOOTSTRAP_VUSD:-10000}
       Seed__AdminPassword: ${SEED_ADMIN_PASSWORD:-}
       Seed__DemoPassword: ${SEED_DEMO_PASSWORD:-}
     depends_on:
@@ -138,13 +155,36 @@ services:
         condition: service_healthy
     restart: "no"
 
+  keys-permissions:
+    build:
+      context: .
+      dockerfile: src/backend/Dockerfile
+      target: api-runtime
+    user: root
+    network_mode: none
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    entrypoint: ["/bin/sh","-ec",'chown -R "$${APP_UID}:$${APP_UID}" /var/lib/prediction-market/keys; chmod 700 /var/lib/prediction-market/keys']
+    volumes:
+      - dataprotection-keys:/var/lib/prediction-market/keys
+    restart: "no"
+
   api:
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${API_MEMORY_LIMIT:-1g}
+    networks:
+      default:
+      gateway-api:
+        aliases: [api-gateway]
     build:
       context: .
       dockerfile: src/backend/Dockerfile
       target: api-runtime
     environment: *api-environment
     depends_on:
+      keys-permissions:
+        condition: service_completed_successfully
       migrator:
         condition: service_completed_successfully
       minio-init:
@@ -159,6 +199,8 @@ services:
     restart: unless-stopped
 
   worker:
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${WORKER_MEMORY_LIMIT:-1g}
     build:
       context: .
       dockerfile: src/backend/Dockerfile
@@ -179,6 +221,8 @@ services:
   # Live ForexFactoryScrapper. Worker reads only GET /api/forex/daily; this
   # container fetches https://www.forexfactory.com/calendar via forex-pytory.
   economic-calendar:
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${ECONOMIC_CALENDAR_MEMORY_LIMIT:-512m}
     build:
       context: ./tools/forex-factory-scrapper
       dockerfile: Dockerfile
@@ -202,9 +246,14 @@ services:
     restart: unless-stopped
 
   web:
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${WEB_MEMORY_LIMIT:-1g}
     build:
       context: .
       dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE_URL: /api
+        NEXT_PUBLIC_SITE_URL: ${APP_PUBLIC_URL:-}
     environment:
       NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Premarex}
       NEXT_PUBLIC_API_BASE_URL: /api
@@ -222,6 +271,8 @@ services:
     restart: unless-stopped
 
   admin:
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${ADMIN_MEMORY_LIMIT:-1g}
     build:
       context: .
       dockerfile: apps/admin/Dockerfile
@@ -242,11 +293,18 @@ services:
     restart: unless-stopped
 
   gateway:
-    image: nginx:1.28-alpine
+    build: ./infra/nginx
+    image: ${GATEWAY_IMAGE:-prediction-market-gateway}
+    security_opt: [no-new-privileges:true]
+    environment: &gateway-environment
+      TRUSTED_EDGE_CIDR: ${TRUSTED_EDGE_CIDR:-127.0.0.1/32}
+      NGINX_ENVSUBST_FILTER: ^TRUSTED_EDGE_CIDR$
+    networks:
+      default:
+      gateway-api:
+        ipv4_address: ${GATEWAY_INTERNAL_IP:-172.30.112.2}
     ports:
       - "${GATEWAY_BIND_ADDRESS:-127.0.0.1}:${GATEWAY_PORT:-8080}:8080"
-    volumes:
-      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:
       web:
         condition: service_healthy
@@ -255,6 +313,22 @@ services:
       api:
         condition: service_healthy
     restart: unless-stopped
+
+  gateway-config-check:
+    profiles: [checks]
+    image: ${GATEWAY_IMAGE:-prediction-market-gateway}
+    network_mode: none
+    security_opt: [no-new-privileges:true]
+    extra_hosts: ["web:127.0.0.1", "admin:127.0.0.1", "api-gateway:127.0.0.1"]
+    environment: *gateway-environment
+    command: [nginx, -t]
+
+networks:
+  gateway-api:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${GATEWAY_SUBNET:-172.30.112.0/28}
 
 volumes:
   postgres-data:

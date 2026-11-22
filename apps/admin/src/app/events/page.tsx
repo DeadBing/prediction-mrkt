@@ -3,7 +3,8 @@ import Link from "next/link";
 import { Icon } from "@/components/icon";
 import { LocalDateTime } from "@/components/local-date-time";
 import { Badge, ButtonLink, PageHeader, Stat } from "@/components/ui";
-import { getAdminApi } from "@/lib/admin-api";
+import { hasPermission } from "@/lib/auth-api";
+import { getAdminApi, getAdminSession } from "@/lib/admin-api";
 import { formatNumber, formatVusdFromAtoms, translatedEventStatus } from "@/lib/format";
 import { getAdminI18n } from "@/i18n/server";
 import { localeTag } from "@/i18n/core";
@@ -43,7 +44,7 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
   const query = await searchParams;
   const activeStatus = statusTabs.some((tab) => tab.value === query.status) ? query.status! : "all";
   const activeType = isAdminEventType(query.type) ? query.type : "all";
-  const events = await getAdminApi().getEvents({ type: activeType });
+  const [events, session] = await Promise.all([getAdminApi().getEvents({ type: activeType }), getAdminSession()]);
   const search = query.q?.trim() ?? "";
   const searchNeedle = search.toLocaleLowerCase(localeTag(locale));
   const live = events.filter((event) => event.status === "live");
@@ -58,7 +59,7 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
         eyebrow={t("Каталог")}
         title={t("События и рынки")}
         description={t("Конструируйте события, фиксируйте правила и управляйте жизненным циклом рынков.")}
-        actions={<ButtonLink href="/events/new" icon="plus">{t("Новое событие")}</ButtonLink>}
+        actions={hasPermission(session, "platform.markets") && <ButtonLink href="/events/new" icon="plus">{t("Новое событие")}</ButtonLink>}
       />
 
       <div className="summary-row">

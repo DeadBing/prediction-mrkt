@@ -85,22 +85,24 @@ public sealed class FootballMatch
     public void ApplyFixtureReading(string sportKey, string leagueTitle, string homeTeam, string awayTeam,
         DateTimeOffset commenceTime, DateTimeOffset now)
     {
-        LastSyncedAt = now;
-        UpdatedAt = now;
         if (HasMarkets)
         {
             var drift = DescribeDrift(sportKey, leagueTitle, homeTeam, awayTeam, commenceTime);
             if (drift is not null) ProviderDriftNote = Trim(drift, MaximumSkipReasonLength);
-            return;
         }
-
-        SportKey = NormalizeSportKey(sportKey);
-        LeagueTitle = Text(leagueTitle, MaximumLeagueTitleLength, "Football league title is invalid.");
-        HomeTeam = Text(homeTeam, MaximumTeamNameLength, "Football home team is invalid.");
-        AwayTeam = Text(awayTeam, MaximumTeamNameLength, "Football away team is invalid.");
-        if (string.Equals(HomeTeam, AwayTeam, StringComparison.OrdinalIgnoreCase))
-            throw new DomainException("Football home and away teams must be different.");
-        CommenceTime = RequireUtc(commenceTime);
+        else
+        {
+            var sport = NormalizeSportKey(sportKey);
+            var league = Text(leagueTitle, MaximumLeagueTitleLength, "Football league title is invalid.");
+            var home = Text(homeTeam, MaximumTeamNameLength, "Football home team is invalid.");
+            var away = Text(awayTeam, MaximumTeamNameLength, "Football away team is invalid.");
+            var kickoff = RequireUtc(commenceTime);
+            if (string.Equals(home, away, StringComparison.OrdinalIgnoreCase))
+                throw new DomainException("Football home and away teams must be different.");
+            (SportKey, LeagueTitle, HomeTeam, AwayTeam, CommenceTime) = (sport, league, home, away, kickoff);
+        }
+        LastSyncedAt = now;
+        UpdatedAt = now;
     }
 
     public void RecordSkipReason(string? reason, DateTimeOffset now)
@@ -151,6 +153,20 @@ public sealed class FootballMatch
         VerificationSourceUrl = Url(verificationSourceUrl);
         ScoreObservedAt ??= now;
         UpdatedAt = now;
+    }
+
+    public void RecordOfficialScore(FootballProtocol protocol, DateTimeOffset now)
+    {
+        if (protocol.MatchId != Id || !protocol.ConfirmedAt.HasValue || !HasMarkets)
+            throw new DomainException("football_protocol_closed");
+        HomeScore = protocol.HomeScore;
+        AwayScore = protocol.AwayScore;
+        SourceUrl = VerificationSourceUrl = protocol.SourceUrl;
+        ScoreObservedAt = protocol.ProposedAt;
+        UpdatedAt = now;
+        // A correction changes the displayed score and winner. The original evidence and resolution time stay on record.
+        if (Status == FootballMatchStatus.Resolved)
+            Result = HomeScore == AwayScore ? FootballMatchWinner.Draw : HomeScore > AwayScore ? FootballMatchWinner.Home : FootballMatchWinner.Away;
     }
 
     public void MarkResolved(FootballMatchWinner winner, string evidenceJson, DateTimeOffset now)

@@ -199,9 +199,11 @@ public sealed partial class PostgresTradingRaceTests
         Assert.False((await db.MarketMakerConfigs.SingleAsync()).Enabled);
         Assert.False(await db.Orders.AnyAsync(x => x.Source == OrderSource.MarketMaker && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled)));
         var restarted = await Maker(db, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId), seed.AdminId);
-        Assert.True(restarted.Halted);
-        Assert.Equal("mm_capital_risk_limit", restarted.Error);
-        Assert.Equal(snapshot.Capital.FundedAtoms, (await service.GetAsync(seed.MarketId)).Capital!.FundedAtoms);
+        Assert.True(restarted.Refreshed, restarted.Error);
+        Assert.False(restarted.Halted);
+        var resumed = (await service.GetAsync(seed.MarketId)).Capital!;
+        Assert.True(resumed.Risk.WorstLossAtoms <= snapshot.Capital.Risk.WorstLossAtoms);
+        Assert.Equal(snapshot.Capital.FundedAtoms, resumed.FundedAtoms);
         await AssertBalancedJournalsAsync(db);
     }
 

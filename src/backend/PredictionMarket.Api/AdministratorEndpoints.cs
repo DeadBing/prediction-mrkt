@@ -32,7 +32,7 @@ public static class AdministratorEndpoints
         {
             x.Key, x.Section, x.NameRu, x.NameEn, x.PlatformOnly
         }))).RequirePermission(AdminPermissions.AdminsRead);
-        admin.MapGet("/white-label-options", WhiteLabelOptionsAsync);
+        admin.MapGet("/white-label-options", WhiteLabelOptionsAsync).RequirePermission(AdminPermissions.AdminsRead);
         admin.MapGet("/administrators", ListAsync).RequirePermission(AdminPermissions.AdminsRead);
         admin.MapPost("/administrators", CreateAsync).RequirePermission(AdminPermissions.AdminsManage).RequireAntiforgery();
         admin.MapPut("/administrators/{id:guid}", UpdateAsync).RequirePermission(AdminPermissions.AdminsManage).RequireAntiforgery();
@@ -69,7 +69,7 @@ public static class AdministratorEndpoints
                     join r in db.AdminRoles.AsNoTracking() on a.RoleId equals r.Id
                     join w in db.WhiteLabels.AsNoTracking() on a.WhiteLabelId equals w.Id into labels
                     from w in labels.DefaultIfEmpty()
-                    where !a.NormalizedEmail.EndsWith("@ADMIN.INVALID")
+                    where a.Status == AdminAccountStatus.Active || a.PasswordHash != null || !a.NormalizedEmail.EndsWith("@ADMIN.INVALID")
                     select new { a, r, WhiteLabelName = w == null ? WhiteLabel.PlatformName : w.Name };
         if (filter is { } value) query = query.Where(x => x.a.WhiteLabelId == value);
         var rows = await query.OrderBy(x => x.WhiteLabelName).ThenBy(x => x.a.CreatedAt).Take(1000).ToListAsync(ct);
@@ -119,7 +119,8 @@ public static class AdministratorEndpoints
     {
         var scope = AdminScope.From(principal);
         var target = await db.AdminAccounts.SingleOrDefaultAsync(x => x.Id == id, ct);
-        if (target is null || !scope.Covers(target.WhiteLabelId)) return Results.NotFound();
+        if (target is null || !scope.Covers(target.WhiteLabelId) ||
+            target.NormalizedEmail == $"LEGACY-ACTOR-{target.Id:N}@ADMIN.INVALID".ToUpperInvariant()) return Results.NotFound();
         if (CheckManageTarget(scope, target) is { } refused) return refused;
         if (await CheckTargetPrivilegeAsync(scope, target, db, ct) is { } privileged) return privileged;
         var before = JsonSerializer.Serialize(new { target.DisplayName, target.RoleId, Status = target.Status.ToString() });
@@ -150,7 +151,8 @@ public static class AdministratorEndpoints
     {
         var scope = AdminScope.From(principal);
         var target = await db.AdminAccounts.SingleOrDefaultAsync(x => x.Id == id, ct);
-        if (target is null || !scope.Covers(target.WhiteLabelId)) return Results.NotFound();
+        if (target is null || !scope.Covers(target.WhiteLabelId) ||
+            target.NormalizedEmail == $"LEGACY-ACTOR-{target.Id:N}@ADMIN.INVALID".ToUpperInvariant()) return Results.NotFound();
         if (target.Id != scope.AdminId && CheckManageTarget(scope, target) is { } refused) return refused;
         if (await CheckTargetPrivilegeAsync(scope, target, db, ct) is { } privileged) return privileged;
         try { AuthEndpoints.ValidatePassword(request.Password ?? string.Empty); }

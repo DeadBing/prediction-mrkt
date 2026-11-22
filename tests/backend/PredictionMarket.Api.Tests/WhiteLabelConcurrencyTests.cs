@@ -34,7 +34,7 @@ public sealed class WhiteLabelConcurrencyTests
         await second.Database.OpenConnectionAsync();
 
         Task<IResult> Publish(PredictionMarketDbContext db) => WhiteLabelEndpoints.UpdateWhiteLabelAsync(id,
-            PublishRequest(), db, TimeProvider.System, default);
+            PublishRequest(), db, TimeProvider.System, default, mayPublish: true);
         Task<IResult> Edit(PredictionMarketDbContext db) => WhiteLabelEndpoints.UpdateDraftAsync(id,
             Draft("Author edit"), Principal(owner), db, TimeProvider.System, default);
 
@@ -114,7 +114,7 @@ public sealed class WhiteLabelConcurrencyTests
             // This must complete while storage I/O is paused: uploads must not hold a database lock over I/O.
             await using var publisher = database.Context();
             var result = await WhiteLabelEndpoints.UpdateWhiteLabelAsync(id, PublishRequest() with { LogoUrl = originalUrl },
-                publisher, TimeProvider.System, default).WaitAsync(TimeSpan.FromSeconds(5));
+                publisher, TimeProvider.System, default, mayPublish: true).WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(204, Status(result));
         }
         finally { storage.Release.TrySetResult(); }

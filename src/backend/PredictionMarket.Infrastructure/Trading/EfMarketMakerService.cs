@@ -163,6 +163,7 @@ internal sealed class EfMarketMakerService(
         await db.SaveChangesAsync(cancellationToken);
         db.ChangeTracker.Clear();
 
+        await EfOrderCommandService.LockMarketOrderWalletsAsync(db, marketId, config.SystemAccountId, cancellationToken);
         var cancelled = await CancelOwnOrdersAsync(marketId, config.SystemAccountId, cancellationToken);
         db.ChangeTracker.Clear();
         if ((await AutomaticMarketPolicy.LoadAsync(db, market, cancellationToken)).Options.TradingMode != "ClassicMm" ||
@@ -314,7 +315,10 @@ internal sealed class EfMarketMakerService(
         try { await capitalService.ReturnSettledAsync(maxMarkets, cancellationToken); }
         catch (DomainException exception) { logger.LogWarning(exception, "MM capital return deferred; quote cancellation remains available"); }
         db.ChangeTracker.Clear();
-        if (await db.MarketMakerConfigs.AsNoTracking().AnyAsync(cancellationToken))
+        var now = clock.GetUtcNow();
+        var classicIds = await AutomaticMarketPolicy.ClassicMarketsAsync(db, now, cancellationToken);
+        if (classicIds.Count > 0 && await db.SystemTradingSettings.AsNoTracking().AnyAsync(s =>
+            s.Id == SystemTradingSettings.SingletonId && s.Mode == SystemTradingSettings.ExchangeWithMm, cancellationToken))
         {
             await using var stopTransaction = db.Database.IsRelational()
                 ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken) : null;
@@ -364,8 +368,7 @@ internal sealed class EfMarketMakerService(
         }
         var ids = await db.MarketMakerConfigs.AsNoTracking()
             .Where(config =>
-                (config.Enabled && !config.KillSwitch && db.Markets.Any(market => market.Id == config.MarketId && market.Status == MarketStatus.Open)) ||
-                db.MarketMakerCapitals.Any(capital => capital.MarketId == config.MarketId && capital.ReturnedAt == null) ||
+                (classicIds.Contains(config.MarketId) && !config.KillSwitch) ||
                 db.Orders.Any(order => order.MarketId == config.MarketId && order.AccountId == config.SystemAccountId &&
                     order.Source == OrderSource.MarketMaker && (order.Status == OrderStatus.Open || order.Status == OrderStatus.PartiallyFilled)))
             .OrderBy(x => db.MarketMakerStates.Where(state => state.MarketId == x.MarketId)
@@ -409,12 +412,12 @@ internal sealed class EfMarketMakerService(
 
     private async Task<MarketMakerCapital> RequireCapitalAsync(Guid marketId, Guid accountId, CancellationToken ct)
     {
-        var capital = await db.MarketMakerCapitals.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == marketId &&
+        var capital = await AutomaticMarketPolicy.ClassicApprovedCapital(db).AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == marketId &&
             x.AccountId == accountId && x.ReturnedAt == null, ct);
         if (capital is null) throw new DomainException("mm_capital_approval_required");
         if (capital.PnlBasisVersion < 1) throw new DomainException("mm_pnl_basis_legacy");
         var limit = MarketMakerRuntimeOptions.Read(configuration).MaxPilotLossAtoms;
-        var used = await db.MarketMakerCapitals.SumAsync(x => (long?)(x.ReservedRiskAtoms + x.FinalLossAtoms), ct) ?? 0;
+        var used = await AutomaticMarketPolicy.ClassicApprovedCapital(db).SumAsync(x => (long?)(x.ReservedRiskAtoms + x.FinalLossAtoms), ct) ?? 0;
         if (limit <= 0 || used > limit) throw new DomainException("mm_capital_pilot_limit_exceeded");
         return capital;
     }
@@ -438,6 +441,7 @@ internal sealed class EfMarketMakerService(
         if (staleOrders.Count == 0)
             return new MarketMakerRefreshResult(marketId, false, false, 0, 0, null);
 
+        await EfOrderCommandService.LockMarketOrderWalletsAsync(db, marketId, null, cancellationToken);
         var exchangeOnly = !await db.SystemTradingSettings.AsNoTracking().AnyAsync(
             x => x.Id == SystemTradingSettings.SingletonId && x.Mode == SystemTradingSettings.ExchangeWithMm, cancellationToken);
         var approvedAccountIds = await db.MarketMakerCapitals.AsNoTracking().Where(x => x.MarketId == marketId && x.ReturnedAt == null)
@@ -485,7 +489,8 @@ internal sealed class EfMarketMakerService(
                 CancelledOrders = openOrders.Count,
                 DetectedAt = now
             }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-            db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.lifecycle-changed", marketId, payload, now));
+            db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.lifecycle-changed", marketId,
+                RealtimePayloadJson.Serialize(new { MarketId = marketId, Status = market.Status.ToString() }), now));
             db.OutboxMessages.Add(OutboxMessage.CreateSystem("system.critical-incident", payload, now));
             await db.SaveChangesAsync(cancellationToken);
             logger.LogCritical("Market {MarketId} was suspended because {Count} market-maker orders existed while the runtime was disabled", marketId, staleOrders.Count);
@@ -531,7 +536,7 @@ internal sealed class EfMarketMakerService(
     {
         // Lock the actor after cancellation's wallet locks; never invert the trading lock order.
         var actor = await AdminActors.LockAsync(db, actorId, ct);
-        if (!AdminActors.IsActivePlatformAdmin(actor)) throw new DomainException("mm_capital_admin_required");
+        if (!AdminActors.IsActiveSuperAdmin(actor)) throw new DomainException("mm_super_admin_required");
         var after = await db.MarketMakerConfigs.AsNoTracking().SingleAsync(x => x.MarketId == marketId, ct);
         var now = clock.GetUtcNow();
         db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.mm-switch", JsonSerializer.Serialize(new

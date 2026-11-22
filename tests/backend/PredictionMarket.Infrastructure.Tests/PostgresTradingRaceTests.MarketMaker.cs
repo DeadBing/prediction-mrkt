@@ -151,6 +151,12 @@ public sealed partial class PostgresTradingRaceTests
         var beforeReturn = (await capitalService.GetAsync(seed.MarketId)).Capital!;
         Assert.Null(beforeReturn.ReturnedAt);
         Assert.True(beforeReturn.AvailableAtoms > 0);
+        var cashResult = beforeReturn.AvailableAtoms + beforeReturn.ReservedAtoms - beforeReturn.FundedAtoms;
+        Assert.NotEqual(0, cashResult);
+        var control = new EfAutomaticTradingControlService(db, commands, SmartRuntime, clock);
+        var report = (await control.GetAsync(seed.AdminId)).Markets.Single(m => m.MarketId == seed.MarketId);
+        Assert.Equal(cashResult, report.ResultYesAtoms);
+        Assert.Equal(cashResult, report.ResultNoAtoms);
         await capitalService.ReturnSettledAsync(10);
         await capitalService.ReturnSettledAsync(10);
         var returned = (await capitalService.GetAsync(seed.MarketId)).Capital!;

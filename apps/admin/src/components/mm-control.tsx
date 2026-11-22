@@ -27,6 +27,14 @@ const configFromInitial = (initial: MarketMonitor["mm"]): MarketMakerConfigInput
 });
 
 type Action = "start" | "stop" | "kill" | "propose" | "confirm" | "renew";
+async function readMmConfig(marketId: string) {
+  try { return await getMarketMaker(marketId); }
+  catch (error) {
+    if (error instanceof AdminClientApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
 export function MmControl({ marketId, initial, mockMode }: {
   marketId: string; initial: MarketMonitor["mm"]; mockMode: boolean;
 }) {
@@ -75,10 +83,7 @@ export function MmControl({ marketId, initial, mockMode }: {
       const current = ++version.current;
       try {
         const [remote, remoteBudget, admin] = await Promise.all([
-          getMarketMaker(marketId).catch((error: unknown) => {
-            if (error instanceof AdminClientApiError && error.status === 404) return null;
-            throw error;
-          }), getMarketMakerCapital(marketId), first ? getCurrentAdmin() : Promise.resolve(null),
+          readMmConfig(marketId), getMarketMakerCapital(marketId), first ? getCurrentAdmin() : Promise.resolve(null),
         ]);
         if (cancelled || current !== version.current) return;
         setSnapshot(remote); setBudget(remoteBudget); setFresh(true); setNow(Date.now());
@@ -138,7 +143,7 @@ export function MmControl({ marketId, initial, mockMode }: {
         setFeedback({ error: true, text: "Предложение изменилось. Обновите страницу и проверьте параметры." }); return;
       }
       await refreshMarketMakerProposalValuation(marketId, pending.id, request);
-      const [remote, remoteBudget] = await Promise.all([getMarketMaker(marketId), getMarketMakerCapital(marketId)]);
+      const [remote, remoteBudget] = await Promise.all([readMmConfig(marketId), getMarketMakerCapital(marketId)]);
       if (current !== version.current) return;
       renewalRetry.current = null; setSnapshot(remote); setBudget(remoteBudget); setFresh(true); setNow(Date.now());
       setFeedback({ error: false, text: "Оценка предложения обновлена. Проверьте новые вероятности и подтвердите выделение средств." });
@@ -202,10 +207,10 @@ export function MmControl({ marketId, initial, mockMode }: {
         else if (requested === "confirm" && pending) await confirmMarketMakerCapital(marketId, pending.id);
         else if (requested === "kill") error = (await setMarketMakerKillSwitch(marketId, !killSwitch, switchReason)).error;
         else error = (await updateMarketMaker(marketId, { ...saved, enabled: requested === "start", reason: switchReason })).error;
-        const [remote, remoteBudget] = await Promise.all([getMarketMaker(marketId), getMarketMakerCapital(marketId)]);
+        const [remote, remoteBudget] = await Promise.all([readMmConfig(marketId), getMarketMakerCapital(marketId)]);
         if (current !== version.current) return;
         setSnapshot(remote); setBudget(remoteBudget); setFresh(true); setNow(Date.now());
-        if (requested === "confirm") {
+        if (requested === "confirm" && remote && remoteBudget.capital) {
           setConfig(savedMarketMakerConfig(remote.config));
           setDraft((previous) => ({ ...previous, completeSets: 0,
             capitalAtoms: remoteBudget.capital!.fundedAtoms, maxLossAtoms: remoteBudget.capital!.maxLossAtoms }));

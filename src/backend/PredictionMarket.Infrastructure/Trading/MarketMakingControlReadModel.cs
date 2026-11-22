@@ -64,7 +64,8 @@ public static class MarketMakingControlReadModel
             var effective = Effective(limits, Overrides(row.Profile));
             var used = usage.Categories.GetValueOrDefault(row.Settings.CategoryId);
             string? reason = null; DateTimeOffset? until = null;
-            if (effective.MonthlyStopLossAtoms > 0 && (used?.MonthlyPnlAtoms ?? 0) <= -effective.MonthlyStopLossAtoms)
+            if (effective.MonthlyStopLossAtoms <= 0 || effective.DailyStopLossAtoms <= 0) reason = "mm_positive_limits_required";
+            else if (effective.MonthlyStopLossAtoms > 0 && (used?.MonthlyPnlAtoms ?? 0) <= -effective.MonthlyStopLossAtoms)
                 reason = "mm_category_monthly_stop_loss_reached";
             else if (effective.DailyStopLossAtoms > 0 && (used?.DailyPnlAtoms ?? 0) <= -effective.DailyStopLossAtoms)
             { reason = "mm_category_daily_stop_loss_reached"; until = DayStart(now).AddDays(1); }
@@ -125,14 +126,17 @@ public static class MarketMakingControlReadModel
                               join wallet in db.WalletAccounts on capital.AccountId equals wallet.Id
                               join market in db.Markets on capital.MarketId equals market.Id
                               join occurrence in db.Events on market.EventId equals occurrence.Id
-                              where capital.ReturnedAt == null && market.Status != MarketStatus.Settled && market.Status != MarketStatus.Cancelled
+                              where capital.ReturnedAt == null || capital.FinalLossAtoms > 0
                               select new { capital.MarketId, market.EventId, occurrence.CategoryId, capital.AccountId,
-                                  capital.FundedAtoms, capital.ReturnedAtoms, wallet.AvailableAtoms, wallet.ReservedAtoms }).ToArrayAsync(ct);
+                                  FundedAtoms = capital.ReturnedAt == null ? capital.FundedAtoms : capital.FinalLossAtoms,
+                                  ReturnedAtoms = capital.ReturnedAt == null ? capital.ReturnedAtoms : 0,
+                                  AvailableAtoms = capital.ReturnedAt == null ? wallet.AvailableAtoms : 0,
+                                  ReservedAtoms = capital.ReturnedAt == null ? wallet.ReservedAtoms : 0 }).ToArrayAsync(ct);
         var quantities = await (from capital in db.MarketMakerCapitals.AsNoTracking()
                                 join market in db.Markets on capital.MarketId equals market.Id
                                 join outcome in db.Outcomes on market.Id equals outcome.MarketId
-                                where capital.ReturnedAt == null && market.Status != MarketStatus.Settled && market.Status != MarketStatus.Cancelled
-                                select new { capital.MarketId, outcome.Id, Quantity = db.Positions
+                                where capital.ReturnedAt == null || capital.FinalLossAtoms > 0
+                                select new { capital.MarketId, outcome.Id, Quantity = capital.ReturnedAt != null || market.Status == MarketStatus.Settled || market.Status == MarketStatus.Cancelled ? 0 : db.Positions
                                     .Where(p => p.AccountId == capital.AccountId && p.OutcomeId == outcome.Id)
                                     .Select(p => (long?)p.Quantity).FirstOrDefault() ?? 0 }).ToArrayAsync(ct);
         var byMarket = quantities.GroupBy(x => x.MarketId).ToDictionary(x => x.Key, x => x.ToDictionary(y => y.Id, y => y.Quantity));

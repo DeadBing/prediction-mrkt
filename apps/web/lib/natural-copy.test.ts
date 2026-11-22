@@ -132,6 +132,11 @@ const philippines = earthquake({
   countryNameRu: "Филиппины",
   countryLocativeRu: "на Филиппинах",
 });
+for (const locale of ["en", "ru"] as const) {
+  const rules = naturalEarthquakeRules(earthquake({ minimumMagnitude: 3.005 }), { closesAt: periodEnd, expectedResolutionAt }, locale);
+  assert.ok(rules.some(rule => rule.includes(locale === "en" ? "3.005" : "3,005")));
+}
+
 const philippinesRules = naturalEarthquakeRules(philippines, { closesAt: periodEnd, expectedResolutionAt }, "ru");
 for (const text of [
   naturalEarthquakeTitle(philippines, "ru"),

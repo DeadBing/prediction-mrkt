@@ -18,7 +18,23 @@ export function MarketMakingControl({ initial, mockMode, embedded = false }: { i
   const { t, locale } = useAdminI18n();
   const [snapshot, setSnapshot] = useState(initial);
   const [baseline, setBaseline] = useState(initial);
-  const [draft, setDraft] = useState(() => marketMakingDraft(initial));
+  const [storedDraft, setDraft] = useState(() => marketMakingDraft(initial));
+  let draft = storedDraft;
+  const [previousSnapshot, setPreviousSnapshot] = useState(initial);
+  if (previousSnapshot !== snapshot) {
+    setPreviousSnapshot(snapshot);
+    const next = marketMakingDraft(snapshot);
+    if (!changedMmParameters(baseline, draft).length) {
+      setBaseline(snapshot);
+      draft = next;
+    } else {
+      const existing = new Map(draft.categories.map(row => [row.categoryId, row]));
+      draft = { ...draft, categories: next.categories.map(row => existing.get(row.categoryId) ?? row) };
+      const saved = new Map(baseline.categories.map(row => [row.categoryId, row]));
+      setBaseline({ ...baseline, categories: snapshot.categories.map(row => saved.get(row.categoryId) ?? row) });
+    }
+    setDraft(draft);
+  }
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");

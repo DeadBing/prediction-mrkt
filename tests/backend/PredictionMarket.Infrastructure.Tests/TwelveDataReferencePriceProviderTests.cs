@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
 using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Application.Automation;
 using PredictionMarket.Domain.Automation;
 using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Persistence;
@@ -747,6 +748,72 @@ public sealed class TwelveDataReferencePriceProviderTests
     }
 
     [Fact]
+    public async Task Rest_period_start_shares_a_missing_minute_between_worker_scopes_then_reads_it_again()
+    {
+        var clock = new MutableClock(Start.AddMinutes(1));
+        var cache = new TwelveDataPeriodStartCache();
+        var requests = 0;
+        var handler = new RecordingHandler(_ => ++requests < 2
+            ? """{"status":"error","code":400,"message":"No data is available on the specified dates."}"""
+            : JsonMinute("EUR/USD", 1.25m));
+        var options = Options(apiKeyRequired: true);
+        var rest = new TwelveDataRestClient(new HttpClient(handler), options, new TwelveDataCreditLimiter(clock));
+        async Task<ReferencePriceFetchResult> Read()
+        {
+            await using var db = CreateDb();
+            var provider = new TwelveDataReferencePriceProvider(db, rest, options, clock, new(),
+                FailedSubscriptions("EUR-USD"), cache);
+            return await provider.FetchPeriodStartAsync("EUR-USD", "1h", Start, Start.AddHours(1));
+        }
+        Assert.False((await Read()).IsAvailable);
+        clock.Advance(TimeSpan.FromSeconds(30));
+        Assert.False((await Read()).IsAvailable);
+        Assert.Equal(1, requests);
+        clock.Advance(TimeSpan.FromSeconds(30));
+        Assert.True((await Read()).IsAvailable);
+        Assert.Equal(2, requests);
+    }
+
+    [Fact]
+    public async Task Postgres_yearly_resolution_resumes_chunks_after_restart_on_one_credit_per_minute()
+    {
+        await using var database = await PostgresProviderDatabase.TryCreateAsync();
+        if (database is null) return;
+        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var end = start.AddYears(1);
+        var clock = new MutableClock(end.AddHours(1));
+        var options = TwelveDataRestOptions.Read(new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["TwelveData:ApiKey"] = Secret, ["TwelveData:CreditsPerMinute"] = "1" }).Build(), true);
+        var limiter = new TwelveDataCreditLimiter(clock, creditsPerMinute: 1);
+        var requestedStarts = new List<DateTimeOffset>();
+        var handler = new RecordingHandler(request =>
+        {
+            var query = System.Web.HttpUtility.ParseQueryString(request.RequestUri!.Query);
+            var cursor = DateTimeOffset.ParseExact(query["start_date"]!, "yyyy-MM-dd HH:mm:ss",
+                System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal);
+            requestedStarts.Add(cursor);
+            return JsonSparse((cursor, 10m, 12m, 9m, 11m));
+        });
+        ReferencePriceFetchResult? result = null;
+        for (var attempt = 0; attempt < 16; attempt++)
+        {
+            await using var db = database.CreateDbContext();
+            var rest = new TwelveDataRestClient(new HttpClient(handler, disposeHandler: false), options, limiter);
+            var provider = new TwelveDataReferencePriceProvider(db, rest, options, clock, new(), new());
+            result = await provider.FetchFinalAsync("EUR-USD", "1y", start, end);
+            if (attempt < 15) Assert.False(result.IsAvailable);
+            clock.Advance(TimeSpan.FromMinutes(1));
+        }
+        Assert.True(result!.IsAvailable, result.RetryableError);
+        Assert.Equal(16, requestedStarts.Count);
+        Assert.Equal(requestedStarts.Take(8), requestedStarts.Skip(8));
+        Assert.Equal(8, requestedStarts.Distinct().Count());
+        await using var verified = database.CreateDbContext();
+        Assert.Equal(2, await verified.TwelveDataRestObservations.CountAsync());
+        Assert.Empty(await verified.Set<TwelveDataRestChunk>().ToListAsync());
+    }
+
+    [Fact]
     public async Task Rest_client_redacts_secret_from_failures_and_never_puts_it_in_uri()
     {
         var options = Options(apiKeyRequired: true);
@@ -832,6 +899,10 @@ public sealed class TwelveDataReferencePriceProviderTests
         var unknown = await ((IReferencePriceProviderRouter)router).FetchFinalAsync(
             "other", "EUR-USD", "1h", Start, Start.AddHours(1));
 
+        var live = new ReferencePriceProviderRouter(binance, binance,
+            new TwelveDataReferencePriceProvider(db, rest, options, TimeProvider.System, new(), new()), mock);
+        Assert.False((await live.FetchFinalAsync("mock", "BTC-USDT", "1h", Start, Start.AddHours(1))).IsAvailable);
+        Assert.False((await router.FetchPeriodStartAsync("binance", "BTC-USDT", "1h", Start, Start.AddHours(1))).IsAvailable);
         Assert.Equal("mock", router.Name);
         Assert.True(legacy.IsAvailable);
         Assert.False(unknown.IsAvailable);

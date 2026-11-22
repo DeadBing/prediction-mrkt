@@ -107,7 +107,9 @@ public sealed class TwelveDataQuoteWorker(
     {
         using var socket = new ClientWebSocket();
         socket.Options.KeepAliveInterval = heartbeat;
-        await socket.ConnectAsync(address, stoppingToken);
+        using (var timeout = new CancellationTokenSource(restOptions.Timeout, clock))
+        using (var connect = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, timeout.Token))
+            await socket.ConnectAsync(address, connect.Token);
         var connectionStartedAt = clock.GetUtcNow().ToUniversalTime();
         aggregator.BeginSession(connectionStartedAt, Symbols);
         subscriptions.BeginConnection(Symbols);
@@ -264,9 +266,12 @@ public sealed class TwelveDataQuoteWorker(
         while (await timer.WaitForNextTickAsync(cancellationToken))
         {
             var now = clock.GetUtcNow().ToUniversalTime();
-            var drained = aggregator.DrainClosedWithCompleteness(now);
+            var drained = aggregator.DrainClosedWithCompleteness(now - LiveReferenceQuoteFreshness.MaximumPastAge);
             unpersisted.AddRange(drained.Candles);
             incomplete.UnionWith(drained.RecoveryWindows);
+            var oldest = now.AddHours(-recoveryLookbackHours);
+            incomplete.RemoveWhere(window => window.WindowEnd <= oldest);
+            unpersisted.RemoveAll(candle => candle.WindowEnd <= oldest);
             if (unpersisted.Count == 0 && incomplete.Count == 0) continue;
             try
             {
@@ -453,6 +458,10 @@ public sealed class TwelveDataQuoteWorker(
         return builder.Uri;
     }
 
-    private static Task SendTextAsync(ClientWebSocket socket, string value, CancellationToken cancellationToken) =>
-        socket.SendAsync(Encoding.UTF8.GetBytes(value), WebSocketMessageType.Text, true, cancellationToken);
+    private async Task SendTextAsync(ClientWebSocket socket, string value, CancellationToken cancellationToken)
+    {
+        using var timeout = new CancellationTokenSource(restOptions.Timeout, clock);
+        using var send = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        await socket.SendAsync(Encoding.UTF8.GetBytes(value), WebSocketMessageType.Text, true, send.Token);
+    }
 }

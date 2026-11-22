@@ -10,7 +10,8 @@ public sealed class ClientRow
     public Guid Id { get; init; }
     public Guid AccountId { get; init; }
     /// <summary>The login account (person) owning this client; equal for one person's clients on several white labels.</summary>
-    public Guid LoginAccountId { get; init; }
+    public Guid? LoginAccountId { get; init; }
+    public bool? LoginAccountBlocked { get; init; }
     public Guid WhiteLabelId { get; init; }
     public string WhiteLabelName { get; init; } = "";
     public string DisplayName { get; init; } = "";
@@ -76,12 +77,12 @@ public static class ClientReadModels
     {
         var users = db.Users.AsNoTracking();
         if (whiteLabelId is { } scope) users = users.Where(x => x.WhiteLabelId == scope);
-        return Users(db, now, users);
+        return Users(db, now, users, whiteLabelId is null);
     }
 
     public static IQueryable<ClientRow> Users(PredictionMarketDbContext db, DateTimeOffset now) => Users(db, now, db.Users.AsNoTracking());
 
-    private static IQueryable<ClientRow> Users(PredictionMarketDbContext db, DateTimeOffset now, IQueryable<PredictionMarket.Domain.Identity.User> source)
+    private static IQueryable<ClientRow> Users(PredictionMarketDbContext db, DateTimeOffset now, IQueryable<PredictionMarket.Domain.Identity.User> source, bool includeAccountId = true)
     {
         var positions = Positions(db);
         return from u in source
@@ -91,7 +92,8 @@ public static class ClientReadModels
                from d in details.DefaultIfEmpty()
                select new ClientRow
                {
-                   Id = u.Id, AccountId = w.Id, LoginAccountId = u.AccountId, WhiteLabelId = u.WhiteLabelId,
+                   Id = u.Id, AccountId = w.Id, LoginAccountId = includeAccountId ? u.AccountId : null,
+                   LoginAccountBlocked = includeAccountId ? db.Accounts.Where(a => a.Id == u.AccountId).Select(a => (bool?)a.IsBlocked).FirstOrDefault() : null, WhiteLabelId = u.WhiteLabelId,
                    WhiteLabelName = db.WhiteLabels.Where(l => l.Id == u.WhiteLabelId).Select(l => l.Name).FirstOrDefault() ?? "Premarex",
                    DisplayName = p.DisplayName, Email = u.Email, Role = u.Role,
                    PasswordLoginEnabled = u.PasswordLoginEnabled, Status = u.IsBlocked ? "blocked" : "active",

@@ -4,7 +4,7 @@ import { metricNames, type ClientMetric, type ClientUser } from "./client-operat
 // New workflows start empty in demo mode. No invented KYC, bank transactions or login evidence.
 export function mockClientData(resource: string, rawQuery: string): unknown {
   const query = new URLSearchParams(rawQuery); const now = new Date().toISOString();
-  let users: ClientUser[] = userRows.map(u => ({ id: u.id, accountId: `wallet-${u.id}`, whiteLabelId: "6f1b8c9e-0000-4000-8000-000000000001", whiteLabelName: "Premarex", displayName: u.displayName,
+  let users: ClientUser[] = userRows.map(u => ({ id: u.id, accountId: `wallet-${u.id}`, loginAccountId: `login-${u.id}`, loginAccountBlocked: false, whiteLabelId: "6f1b8c9e-0000-4000-8000-000000000001", whiteLabelName: "Premarex", displayName: u.displayName,
     email: u.email, role: u.role, passwordLoginEnabled: u.passwordLoginEnabled, status: u.status === "blocked" ? "blocked" : "active",
     country: null, phone: null, isPartner: false, partnerSince: null, note: null, revision: 0, joinedAt: u.joinedAt,
     lastVisit: null, lastTrade: null, verificationStatus: "Unverified", balanceAtoms: u.balanceAtoms + u.reservedAtoms,
@@ -33,6 +33,18 @@ export function mockClientData(resource: string, rawQuery: string): unknown {
   if (resource === "statistics") return { observedAt: now, from: query.get("from") ?? new Date(Date.now() - 30 * 86400000).toISOString(), to: query.get("to") ?? now,
     metrics: Object.keys(metricNames).map(id => metric(id, ["totalBalance", "totalEquity"].includes(id) ? total : id === "usersWithoutDeposit" ? clients.length : 0)),
     methods: [], countries: [], pnlHistoryComplete: true, unrecordedPnlMovements: 0, paymentsExecutionAvailable: false };
+  if (resource === "support" || resource.startsWith("support/")) {
+    const id = "00000000-0000-4000-8000-000000000011";
+    const client = userRows.find(row => row.role === "User")!;
+    const createdAt = "2026-08-10T12:00:00Z";
+    const conversation = { id, userId: client.id, subject: "Demo support", status: "Active", revision: 0,
+      startedAt: createdAt, answeredAt: null, lastMessageAt: createdAt, finishedAt: null, manager: null,
+      user: users.find(row => row.id === client.id) ?? null };
+    if (resource !== "support") return resource === `support/${id}` ? { conversation,
+      messages: [{ id: "demo-message", authorId: client.id, isOperator: false, text: "VUSD", createdAt }], next: null } : null;
+    const items = query.get("history") !== "true" && conversation.user && !query.get("operatorId") ? [conversation] : [];
+    return { items, total: items.length, page: 1, pageSize: 50, observedAt: now };
+  }
   if (resource === "risk/rules") return [];
   const page = Math.max(1, Number(query.get("page")) || 1); const pageSize = Math.min(100, Math.max(1, Number(query.get("pageSize")) || 50));
   return { items: resource === "users" ? users.slice((page - 1) * pageSize, page * pageSize) : [], total: resource === "users" ? users.length : 0, page, pageSize, observedAt: now };

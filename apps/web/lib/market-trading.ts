@@ -6,8 +6,9 @@ export function marketAcceptsOrders(
   closesAt: string,
   tradingClosesAt: string | null | undefined,
   nowMilliseconds = Date.now(),
+  tradingEndedAt?: string | null,
 ): boolean {
-  if (status !== "open") return false;
+  if (status !== "open" || tradingEndedAt != null) return false;
 
   const opensAtMilliseconds = Date.parse(opensAt);
   const closesAtMilliseconds = Date.parse(closesAt);
@@ -46,6 +47,7 @@ export function marketPhase(
   closesAt: string,
   tradingClosesAt: string | null | undefined,
   nowMilliseconds: number,
+  tradingEndedAt?: string | null,
 ): MarketPhaseState {
   const opensAtMilliseconds = Date.parse(opensAt);
   const closesAtMilliseconds = Date.parse(closesAt);
@@ -74,7 +76,7 @@ export function marketPhase(
     case "open":
       if (!readable) return { phase: "inactive", boundaryAt: null };
       if (nowMilliseconds < opensAtMilliseconds) return { phase: "scheduled", boundaryAt: opensAtMilliseconds };
-      if (marketAcceptsOrders(status, opensAt, closesAt, tradingClosesAt, nowMilliseconds)) {
+      if (marketAcceptsOrders(status, opensAt, closesAt, tradingClosesAt, nowMilliseconds, tradingEndedAt)) {
         return { phase: "trading", boundaryAt: Math.min(cutoffMilliseconds, closesAtMilliseconds) };
       }
       return nowMilliseconds < closesAtMilliseconds

@@ -9,42 +9,80 @@ using PredictionMarket.Domain.Integration;
 using PredictionMarket.Domain.Safety;
 using PredictionMarket.Infrastructure.Persistence;
 using PredictionMarket.Infrastructure.Settlement;
+using PredictionMarket.Infrastructure.Resolution;
 
 namespace PredictionMarket.Infrastructure.Safety;
 
-internal static class PlatformSafetyGate
+public static class PlatformSafetyGate
 {
     private const string LockName = "prediction-market:platform-safety:v1";
     internal const string SharedLockSql = "SELECT pg_advisory_xact_lock_shared(hashtextextended(@lock_name, 0))";
     internal const string ExclusiveLockSql = "SELECT pg_advisory_xact_lock(hashtextextended(@lock_name, 0))";
 
-    public static Task AcquireSharedAsync(PredictionMarketDbContext db, CancellationToken cancellationToken) =>
+    internal static Task AcquireSharedAsync(PredictionMarketDbContext db, CancellationToken cancellationToken) =>
         db.Database.IsNpgsql() ? AcquireAsync(db, SharedLockSql, cancellationToken) : Task.CompletedTask;
 
     public static async Task AcquireSharedAndEnsureOperationalAsync(
         PredictionMarketDbContext db,
         CancellationToken cancellationToken)
     {
-        await AcquireSharedAsync(db, cancellationToken);
-        var state = await db.PlatformSafetyStates.AsNoTracking()
-            .SingleOrDefaultAsync(x => x.Id == PlatformSafetyState.SingletonId, cancellationToken);
-        if (state is null)
-        {
-            // Unit tests use the in-memory provider without migrations. PostgreSQL must always contain the
-            // migration-seeded singleton and fails closed if it does not.
-            if (db.Database.IsNpgsql())
-                throw new DomainException("Platform safety state is unavailable; financial mutations are stopped.");
-            return;
-        }
-
-        if (state.IsStopped)
+        var state = await ReadOperationalStateAsync(db, cancellationToken);
+        if (state is null && db.Database.IsNpgsql())
+            throw new DomainException("Platform safety state is unavailable; financial mutations are stopped.");
+        if (state?.IsStopped == true)
             throw new DomainException($"Platform safe-stop is active: {state.StopReason ?? "reconciliation drift"}");
+    }
+
+    public static async Task<bool> CanProvisionAsync(PredictionMarketDbContext db, CancellationToken cancellationToken)
+    {
+        var state = await ReadOperationalStateAsync(db, cancellationToken);
+        return state is null ? !db.Database.IsNpgsql() : !state.IsStopped;
+    }
+
+    private static async Task<PlatformSafetyState?> ReadOperationalStateAsync(PredictionMarketDbContext db, CancellationToken cancellationToken)
+    {
+        await AcquireSharedAsync(db, cancellationToken);
+        return await db.PlatformSafetyStates.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Id == PlatformSafetyState.SingletonId, cancellationToken);
     }
 
     internal static Task AcquireExclusiveAsync(
         PredictionMarketDbContext db,
         CancellationToken cancellationToken) =>
         db.Database.IsNpgsql() ? AcquireAsync(db, ExclusiveLockSql, cancellationToken) : Task.CompletedTask;
+
+    // Waiting for the gate as the first SELECT inside REPEATABLE READ would freeze an old snapshot.
+    // Hold the same lock across BEGIN, then transfer ownership to the transaction on this connection.
+    internal static async Task<IDbContextTransaction?> BeginExclusiveSnapshotAsync(PredictionMarketDbContext db, CancellationToken ct)
+    {
+        if (!db.Database.IsRelational()) return null;
+        if (!db.Database.IsNpgsql()) return await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        await db.Database.OpenConnectionAsync(ct);
+        IDbContextTransaction? transaction = null;
+        try
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_lock(hashtextextended({LockName}, 0))", ct);
+            try
+            {
+                transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+                await AcquireExclusiveAsync(db, ct);
+            }
+            finally
+            {
+                await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_unlock(hashtextextended({LockName}, 0))", CancellationToken.None);
+            }
+            return transaction;
+        }
+        catch
+        {
+            if (transaction is not null) await transaction.DisposeAsync();
+            throw;
+        }
+        finally
+        {
+            await db.Database.CloseConnectionAsync();
+        }
+    }
 
     internal static Task<PlatformSafetyState?> LockStateAsync(
         PredictionMarketDbContext db,
@@ -101,10 +139,7 @@ internal sealed class EfPlatformSafetyService(
     public async Task<PlatformSafetyReconciliationResult> ReconcileAndStopAsync(
         CancellationToken cancellationToken = default)
     {
-        await using var transaction = db.Database.IsRelational()
-            ? await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken)
-            : null;
-        await PlatformSafetyGate.AcquireExclusiveAsync(db, cancellationToken);
+        await using var transaction = await PlatformSafetyGate.BeginExclusiveSnapshotAsync(db, cancellationToken);
         var state = await PlatformSafetyGate.LockStateAsync(db, cancellationToken)
             ?? throw new DomainException("Platform safety state is unavailable; financial mutations remain stopped.");
         if (state.IsStopped)
@@ -146,10 +181,7 @@ internal sealed class EfPlatformSafetyService(
         string reason,
         CancellationToken cancellationToken = default)
     {
-        await using var transaction = db.Database.IsRelational()
-            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
-            : null;
-        await PlatformSafetyGate.AcquireExclusiveAsync(db, cancellationToken);
+        await using var transaction = await PlatformSafetyGate.BeginExclusiveSnapshotAsync(db, cancellationToken);
         var state = await PlatformSafetyGate.LockStateAsync(db, cancellationToken)
             ?? throw new DomainException("Platform safety state is unavailable; recovery is not allowed.");
         var results = await ReconcilePublishedMarketsAsync(cancellationToken);
@@ -157,6 +189,7 @@ internal sealed class EfPlatformSafetyService(
         if (invalid.Length > 0)
             throw new DomainException($"Platform recovery is blocked because market {invalid[0].MarketId} still has reconciliation drift: {string.Join("; ", invalid[0].Result.Errors)}");
         var now = clock.GetUtcNow();
+        await EfDisputeWorkflowService.ReserveDeferredBondsAsync(db, now, cancellationToken);
         state.Recover(actorUserId, reason, now);
         db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.platform-safety-recovery", JsonSerializer.Serialize(new
         {

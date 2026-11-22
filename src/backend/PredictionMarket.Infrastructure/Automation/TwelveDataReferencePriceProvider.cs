@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
@@ -88,7 +89,7 @@ public sealed class TwelveDataRestClient(
     TwelveDataCreditLimiter creditLimiter)
 {
     // Twelve Data documents a maximum of 5,000 points in one time_series response.
-    private const int MaximumPointsPerRequest = 5_000;
+    internal const int MaximumPointsPerRequest = 5_000;
 
     public Task<TwelveDataRestFetchResult> FetchExact15MinutesAsync(IEnumerable<string> internalSymbols,
         DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken = default) =>
@@ -121,6 +122,10 @@ public sealed class TwelveDataRestClient(
         FetchExactAsync(internalSymbols, start, start + TwelveDataTimeSeriesParser.MinuteInterval,
             TwelveDataTimeSeriesParser.MinuteInterval, minute: true, allowSparse: false,
             background: false, allowExistingMarketSymbols: false, cancellationToken);
+
+    internal Task<TwelveDataRestFetchResult> FetchPeriodStartMinuteAsync(string[] symbols, DateTimeOffset start, CancellationToken cancellationToken) =>
+        FetchExactAsync(symbols, start, start + TwelveDataTimeSeriesParser.MinuteInterval, TwelveDataTimeSeriesParser.MinuteInterval,
+            minute: true, allowSparse: true, background: false, allowExistingMarketSymbols: false, cancellationToken);
 
     private async Task<TwelveDataRestFetchResult> FetchExactAsync(IEnumerable<string> internalSymbols,
         DateTimeOffset start, DateTimeOffset end, TimeSpan interval, bool minute, bool allowSparse, bool background,
@@ -215,15 +220,24 @@ public sealed class TwelveDataRestClient(
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, requestUri);
             request.Headers.Authorization = new AuthenticationHeaderValue("apikey", options.ApiKey);
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken);
             if (response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
                 return FailureForAll(symbols, $"Twelve Data REST returned retryable HTTP {(int)response.StatusCode}.").Data;
             if (!response.IsSuccessStatusCode)
+            {
+                if (minute && response.StatusCode == HttpStatusCode.BadRequest)
+                {
+                    var body = await response.Content.ReadAsStringAsync(cancellationToken);
+                    var errors = TwelveDataTimeSeriesParser.ParseMinutes(body, symbols, start, end, requireComplete: false);
+                    if (errors.Errors.Count == symbols.Length && errors.Errors.Values.All(TwelveDataPeriodStartCache.IsMissingData))
+                        return Sanitize(errors);
+                }
                 return FailureForAll(symbols, $"Twelve Data REST returned HTTP {(int)response.StatusCode}.").Data;
+            }
 
             var json = await response.Content.ReadAsStringAsync(cancellationToken);
             return Sanitize(minute
-                ? TwelveDataTimeSeriesParser.ParseExactMinutes(json, symbols, start, end)
+                ? TwelveDataTimeSeriesParser.ParseMinutes(json, symbols, start, end, requireComplete: !allowSparse)
                 : allowSparse
                     ? allowExistingMarketSymbols
                         ? TwelveDataTimeSeriesParser.ParseAvailable15MinutesForExistingMarket(json, symbols, start, end)
@@ -266,18 +280,46 @@ public sealed class TwelveDataRestClient(
             evidenceSource);
 }
 
+public sealed class TwelveDataPeriodStartCache
+{
+    private readonly object sync = new();
+    private readonly Dictionary<(DateTimeOffset Start, string Symbols), (DateTimeOffset Until, TwelveDataRestFetchResult Result)> entries = [];
+
+    internal TwelveDataRestFetchResult? Find((DateTimeOffset Start, string Symbols) key, DateTimeOffset now)
+    {
+        lock (sync)
+        {
+            foreach (var expired in entries.Where(pair => pair.Value.Until <= now).Select(pair => pair.Key).ToArray())
+                entries.Remove(expired);
+            return entries.TryGetValue(key, out var hit) ? hit.Result : null;
+        }
+    }
+
+    internal void Store((DateTimeOffset Start, string Symbols) key, DateTimeOffset now, TwelveDataRestFetchResult result)
+    {
+        if (!result.Data.Errors.Values.All(IsMissingData)) return;
+        var complete = result.Data.Errors.Count == 0 && result.Data.Series.Values.All(rows => rows.Count == 1);
+        var until = complete ? key.Start.AddMinutes(5) : now.AddMinutes(1);
+        lock (sync) entries[key] = (until, result);
+    }
+
+    internal static bool IsMissingData(string message) =>
+        message.Contains("no data is available", StringComparison.OrdinalIgnoreCase);
+
+}
+
 public sealed class TwelveDataReferencePriceProvider(
     PredictionMarketDbContext db,
     TwelveDataRestClient rest,
     TwelveDataRestOptions options,
     TimeProvider clock,
     TwelveDataLiveQuoteStore liveQuotes,
-    TwelveDataSubscriptionState subscriptions) : IReferencePriceProvider
+    TwelveDataSubscriptionState subscriptions,
+    TwelveDataPeriodStartCache? sharedMinuteCache = null) : IReferencePriceProvider
 {
     internal const string RestObservationAdvisorySql =
         "SELECT pg_advisory_xact_lock(hashtextextended(@lock_name, 0))";
-    private readonly Dictionary<(DateTimeOffset Start, string Symbols), TwelveDataRestFetchResult>
-        periodStartMinuteBatches = [];
+    private readonly TwelveDataPeriodStartCache minuteCache = sharedMinuteCache ?? new();
 
     public string Name => "twelvedata";
 
@@ -305,16 +347,20 @@ public sealed class TwelveDataReferencePriceProvider(
             return ReferencePriceFetchResult.Retryable(
                 "The first Twelve Data REST observation is awaiting the configured stability delay.");
 
-        var verification = await rest.FetchAvailable15MinutesForExistingMarketAsync(
-            [symbol], windowStart, windowEnd, cancellationToken);
+        var generation = previous?.Id ?? Guid.Empty;
+        var verification = await FetchObservationSeriesAsync(symbol, interval, windowStart, windowEnd, generation,
+            cancellationToken);
         if (verification.Data.Errors.TryGetValue(symbol, out var verificationError) ||
             !verification.Data.Series.TryGetValue(symbol, out var verificationBars))
             return ReferencePriceFetchResult.Retryable(
                 $"Twelve Data delayed REST stability observation is unavailable: {verificationError ?? "series missing"}");
 
         if (verificationBars.Count == 0)
+        {
+            await ClearRestChunksAsync(symbol, windowStart, windowEnd, generation, cancellationToken);
             return ReferencePriceFetchResult.Retryable(
                 "Twelve Data returned no session candles inside the market window; a final price cannot be determined.");
+        }
 
         // Provider stability is measured between completed REST observations. Waiting for a database lock must
         // never manufacture the configured delay between two responses fetched at nearly the same time.
@@ -322,7 +368,7 @@ public sealed class TwelveDataReferencePriceProvider(
         var aggregate = Aggregate(symbol, windowStart, windowEnd, verificationBars);
         return await RecordRestObservationAsync(symbol, interval, windowStart, windowEnd,
             verificationBars, aggregate, Fingerprint(verificationBars), verification.EvidenceSource,
-            fetchedAt, cancellationToken);
+            fetchedAt, generation, cancellationToken);
     }
 
     public async Task<ReferencePriceFetchResult> FetchPeriodStartAsync(string productId, string interval,
@@ -378,11 +424,14 @@ public sealed class TwelveDataReferencePriceProvider(
             return ReferencePriceFetchResult.Retryable(
                 $"Twelve Data period-start quote is unavailable (WebSocket subscription {state}).");
 
+        if (fallbackSymbols.Length > Math.Min(options.CreditsPerMinute, options.CreditsPerDay))
+            fallbackSymbols = [symbol];
         var batchKey = (windowStart, string.Join(',', fallbackSymbols));
-        if (!periodStartMinuteBatches.TryGetValue(batchKey, out var recovery))
+        var recovery = minuteCache.Find(batchKey, now);
+        if (recovery is null)
         {
-            recovery = await rest.FetchExactMinuteAsync(fallbackSymbols, windowStart, cancellationToken);
-            periodStartMinuteBatches.Add(batchKey, recovery);
+            recovery = await rest.FetchPeriodStartMinuteAsync(fallbackSymbols, windowStart, cancellationToken);
+            minuteCache.Store(batchKey, clock.GetUtcNow(), recovery);
         }
         if (recovery.Data.Errors.TryGetValue(symbol, out var error) ||
             !recovery.Data.Series.TryGetValue(symbol, out var bars) || bars.Count != 1)
@@ -420,6 +469,59 @@ public sealed class TwelveDataReferencePriceProvider(
         await QuoteCandlePersistence.PersistAsync(db, [rollup], cancellationToken);
     }
 
+    private async Task<TwelveDataRestFetchResult> FetchObservationSeriesAsync(string symbol, string interval,
+        DateTimeOffset start, DateTimeOffset end, Guid generation, CancellationToken cancellationToken)
+    {
+        var chunkLength = TwelveDataTimeSeriesParser.Interval * TwelveDataRestClient.MaximumPointsPerRequest;
+        if (end - start <= chunkLength)
+            return await rest.FetchAvailable15MinutesForExistingMarketAsync([symbol], start, end, cancellationToken);
+
+        var bars = new List<TwelveDataBar>();
+        var chunks = db.Set<TwelveDataRestChunk>().Where(x => x.Symbol == symbol && x.WindowStart == start &&
+            x.WindowEnd == end && x.Generation == generation);
+        var existing = await chunks.AsNoTracking().ToDictionaryAsync(x => x.ChunkStart, cancellationToken);
+        for (var cursor = start; cursor < end; cursor += chunkLength)
+        {
+            if (existing.TryGetValue(cursor, out var cached))
+            {
+                bars.AddRange(JsonSerializer.Deserialize<TwelveDataBar[]>(cached.Bars)!);
+                continue;
+            }
+
+            var chunkEnd = cursor + chunkLength < end ? cursor + chunkLength : end;
+            var reading = await rest.FetchAvailable15MinutesForExistingMarketAsync([symbol], cursor, chunkEnd, cancellationToken);
+            if (!reading.Data.Series.TryGetValue(symbol, out var fetched)) return reading;
+
+            // No connection or transaction spans the provider request. Under the same per-window lock as the
+            // confirmation writer, the first worker to return supplies this generation's copy of the chunk.
+            await using var transaction = db.Database.IsNpgsql()
+                ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken) : null;
+            await AcquireRestObservationLockAsync(db, symbol, interval, start, cancellationToken);
+            var prior = await LoadRestObservationsAsync(symbol, interval, start, end, cancellationToken);
+            if ((prior.LastOrDefault()?.Id ?? Guid.Empty) != generation)
+                return new TwelveDataRestFetchResult(new TwelveDataTimeSeriesResult(
+                    new Dictionary<string, IReadOnlyList<TwelveDataBar>>(),
+                    new Dictionary<string, string> { [symbol] = "Another worker advanced the observation; retry the current generation." }),
+                    reading.EvidenceSource);
+            var stored = await chunks.AsNoTracking().SingleOrDefaultAsync(x => x.ChunkStart == cursor, cancellationToken);
+            if (stored is null)
+            {
+                var row = new TwelveDataRestChunk { Symbol = symbol, WindowStart = start, WindowEnd = end,
+                    Generation = generation, ChunkStart = cursor, Bars = JsonSerializer.Serialize(fetched) };
+                db.Add(row);
+                await db.SaveChangesAsync(cancellationToken);
+                db.Entry(row).State = EntityState.Detached;
+                bars.AddRange(fetched);
+            }
+            else bars.AddRange(JsonSerializer.Deserialize<TwelveDataBar[]>(stored.Bars)!);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        }
+        var evidence = TwelveDataEndpoints.CreateTimeSeriesUriForExistingMarket(options.RestBaseAddress, [symbol], start, end);
+        return new TwelveDataRestFetchResult(new TwelveDataTimeSeriesResult(
+            new Dictionary<string, IReadOnlyList<TwelveDataBar>> { [symbol] = bars }, new Dictionary<string, string>()),
+            evidence.ToString());
+    }
+
     private async Task<ReferencePriceFetchResult> RecordRestObservationAsync(
         string symbol,
         string interval,
@@ -430,6 +532,7 @@ public sealed class TwelveDataReferencePriceProvider(
         string fingerprint,
         string evidenceSource,
         DateTimeOffset fetchedAt,
+        Guid generation,
         CancellationToken cancellationToken)
     {
         // REST I/O has completed before this short transaction. The versioned per-window lock makes the
@@ -448,6 +551,10 @@ public sealed class TwelveDataReferencePriceProvider(
         }
 
         var previous = observations.LastOrDefault();
+        if (end - start > TwelveDataTimeSeriesParser.Interval * TwelveDataRestClient.MaximumPointsPerRequest &&
+            (previous?.Id ?? Guid.Empty) != generation)
+            return ReferencePriceFetchResult.Retryable("Another worker advanced the observation; retry the current generation.");
+        await ClearRestChunksAsync(symbol, start, end, generation, cancellationToken);
         var observation = TwelveDataRestObservation.Create(symbol, interval, start, end,
             fingerprint, bars.Count, aggregate.Open, aggregate.High, aggregate.Low, aggregate.Close,
             aggregate.Volume, evidenceSource, fetchedAt);
@@ -490,6 +597,20 @@ public sealed class TwelveDataReferencePriceProvider(
         return ReferencePriceFetchResult.Retryable(previous is null
             ? "The first Twelve Data REST observation was stored; a later matching observation is required."
             : "The delayed Twelve Data REST observation changed; a later matching observation is required.");
+    }
+
+    private async Task ClearRestChunksAsync(string symbol, DateTimeOffset start, DateTimeOffset end, Guid generation,
+        CancellationToken cancellationToken)
+    {
+        if (end - start <= TwelveDataTimeSeriesParser.Interval * TwelveDataRestClient.MaximumPointsPerRequest) return;
+        var chunks = db.Set<TwelveDataRestChunk>().Where(row => row.Symbol == symbol && row.WindowStart == start &&
+            row.WindowEnd == end && row.Generation == generation);
+        if (db.Database.IsRelational()) await chunks.ExecuteDeleteAsync(cancellationToken);
+        else
+        {
+            db.RemoveRange(await chunks.ToListAsync(cancellationToken));
+            await db.SaveChangesAsync(cancellationToken);
+        }
     }
 
     private Task<List<TwelveDataRestObservation>> LoadRestObservationsAsync(
@@ -686,9 +807,9 @@ public sealed class ReferencePriceProviderRouter(
 
     private IReferencePriceProvider? Select(string provider) => provider?.Trim().ToLowerInvariant() switch
     {
-        "binance" => binance,
+        "binance" when defaultProvider.Name == "binance" => binance,
         "twelvedata" => twelveData,
-        "mock" => mock,
+        "mock" when defaultProvider.Name == "mock" => mock,
         _ => null
     };
 }

@@ -130,7 +130,7 @@ public sealed class NaturalMarketConfigurationTests
     {
         var observation = Model<NaturalEarthquakeObservation>();
 
-        Assert.Equal("numeric(5,2)", observation.FindProperty(nameof(NaturalEarthquakeObservation.Magnitude))!.GetColumnType());
+        Assert.Equal("numeric", observation.FindProperty(nameof(NaturalEarthquakeObservation.Magnitude))!.GetColumnType());
         Assert.Equal("numeric(9,6)", observation.FindProperty(nameof(NaturalEarthquakeObservation.Latitude))!.GetColumnType());
         Assert.Equal("numeric(9,6)", observation.FindProperty(nameof(NaturalEarthquakeObservation.Longitude))!.GetColumnType());
         Assert.Equal("numeric(9,6)", Model<NaturalWeatherCity>()

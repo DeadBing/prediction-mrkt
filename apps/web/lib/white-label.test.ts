@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { safeAssetUrl, safeBrandAssets } from "../../shared/asset-url";
 import {
   brandFieldErrors,
   brandInitials,
@@ -125,6 +126,15 @@ assert.deepEqual(brandFieldErrors({ name: "x".repeat(121), logoUrl: "", faviconU
 assert.deepEqual(brandFieldErrors({ name: "Мой бренд", logoUrl: "", faviconUrl: "", supportEmail: "nope" }), { supportEmail: "invalid" });
 assert.deepEqual(brandFieldErrors({ name: "Мой бренд", logoUrl: "", faviconUrl: "", supportEmail: " ops@example.test " }), {});
 assert.deepEqual(brandFieldErrors({ name: "Brand", logoUrl: `https://x.test/${"a".repeat(2048)}`, faviconUrl: "", supportEmail: "" }), { logoUrl: "tooLong" });
+
+for (const asset of ["/logo.svg", "/api/media/white-labels/photo.webp?v=2", "https://images.example.test/logo"]) {
+  assert.equal(safeAssetUrl(asset), asset);
+}
+for (const asset of ["/logo", "/preview/../logo.png", "/api/private/icon.png", "http://images.example.test/logo.png",
+  "ftp://archive.example.test/logo.png", "//images.example.test/x.png", "/%70review.png", "https://user@images.example.test/logo"]) {
+  assert.equal(safeAssetUrl(asset), null);
+}
+assert.deepEqual(safeBrandAssets({ logoUrl: "/logo.svg", logoDarkUrl: "/legacy", faviconUrl: null }), { logoUrl: "/logo.svg", logoDarkUrl: null, faviconUrl: null });
 
 assert.equal(brandInitials("Мой Бренд"), "МБ");
 assert.equal(brandInitials("Solaris"), "SO");

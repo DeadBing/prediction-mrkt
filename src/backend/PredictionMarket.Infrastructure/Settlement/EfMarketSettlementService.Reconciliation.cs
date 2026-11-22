@@ -8,8 +8,14 @@ namespace PredictionMarket.Infrastructure.Settlement;
 internal sealed partial class EfMarketSettlementService
 {
     public async Task<SettlementReconciliationResult> ReconcileAsync(
-        Guid marketId, CancellationToken cancellationToken = default) =>
-        (await ReconcileBatchAsync([marketId], cancellationToken)).Single();
+        Guid marketId, CancellationToken cancellationToken = default)
+    {
+        await using var transaction = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken) : null;
+        var result = (await ReconcileBatchAsync([marketId], cancellationToken)).Single();
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
 
     public async Task<IReadOnlyList<SettlementReconciliationResult>> ReconcileBatchAsync(
         IReadOnlyCollection<Guid> marketIds, CancellationToken cancellationToken = default)
@@ -59,7 +65,7 @@ internal sealed partial class EfMarketSettlementService
                 supplies.TryGetValue(outcomeId, out var supply);
                 if ((supply?.Quantity ?? 0) != collateral.OutstandingSets)
                     errors.Add($"Outcome {outcomeId} supply differs from outstanding sets.");
-                if ((supply?.Reserved ?? 0) != 0 && market.Status is MarketStatus.Resolving or MarketStatus.Settling or MarketStatus.Settled or MarketStatus.Cancelled)
+                if ((supply?.Reserved ?? 0) != 0 && market.Status is MarketStatus.Closed or MarketStatus.Resolving or MarketStatus.Settling or MarketStatus.Settled or MarketStatus.Cancelled)
                     errors.Add($"Outcome {outcomeId} retains settlement-blocking holds.");
             }
             if (market.Status is not (MarketStatus.Open or MarketStatus.Suspended) && activeOrderMarkets.Contains(marketId))

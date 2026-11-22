@@ -161,7 +161,24 @@ public sealed class FootballOddsPlannerTests
         Assert.Contains("ничью", FootballMatchCopy.MarketTitle(FootballMatchWinner.Draw, "Bayern Munich", "Borussia Dortmund"),
             StringComparison.Ordinal);
         Assert.Contains("консенсуса коэффициентов", rules, StringComparison.Ordinal);
+        Assert.Contains("за 90 минут с компенсированным временем", rules, StringComparison.Ordinal);
+        Assert.Contains("два разных администратора", rules, StringComparison.Ordinal);
         Assert.Contains("никогда не выбирают победителя", rules, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Long_team_and_league_names_fit_the_event_and_market_titles_without_splitting_characters()
+    {
+        var team = string.Concat(Enumerable.Repeat("⚽🏟️", 28));
+        var league = new string('Л', 120);
+        var titles = FootballMatchPlanner.Variants.Select(variant => FootballMatchCopy.MarketTitle(variant, team, team))
+            .Append(FootballMatchCopy.EventTitle(team, team, league));
+        foreach (var title in titles)
+        {
+            Assert.InRange(title.Length, 1, 200);
+            Assert.EndsWith("…", title);
+            Assert.Equal(title, System.Text.Encoding.UTF8.GetString(System.Text.Encoding.UTF8.GetBytes(title)));
+        }
     }
 
     private static FootballFixtureEntry Fixture(string id, DateTimeOffset commence) =>

@@ -19,13 +19,13 @@ using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Infrastructure.Automation;
 
-internal sealed class EfFootballOddsAutomationService(
+internal sealed partial class EfFootballOddsAutomationService(
     PredictionMarketDbContext db,
     IOrderCommandService orderCommands,
     IFootballOddsProvider provider,
     IConfiguration configuration,
     TimeProvider clock,
-    ILogger<EfFootballOddsAutomationService> logger) : IFootballOddsAutomationService
+    ILogger<EfFootballOddsAutomationService> logger) : IFootballOddsAutomationService, IFootballProtocolService
 {
     private const string SyncAdvisoryLockName = "prediction-market:football-odds-sync:v1";
     private const string MonitorAdvisoryLockName = "prediction-market:football-odds-monitor:v1";
@@ -44,18 +44,19 @@ internal sealed class EfFootballOddsAutomationService(
         if (state is not null && !state.IsDue(now))
             return new FootballOddsSyncResult(true, false, false, 0, 0, 0, 0, 0, 0, 0, state.LastCreditsRemaining);
 
-        await EnsureLeaguesAsync(settings, now, cancellationToken);
-        var leagues = await db.FootballLeagues.AsNoTracking()
-            .Where(league => league.IsActive)
-            .OrderBy(league => league.SortOrder)
-            .ThenBy(league => league.SportKey)
-            .ToListAsync(cancellationToken);
-        if (leagues.Count == 0)
+        var persistedLeagues = await db.FootballLeagues.AsNoTracking().ToListAsync(cancellationToken);
+        var existingKeys = persistedLeagues.Select(league => league.SportKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var leagues = persistedLeagues.Where(league => league.IsActive)
+            .Concat(settings.Leagues.Where(definition => !existingKeys.Contains(definition.SportKey))
+                .Select(definition => FootballLeague.Create(definition.SportKey, definition.TitleEn, definition.TitleRu,
+                    definition.SortOrder, now)))
+            .OrderBy(league => league.SortOrder).ThenBy(league => league.SportKey).ToArray();
+        if (leagues.Length == 0)
             return new FootballOddsSyncResult(true, false, false, 0, 0, 0, 0, 0, 0, 0, null);
 
         // Provider I/O precedes the advisory lock. The events endpoint is free; odds are fetched only for the
         // selected nearest fixtures that still have a free active slot.
-        var snapshot = await FetchSyncSnapshotAsync(leagues, settings, now, cancellationToken);
+        var snapshot = await FetchSyncSnapshotAsync(leagues, settings, cancellationToken);
         var lockAcquired = await CycleAdvisoryLock.TryAcquireAsync(db, SyncAdvisoryLockName, cancellationToken);
         if (!lockAcquired)
             return new FootballOddsSyncResult(true, false, false, snapshot.LeaguesFetched, 0, 0, 0, 0, 0, 0,
@@ -102,7 +103,6 @@ internal sealed class EfFootballOddsAutomationService(
     private async Task<SyncSnapshot> FetchSyncSnapshotAsync(
         IReadOnlyList<FootballLeague> leagues,
         FootballOddsSettings settings,
-        DateTimeOffset now,
         CancellationToken cancellationToken)
     {
         var fixtures = new List<FootballFixtureEntry>();
@@ -114,20 +114,26 @@ internal sealed class EfFootballOddsAutomationService(
             if (!fetched.IsAvailable)
                 return new SyncSnapshot(false, fetched.RetryableError ?? "Football events provider is unavailable.",
                     leagues.Count, fixtures, [], creditsRemaining);
-            fixtures.AddRange(fetched.Fixtures!);
+            fixtures.AddRange(fetched.Fixtures!.Where(fixture =>
+                string.Equals(fixture.SportKey, league.SportKey, StringComparison.OrdinalIgnoreCase)));
         }
 
-        var existingIds = (await db.FootballMatches.AsNoTracking()
-                .Where(match => match.Provider == provider.Name)
-                .Select(match => new { match.ExternalEventId, match.Status, match.PredictionEventId })
-                .ToListAsync(cancellationToken))
-            .ToDictionary(match => match.ExternalEventId, StringComparer.OrdinalIgnoreCase);
-        var active = existingIds.Count(match => match.Value.Status is FootballMatchStatus.MarketsCreated
-            or FootballMatchStatus.AwaitingScore or FootballMatchStatus.Stalled);
+        fixtures = fixtures.GroupBy(f => f.ExternalEventId, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() == 1).Select(group => group.Single()).ToList();
+        var fixtureIds = fixtures.Select(f => f.ExternalEventId).ToArray();
+        var published = await db.FootballMatches.AsNoTracking()
+            .Where(m => m.Provider == provider.Name && m.PredictionEventId != null && fixtureIds.Contains(m.ExternalEventId))
+            .Select(m => m.ExternalEventId).ToListAsync(cancellationToken);
+        var publishedIds = published.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var active = await db.FootballMatches.CountAsync(m => m.Provider == provider.Name &&
+            (m.Status == FootballMatchStatus.MarketsCreated || m.Status == FootballMatchStatus.AwaitingScore ||
+             m.Status == FootballMatchStatus.Stalled), cancellationToken);
         var remaining = Math.Max(0, settings.MaxActiveEvents - active);
+        var now = clock.GetUtcNow();
         var candidates = FootballMatchPlanner.SelectNearest(
-            fixtures.Where(fixture =>
-                !existingIds.TryGetValue(fixture.ExternalEventId, out var row) || row.PredictionEventId is null),
+            fixtures.Where(fixture => !publishedIds.Contains(fixture.ExternalEventId) &&
+                FootballMatchPlanner.TryPlan(fixture.CommenceTime, now, settings.BettingCutoff,
+                    settings.MinimumLead, settings.ObservationDelay) is not null),
             now, remaining);
 
         IReadOnlyList<FootballOddsQuoteEntry> quotes = [];
@@ -181,40 +187,42 @@ internal sealed class EfFootballOddsAutomationService(
         var created = 0;
         var failed = 0;
         var quotesStored = 0;
-        var leagueTitles = await db.FootballLeagues.AsNoTracking()
+        await EnsureLeaguesAsync(settings, now, cancellationToken);
+        var leagueTitles = await db.FootballLeagues.AsNoTracking().Where(league => league.IsActive)
             .ToDictionaryAsync(league => league.SportKey, StringComparer.OrdinalIgnoreCase, cancellationToken);
+        var candidates = new List<Guid>();
 
         foreach (var fixture in snapshot.Fixtures
                      .OrderBy(item => item.CommenceTime)
                      .ThenBy(item => item.ExternalEventId, StringComparer.Ordinal))
         {
-            var leagueTitle = leagueTitles.TryGetValue(fixture.SportKey, out var league)
-                ? league.TitleEn
-                : fixture.SportTitle;
+            if (!leagueTitles.TryGetValue(fixture.SportKey, out var league)) continue;
+            var leagueTitle = league.TitleEn;
             var match = await db.FootballMatches.SingleOrDefaultAsync(item =>
                 item.Provider == provider.Name && item.ExternalEventId == fixture.ExternalEventId, cancellationToken);
-            if (match is null)
+            try
             {
-                try
+                if (match is null)
                 {
                     match = FootballMatch.Create(provider.Name, fixture.ExternalEventId, fixture.SportKey, leagueTitle,
                         fixture.HomeTeam, fixture.AwayTeam, fixture.CommenceTime, now);
                     db.FootballMatches.Add(match);
                     discovered++;
                 }
-                catch (DomainException exception)
+                else
                 {
-                    skipped++;
-                    logger.LogWarning(exception, "Skipped unreadable football fixture {ExternalEventId}", fixture.ExternalEventId);
-                    continue;
+                    match.ApplyFixtureReading(fixture.SportKey, leagueTitle, fixture.HomeTeam, fixture.AwayTeam,
+                        fixture.CommenceTime, now);
+                    updated++;
                 }
             }
-            else
+            catch (DomainException exception)
             {
-                match.ApplyFixtureReading(fixture.SportKey, leagueTitle, fixture.HomeTeam, fixture.AwayTeam,
-                    fixture.CommenceTime, now);
-                updated++;
+                skipped++;
+                logger.LogWarning(exception, "Skipped unreadable football fixture {ExternalEventId}", fixture.ExternalEventId);
+                continue;
             }
+            if (!match.HasMarkets) candidates.Add(match.Id);
         }
 
         await db.SaveChangesAsync(cancellationToken);
@@ -225,14 +233,7 @@ internal sealed class EfFootballOddsAutomationService(
              match.Status == FootballMatchStatus.AwaitingScore ||
              match.Status == FootballMatchStatus.Stalled), cancellationToken);
         var remaining = Math.Max(0, settings.MaxActiveEvents - active);
-        var eligibleIds = await db.FootballMatches
-            .Where(match => match.Provider == provider.Name && match.PredictionEventId == null)
-            .OrderBy(match => match.CommenceTime)
-            .ThenBy(match => match.ExternalEventId)
-            .Select(match => match.Id)
-            .ToListAsync(cancellationToken);
-
-        foreach (var matchId in eligibleIds)
+        foreach (var matchId in candidates)
         {
             // TryCreateMarketGroupAsync clears the tracker after each attempt. Reload so skip reasons and the
             // sync-state success write land on tracked rows rather than detached instances.
@@ -240,6 +241,7 @@ internal sealed class EfFootballOddsAutomationService(
             if (remaining <= 0)
             {
                 match.RecordSkipReason($"Active football events already at the configured cap of {settings.MaxActiveEvents}.", now);
+                await db.SaveChangesAsync(cancellationToken);
                 skipped++;
                 continue;
             }
@@ -249,6 +251,7 @@ internal sealed class EfFootballOddsAutomationService(
             if (window is null)
             {
                 match.RecordSkipReason("The match starts too soon to open a tradeable market.", now);
+                await db.SaveChangesAsync(cancellationToken);
                 skipped++;
                 continue;
             }
@@ -258,11 +261,11 @@ internal sealed class EfFootballOddsAutomationService(
                 .ToArray();
             try
             {
-                if (await TryCreateMarketGroupAsync(match.Id, quotes, settings, cancellationToken))
+                if (await TryCreateMarketGroupAsync(match.Id, quotes, settings, cancellationToken) is { } stored)
                 {
                     created++;
                     remaining--;
-                    quotesStored += await PersistOddsQuotesAsync(match.Id, match.ExternalEventId, quotes, now, cancellationToken);
+                    quotesStored += stored;
                 }
                 else skipped++;
             }
@@ -275,27 +278,30 @@ internal sealed class EfFootballOddsAutomationService(
         }
 
         var persistedState = await db.FootballOddsSyncStates.SingleAsync(item => item.Id == state.Id, cancellationToken);
-        persistedState.RecordSuccess(now, settings.SyncInterval, snapshot.CreditsRemaining);
+        var finishedAt = clock.GetUtcNow().ToUniversalTime();
+        if (failed > 0)
+            persistedState.RecordFailure("One or more football groups could not be published.", finishedAt, settings.RetryDelay);
+        else
+            persistedState.RecordSuccess(finishedAt, settings.SyncInterval, snapshot.CreditsRemaining);
         await db.SaveChangesAsync(cancellationToken);
         return new FootballOddsSyncResult(true, true, true, snapshot.LeaguesFetched, discovered, updated, created,
             quotesStored, skipped, failed, snapshot.CreditsRemaining);
     }
 
-    private async Task<int> PersistOddsQuotesAsync(
-        Guid matchId,
-        string externalEventId,
-        IReadOnlyList<FootballOddsQuoteEntry> quotes,
-        DateTimeOffset now,
-        CancellationToken cancellationToken)
+    private List<FootballOddsQuoteEntry> AddPublicationQuotes(FootballMatch match,
+        IReadOnlyList<FootballOddsQuoteEntry> quotes, DateTimeOffset now)
     {
-        var stored = 0;
+        var evidence = new List<FootballOddsQuoteEntry>();
         foreach (var quote in quotes)
         {
+            var price = decimal.Round(quote.Price, 6, MidpointRounding.AwayFromZero);
+            if (price <= 0 || price >= 1_000_000_000_000m) continue;
             try
             {
-                db.FootballOddsQuotes.Add(FootballOddsQuote.Create(matchId, externalEventId, quote.Bookmaker, "h2h",
-                    quote.OutcomeName, quote.Price, quote.LastUpdate, now));
-                stored++;
+                var row = FootballOddsQuote.Create(match.Id, match.ExternalEventId, quote.Bookmaker, "h2h",
+                    quote.OutcomeName, price, quote.LastUpdate, now);
+                db.FootballOddsQuotes.Add(row);
+                evidence.Add(quote with { OutcomeName = row.Outcome, Price = row.Price });
             }
             catch (DomainException)
             {
@@ -303,11 +309,10 @@ internal sealed class EfFootballOddsAutomationService(
             }
         }
 
-        if (stored > 0) await db.SaveChangesAsync(cancellationToken);
-        return stored;
+        return evidence;
     }
 
-    private async Task<bool> TryCreateMarketGroupAsync(
+    private async Task<int?> TryCreateMarketGroupAsync(
         Guid matchId,
         IReadOnlyList<FootballOddsQuoteEntry> quotes,
         FootballOddsSettings settings,
@@ -324,10 +329,11 @@ internal sealed class EfFootballOddsAutomationService(
 
             var match = await LoadMatchForUpdateAsync(matchId, cancellationToken)
                 ?? throw new DomainException("Football match was not found.");
-            if (match.HasMarkets)
+            if (match.HasMarkets || !await db.FootballLeagues.AnyAsync(league =>
+                    league.SportKey == match.SportKey && league.IsActive, cancellationToken))
             {
                 if (transaction is not null) await transaction.CommitAsync(cancellationToken);
-                return false;
+                return null;
             }
 
             var creationNow = clock.GetUtcNow().ToUniversalTime();
@@ -338,7 +344,7 @@ internal sealed class EfFootballOddsAutomationService(
                 match.RecordSkipReason("The match starts too soon to open a tradeable market.", creationNow);
                 await db.SaveChangesAsync(cancellationToken);
                 if (transaction is not null) await transaction.CommitAsync(cancellationToken);
-                return false;
+                return null;
             }
 
             var active = await db.FootballMatches.CountAsync(item =>
@@ -352,7 +358,7 @@ internal sealed class EfFootballOddsAutomationService(
                     creationNow);
                 await db.SaveChangesAsync(cancellationToken);
                 if (transaction is not null) await transaction.CommitAsync(cancellationToken);
-                return false;
+                return null;
             }
 
             var marketMaker = await LockFirstMarketMakerAsync(cancellationToken)
@@ -387,7 +393,8 @@ internal sealed class EfFootballOddsAutomationService(
                 FootballMatchPlanner.SeriesKey(match.Provider, match.SportKey), creationNow);
             db.Events.Add(predictionEvent);
 
-            var probabilities = FootballMatchProbabilities.Resolve(match.HomeTeam, match.AwayTeam, quotes);
+            var evidence = AddPublicationQuotes(match, quotes, creationNow);
+            var probabilities = FootballMatchProbabilities.Resolve(match.HomeTeam, match.AwayTeam, evidence);
             foreach (var variant in FootballMatchPlanner.Variants)
             {
                 var yesBps = probabilities.ForVariant(variant);
@@ -431,7 +438,7 @@ internal sealed class EfFootballOddsAutomationService(
             await db.SaveChangesAsync(cancellationToken);
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
             db.ChangeTracker.Clear();
-            return true;
+            return evidence.Count;
         }
         catch
         {
@@ -497,7 +504,7 @@ internal sealed class EfFootballOddsAutomationService(
         {
             try
             {
-                var markets = await LockMarketGroupAsync(marketIds, cancellationToken);
+                var markets = (await LockMatchGroupAsync(matchId, marketIds[0], cancellationToken)).Markets;
                 if (markets.Any(market => market.Template != MarketTemplate.FootballMatch || now < market.ClosesAt))
                     throw new DomainException("Every football-match variant must be due before its group can close.");
                 if (markets.Any(market => market.Status is not
@@ -540,7 +547,8 @@ internal sealed class EfFootballOddsAutomationService(
             : null;
         try
         {
-            var markets = await LockMarketGroupAsync(marketIds, cancellationToken);
+            var match = await LoadMatchForUpdateAsync(matchId, cancellationToken) ?? throw new DomainException("Football match was not found.");
+            var markets = (await LockMatchGroupAsync(matchId, marketIds[0], cancellationToken)).Markets;
             if (markets.Any(market => market.Status is not (MarketStatus.Closing or MarketStatus.Closed)))
                 throw new DomainException(
                     $"Every football-match variant must be Closing before completion; current statuses: {string.Join(", ", markets.Select(market => market.Status))}.");
@@ -559,7 +567,6 @@ internal sealed class EfFootballOddsAutomationService(
                     }), now));
             }
 
-            var match = await db.FootballMatches.SingleAsync(item => item.Id == matchId, cancellationToken);
             match.MarkAwaitingScore(now);
             await db.SaveChangesAsync(cancellationToken);
             if (closeTransaction is not null) await closeTransaction.CommitAsync(cancellationToken);
@@ -574,17 +581,12 @@ internal sealed class EfFootballOddsAutomationService(
         }
     }
 
-    private async Task<List<Market>> LockMarketGroupAsync(IReadOnlyList<Guid> marketIds, CancellationToken cancellationToken)
+    private async Task<FootballMatchMarketLockScope> LockMatchGroupAsync(Guid matchId, Guid marketId, CancellationToken ct)
     {
-        var markets = new List<Market>(marketIds.Count);
-        foreach (var marketId in marketIds)
-        {
-            await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
-            markets.Add(await MarketTransactionLock.LoadMarketAsync(db, marketId, cancellationToken)
-                ?? throw new DomainException("A football-match market was not found."));
-        }
-
-        return markets;
+        var scope = await FootballMatchMarketTransactionLock.TryAcquireAndLoadAsync(db, marketId, ct);
+        if (scope is null || scope.MatchId != matchId)
+            throw new DomainException("Football-match market group identity is inconsistent.");
+        return scope;
     }
 
     private sealed record ObservationPassResult(int Observed, int Failed, int? CreditsRemaining);
@@ -592,11 +594,15 @@ internal sealed class EfFootballOddsAutomationService(
     private async Task<ObservationPassResult> ObserveScoresAsync(FootballOddsSettings settings, CancellationToken cancellationToken)
     {
         var now = clock.GetUtcNow().ToUniversalTime();
+        if (!provider.SuppliesRegulationTimeScores) return new ObservationPassResult(0, 0, null);
+        var oldestAvailable = now.AddDays(-3);
+        var stallBoundary = now - settings.StallAfter;
         var due = await db.FootballMatches.AsNoTracking()
             .Where(match => match.Provider == provider.Name &&
-                match.PredictionEventId != null &&
-                match.Status != FootballMatchStatus.Resolved &&
+                match.CommenceTime >= oldestAvailable && match.CommenceTime > stallBoundary && match.PredictionEventId != null &&
+                match.Status != FootballMatchStatus.Resolved && match.Status != FootballMatchStatus.Stalled &&
                 match.HomeScore == null &&
+                !db.Set<FootballProtocol>().Any(p => p.MatchId == match.Id && p.SupersededAt == null) &&
                 (!match.NextAttemptAt.HasValue || match.NextAttemptAt <= now) &&
                 db.FootballMatchMarkets.Any(link => link.MatchId == match.Id &&
                     db.Markets.Any(market => market.Id == link.MarketId &&
@@ -639,7 +645,8 @@ internal sealed class EfFootballOddsAutomationService(
                 continue;
             }
 
-            var byId = fetch.Scores!.ToDictionary(score => score.ExternalEventId, StringComparer.OrdinalIgnoreCase);
+            var byId = fetch.Scores!.GroupBy(score => score.ExternalEventId, StringComparer.OrdinalIgnoreCase)
+                .Where(rows => rows.Count() == 1).ToDictionary(rows => rows.Key, rows => rows.Single(), StringComparer.OrdinalIgnoreCase);
             foreach (var match in group)
             {
                 if (!byId.TryGetValue(match.ExternalEventId, out var score) || !score.Completed ||
@@ -660,7 +667,8 @@ internal sealed class EfFootballOddsAutomationService(
                     continue;
                 }
 
-                if (!string.Equals(score.HomeTeam, match.HomeTeam, StringComparison.Ordinal) ||
+                if ((score.Kickoff.HasValue ? score.Kickoff.Value != match.CommenceTime : provider.Name != "mock") ||
+                    !string.Equals(score.HomeTeam, match.HomeTeam, StringComparison.Ordinal) ||
                     !string.Equals(score.AwayTeam, match.AwayTeam, StringComparison.Ordinal) ||
                     !string.Equals(score.SportKey, match.SportKey, StringComparison.OrdinalIgnoreCase))
                 {
@@ -705,12 +713,13 @@ internal sealed class EfFootballOddsAutomationService(
         CancellationToken cancellationToken)
     {
         var now = clock.GetUtcNow().ToUniversalTime();
-        var due = await db.FootballMatches.AsNoTracking()
+        List<Guid> due = !provider.SuppliesRegulationTimeScores ? [] : await db.FootballMatches.AsNoTracking()
             .Where(match => match.Provider == provider.Name &&
                 match.PredictionEventId != null &&
                 match.Status != FootballMatchStatus.Resolved &&
                 match.HomeScore != null &&
                 match.AwayScore != null &&
+                !db.Set<FootballProtocol>().Any(p => p.MatchId == match.Id && p.SupersededAt == null) &&
                 (!match.NextAttemptAt.HasValue || match.NextAttemptAt <= now))
             .OrderBy(match => match.ScoreObservedAt ?? match.CommenceTime)
             .ThenBy(match => match.Id)
@@ -718,7 +727,7 @@ internal sealed class EfFootballOddsAutomationService(
             .Take(MaximumMonitoredMatchesPerCycle)
             .ToListAsync(cancellationToken);
 
-        var adminId = await AdminActors.FindAutomationActorAsync(db, cancellationToken);
+        var adminId = due.Count > 0 ? await AdminActors.FindAutomationActorAsync(db, cancellationToken) : null;
         var resolved = 0;
         var stalled = 0;
         var retried = 0;
@@ -757,6 +766,7 @@ internal sealed class EfFootballOddsAutomationService(
             .OrderBy(match => match.CommenceTime)
             .ThenBy(match => match.Id)
             .Select(match => match.Id)
+            .Take(MaximumMonitoredMatchesPerCycle)
             .ToListAsync(cancellationToken);
         foreach (var matchId in stallCandidates)
         {
@@ -782,7 +792,7 @@ internal sealed class EfFootballOddsAutomationService(
         Guid matchId,
         Guid adminId,
         FootballOddsSettings settings,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Guid? protocolId = null)
     {
         db.ChangeTracker.Clear();
         await using var transaction = db.Database.IsRelational()
@@ -790,22 +800,35 @@ internal sealed class EfFootballOddsAutomationService(
             : null;
         try
         {
-            var now = clock.GetUtcNow().ToUniversalTime();
             var match = await LoadMatchForUpdateAsync(matchId, cancellationToken)
                 ?? throw new DomainException("Football match was not found.");
+            var now = clock.GetUtcNow().ToUniversalTime();
+            FootballProtocol? protocol = null;
+            if (protocolId is { } reviewId)
+            {
+                protocol = await db.Set<FootballProtocol>().SingleOrDefaultAsync(x => x.MatchId == matchId && x.Id == reviewId, cancellationToken);
+                if (protocol is null || protocol.SupersededAt.HasValue) throw new DomainException("football_protocol_closed");
+                if (protocol.ProposedBy == adminId) throw new DomainException("second_admin_required");
+                if (match.Status == FootballMatchStatus.Resolved &&
+                    (protocol.ConfirmedBy != adminId || !await AdminActors.IsActivePlatformAdminAsync(db, adminId, cancellationToken)))
+                    throw new DomainException("football_protocol_closed");
+            }
+            else if (!provider.SuppliesRegulationTimeScores ||
+                     await db.Set<FootballProtocol>().AnyAsync(x => x.MatchId == matchId && x.SupersededAt == null, cancellationToken))
+                return ResolutionOutcome.Retry;
             if (match.Status == FootballMatchStatus.Resolved)
             {
                 if (transaction is not null) await transaction.CommitAsync(cancellationToken);
                 return ResolutionOutcome.Created;
             }
 
-            if (match.NextAttemptAt.HasValue && match.NextAttemptAt > now)
+            if (protocol is null && match.NextAttemptAt.HasValue && match.NextAttemptAt > now)
             {
                 if (transaction is not null) await transaction.CommitAsync(cancellationToken);
                 return ResolutionOutcome.Retry;
             }
 
-            if (!await AdminActors.IsActivePlatformAdminAsync(db, adminId, cancellationToken))
+            if (protocol is null && !await AdminActors.IsActivePlatformAdminAsync(db, adminId, cancellationToken))
             {
                 match.ScheduleRetry("The configured automation actor is no longer an active administrator.",
                     now.Add(settings.RetryDelay), now);
@@ -814,7 +837,7 @@ internal sealed class EfFootballOddsAutomationService(
                 return ResolutionOutcome.Retry;
             }
 
-            if (match.HomeScore is not { } homeScore || match.AwayScore is not { } awayScore)
+            if ((protocol?.HomeScore ?? match.HomeScore) is not { } homeScore || (protocol?.AwayScore ?? match.AwayScore) is not { } awayScore)
             {
                 match.ScheduleRetry("A football match cannot resolve without both confirmed scores.",
                     now.Add(settings.RetryDelay), now);
@@ -828,16 +851,20 @@ internal sealed class EfFootballOddsAutomationService(
             if (links.Count != FootballMatchPlanner.Variants.Count)
                 throw new DomainException("A football match must own exactly one market per variant before resolution.");
 
-            var markets = new List<Market>(links.Count);
-            foreach (var link in links)
+            var markets = (await LockMatchGroupAsync(matchId, links[0].MarketId, cancellationToken)).Markets;
+            if (protocol is not null)
             {
-                await MarketTransactionLock.AcquireAsync(db, link.MarketId, cancellationToken);
-                markets.Add(await MarketTransactionLock.LoadMarketAsync(db, link.MarketId, cancellationToken)
-                    ?? throw new DomainException("A football-match market was not found."));
+                if (!await db.Events.AnyAsync(e => e.Id == match.PredictionEventId && e.Grouping == MarketGrouping.MutuallyExclusive, cancellationToken))
+                    throw new DomainException("football_protocol_closed");
+                foreach (var actorId in new[] { protocol.ProposedBy, adminId }.Order())
+                    if (!AdminActors.IsActivePlatformAdmin(await AdminActors.LockAsync(db, actorId, cancellationToken)))
+                        throw new DomainException("football_protocol_closed");
             }
 
-            if (markets.Any(market => now < (market.ExpectedResolutionAt ?? market.ClosesAt)))
+            now = clock.GetUtcNow().ToUniversalTime();
+            if (markets.Any(market => !market.ExpectedResolutionAt.HasValue || now < market.ExpectedResolutionAt))
             {
+                if (protocol is not null) throw new DomainException("football_protocol_closed");
                 match.ScheduleRetry("Resolution was attempted before the observation boundary.",
                     now.Add(settings.RetryDelay), now);
                 await db.SaveChangesAsync(cancellationToken);
@@ -847,6 +874,7 @@ internal sealed class EfFootballOddsAutomationService(
 
             if (markets.Any(market => market.Status != MarketStatus.Closed))
             {
+                if (protocol is not null) throw new DomainException("football_protocol_closed");
                 match.ScheduleRetry(
                     $"All variant markets must be closed before resolution; current statuses: {string.Join(", ", markets.Select(market => market.Status))}.",
                     now.Add(settings.RetryDelay), now);
@@ -858,6 +886,7 @@ internal sealed class EfFootballOddsAutomationService(
             if (await db.MarketResolutions.AnyAsync(x => links.Select(link => link.MarketId).Contains(x.MarketId),
                     cancellationToken))
             {
+                if (protocol is not null) throw new DomainException("football_protocol_closed");
                 match.ScheduleRetry("An existing resolution for a variant market requires administrator review.",
                     now.Add(settings.RetryDelay), now);
                 await db.SaveChangesAsync(cancellationToken);
@@ -866,7 +895,11 @@ internal sealed class EfFootballOddsAutomationService(
             }
 
             var winner = FootballMatchResolver.Decide(homeScore, awayScore);
-            var method = ValidateResolutionProviderIdentity(markets[0].SourceProvider, provider.Name);
+            var method = protocol is null ? ValidateResolutionProviderIdentity(markets[0].SourceProvider, provider.Name) : ResolutionMethod.Manual;
+            var resolutionMarketIds = markets.Select(x => x.Id).ToArray();
+            var groupOutcomes = await db.Outcomes.Where(x => resolutionMarketIds.Contains(x.MarketId))
+                .OrderBy(x => x.SortOrder).ToListAsync(cancellationToken);
+            now = clock.GetUtcNow().ToUniversalTime();
             var evidenceJson = JsonSerializer.Serialize(new
             {
                 Provider = match.Provider,
@@ -879,10 +912,16 @@ internal sealed class EfFootballOddsAutomationService(
                 HomeScore = homeScore,
                 AwayScore = awayScore,
                 Winner = winner.ToString(),
-                PrimarySourceUrl = match.SourceUrl,
-                VerificationSourceUrl = match.VerificationSourceUrl,
+                Scope = "regulation-time",
+                OfficialProtocol = protocol?.Id,
+                ProposedBy = protocol?.ProposedBy,
+                ConfirmedBy = protocol is null ? (Guid?)null : adminId,
+                PreviousObservation = protocol is not null && match.ScoreObservedAt.HasValue
+                    ? new { match.HomeScore, match.AwayScore, match.SourceUrl, match.VerificationSourceUrl, match.ScoreObservedAt } : null,
+                PrimarySourceUrl = protocol?.SourceUrl ?? match.SourceUrl,
+                VerificationSourceUrl = protocol?.SourceUrl ?? match.VerificationSourceUrl,
                 Confirmations = 2,
-                RetrievedAt = match.ScoreObservedAt,
+                RetrievedAt = protocol?.ProposedAt ?? match.ScoreObservedAt,
                 ResolvedAt = now,
                 AutomationKey = FootballMatchPlanner.AutomationKey(match.Provider, match.ExternalEventId)
             });
@@ -890,15 +929,14 @@ internal sealed class EfFootballOddsAutomationService(
             foreach (var link in links)
             {
                 var market = markets.Single(candidate => candidate.Id == link.MarketId);
-                var outcomes = await db.Outcomes.Where(x => x.MarketId == market.Id).OrderBy(x => x.SortOrder)
-                    .ToListAsync(cancellationToken);
+                var outcomes = groupOutcomes.Where(x => x.MarketId == market.Id).ToList();
                 if (outcomes.Count != 2 || outcomes.All(x => x.Slug != "yes") || outcomes.All(x => x.Slug != "no"))
                     throw new DomainException("A football-match market must expose exactly the yes and no outcomes.");
                 var winningOutcome = link.Variant == winner
                     ? outcomes.Single(x => x.Slug == "yes")
                     : outcomes.Single(x => x.Slug == "no");
-                var resolution = MarketResolution.Propose(market.Id, method, winningOutcome.Id, adminId, evidenceJson,
-                    match.SourceUrl, now);
+                var resolution = MarketResolution.Propose(market.Id, method, winningOutcome.Id, protocol?.ProposedBy ?? adminId, evidenceJson,
+                    protocol?.SourceUrl ?? match.SourceUrl, protocol?.ProposedAt ?? now);
                 foreach (var outcome in outcomes)
                     resolution.AddPayout(outcome.Id, outcome.Id == winningOutcome.Id ? MarketConstants.PayoutAtoms : 0);
                 resolution.Confirm(now);
@@ -910,7 +948,7 @@ internal sealed class EfFootballOddsAutomationService(
                     {
                         MarketId = market.Id,
                         ResolutionId = resolution.Id,
-                        Automated = true,
+                        Automated = protocol is null,
                         Variant = link.Variant.ToString(),
                         Winner = winner.ToString(),
                         HomeScore = homeScore,
@@ -920,6 +958,12 @@ internal sealed class EfFootballOddsAutomationService(
                     }), now));
             }
 
+            if (protocol is not null)
+            {
+                protocol.Confirm(adminId, now);
+                match.RecordOfficialScore(protocol, now);
+                db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.football-protocol-confirmed", evidenceJson, now));
+            }
             match.MarkResolved(winner, evidenceJson, now);
             await db.SaveChangesAsync(cancellationToken);
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
@@ -959,7 +1003,9 @@ internal sealed class EfFootballOddsAutomationService(
         return await InShortTransactionAsync(async () =>
         {
             var tracked = await LoadMatchForUpdateAsync(matchId, cancellationToken);
-            if (tracked is null || tracked.Status == FootballMatchStatus.Resolved || tracked.HomeScore is not null)
+            if (tracked is null || tracked.Status is FootballMatchStatus.Resolved or FootballMatchStatus.Stalled ||
+                tracked.HomeScore is not null || await db.Set<FootballProtocol>().AnyAsync(p =>
+                    p.MatchId == matchId && p.SupersededAt == null, cancellationToken))
                 return false;
             var now = clock.GetUtcNow().ToUniversalTime();
             tracked.RecordScore(homeScore, awayScore, sourceUrl, verificationSourceUrl, now);
@@ -988,7 +1034,7 @@ internal sealed class EfFootballOddsAutomationService(
             if (match.Status != FootballMatchStatus.Stalled) return false;
             await db.SaveChangesAsync(cancellationToken);
             logger.LogWarning(
-                "Football match {MatchId} is stalled after {StallAfter}; it is not voided and will keep retrying",
+                "Football match {MatchId} is stalled after {StallAfter} and requires an official regulation-time protocol",
                 match.Id, stallAfter);
             return true;
         }, cancellationToken);
@@ -1001,8 +1047,11 @@ internal sealed class EfFootballOddsAutomationService(
         {
             var now = clock.GetUtcNow().ToUniversalTime();
             var match = await LoadMatchForUpdateAsync(matchId, cancellationToken);
-            if (match is null || match.Status == FootballMatchStatus.Resolved) return false;
-            match.ScheduleRetry(error, now.Add(retryDelay), now);
+            if (match is null || match.Status is FootballMatchStatus.Resolved or FootballMatchStatus.Stalled) return false;
+            var retries = Math.Min(match.Attempts, 10);
+            var delay = TimeSpan.FromTicks(Math.Min(retryDelay.Ticks * (1L << retries),
+                Math.Max(retryDelay.Ticks, TimeSpan.FromHours(6).Ticks)));
+            match.ScheduleRetry(error, now.Add(delay), now);
             await db.SaveChangesAsync(cancellationToken);
             return true;
         }, cancellationToken);
@@ -1038,7 +1087,8 @@ internal sealed class EfFootballOddsAutomationService(
         {
             if (existing.TryGetValue(definition.SportKey, out var league))
             {
-                league.Update(definition.TitleEn, definition.TitleRu, definition.SortOrder, true, now);
+                if (league.TitleEn != definition.TitleEn || league.TitleRu != definition.TitleRu || league.SortOrder != definition.SortOrder)
+                    league.Update(definition.TitleEn, definition.TitleRu, definition.SortOrder, league.IsActive, now);
                 continue;
             }
 

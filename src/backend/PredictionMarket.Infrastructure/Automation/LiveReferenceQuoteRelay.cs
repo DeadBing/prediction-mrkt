@@ -15,7 +15,13 @@ public sealed class LiveReferenceQuoteTransportOptions
 {
     public const string ChannelName = "prediction_market_reference_price_v1";
 
-    private LiveReferenceQuoteTransportOptions(string connectionString) => ConnectionString = connectionString;
+    private LiveReferenceQuoteTransportOptions(string connectionString, bool enabled)
+    {
+        ConnectionString = connectionString;
+        Enabled = enabled;
+    }
+
+    public bool Enabled { get; }
 
     public string ConnectionString { get; }
 
@@ -23,8 +29,10 @@ public sealed class LiveReferenceQuoteTransportOptions
     {
         var connectionString = configuration.GetConnectionString("Postgres")
             ?? "Host=localhost;Port=5432;Database=prediction_market;Username=postgres;Password=postgres";
-        _ = new NpgsqlConnectionStringBuilder(connectionString);
-        return new LiveReferenceQuoteTransportOptions(connectionString);
+        var settings = new NpgsqlConnectionStringBuilder(connectionString);
+        if (!settings.ShouldSerialize("Keepalive")) settings.KeepAlive = 30;
+        var enabled = configuration.GetValue<bool?>("ReferenceQuotes:Enabled") ?? configuration.GetValue("ForexAutomation:Enabled", false);
+        return new LiveReferenceQuoteTransportOptions(settings.ConnectionString, enabled);
     }
 }
 

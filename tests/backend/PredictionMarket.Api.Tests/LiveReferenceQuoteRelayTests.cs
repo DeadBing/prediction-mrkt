@@ -1,4 +1,6 @@
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
@@ -33,7 +35,7 @@ public sealed class LiveReferenceQuoteRelayTests
     [InlineData("XAU-USD")]
     public void Hub_accepts_only_the_production_live_symbols(string symbol)
     {
-        Assert.Equal($"reference:twelvedata:{symbol}", MarketHub.ReferenceSymbolGroup(symbol));
+        Assert.StartsWith($"reference:twelvedata:{symbol}:", MarketHub.ReferenceSymbolGroup(symbol));
     }
 
     [Theory]
@@ -78,13 +80,32 @@ public sealed class LiveReferenceQuoteRelayTests
     }
 
     [Fact]
+    public async Task Explicitly_disabled_relay_terminates_both_services_before_connecting()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ReferenceQuotes:Enabled"] = "false", ["ForexAutomation:Enabled"] = "true",
+            ["ConnectionStrings:Postgres"] = "Host=localhost;Port=1;Database=disabled;Timeout=1"
+        }).Build();
+        var options = LiveReferenceQuoteTransportOptions.Read(configuration);
+        var quotes = new LiveReferenceQuoteBuffer();
+        using var listener = new PostgresLiveReferenceQuoteListener(options, quotes, new RecordingSink(),
+            TimeProvider.System, NullLogger<PostgresLiveReferenceQuoteListener>.Instance);
+        using var publisher = new PostgresLiveReferenceQuotePublisher(options, quotes, TimeProvider.System,
+            NullLogger<PostgresLiveReferenceQuotePublisher>.Instance);
+        await listener.StartAsync(CancellationToken.None);
+        await publisher.StartAsync(CancellationToken.None);
+        await Task.WhenAll(listener.ExecuteTask!, publisher.ExecuteTask!).WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
     public async Task Postgres_notify_round_trip_reaches_validated_sink_when_configured()
     {
         var connectionString = Environment.GetEnvironmentVariable("ConnectionStrings__Postgres");
         if (string.IsNullOrWhiteSpace(connectionString)) return;
 
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(
-            new Dictionary<string, string?> { ["ConnectionStrings:Postgres"] = connectionString }).Build();
+            new Dictionary<string, string?> { ["ReferenceQuotes:Enabled"] = "true", ["ConnectionStrings:Postgres"] = connectionString }).Build();
         var sink = new RecordingSink();
         var listener = new PostgresLiveReferenceQuoteListener(
             LiveReferenceQuoteTransportOptions.Read(configuration),
@@ -132,7 +153,7 @@ public sealed class LiveReferenceQuoteRelayTests
             ApplicationName = applicationName
         }.ConnectionString;
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(
-            new Dictionary<string, string?> { ["ConnectionStrings:Postgres"] = listenerConnection }).Build();
+            new Dictionary<string, string?> { ["ReferenceQuotes:Enabled"] = "true", ["ConnectionStrings:Postgres"] = listenerConnection }).Build();
         var sink = new SequenceSink();
         var listener = new PostgresLiveReferenceQuoteListener(
             LiveReferenceQuoteTransportOptions.Read(configuration),
@@ -181,7 +202,7 @@ public sealed class LiveReferenceQuoteRelayTests
 
         var values = new Dictionary<string, string?>
         {
-            ["ConnectionStrings:Postgres"] = connectionString,
+            ["ReferenceQuotes:Enabled"] = "true", ["ConnectionStrings:Postgres"] = connectionString,
             ["Cors:Enabled"] = "false"
         };
         await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
@@ -250,7 +271,32 @@ public sealed class LiveReferenceQuoteRelayTests
         }
     }
 
-    private static async Task SendSignalRAsync(
+    [Fact]
+    public async Task Two_api_nodes_share_the_same_realtime_transport_when_a_backplane_is_configured()
+    {
+        var redis = Environment.GetEnvironmentVariable("PREMAREX_TEST_REDIS");
+        if (string.IsNullOrWhiteSpace(redis)) return;
+        WebApplicationFactory<Program> NewNode() => new WebApplicationFactory<Program>().WithWebHostBuilder(
+            builder => builder.UseSetting("ConnectionStrings:SignalR", redis));
+        await using var first = NewNode();
+        await using var second = NewNode();
+        using var peer = second.CreateClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var uri = new Uri("ws://localhost/hubs/market");
+        using var socket = await first.Server.CreateWebSocketClient().ConnectAsync(uri, timeout.Token);
+        await SendSignalRAsync(socket, "{\"protocol\":\"json\",\"version\":1}", timeout.Token);
+        await ReceiveSignalRFrameAsync(socket, timeout.Token);
+        var manager = second.Services.GetRequiredService<HubLifetimeManager<MarketHub>>();
+        Assert.Contains("Redis", manager.GetType().Name);
+        var notice = Guid.NewGuid().ToString();
+        var context = second.Services.GetRequiredService<IHubContext<MarketHub>>();
+        await context.Clients.All.SendAsync("replicaProbe", notice, timeout.Token);
+        var result = await ReceiveSignalRFrameAsync(socket, timeout.Token, frame =>
+            frame.TryGetProperty("target", out var target) && target.GetString() == "replicaProbe");
+        Assert.Equal(notice, result.GetProperty("arguments")[0].GetString());
+    }
+
+    internal static async Task SendSignalRAsync(
         WebSocket socket,
         string json,
         CancellationToken cancellationToken)
@@ -259,7 +305,7 @@ public sealed class LiveReferenceQuoteRelayTests
         await socket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken);
     }
 
-    private static async Task<JsonElement> ReceiveSignalRFrameAsync(
+    internal static async Task<JsonElement> ReceiveSignalRFrameAsync(
         WebSocket socket,
         CancellationToken cancellationToken,
         Func<JsonElement, bool>? predicate = null)

@@ -254,6 +254,8 @@ Existing release rows are economic and audit history and are never deleted to fr
 7. **Both confirmations may read the same instance.** The requirement names one scrapper. When `EconomicCalendar:VerificationBaseUrl` equals the primary URL, the guarantee is two independent reads of the same host rather than two independent hosts, which is what protects against reading a page mid-revision. Pointing the two URLs at separate scrapper instances strengthens it to independent hosts.
 8. **Market rules are shown in Russian in the admin UI.** Public web copy is fully bilingual because the API reports the release facts as structured fields. The admin catalogue reconstructs titles in English from the authored shape but leaves the authored rules text as-is, exactly as it already does for manual markets.
 
+Published market rules include each release’s configured UTC cutoff. If an order expiration fails, lifecycle maintenance still attempts the other remainders. The group stays in Closing until a locked recheck finds every active remainder cleared.
+
 ## Regression map
 
 At minimum, preserve these suites when changing this contract:

@@ -78,7 +78,7 @@ public sealed class ForexFactoryCalendarProvider(HttpClient primaryClient, HttpC
         var sourceUrl = client.BaseAddress is null ? relativeUrl : new Uri(client.BaseAddress, relativeUrl).ToString();
         try
         {
-            using var response = await client.GetAsync(relativeUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var response = await client.GetAsync(relativeUrl, HttpCompletionOption.ResponseContentRead, cancellationToken);
             if (response.StatusCode is HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
                 return EconomicCalendarFetchResult.Retryable($"Calendar {confirmationName} returned retryable HTTP {(int)response.StatusCode}.");
             if (!response.IsSuccessStatusCode)

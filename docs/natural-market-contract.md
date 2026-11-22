@@ -84,7 +84,7 @@ Regenerate the dataset with `scripts/build_polygons.py` (see its header comment)
 
 ## Earthquake thresholds and probabilities
 
-Both thresholds come from the same history window: the `HistoryMonths` (default 24) **fully completed** UTC calendar months ending exactly where the traded month begins. The traded month itself and the current partial month never contribute.
+Both thresholds come from the same history window: the `HistoryMonths` (default 24) **fully completed** UTC calendar months ending exactly where the traded month begins. Ingestion records the time each read starts. A read that starts before midnight and finishes in the new month stays provisional until another complete read starts at or after month end. An authoritative, fully readable refresh marks absent events withdrawn, retains their stored values for audit, and reactivates them if the provider reports them again. Counts, maxima and early conditions use active observations at the provider’s full magnitude precision.
 
 Per history month, per country, over observations of the configured provider and `geoVersion` whose magnitude is at least `MinimumMagnitude`:
 
@@ -108,7 +108,7 @@ The `no` outcome receives `10 000 − yesBps`, so each binary market sums to `10
 | Source | When | Values |
 | --- | --- | --- |
 | `History` | every one of the 24 history windows is recorded complete for this provider, `geoVersion` and magnitude filter | computed as above; the 24-value series are persisted as JSON with the occurrence |
-| `LastKnownGood` | history is incomplete and this country has an earlier occurrence whose thresholds were both `History` | the newest such occurrence's thresholds and both probabilities are reused verbatim; the series are stored empty |
+| `LastKnownGood` | history is incomplete and this country has an earlier occurrence from the same provider, geography version, magnitude filter and history length whose thresholds were both `History` | the newest such occurrence's thresholds and both probabilities are reused verbatim; the series are stored empty |
 | `Default` | history is incomplete and no earlier successful calculation exists | `FallbackMagnitude` (5), `FallbackCount` (5), raw and published probability `5 000` bps each |
 
 A fallback never overwrites the stored successful calculation it was derived from. `NaturalEarthquake:AllowFallbackThresholds=false` turns both fallback paths off, in which case no market is created until the history is complete.
@@ -254,7 +254,7 @@ The actual temperature is compared **unrounded**. Rounding belongs to threshold 
 
 Both markets of an occurrence are resolved in one transaction, each with its own confirmed resolution, payout vector (`10 000` atoms to the winner, `0` to the loser) and `market.resolution-confirmed` outbox message. An occurrence can never be left with one question paying out and the other still open.
 
-The persisted evidence records the family, provider, occurrence identity, boundaries, thresholds and their sources, both probabilities, the observed values, both results, both confirmation URLs, the confirmation count, and — for earthquakes — the deciding event list and any recorded early determination.
+The persisted evidence records the family, provider, occurrence identity, boundaries, thresholds and their sources, both probabilities, the observed values, both results, both confirmation URLs, the confirmation count, and — for earthquakes — the deciding event list and any recorded early determination. Earthquake occurrences store the full list ordered by UTC occurrence time and ordinal external ID. Each market resolution records the occurrence ID and the uppercase SHA-256 digest in `usgs-events-v1` format. Each UTF-8 line contains external ID, UTC timestamp (round-trip form with seven fractional digits and Z), magnitude, latitude and longitude joined by `|` and terminated by LF. Decimal values use invariant G29 formatting. This allows verification after PostgreSQL JSONB normalizes the source JSON. A busy month has the same two confirmed resolutions as a quiet one.
 
 If the confirmed catalogue contradicts a published early determination (a condition was recorded as met, but the re-read reports a lower maximum or a smaller count), nothing is resolved. The occurrence is marked `Stalled`, the contradiction is logged at critical level, and an administrator must decide. Automation never silently flips a determination it has already published.
 
@@ -388,6 +388,8 @@ The `NaturalMarkets` migration is append-only and its rollback fails closed: if 
 - **Before enabling the weather family:** the same binary/migration/administrator checks; every intended active city resolves its IANA time zone on the host (activation refuses otherwise); the three Open-Meteo hosts are reachable from the Worker; and the operator accepts that a fallback probability may be published when the ensemble is unavailable — the `natural-weather` job turns `warning` whenever one exists.
 - **Both admin jobs report `paused` while their family is disabled.** `natural-earthquake` turns `warning` on stalled occurrences or ingestion errors; `natural-weather` turns `warning` on stalled occurrences or any fallback probability.
 - **Weather settlement retries use `SettlementRetryMinutes`.** There is no `NaturalWeather:RetrySeconds` key; earthquake retries still use `NaturalEarthquake:RetrySeconds`.
+
+Weather publication and observation require the requested time zone, explicit Celsius units for every temperature series used, and resolved grid coordinates and elevation. The settlement worker closes its coordination connection before provider I/O. At the betting boundary the market stays in observation and retries every active remainder after a restart. The per-cycle city budget applies to eligible provider work and rotates its first candidate.
 
 ## Regression map
 

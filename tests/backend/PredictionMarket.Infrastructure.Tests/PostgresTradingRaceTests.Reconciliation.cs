@@ -13,6 +13,46 @@ namespace PredictionMarket.Infrastructure.Tests;
 public sealed partial class PostgresTradingRaceTests
 {
     [Fact]
+    public async Task Downgrade_guard_preserves_recorded_safety_history_on_a_database_that_never_applied_the_audit_schema()
+    {
+        await using var database = await RaceDatabase.TryCreateAsync(applyMigrations: false);
+        if (database is null) return;
+        await using var db = database.CreateDbContext();
+        await db.Database.MigrateAsync("20260812123143_ResolutionSafetyWorkflow");
+        var state = await db.PlatformSafetyStates.SingleAsync();
+        state.StopForReconciliationDrift(Guid.NewGuid(), ["Fixture drift"], Now);
+        await db.SaveChangesAsync();
+        var error = await Assert.ThrowsAsync<Npgsql.PostgresException>(() => db.Database.MigrateAsync("20260811172706_GoogleExternalLogin"));
+        Assert.Contains("safety history exists", error.MessageText);
+        Assert.True((await db.PlatformSafetyStates.AsNoTracking().SingleAsync()).IsStopped);
+    }
+
+    [Fact]
+    public async Task Safety_reconciliation_takes_its_repeatable_snapshot_after_an_existing_financial_writer_commits()
+    {
+        await using var database = await RaceDatabase.TryCreateAsync();
+        if (database is null) return;
+        await using var writer = database.CreateDbContext();
+        await using var reader = database.CreateDbContext();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = timeout.Token;
+        await reader.Database.OpenConnectionAsync(ct);
+        var readerPid = ((Npgsql.NpgsqlConnection)reader.Database.GetDbConnection()).ProcessID;
+        await using var mutation = await writer.Database.BeginTransactionAsync(ct);
+        await PlatformSafetyGate.AcquireSharedAsync(writer, ct);
+        var state = await writer.PlatformSafetyStates.SingleAsync(ct);
+        state.StopForReconciliationDrift(Guid.NewGuid(), ["audit fixture"], Now);
+        await writer.SaveChangesAsync(ct);
+        var pending = PlatformSafetyGate.BeginExclusiveSnapshotAsync(reader, ct);
+        while (!await writer.Database.SqlQuery<bool>($"SELECT pg_backend_pid() = ANY(pg_blocking_pids({readerPid})) AS \"Value\"").SingleAsync(ct))
+            await Task.Delay(10, ct);
+        await mutation.CommitAsync(ct);
+        await using var snapshot = await pending;
+        Assert.True((await reader.PlatformSafetyStates.AsNoTracking().SingleAsync(ct)).IsStopped);
+        await snapshot!.CommitAsync(ct);
+    }
+
+    [Fact]
     public async Task Reconciliation_reads_are_bounded_for_32_markets_and_preserve_missing_id_behavior()
     {
         await using var database = await RaceDatabase.TryCreateAsync();
@@ -89,7 +129,7 @@ public sealed partial class PostgresTradingRaceTests
             if (variant == "wallet") { wallet.Debit(1, Now); errors.Add("Collateral wallet projection is inconsistent."); }
             if (variant == "wallet-hold") { wallet.Reserve(1, Now); errors.Add("Collateral wallet projection is inconsistent."); }
             if (variant == "supply") errors.Add($"Outcome {seed.YesOutcomeId} supply differs from outstanding sets.");
-            if (variant is "resolving" or "settling" or "settled" or "cancelled")
+            if (variant is "closed" or "resolving" or "settling" or "settled" or "cancelled")
                 errors.Add($"Outcome {seed.YesOutcomeId} retains settlement-blocking holds.");
             if (variant is "healthy" or "resolving" or "settling" or "settled" or "cancelled" or "suspended" or "closed")
             {

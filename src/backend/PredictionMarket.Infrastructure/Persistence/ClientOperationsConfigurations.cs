@@ -20,6 +20,8 @@ internal sealed class VerificationDocumentConfiguration : IEntityTypeConfigurati
 {
     public void Configure(EntityTypeBuilder<VerificationDocument> b)
     {
+        b.HasOne<PredictionMarket.Domain.Administration.AdminAccount>().WithMany().HasForeignKey(x => x.SubmittedByAdminId).OnDelete(DeleteBehavior.Restrict);
+        b.Property(x => x.StoredSha256).HasMaxLength(64);
         b.ToTable("verification_documents"); b.HasKey(x => x.Id);
         b.HasOne<User>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
         b.Property(x => x.Type).HasConversion<string>().HasMaxLength(30); b.Property(x => x.Status).HasConversion<string>().HasMaxLength(30);

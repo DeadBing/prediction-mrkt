@@ -80,6 +80,37 @@ public sealed partial class UserAdministrationTests
         Assert.True((await db.Users.SingleAsync(x => x.Id == candidate.Id)).IsBlocked);
     }
 
+    [Fact]
+    public async Task Two_administrators_confirming_the_same_manual_result_open_one_challenge_window()
+    {
+        await using var host = await Host.CreateAsync(postgres: true);
+        if (host is null) return;
+        var author = await host.SeedUserAsync(superAdmin: true);
+        var firstReviewer = await host.SeedUserAsync(superAdmin: true);
+        var secondReviewer = await host.SeedUserAsync(superAdmin: true);
+        using var propose = host.Client();
+        using var first = host.Client();
+        using var second = host.Client();
+        await LoginAsync(propose, author.Email);
+        await LoginAsync(first, firstReviewer.Email);
+        await LoginAsync(second, secondReviewer.Email);
+        var now = DateTimeOffset.UtcNow;
+        var category = PredictionMarket.Domain.Catalog.Category.Create("review", "Review");
+        var occurrence = PredictionMarket.Domain.Catalog.PredictionEvent.Create(category.Id, "race-review", "Race review", null, now.AddDays(-31));
+        var market = ProfileEquityContractTests.CreateBinary(occurrence.Id, "confirm-once", now.AddDays(-31));
+        market.Open(market.OpensAt);
+        market.BeginClosing(market.ClosesAt);
+        market.CompleteClosing(market.ClosesAt);
+        await host.WithDbAsync(db => { db.AddRange(category, occurrence, market); return Task.CompletedTask; });
+        var preview = await JsonOk(await propose.PostAsJsonAsync($"/api/admin/markets/{market.Id}/resolution-preview",
+            new { winningOutcomeId = market.Outcomes[0].Id, @void = false, evidenceJson = "{}", sourceUrl = (string?)null }));
+        var confirmUrl = $"/api/admin/resolutions/{preview.GetProperty("id").GetGuid()}/confirm";
+        var results = await Task.WhenAll(first.PostAsync(confirmUrl, null), second.PostAsync(confirmUrl, null));
+        Assert.Single(results, r => r.StatusCode == HttpStatusCode.OK);
+        Assert.Single(results, r => r.StatusCode == HttpStatusCode.Conflict);
+        await host.WithDbAsync(async db => Assert.Equal(1, await db.OutboxMessages.CountAsync(e => e.MarketId == market.Id && e.Type == "market.resolution-confirmed")));
+    }
+
     private static async Task LoginAsync(HttpClient client, string email)
     {
         var admin = AdminEmails.ContainsKey(email);
