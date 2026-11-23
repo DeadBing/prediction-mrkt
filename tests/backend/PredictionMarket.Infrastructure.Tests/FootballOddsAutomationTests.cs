@@ -333,6 +333,156 @@ public sealed class FootballOddsAutomationTests
         Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
     }
 
+    [Fact]
+    public async Task Official_protocol_after_archive_expiry_requires_two_admins_and_confirms_all_three_regulation_time_markets_once()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var proposer = await db.AdminAccounts.SingleAsync();
+        var reviewer = TestAdmins.Platform("review@premarex.test", "Reviewer", Now);
+        db.AdminAccounts.Add(reviewer);
+        await db.SaveChangesAsync();
+        var clock = new MutableClock(Now);
+        var service = CreateService(db, new StubFootballOddsProvider([Fixture()], Quotes()), clock);
+        await service.RunSyncCycleAsync();
+        var match = await db.FootballMatches.SingleAsync();
+        var request = new FootballProtocolRequest(1, 1, "https://competition.example/match/official");
+        var siblingId = await db.FootballMatchMarkets.Select(link => link.MarketId).FirstAsync();
+        Assert.False((await service.GetAsync(siblingId, default))!.ReviewsPriorResult);
+        await Assert.ThrowsAsync<DomainException>(() => service.ProposeAsync(match.Id, request, proposer.Id, default));
+        clock.Set(Kickoff.AddDays(4));
+        await service.RunMonitorCycleAsync();
+        var earlier = await service.ProposeAsync(match.Id, request with { HomeScore = 2 }, proposer.Id, default);
+        var proposal = await service.ProposeAsync(match.Id, request, proposer.Id, default);
+        Assert.Equal(proposal, await service.ProposeAsync(match.Id, request, proposer.Id, default));
+        await Assert.ThrowsAsync<DomainException>(() => service.ConfirmAsync(match.Id, earlier, reviewer.Id, default));
+        await Assert.ThrowsAsync<DomainException>(() => service.ConfirmAsync(match.Id, proposal, proposer.Id, default));
+        Assert.Empty(await db.MarketResolutions.ToListAsync());
+        await service.ConfirmAsync(match.Id, proposal, reviewer.Id, default);
+        await service.ConfirmAsync(match.Id, proposal, reviewer.Id, default);
+        Assert.Equal(proposal, await service.ProposeAsync(match.Id, request, proposer.Id, default));
+        var rows = await db.MarketResolutions.Include(x => x.Payouts).ToListAsync();
+        Assert.False((await service.GetAsync(siblingId, default))!.ReviewsPriorResult);
+        Assert.Equal(3, rows.Count);
+        Assert.All(rows, row =>
+        {
+            Assert.Equal(ResolutionMethod.Manual, row.Method);
+            Assert.Equal(clock.GetUtcNow().AddMinutes(5), row.GetSettlementEligibleAt());
+            Assert.Equal(MarketConstants.PayoutAtoms, row.Payouts.Sum(x => x.PayoutAtoms));
+        });
+        Assert.Equal(FootballMatchWinner.Draw, (await db.FootballMatches.AsNoTracking().SingleAsync()).Result);
+        Assert.Equal(reviewer.Id, (await db.Set<FootballProtocol>().SingleAsync(x => x.Id == proposal)).ConfirmedBy);
+    }
+
+    [Fact]
+    public async Task Official_protocol_rejects_unusable_sources_disabled_reviewer_and_incomplete_siblings_without_partial_results()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var proposer = await db.AdminAccounts.SingleAsync();
+        var reviewer = TestAdmins.Platform("review@premarex.test", "Reviewer", Now);
+        reviewer.Disable(Now);
+        db.AdminAccounts.Add(reviewer);
+        await db.SaveChangesAsync();
+        var clock = new MutableClock(Now);
+        var service = CreateService(db, new StubFootballOddsProvider([Fixture()], Quotes()), clock);
+        await service.RunSyncCycleAsync();
+        clock.Set(Kickoff.AddDays(4));
+        await service.RunMonitorCycleAsync();
+        var matchId = await db.FootballMatches.Select(m => m.Id).SingleAsync();
+        var request = new FootballProtocolRequest(0, 0, "https://league.example/report");
+        foreach (var invalid in new[] { request with { AwayScore = -1 }, request with { HomeScore = 100 },
+                     request with { SourceUrl = "http://league.example/report" },
+                     request with { SourceUrl = "https://reviewer@league.example/report" },
+                     request with { SourceUrl = "https://league.example/report?apiKey=fixture-token" } })
+            await Assert.ThrowsAsync<DomainException>(() => service.ProposeAsync(matchId, invalid, proposer.Id, default));
+        var valid = await service.ProposeAsync(matchId, request, proposer.Id, default);
+        await Assert.ThrowsAsync<DomainException>(() => service.ConfirmAsync(matchId, valid, reviewer.Id, default));
+        var third = TestAdmins.Platform("third@premarex.test", "Third", Now);
+        db.AdminAccounts.Add(third);
+        (await db.AdminAccounts.SingleAsync(a => a.Id == proposer.Id)).Disable(clock.GetUtcNow());
+        (await db.AdminAccounts.SingleAsync(a => a.Id == reviewer.Id)).Enable(clock.GetUtcNow());
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<DomainException>(() => service.ConfirmAsync(matchId, valid, reviewer.Id, default));
+        var replacement = await service.ProposeAsync(matchId, request, third.Id, default);
+        Assert.NotEqual(valid, replacement);
+        db.FootballMatchMarkets.Remove(await db.FootballMatchMarkets.FirstAsync());
+        await db.SaveChangesAsync();
+        var remaining = await db.FootballMatchMarkets.Select(m => m.MarketId).FirstAsync();
+        Assert.False((await service.GetAsync(remaining, default))!.CanPropose);
+        await Assert.ThrowsAsync<DomainException>(() => service.ConfirmAsync(matchId, replacement, reviewer.Id, default));
+        Assert.All(await db.Set<FootballProtocol>().AsNoTracking().ToListAsync(), p => Assert.Null(p.ConfirmedBy));
+        Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
+        Assert.False(await db.OutboxMessages.AnyAsync(m => m.Type == "admin.football-protocol-confirmed"));
+    }
+
+    [Fact]
+    public async Task Only_current_fixtures_in_active_leagues_get_markets_and_odds_slots()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(Now);
+        var league = FootballLeague.Create("soccer_uefa_champs_league", "Champions League", "ЛЧ", 2, Now);
+        league.Update(league.TitleEn, league.TitleRu, league.SortOrder, false, Now);
+        db.FootballLeagues.Add(league);
+        var disappeared = FootballMatch.Create("mock", SecondId, Fixture().SportKey, "Bundesliga", "Old", "Schedule",
+            Kickoff.AddHours(-1), Now.AddHours(-6));
+        db.FootballMatches.Add(disappeared);
+        await db.SaveChangesAsync();
+        var late = Fixture() with { ExternalEventId = "near", CommenceTime = Now.AddMinutes(10) };
+        var disabled = Fixture() with { ExternalEventId = "inactive", SportKey = league.SportKey };
+        var duplicate = Fixture() with { ExternalEventId = "duplicate" };
+        var provider = new StubFootballOddsProvider([late, disabled, duplicate, duplicate, Fixture()], Quotes());
+        var result = await CreateService(db, provider, clock, extra: new Dictionary<string, string?>
+        {
+            ["FootballOdds:MaxActiveEvents"] = "1"
+        }).RunSyncCycleAsync();
+        Assert.Equal(1, result.MarketGroupsCreated);
+        Assert.Equal([ExternalId], provider.OddsIds);
+        Assert.DoesNotContain(league.SportKey, provider.EventsLeagues);
+        Assert.False((await db.FootballLeagues.AsNoTracking().SingleAsync(l => l.Id == league.Id)).IsActive);
+        Assert.Null((await db.FootballMatches.AsNoTracking().SingleAsync(m => m.Id == disappeared.Id)).PredictionEventId);
+        Assert.Contains("too soon", (await db.FootballMatches.AsNoTracking().SingleAsync(m => m.ExternalEventId == "near")).SkipReason);
+        Assert.False(await db.FootballMatches.AnyAsync(m => m.ExternalEventId == "duplicate" || m.ExternalEventId == "inactive"));
+        Assert.Equal(FootballProbabilitySource.ConsensusOdds,
+            (await db.FootballMatches.AsNoTracking().SingleAsync(m => m.ExternalEventId == ExternalId)).ProbabilitySource);
+    }
+
+    [Fact]
+    public async Task A_failed_group_keeps_the_short_retry_interval()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        db.WalletAccounts.Remove(await db.WalletAccounts.SingleAsync(w => w.Kind == WalletAccountKind.SystemMarketMaker));
+        await db.SaveChangesAsync();
+        var result = await CreateService(db, new StubFootballOddsProvider([Fixture()], Quotes()), new MutableClock(Now))
+            .RunSyncCycleAsync();
+        Assert.Equal(1, result.Failed);
+        var state = await db.FootballOddsSyncStates.AsNoTracking().SingleAsync();
+        Assert.Null(state.LastSuccessAt);
+        Assert.Equal(Now.AddMinutes(30), state.NextEligibleAt);
+    }
+
+    [Fact]
+    public async Task Ambiguous_or_expired_provider_scores_cannot_pay_even_when_a_final_score_was_previously_stored()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(Now);
+        var provider = new StubFootballOddsProvider([Fixture()], Quotes()) { SuppliesRegulationTimeScores = false };
+        var service = CreateService(db, provider, clock);
+        await service.RunSyncCycleAsync();
+        clock.Set(Kickoff.AddDays(4));
+        var match = await db.FootballMatches.SingleAsync();
+        match.RecordScore(2, 1, "https://league.example/final", null, clock.GetUtcNow());
+        await db.SaveChangesAsync();
+        await service.RunMonitorCycleAsync();
+        Assert.Equal(0, provider.ScoreReads);
+        Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
+        var link = await db.FootballMatchMarkets.AsNoTracking().FirstAsync();
+        Assert.True((await service.GetAsync(link.MarketId, default))!.CanPropose);
+    }
+
     private static EfFootballOddsAutomationService CreateService(
         PredictionMarketDbContext db, IFootballOddsProvider provider, TimeProvider clock, bool enabled = true,
         IDictionary<string, string?>? extra = null) =>
@@ -394,6 +544,10 @@ public sealed class FootballOddsAutomationTests
         IReadOnlyList<FootballOddsQuoteEntry> quotes) : IFootballOddsProvider
     {
         public string Name => "mock";
+        public bool SuppliesRegulationTimeScores { get; init; } = true;
+        public List<string> EventsLeagues { get; } = [];
+        public List<string> OddsIds { get; } = [];
+        public int ScoreReads { get; private set; }
         public IReadOnlyList<FootballFixtureEntry> Fixtures { get; set; } = fixtures;
         public IReadOnlyList<FootballOddsQuoteEntry> Quotes { get; set; } = quotes;
         public IReadOnlyList<FootballScoreEntry> Scores { get; set; } = [];
@@ -401,26 +555,35 @@ public sealed class FootballOddsAutomationTests
         public string? OddsError { get; set; }
         public string? ScoresError { get; set; }
 
-        public Task<FootballEventsFetchResult> FetchEventsAsync(string sportKey, CancellationToken cancellationToken = default) =>
-            Task.FromResult(EventsError is null
+        public Task<FootballEventsFetchResult> FetchEventsAsync(string sportKey, CancellationToken cancellationToken = default)
+        {
+            EventsLeagues.Add(sportKey);
+            return Task.FromResult(EventsError is null
                 ? FootballEventsFetchResult.Available(
                     Fixtures.Where(fixture => fixture.SportKey == sportKey).ToArray(), "mock://events")
                 : FootballEventsFetchResult.Retryable(EventsError));
+        }
 
         public Task<FootballOddsFetchResult> FetchOddsAsync(
-            string sportKey, IReadOnlyList<string> eventIds, CancellationToken cancellationToken = default) =>
-            Task.FromResult(OddsError is null
+            string sportKey, IReadOnlyList<string> eventIds, CancellationToken cancellationToken = default)
+        {
+            OddsIds.AddRange(eventIds);
+            return Task.FromResult(OddsError is null
                 ? FootballOddsFetchResult.Available(
                     Quotes.Where(quote => eventIds.Contains(quote.ExternalEventId, StringComparer.OrdinalIgnoreCase)).ToArray(),
                     "mock://odds", 1, 499, 1)
                 : FootballOddsFetchResult.Retryable(OddsError));
+        }
 
         public Task<FootballScoresFetchResult> FetchConfirmedScoresAsync(
-            string sportKey, IReadOnlyList<string> eventIds, int daysFrom, CancellationToken cancellationToken = default) =>
-            Task.FromResult(ScoresError is null
+            string sportKey, IReadOnlyList<string> eventIds, int daysFrom, CancellationToken cancellationToken = default)
+        {
+            ScoreReads++;
+            return Task.FromResult(ScoresError is null
                 ? FootballScoresFetchResult.Available(
                     Scores.Where(score => eventIds.Contains(score.ExternalEventId, StringComparer.OrdinalIgnoreCase)).ToArray(),
                     "mock://scores", "mock://scores#verify", 1, 498, 2)
                 : FootballScoresFetchResult.Retryable(ScoresError));
+        }
     }
 }

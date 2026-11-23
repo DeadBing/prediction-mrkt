@@ -35,3 +35,8 @@ assert.equal(stripBrandPath(base, base), "/");
 assert.equal(stripBrandPath("/portfolio", ""), "/portfolio");
 
 console.log("white-label-path tests passed");
+
+const upperBrand = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+const lowerBase = brandBasePath(upperBrand.toLowerCase());
+assert.equal(stripBrandPath(`/white-labels/${upperBrand}/portfolio`, lowerBase), "/portfolio");
+assert.equal(stripBrandPath(`${lowerBase}0/orders`, lowerBase), `${lowerBase}0/orders`);

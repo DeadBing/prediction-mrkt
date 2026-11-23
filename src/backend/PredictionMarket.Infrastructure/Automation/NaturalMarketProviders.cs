@@ -97,7 +97,7 @@ public sealed class UsgsEarthquakeProvider(HttpClient primaryClient, HttpClient 
         var sourceUrl = client.BaseAddress is null ? relativeUrl : new Uri(client.BaseAddress, relativeUrl).ToString();
         try
         {
-            using var response = await client.GetAsync(relativeUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var response = await client.GetAsync(relativeUrl, HttpCompletionOption.ResponseContentRead, cancellationToken);
             if (response.StatusCode is HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
                 return NaturalEarthquakeFetchResult.Retryable(
                     $"Earthquake catalogue {confirmationName} returned retryable HTTP {(int)response.StatusCode}.");
@@ -133,7 +133,7 @@ public sealed class UsgsEarthquakeProvider(HttpClient primaryClient, HttpClient 
     {
         var start = startInclusive.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fff", CultureInfo.InvariantCulture);
         var end = endExclusive.ToUniversalTime().AddMilliseconds(-1).ToString("yyyy-MM-ddTHH:mm:ss.fff", CultureInfo.InvariantCulture);
-        var magnitude = minimumMagnitude.ToString("0.###", CultureInfo.InvariantCulture);
+        var magnitude = minimumMagnitude.ToString("0.############################", CultureInfo.InvariantCulture);
         return $"fdsnws/event/1/query?format=geojson&starttime={start}&endtime={end}&minmagnitude={magnitude}" +
                $"&orderby=time-asc&limit={ResultLimit.ToString(CultureInfo.InvariantCulture)}";
     }
@@ -176,7 +176,7 @@ public sealed class UsgsEarthquakeProvider(HttpClient primaryClient, HttpClient 
             var eventType = ReadString(properties, "type");
             if (!string.Equals(eventType, "earthquake", StringComparison.OrdinalIgnoreCase)) continue;
 
-            if (!TryReadDecimal(properties, "mag", out var magnitude) ||
+            if (!TryReadDecimal(properties, "mag", out var magnitude) || magnitude is < -2m or > 12m ||
                 !TryReadEpochMilliseconds(properties, "time", out var occurredAt) ||
                 !TryReadCoordinates(geometry, out var longitude, out var latitude, out var depth))
             {
@@ -273,10 +273,12 @@ public sealed class OpenMeteoWeatherProvider(
                 return NaturalEnsembleFetchResult.Retryable($"Ensemble reading is not usable: {members.Error}");
             using var document = JsonDocument.Parse(payload.Json!);
             var root = document.RootElement;
+            var daily = root.GetProperty("daily");
             var celsius = root.TryGetProperty("daily_units", out var units) && units.ValueKind == JsonValueKind.Object &&
-                units.EnumerateObject().Any(x => x.Name.StartsWith("temperature_2m_", StringComparison.Ordinal)) &&
-                units.EnumerateObject().Where(x => x.Name.StartsWith("temperature_2m_", StringComparison.Ordinal))
-                    .All(x => x.Value.ValueKind == JsonValueKind.String && x.Value.GetString() == "°C");
+                daily.EnumerateObject().Where(x => x.Name.StartsWith("temperature_2m_", StringComparison.Ordinal))
+                    .All(field => ReadString(units, field.Name) == "°C");
+            if (!celsius || ReadString(root, "timezone") != location.TimeZoneId)
+                return NaturalEnsembleFetchResult.Retryable("Ensemble units or time zone disagree with the requested local day.");
             var resolved = celsius && root.TryGetProperty("latitude", out var lat) && lat.ValueKind == JsonValueKind.Number && lat.TryGetDecimal(out var latitude) &&
                 root.TryGetProperty("longitude", out var lon) && lon.ValueKind == JsonValueKind.Number && lon.TryGetDecimal(out var longitude) &&
                 root.TryGetProperty("elevation", out var height) && height.ValueKind == JsonValueKind.Number && height.TryGetDecimal(out var elevation) &&
@@ -323,7 +325,7 @@ public sealed class OpenMeteoWeatherProvider(
         {
             var payload = await ReadAsync(client, label, relativeUrl, cancellationToken);
             if (payload.Error is not null) return NaturalTemperatureFetchResult.Retryable(payload.Error);
-            var parsed = ParseDaily(payload.Json!, targetDate);
+            var parsed = ParseDaily(payload.Json!, targetDate, location.TimeZoneId);
             return parsed.Error is null
                 ? NaturalTemperatureFetchResult.Available(parsed.Forecast!, sourceUrl)
                 : NaturalTemperatureFetchResult.Retryable($"Temperature {label} reading is not usable: {parsed.Error}");
@@ -349,7 +351,7 @@ public sealed class OpenMeteoWeatherProvider(
                $"&start_date={date}&end_date={date}";
     }
 
-    internal static (NaturalTemperatureForecast? Forecast, string? Error) ParseDaily(string json, DateOnly targetDate)
+    internal static (NaturalTemperatureForecast? Forecast, string? Error) ParseDaily(string json, DateOnly targetDate, string timeZoneId)
     {
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
@@ -368,7 +370,12 @@ public sealed class OpenMeteoWeatherProvider(
             return (null, "a daily temperature is outside the plausible range");
         if (!TryReadDecimal(root, "latitude", out var latitude) || !TryReadDecimal(root, "longitude", out var longitude))
             return (null, "the payload has no resolved coordinates");
-        TryReadDecimal(root, "elevation", out var elevation);
+        if (!TryReadDecimal(root, "elevation", out var elevation))
+            return (null, "the payload has no resolved elevation");
+        if (ReadString(root, "timezone") != timeZoneId || !root.TryGetProperty("daily_units", out var units) ||
+            units.ValueKind != JsonValueKind.Object || ReadString(units, "temperature_2m_max") != "°C" ||
+            ReadString(units, "temperature_2m_min") != "°C")
+            return (null, "the provider must confirm the requested time zone and both Celsius units");
         return (new NaturalTemperatureForecast(targetDate, maximum, minimum, latitude, longitude, elevation), null);
     }
 
@@ -495,7 +502,7 @@ public sealed class OpenMeteoWeatherProvider(
     {
         try
         {
-            using var response = await client.GetAsync(relativeUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var response = await client.GetAsync(relativeUrl, HttpCompletionOption.ResponseContentRead, cancellationToken);
             if (response.StatusCode is HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
                 return (null, $"Temperature {label} returned retryable HTTP {(int)response.StatusCode}.");
             var body = await response.Content.ReadAsStringAsync(cancellationToken);

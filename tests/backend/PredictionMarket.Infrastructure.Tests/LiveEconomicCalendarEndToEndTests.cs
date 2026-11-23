@@ -68,9 +68,11 @@ public sealed class LiveEconomicCalendarEndToEndTests(ITestOutputHelper output)
         // planner. The calendar data itself is live, including the actual values published that day.
         EconomicCalendarSyncResult? sync = null;
         DateTimeOffset syncClock = default;
+        var zone = EconomicCalendarClock.ProviderTimeZone;
         for (var daysBack = 2; daysBack <= MaximumCandidateDays; daysBack++)
         {
-            syncClock = new DateTimeOffset(realNow.UtcDateTime.Date, TimeSpan.Zero).AddDays(-daysBack).AddHours(4);
+            var localMidnight = TimeZoneInfo.ConvertTime(realNow, zone).Date.AddDays(-daysBack);
+            syncClock = TimeZoneInfo.ConvertTimeToUtc(localMidnight, zone);
             var clock = new MutableClock(syncClock);
             var attempt = await CreateService(db, provider, configuration, clock).RunSyncCycleAsync();
             output.WriteLine($"sync at {syncClock:O}: days={attempt.DaysFetched} discovered={attempt.ReleasesDiscovered} " +

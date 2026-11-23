@@ -43,18 +43,20 @@ Google-кнопка универсальна на страницах входа 
 
 Production callback Google требует домен и TLS: обычный HTTP и raw IP допустимы только для localhost. Deploy workflow намеренно не загружает `.env`, поэтому production-значения нужно отдельно добавить в `/opt/prediction-market/.env`, после чего пересоздать API-контейнер. Перед ближайшим deploy также ротируйте `SEED_ADMIN_PASSWORD` и `SEED_DEMO_PASSWORD` в этом файле: workflow запускает тот же валидатор до миграций и перезапуска контейнеров и остановится при любом слабом или примерном секрете.
 
-Для запуска без Docker используйте установленный .NET SDK из `global.json` и Node.js 20.9+; frontend-проекты объединены npm workspaces.
+Для разработки и тестов без Docker используйте .NET SDK из `global.json` и Node.js 22. Зависимости обоих фронтендов устанавливаются из корня репозитория через npm workspaces.
+
+Для выкладки через GitHub Actions задайте адрес SSH в `VPS_SSH_HOST`, нестандартный порт в `VPS_SSH_PORT` и закрепите ключ сервера в `VPS_KNOWN_HOSTS`. Если известен один открытый hostname, workflow может взять его из закреплённой записи. На сервере команды Compose выполняются из `/opt/prediction-market/.deploy-source` с `--env-file ../.env`. Перед миграциями создаётся проверенная копия БД. Архивы хранятся 30 дней, и как минимум три последние читаемые копии сохраняются при любом возрасте. [Развёртывание и хранение](docs/adr/0002-application-shape.md#deployment-and-media-storage)
 
 ## Проверка
 
+Полная проверка запускает Release-сборку, тесты с PostgreSQL, обе frontend-сборки, модульные и браузерные тесты, проверки Compose и выкладки. Укажите отдельный тестовый экземпляр PostgreSQL, в котором разрешено создавать временные базы.
+
 ```sh
-dotnet build src/backend/PredictionMarket.slnx
-dotnet test src/backend/PredictionMarket.slnx --no-build
-npm run lint
-npm run typecheck
-npm run build:frontends
-docker compose --env-file .env.example config --quiet
+ConnectionStrings__Postgres='Host=localhost;Port=5432;Database=prediction_market_tests;Username=postgres;Password=postgres' \
+  ./scripts/check.sh
 ```
+
+Для нагрузки в 10 000 заявок задайте `SMART_MM_HTTP_LOAD=1`. Проверка реального календаря использует `ECONOMIC_CALENDAR_E2E_BASE_URL`. [Параметры интеграционных тестов](.github/workflows/ci.yml)
 
 Экономическая модель и фактический HTTP/realtime-контракт описаны в `docs/adr/0001-trading-and-collateral.md` и `docs/api-contract.md`. Нормативная временная модель автоматических рынков находится в `docs/hourly-market-contract.md`, а обязательные инженерные правила для новых задач и ревью — в корневом `AGENTS.md`.
 
@@ -72,12 +74,12 @@ docker compose --env-file .env.example config --quiet
 
 - Worker с первого цикла обслуживает hourly automation, общий lifecycle ручных рынков, проверку выключенного System MM и settlement. Due manual markets открываются/закрываются автоматически, а остатки заявок отменяются с освобождением резервов.
 - `MarketMaker:Enabled=false` не означает «не проверять MM». При stale системной заявке order path сразу приостанавливает рынок; worker снимает активные заявки, включает kill switch/error state и создаёт critical incident. Admin API не позволяет включить per-market MM при выключенном runtime.
-- Resolution preview подтверждает другой администратор. Выплата начинается не раньше чем через 5 минут после подтверждения. Полноценного пользовательского dispute workflow пока нет, поэтому это safety delay, а не завершённое окно оспаривания.
+- Ручной исход подтверждает второй администратор. В течение пяти минут после подтверждения участник может открыть спор и заблокировать выплату. При safe-stop спор принимается в срок, движения залога возобновляются после восстановления платформы.
 - Realtime использует durable outbox. После настраиваемого числа неудач poison message остаётся видимым dead letter с ошибкой, но не блокирует последующие события.
 - Ручные lifecycle-операции и block/unblock требуют причины и сохраняют actor/before/after в admin audit. Полный WORM-аудит всех команд остаётся production-задачей.
 
 ## Границы MVP
 
-VUSD — только виртуальный баланс без денежной стоимости: его нельзя купить, вывести, обменять или автоматически конвертировать в деньги или криптовалюту. В платформе нет платежей, KYC/AML, блокчейна, маржинальной торговли или юридических обещаний реальной биржи.
+VUSD — виртуальный баланс для торговли на платформе. Платформа поддерживает загрузку и ручную проверку приватных документов KYC. Платежи, вывод средств и конвертация VUSD в деньги или криптовалюту находятся за рамками MVP.
 
-Текущая сборка не является production sign-off: до открытого пилота нужны dispute workflow, persisted global safe-stop при reconciliation drift, maker/checker для будущего System MM/увеличения риска и полный неизменяемый admin audit. Матрица ТЗ и UX-аудит находятся в `docs/premarex-v2.1-audit.md`, а экономические и API-решения — в `docs/adr/0001-trading-and-collateral.md` и `docs/api-contract.md`.
+Для открытого пилота требуется отдельное эксплуатационное решение. Оставшиеся ограничения, включая защиту административного аудита от изменения, описаны в матрице релиза. [Матрица ТЗ и UX](docs/premarex-v2.1-audit.md) · [Экономика](docs/adr/0001-trading-and-collateral.md) · [Контракт API](docs/api-contract.md)

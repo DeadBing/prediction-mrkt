@@ -8,7 +8,7 @@ import { predictionMarketApi } from "@/lib/api";
 import { localeTag, pick } from "@/lib/locale";
 import { getServerLocale } from "@/lib/server-locale";
 import type { LeaderboardPeriod } from "@/lib/types";
-import { pageMetadata } from "@/lib/seo";
+import { sitePageMetadata as pageMetadata } from "@/lib/server-page-metadata";
 
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await getServerLocale();
@@ -79,7 +79,7 @@ export default async function LeaderboardPage({ searchParams }: LeaderboardPageP
                 <tr key={entry.handle} className={entry.isCurrentUser ? "current-user-row" : undefined}>
                   <td><strong className="table-rank">{entry.rank.toString().padStart(2, "0")}</strong></td>
                   <td><div className="leader-user"><UserAvatar initials={entry.initials} imageUrl={entry.avatarUrl} size="sm" /><Link href={`/u/${entry.handle}`}><strong>{entry.displayName}</strong><span>@{entry.handle}</span></Link>{entry.isCurrentUser && <em>{pick(locale, "вы", "you")}</em>}</div></td>
-                  <td data-label={pick(locale, "Счёт", "Score")}><strong className="positive">{formatSignedPoints(entry.score, locale)}</strong></td>
+                  <td data-label={pick(locale, "Счёт", "Score")}><strong className={entry.score < 0 ? "negative" : "positive"}>{formatSignedPoints(entry.score, locale)}</strong></td>
                   <td data-label={pick(locale, "Рынков", "Markets")}>{(entry.settledMarkets ?? Math.max(1, Math.round(entry.volume / 10_000))).toLocaleString(localeTag(locale))}</td>
                   <td data-label={pick(locale, "Точность", "Accuracy")}><span className="accuracy-cell"><i style={{ width: `${entry.accuracy}%` }} />{new Intl.NumberFormat(localeTag(locale), { maximumFractionDigits: 1 }).format(entry.accuracy)}%</span></td>
                   <td data-label={pick(locale, "Серия", "Streak")}><span className="streak-cell"><Flame size={15} />{entry.streak.toLocaleString(localeTag(locale))}</span></td>

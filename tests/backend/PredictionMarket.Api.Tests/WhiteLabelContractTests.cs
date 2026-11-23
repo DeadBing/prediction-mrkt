@@ -84,7 +84,7 @@ public sealed class WhiteLabelContractTests
         var result = await WhiteLabelEndpoints.UpdateWhiteLabelAsync(tenant.Id,
             new WhiteLabelUpdateRequest("Partner One", "brand.example.com", WhiteLabelStatus.Active, "en",
                 null, null, null, null),
-            db, Clock, CancellationToken.None);
+            db, Clock, CancellationToken.None, mayPublish: true);
 
         Assert.Equal(204, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
         db.ChangeTracker.Clear();
@@ -104,12 +104,12 @@ public sealed class WhiteLabelContractTests
         var toDraft = await WhiteLabelEndpoints.UpdateWhiteLabelAsync(tenant.Id,
             new WhiteLabelUpdateRequest("Partner One", "brand.example.com", WhiteLabelStatus.Draft, null,
                 null, null, null, null),
-            db, Clock, CancellationToken.None);
+            db, Clock, CancellationToken.None, mayPublish: true);
         Assert.Equal("whitelabel_cannot_return_to_draft", ErrorCode(toDraft));
 
         await Assert.ThrowsAsync<DomainException>(() => WhiteLabelEndpoints.UpdateWhiteLabelAsync(tenant.Id,
             new WhiteLabelUpdateRequest("Partner One", null, WhiteLabelStatus.Active, null, null, null, null, null),
-            db, Clock, CancellationToken.None));
+            db, Clock, CancellationToken.None, mayPublish: true));
 
         db.ChangeTracker.Clear();
         var stored = await db.WhiteLabels.AsNoTracking().SingleAsync();
@@ -128,7 +128,7 @@ public sealed class WhiteLabelContractTests
         var result = await WhiteLabelEndpoints.UpdateWhiteLabelAsync(second.Id,
             new WhiteLabelUpdateRequest("Partner Two", "one.example.com", WhiteLabelStatus.Active, null,
                 null, null, null, null),
-            db, Clock, CancellationToken.None);
+            db, Clock, CancellationToken.None, mayPublish: true);
 
         Assert.Equal("whitelabel_host_taken", ErrorCode(result));
     }
@@ -493,7 +493,7 @@ public sealed class WhiteLabelContractTests
 
         var result = await WhiteLabelEndpoints.UpdateWhiteLabelAsync(tenant.Id,
             new WhiteLabelUpdateRequest("Changed", null, (WhiteLabelStatus)123, null, null, null, null, null),
-            db, Clock, CancellationToken.None);
+            db, Clock, CancellationToken.None, mayPublish: true);
 
         Assert.Equal(400, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
         Assert.Equal("unknown_whitelabel_status", ErrorCode(result));
@@ -536,7 +536,7 @@ public sealed class WhiteLabelContractTests
 
         await Assert.ThrowsAsync<DomainException>(() => WhiteLabelEndpoints.UpdateWhiteLabelAsync(tenant.Id,
             new WhiteLabelUpdateRequest("Partner", null, WhiteLabelStatus.Suspended, null, null, null, null, null),
-            db, Clock, CancellationToken.None));
+            db, Clock, CancellationToken.None, mayPublish: true));
 
         db.ChangeTracker.Clear();
         Assert.Equal(WhiteLabelStatus.Draft, (await db.WhiteLabels.SingleAsync()).Status);

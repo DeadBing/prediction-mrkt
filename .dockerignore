@@ -37,3 +37,8 @@ secrets
 **/*.backup
 **/*.bak
 **/*.sql.gz
+
+**/.local_secrets
+**/.data
+**/test-results
+**/playwright-report

@@ -13,6 +13,7 @@ using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Administration;
 using PredictionMarket.Infrastructure.Persistence;
 using PredictionMarket.Infrastructure.Trading;
+using PredictionMarket.Infrastructure.Safety;
 
 namespace PredictionMarket.Infrastructure.Resolution;
 
@@ -70,7 +71,7 @@ public sealed class EfDisputeWorkflowService(
         if (market is null)
             return Ineligible(marketId, DisputeWorkflowErrors.MarketNotFound);
 
-        var economicGroupIsResolving = true;
+        var groupCanBeDisputed = true;
         if (market.Template is MarketTemplate.EconomicRelease or MarketTemplate.FootballMatch)
         {
             try
@@ -80,14 +81,14 @@ public sealed class EfDisputeWorkflowService(
                 var expected = market.Template == MarketTemplate.FootballMatch
                     ? Enum.GetValues<FootballMatchWinner>().Length
                     : Enum.GetValues<EconomicReleaseVariant>().Length;
-                economicGroupIsResolving = scopeMarketIds.Count == expected &&
-                    await db.Set<Market>().AsNoTracking().CountAsync(
-                        x => scopeMarketIds.Contains(x.Id) && x.Status == MarketStatus.Resolving,
-                        cancellationToken) == scopeMarketIds.Count;
+                var statuses = await db.Set<Market>().AsNoTracking().Where(x => scopeMarketIds.Contains(x.Id))
+                    .Select(x => x.Status).ToArrayAsync(cancellationToken);
+                groupCanBeDisputed = scopeMarketIds.Count == expected && statuses.Length == expected &&
+                    statuses.All(status => IsDisputableGroupStatus(market.Template, status));
             }
             catch (DomainException)
             {
-                economicGroupIsResolving = false;
+                groupCanBeDisputed = false;
             }
         }
 
@@ -114,10 +115,10 @@ public sealed class EfDisputeWorkflowService(
             : await LoadPositivePositionsAsync(account.Id, marketId, false, cancellationToken);
         var (eligibleQuantity, exposureAtoms) = CalculateEligibility(positions);
         var bondAtoms = exposureAtoms > 0 ? MarketDisputeBond.Calculate(exposureAtoms) : 0;
-        var availableAtoms = account?.AvailableAtoms ?? 0;
+        var availableAtoms = account is null ? 0 : account.AvailableAtoms - await DeferredBondAtomsAsync(account.Id, cancellationToken);
 
         string? reason = null;
-        if (market.Status != MarketStatus.Resolving || !economicGroupIsResolving)
+        if (market.Status != MarketStatus.Resolving || !groupCanBeDisputed)
             reason = DisputeWorkflowErrors.MarketNotResolving;
         else if (market.TradingEndedAt is null) reason = DisputeWorkflowErrors.MarketCloseSnapshotUnavailable;
         else if (clock.GetUtcNow() >= challengeEndsAt) reason = DisputeWorkflowErrors.ChallengeWindowClosed;
@@ -155,6 +156,7 @@ public sealed class EfDisputeWorkflowService(
         await using var transaction = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
             : null;
+        var operational = await PlatformSafetyGate.CanProvisionAsync(db, cancellationToken);
         var marketScope = await AcquireMarketScopeAsync(command.MarketId, cancellationToken);
         var market = marketScope?.TargetMarket
             ?? throw Error(DisputeWorkflowErrors.MarketNotFound, "Market was not found.");
@@ -173,10 +175,10 @@ public sealed class EfDisputeWorkflowService(
         }
 
         if (marketScope.IsGroup &&
-            marketScope.Markets.Any(sibling => sibling.Status != MarketStatus.Resolving))
+            marketScope.Markets.Any(sibling => !IsDisputableGroupStatus(market.Template, sibling.Status)))
             throw Error(DisputeWorkflowErrors.MarketNotResolving,
                 market.Template == MarketTemplate.FootballMatch
-                    ? "Every market in the football-match group must remain resolving to submit a dispute."
+                    ? "Each football-match sibling must be resolving or have a terminal payout to submit a dispute."
                     : "Every market in the economic-release group must remain resolving to submit a dispute.");
 
         if (market.Status != MarketStatus.Resolving)
@@ -222,7 +224,7 @@ public sealed class EfDisputeWorkflowService(
             throw Error(DisputeWorkflowErrors.PositivePositionRequired,
                 "A positive position at market close is required to dispute a resolution.");
         var bondAtoms = MarketDisputeBond.Calculate(exposureAtoms);
-        if (wallet.AvailableAtoms < bondAtoms)
+        if (wallet.AvailableAtoms - await DeferredBondAtomsAsync(wallet.Id, cancellationToken) < bondAtoms)
             throw Error(DisputeWorkflowErrors.InsufficientBondBalance,
                 "Available VUSD balance is insufficient for the dispute bond.");
 
@@ -263,22 +265,15 @@ public sealed class EfDisputeWorkflowService(
                 snapshotJson,
                 now,
                 resolution.ChallengeEndsAt);
-            wallet.Reserve(dispute.BondAtoms, now);
+            if (operational) ReserveBond(db, dispute, wallet, now);
+            else dispute.DeferBond();
         }
         catch (DomainException exception)
         {
             throw Error(DisputeWorkflowErrors.InvalidRequest, exception.Message, exception);
         }
 
-        var journal = CreateJournal(
-            LedgerJournalType.DisputeBondReserve,
-            dispute.Id,
-            "reserve",
-            now,
-            (wallet.Id, LedgerBucket.Available, -dispute.BondAtoms),
-            (wallet.Id, LedgerBucket.Reserved, dispute.BondAtoms));
         db.Set<MarketDispute>().Add(dispute);
-        db.Set<LedgerJournal>().Add(journal);
         AddSubmissionOutbox(dispute, now);
 
         try
@@ -314,6 +309,7 @@ public sealed class EfDisputeWorkflowService(
         await using var transaction = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
             : null;
+        var operational = await PlatformSafetyGate.CanProvisionAsync(db, cancellationToken);
         var marketId = await db.Set<MarketDispute>().AsNoTracking()
             .Where(x => x.Id == command.DisputeId)
             .Select(x => (Guid?)x.MarketId)
@@ -343,6 +339,9 @@ public sealed class EfDisputeWorkflowService(
                 "The dispute already has a final operator decision.");
         }
 
+        if (!operational)
+            throw Error("platform_safe_stop", "Dispute bond movement is deferred until platform recovery.");
+
         var treasuryIds = command.Decision == DisputeDecisionKind.Reject
             ? await db.Set<WalletAccount>().AsNoTracking()
                 .Where(x => x.Kind == WalletAccountKind.Treasury)
@@ -371,7 +370,8 @@ public sealed class EfDisputeWorkflowService(
             throw Error(DisputeWorkflowErrors.UserBlocked, "A blocked administrator cannot decide a dispute.");
         if (!AdminActors.IsActivePlatformAdmin(admin))
             throw Error(DisputeWorkflowErrors.AdminRequired, "An administrator is required to decide a dispute.");
-        if (dispute.SubmittedByUserId == command.AdminUserId)
+        if (dispute.SubmittedByUserId == command.AdminUserId || await db.Users.AnyAsync(
+                x => x.Id == dispute.SubmittedByUserId && x.NormalizedEmail == admin.NormalizedEmail, cancellationToken))
             throw Error(DisputeWorkflowErrors.AdminDecisionConflict,
                 "An administrator cannot decide their own dispute.");
 
@@ -442,6 +442,9 @@ public sealed class EfDisputeWorkflowService(
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         return ToResult(dispute);
     }
+
+    private static bool IsDisputableGroupStatus(MarketTemplate template, MarketStatus status) =>
+        status == MarketStatus.Resolving || template == MarketTemplate.FootballMatch && status is (MarketStatus.Settled or MarketStatus.Cancelled);
 
     private async Task<GroupedMarketLockScope?> AcquireMarketScopeAsync(
         Guid marketId,
@@ -618,6 +621,36 @@ public sealed class EfDisputeWorkflowService(
             throw Error(DisputeWorkflowErrors.ExposureOverflow,
                 "Dispute exposure exceeds the supported range.", exception);
         }
+    }
+
+    private Task<long> DeferredBondAtomsAsync(Guid accountId, CancellationToken ct) =>
+        db.Set<MarketDispute>().Where(x => x.AccountId == accountId && x.BondStatus == DisputeBondStatus.AwaitingDeposit)
+            .SumAsync(x => x.BondAtoms, ct);
+
+    // Called under the exclusive safety gate, before trading is re-enabled.
+    internal static async Task ReserveDeferredBondsAsync(PredictionMarketDbContext db, DateTimeOffset now, CancellationToken ct)
+    {
+        var disputes = await db.Set<MarketDispute>().Where(x => x.BondStatus == DisputeBondStatus.AwaitingDeposit)
+            .OrderBy(x => x.AccountId).ThenBy(x => x.Id).ToListAsync(ct);
+        if (disputes.Count == 0) return;
+        var ids = disputes.Select(x => x.AccountId).Distinct().ToArray();
+        var wallets = db.Database.IsNpgsql()
+            ? await db.WalletAccounts.FromSqlInterpolated($"""SELECT * FROM wallet_accounts WHERE "Id" = ANY({ids}) ORDER BY "Id" FOR UPDATE""").ToDictionaryAsync(x => x.Id, ct)
+            : await db.WalletAccounts.Where(x => ids.Contains(x.Id)).ToDictionaryAsync(x => x.Id, ct);
+        foreach (var dispute in disputes)
+        {
+            ReserveBond(db, dispute, wallets[dispute.AccountId], now);
+            dispute.ConfirmDeferredBond();
+            db.OutboxMessages.Add(OutboxMessage.CreateUser("user.dispute-bond-reserved", dispute.SubmittedByUserId,
+                JsonSerializer.Serialize(new { disputeId = dispute.Id, dispute.BondAtoms }, JsonOptions), now));
+        }
+    }
+
+    private static void ReserveBond(PredictionMarketDbContext db, MarketDispute dispute, WalletAccount wallet, DateTimeOffset now)
+    {
+        wallet.Reserve(dispute.BondAtoms, now);
+        db.LedgerJournals.Add(CreateJournal(LedgerJournalType.DisputeBondReserve, dispute.Id, "reserve", now,
+            (wallet.Id, LedgerBucket.Available, -dispute.BondAtoms), (wallet.Id, LedgerBucket.Reserved, dispute.BondAtoms)));
     }
 
     private static LedgerJournal CreateJournal(

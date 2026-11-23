@@ -19,6 +19,14 @@ The public site keeps the Premarex logo, graphite/light palettes, existing font 
 
 ## Content and verification
 
+The portfolio loads recent order history and every active remainder independently. A fill or cancellation refreshes the balance and order rows while preserving the selected tab and any profile draft. A participant can change the password from the portfolio using the current password. The demo never submits credentials.
+
+The ticket keeps the participant’s typed price or quantity while editing. At submission it converts the price to integer atoms and checks the configured tick. A limit sale displays gross proceeds and fees at the same limit price. The available-balance check for a buy uses the maximum reserve. A self-trade prevention result is visible even when another part of the order filled.
+
+The trading clock uses the server snapshot for hydration and checks opening, cut-off, early ending and lifecycle status. Market lifecycle notifications refresh the ticket even while trading is suspended. Wallet updates use the authenticated participant’s private subscription. Market, wallet and reference-price connections carry the current white-label selector through negotiation and WebSocket reconnects. Order book and history reads use the same scope. Reference charts discard responses for previous ranges.
+
+The active white label owns its links, legacy market redirects, page titles, social previews and return link from a missing market. Canonical URLs use the configured site origin. Stored brand images must match the permitted media URL format. An unavailable logo uses the brand initials, and an unavailable favicon uses the site's default. Economic release rules show the published cut-off, and natural market rules retain the published precision of magnitude thresholds.
+
 Onboarding remains before market discovery and preserves the frozen-opening-price comparison, price protection, full/partial/zero execution, the distinction between an order and a trade, winning-contract payout, and fee disclosure. Its shorter copy is bilingual. Login no longer adds a welcome kicker above the form title; all virtual-balance consent and OAuth disclosures remain.
 
 `apps/web/e2e/public-ui.spec.ts` runs through the existing Playwright/CI command. It checks explanation size and panel/document overflow at 320, 390 and 1440 pixels in RU/EN and dark/light, including the platform home, an active market, login and a white-label home. It also checks keyboard entry and mobile search/reset. Existing fee and white-label browser scenarios remain required.

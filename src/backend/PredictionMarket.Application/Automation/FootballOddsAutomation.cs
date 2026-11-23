@@ -30,7 +30,7 @@ public sealed record FootballScoreEntry(
     bool Completed,
     int? HomeScore,
     int? AwayScore,
-    DateTimeOffset? LastUpdate);
+    DateTimeOffset? LastUpdate, DateTimeOffset? Kickoff = null);
 
 public sealed record FootballEventsFetchResult(
     IReadOnlyList<FootballFixtureEntry>? Fixtures,
@@ -317,19 +317,26 @@ public static class FootballMatchResolver
 public static class FootballMatchCopy
 {
     public static string EventTitle(string homeTeam, string awayTeam, string leagueTitle) =>
-        $"{homeTeam} vs {awayTeam} — {leagueTitle}";
+        LimitTitle($"{homeTeam} vs {awayTeam} — {leagueTitle}");
 
     public static string EventDescription(string homeTeam, string awayTeam, string leagueTitle, DateTimeOffset kickoff) =>
         $"Автоматический футбольный матч {homeTeam} — {awayTeam} ({leagueTitle}). Начало {FormatUtc(kickoff)}. " +
         "Ровно один из трёх исходов (хозяева / ничья / гости) разрешается как «да».";
 
-    public static string MarketTitle(FootballMatchWinner variant, string homeTeam, string awayTeam) => variant switch
+    public static string MarketTitle(FootballMatchWinner variant, string homeTeam, string awayTeam) => LimitTitle(variant switch
     {
         FootballMatchWinner.Home => $"Победит ли {homeTeam} в матче с {awayTeam}?",
         FootballMatchWinner.Draw => $"Закончится ли матч {homeTeam} — {awayTeam} вничью?",
         FootballMatchWinner.Away => $"Победит ли {awayTeam} в матче с {homeTeam}?",
         _ => throw new DomainException("Unknown football-match variant.")
-    };
+    });
+
+    private static string LimitTitle(string text)
+    {
+        if (text.Length <= 200) return text;
+        var length = char.IsHighSurrogate(text[198]) ? 198 : 199;
+        return text[..length] + "…";
+    }
 
     public static string MarketRules(FootballMatchWinner variant, string homeTeam, string awayTeam, string leagueTitle,
         DateTimeOffset kickoff, DateTimeOffset tradingClosesAt, DateTimeOffset expectedResolutionAt,
@@ -348,8 +355,9 @@ public static class FootballMatchCopy
         return
             $"Вопрос: {winner}? Лига: {leagueTitle}. Приём ставок до {FormatUtc(tradingClosesAt)} " +
             $"(kickoff {FormatUtc(kickoff)}). Разрешение не раньше {FormatUtc(expectedResolutionAt)} " +
-            "по двум совпавшим чтениям счёта The Odds API. HOME — победа хозяев, DRAW — ничья, AWAY — победа гостей; " +
-            "сравнение голов после завершения матча. Равенство счёта принадлежит DRAW. " +
+            "по счёту за 90 минут с компенсированным временем. Дополнительное время и пенальти исключены. " +
+            "Если источник не указывает счёт за 90 минут или результат недоступен, два разных администратора " +
+            "проверяют официальный протокол для всех трёх рынков. HOME — победа хозяев, DRAW — ничья, AWAY — победа гостей. " +
             "Недоступность, таймаут, порча данных, несовпадение идентичности или расхождение подтверждений " +
             $"остаются повторяемыми и никогда не выбирают победителя автоматически. {probabilityNote} " +
             "После публикации команды, время, лига, тип рынка и исходы не изменяются.";

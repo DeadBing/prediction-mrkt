@@ -492,8 +492,11 @@ public static class TwelveDataTimeSeriesParser
 
     public static TwelveDataTimeSeriesResult ParseExactMinutes(string json, IEnumerable<string> requestedInternalSymbols,
         DateTimeOffset start, DateTimeOffset end) =>
-        Parse(json, requestedInternalSymbols, start, end, MinuteInterval, "1min", requireComplete: true,
-            allowExistingMarketSymbols: false);
+        ParseMinutes(json, requestedInternalSymbols, start, end, requireComplete: true);
+
+    internal static TwelveDataTimeSeriesResult ParseMinutes(string json, IEnumerable<string> symbols,
+        DateTimeOffset start, DateTimeOffset end, bool requireComplete) =>
+        Parse(json, symbols, start, end, MinuteInterval, "1min", requireComplete, allowExistingMarketSymbols: false);
 
     private static TwelveDataTimeSeriesResult Parse(string json, IEnumerable<string> requestedInternalSymbols,
         DateTimeOffset start, DateTimeOffset end, TimeSpan interval, string providerInterval, bool requireComplete,
@@ -733,13 +736,11 @@ public sealed class TwelveDataCreditLimiter
         ValidateCredits(credits);
         var reserveMinute = background ? Math.Min(1, creditsPerMinute) : 0;
         var reserveDaily = background ? Math.Min(creditsPerDay, Math.Max(1, creditsPerDay / 4)) : 0;
-        if (!TryAcquireMinute(credits, reserveMinute, out var retryAfter))
-            return new TwelveDataCreditReservation(false, retryAfter);
-
         if (scopeFactory is null)
-            return TryAcquireDaily(credits, reserveDaily, out retryAfter)
-                ? new TwelveDataCreditReservation(true, TimeSpan.Zero)
-                : new TwelveDataCreditReservation(false, retryAfter);
+        {
+            var acquired = TryAcquire(credits, reserveMinute, reserveDaily, out var retryAfter);
+            return new TwelveDataCreditReservation(acquired, retryAfter);
+        }
 
         await using var scope = scopeFactory.CreateAsyncScope();
         return await scope.ServiceProvider.GetRequiredService<TwelveDataDailyCreditLedger>()
@@ -788,64 +789,10 @@ public sealed class TwelveDataCreditLimiter
         }
     }
 
-    private bool TryAcquireMinute(int credits, int reserveCredits, out TimeSpan retryAfter)
-    {
-        lock (sync)
-        {
-            var now = clock.GetUtcNow();
-            var minute = StartOfMinute(now);
-            if (minute != currentMinute)
-            {
-                currentMinute = minute;
-                minuteCredits = 0;
-            }
-
-            if (minuteCredits + credits > creditsPerMinute - reserveCredits)
-            {
-                retryAfter = currentMinute + TimeSpan.FromMinutes(1) - now;
-                return false;
-            }
-
-            minuteCredits += credits;
-            retryAfter = TimeSpan.Zero;
-            return true;
-        }
-    }
-
-    private bool TryAcquireDaily(int credits, int reserveCredits, out TimeSpan retryAfter)
-    {
-        lock (sync)
-        {
-            var now = clock.GetUtcNow();
-            var day = DateOnly.FromDateTime(now.UtcDateTime);
-            if (day != currentDay)
-            {
-                currentDay = day;
-                dailyCredits = 0;
-            }
-
-            if (dailyCredits + credits > creditsPerDay - reserveCredits)
-            {
-                retryAfter = UntilNextUtcDay(now);
-                return false;
-            }
-
-            dailyCredits += credits;
-            retryAfter = TimeSpan.Zero;
-            return true;
-        }
-    }
-
     private void ValidateCredits(int credits)
     {
         if (credits is <= 0 || credits > creditsPerMinute || credits > creditsPerDay)
             throw new ArgumentOutOfRangeException(nameof(credits));
-    }
-
-    private static TimeSpan UntilNextUtcDay(DateTimeOffset now)
-    {
-        var day = DateOnly.FromDateTime(now.UtcDateTime);
-        return new DateTimeOffset(day.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc)) - now;
     }
 
     private static DateTimeOffset StartOfMinute(DateTimeOffset value) =>

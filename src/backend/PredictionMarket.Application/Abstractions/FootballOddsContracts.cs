@@ -6,6 +6,7 @@ namespace PredictionMarket.Application.Abstractions;
 public interface IFootballOddsProvider
 {
     string Name { get; }
+    bool SuppliesRegulationTimeScores => false;
 
     /// <summary>
     /// Reads the in-season fixture list for one sport key. The Odds API events endpoint is free.
@@ -76,3 +77,19 @@ public sealed record FootballMatchMarketDto(
     int? HomeScore,
     int? AwayScore,
     FootballMatchWinner? Result);
+
+public sealed record FootballProtocolRequest(
+    [property: System.Text.Json.Serialization.JsonRequired] int HomeScore,
+    [property: System.Text.Json.Serialization.JsonRequired] int AwayScore,
+    [property: System.Text.Json.Serialization.JsonRequired] string SourceUrl,
+    Guid? IncidentId = null);
+public sealed record FootballProtocolView(Guid MatchId, string HomeTeam, string AwayTeam, DateTimeOffset CommenceTime,
+    bool CanPropose, bool ReviewsPriorResult, Guid? ProposalId, int? HomeScore, int? AwayScore, string? SourceUrl,
+    Guid? ProposedBy, Guid? ConfirmedBy, Guid? IncidentId = null, Guid? PreviousProtocolId = null);
+
+public interface IFootballProtocolService
+{
+    Task<FootballProtocolView?> GetAsync(Guid marketId, CancellationToken ct);
+    Task<Guid> ProposeAsync(Guid matchId, FootballProtocolRequest request, Guid actor, CancellationToken ct);
+    Task ConfirmAsync(Guid matchId, Guid proposalId, Guid actor, CancellationToken ct);
+}

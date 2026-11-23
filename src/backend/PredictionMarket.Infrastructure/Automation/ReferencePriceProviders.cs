@@ -65,7 +65,7 @@ public sealed class BinanceReferencePriceProvider(HttpClient primaryClient, Http
     {
         try
         {
-            using var response = await client.GetAsync(relativeUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var response = await client.GetAsync(relativeUrl, HttpCompletionOption.ResponseContentRead, cancellationToken);
             if (response.StatusCode is HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
                 return ReferencePriceFetchResult.Retryable($"Binance {confirmationName} returned retryable HTTP {(int)response.StatusCode}.");
             if (!response.IsSuccessStatusCode)

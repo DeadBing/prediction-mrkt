@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { headers } from "next/headers";
 import { HomeContent } from "@/components/home-content";
 import { isLiveApiConfigured, predictionMarketApi } from "@/lib/api";
 import { pick } from "@/lib/locale";
@@ -19,14 +18,8 @@ export async function generateMetadata({ params }: { params: Promise<{ brandId: 
     return { title: pick(locale, "Бренд не найден", "Brand not found"), robots: { index: false, follow: false } };
   }
 
-  const headerStore = await headers();
   return {
-    metadataBase: resolveSiteUrl({
-      configured: process.env.NEXT_PUBLIC_SITE_URL,
-      forwardedHost: headerStore.get("x-forwarded-host"),
-      forwardedProto: headerStore.get("x-forwarded-proto"),
-      host: headerStore.get("host"),
-    }),
+    metadataBase: resolveSiteUrl(process.env.NEXT_PUBLIC_SITE_URL),
     title: { absolute: brand.name },
     applicationName: brand.name,
     openGraph: {

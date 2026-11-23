@@ -32,8 +32,12 @@ export interface AutomaticMarket {
 export interface AutomaticSnapshot {
   revision: number; runtimeEnabled: boolean; canManage: boolean; defaults: AutomaticTradingOptions;
   profiles: AutomaticProfile[]; categories: Array<{ id: string; slug: string; title: string; inheritedOverrides?: AutomaticOverrides | null }>;
-  markets: AutomaticMarket[]; updatedAt: string; centralCeilings?: MmAtomLimits | null;
+  markets: AutomaticMarket[]; updatedAt: string; centralCeilings?: MmAtomLimits | null; lossStops?: AutomaticLossStop[];
 }
+export interface AutomaticLossStop {
+  stopId: string; scope: AutomaticScope; scopeId: string | null; reason: string; triggeredAt: string;
+}
+export type AutomaticLossStopResetRequest = Omit<AutomaticLossStop, "triggeredAt">;
 export interface AutomaticSettingsRequest {
   expectedRevision: number; scope: AutomaticScope; scopeId: string | null; overrides: AutomaticOverrides;
   confirmActivation: boolean; reason: string; otherCostsAtoms?: number;
@@ -59,6 +63,12 @@ export const automaticStatusLabels: Record<string, string> = {
 };
 export const automaticErrorMessages: Record<string, string> = {
   automatic_category_disabled: "Automatic отключён в этой категории.",
+  automatic_market_daily_stop_loss: "Достигнут дневной стоп-лосс Automatic на рынке.",
+  automatic_market_monthly_stop_loss: "Достигнут месячный стоп-лосс Automatic на рынке.",
+  automatic_loss_limit: "Исполнение превысило бы допустимый стоп-лосс Automatic.",
+  automatic_loss_stop_reset_invalid: "Укажите область, срабатывание и причину сброса стоп-лосса.",
+  automatic_loss_stop_changed: "Срабатывание стоп-лосса изменилось. Обновите данные.",
+  automatic_loss_stop_limit_reached: "Дневной или месячный лимит этой области всё ещё достигнут.",
   automatic_category_daily_stop_loss: "Достигнут дневной стоп-лосс Automatic в категории.",
   automatic_category_monthly_stop_loss: "Достигнут месячный стоп-лосс Automatic в категории.",
   automatic_global_daily_stop_loss: "Достигнут глобальный дневной стоп-лосс Automatic.",
@@ -117,7 +127,7 @@ export function automaticFieldText(field: AutomaticField, value: AutomaticTradin
   return String(value);
 }
 export function automaticDraft(overrides: AutomaticOverrides): AutomaticDraft {
-  return Object.fromEntries(["tradingMode", ...automaticFields.map(field => field.key)].map(key => {
+  return Object.fromEntries(["tradingMode", ...automaticFields.map(field => field.key)].filter(key => overrides[key as keyof AutomaticOverrides] != null).map(key => {
     const value = overrides[key as keyof AutomaticOverrides];
     const field = automaticFields.find(candidate => candidate.key === key);
     return [key, value == null ? "" : field ? automaticFieldText(field, value) : String(value)];
@@ -152,7 +162,8 @@ export function automaticOverridesFromDraft(draft: AutomaticDraft): AutomaticOve
   const result: Record<string, number | boolean | string | null> = {};
   for (const field of automaticFields) {
     const raw = draft[field.key]?.trim() ?? "";
-    if (!raw) { result[field.key] = null; continue; }
+    if (draft[field.key] === undefined) { result[field.key] = null; continue; }
+    if (!raw) throw new Error(automaticErrorMessages.automatic_settings_invalid);
     if (field.kind === "boolean") {
       if (raw !== "true" && raw !== "false") throw new Error(automaticErrorMessages.automatic_settings_invalid);
       result[field.key] = raw === "true"; continue;
@@ -160,9 +171,9 @@ export function automaticOverridesFromDraft(draft: AutomaticDraft): AutomaticOve
     if (!/^\d+(?:\.\d{1,6})?$/.test(raw)) throw new Error(automaticErrorMessages.automatic_settings_invalid);
     const number = Number(raw);
     if (field.kind === "atoms" && number > 900_000_000_000) throw new Error(automaticErrorMessages.automatic_settings_invalid);
-    if (field.key === "tradingFeeRate" && !/^\d+(?:\.\d{1,4})?$/.test(raw)) throw new Error(automaticErrorMessages.automatic_settings_invalid);
+    if (field.kind === "percent" && !/^\d+(?:\.\d{1,4})?$/.test(raw)) throw new Error(automaticErrorMessages.automatic_settings_invalid);
     if (!Number.isFinite(number) || (field.min != null && number < field.min) || (field.max != null && number > field.max) || (field.kind === "integer" && !Number.isSafeInteger(number))) throw new Error(automaticErrorMessages.automatic_settings_invalid);
-    result[field.key] = field.kind === "atoms" ? mmVusdToAtoms(raw) : field.kind === "percent" ? number / 100 : number;
+    result[field.key] = field.kind === "atoms" ? mmVusdToAtoms(raw) : field.kind === "percent" ? Math.round(number * 10_000) / 1_000_000 : number;
   }
   const mode = draft.tradingMode;
   if (mode && !automaticModes.some(item => item.value === mode)) throw new Error(automaticErrorMessages.automatic_settings_invalid);

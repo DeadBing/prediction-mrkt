@@ -40,10 +40,11 @@ public static class DependencyInjection
         // not inside EF's execution strategy, which cannot safely replay a user-managed transaction.
         services.AddDbContext<PredictionMarketDbContext>(options => options.UseNpgsql(connectionString));
         services.AddSingleton(TimeProvider.System);
-        services.AddSingleton(LiveReferenceQuoteTransportOptions.Read(configuration));
+        services.AddSingleton(provider => LiveReferenceQuoteTransportOptions.Read(provider.GetRequiredService<IConfiguration>()));
         services.AddSingleton<LiveReferenceQuoteBuffer>();
         services.AddSingleton<OrderMatchingEngine>();
         services.AddScoped<IOrderCommandService, EfOrderCommandService>();
+        services.AddScoped<IOrderPreviewService, EfOrderCommandService>();
         services.AddScoped<ITradingFeeService, EfTradingFeeService>();
         services.AddScoped<IMarketQueryService, EfMarketQueryService>();
         services.AddScoped<IMarketHistoryQueryService, EfMarketHistoryQueryService>();
@@ -62,18 +63,7 @@ public static class DependencyInjection
         services.AddSingleton<IMinioClient>(provider =>
         {
             var settings = provider.GetRequiredService<IConfiguration>();
-            var rawEndpoint = GetRequiredSetting(settings, "Media:Endpoint");
-            if (!Uri.TryCreate(rawEndpoint, UriKind.Absolute, out var endpoint) ||
-                (!string.Equals(endpoint.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
-                 !string.Equals(endpoint.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) ||
-                !string.IsNullOrEmpty(endpoint.UserInfo) ||
-                !string.IsNullOrEmpty(endpoint.Query) ||
-                !string.IsNullOrEmpty(endpoint.Fragment) ||
-                endpoint.AbsolutePath != "/")
-            {
-                throw new InvalidOperationException("Media:Endpoint must be an HTTP(S) origin without credentials, path, query or fragment.");
-            }
-
+            var endpoint = ReadMediaEndpoint(settings);
             return new MinioClient()
                 .WithEndpoint(endpoint.Host, endpoint.Port)
                 .WithCredentials(
@@ -82,13 +72,24 @@ public static class DependencyInjection
                 .WithSSL(string.Equals(endpoint.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
                 .Build();
         });
-        services.AddSingleton<IMediaStorage>(provider => new MinioMediaStorage(
-            provider.GetRequiredService<IMinioClient>(),
-            GetRequiredSetting(provider.GetRequiredService<IConfiguration>(), "Media:Bucket")));
+        services.AddHttpClient(MinioMediaStorage.AnonymousClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+        services.AddSingleton(provider =>
+        {
+            var settings = provider.GetRequiredService<IConfiguration>();
+            return new MinioMediaStorage(provider.GetRequiredService<IMinioClient>(),
+                provider.GetRequiredService<IHttpClientFactory>(), ReadMediaEndpoint(settings),
+                GetRequiredSetting(settings, "Media:Bucket"), settings["Media:PrivateBucket"]?.Trim() ?? "prediction-market-private");
+        });
+        services.AddSingleton<IMediaStorage>(sp => sp.GetRequiredService<MinioMediaStorage>());
+        services.AddSingleton<IPrivateDocumentStorage>(sp => sp.GetRequiredService<MinioMediaStorage>());
+        services.AddSingleton<IBrandMediaMaintenance>(sp => sp.GetRequiredService<MinioMediaStorage>());
         services.AddHttpClient(BinancePrimaryClientName, (provider, client) => ConfigureBinanceClient(
-            provider.GetRequiredService<IConfiguration>(), client, "PriceProvider:BinancePrimaryBaseUrl", "https://api.binance.com"));
+            provider.GetRequiredService<IConfiguration>(), client, "PriceProvider:BinancePrimaryBaseUrl", "https://api.binance.com"))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddHttpClient(BinanceVerificationClientName, (provider, client) => ConfigureBinanceClient(
-            provider.GetRequiredService<IConfiguration>(), client, "PriceProvider:BinanceVerificationBaseUrl", "https://data-api.binance.vision"));
+            provider.GetRequiredService<IConfiguration>(), client, "PriceProvider:BinanceVerificationBaseUrl", "https://data-api.binance.vision"))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddTransient<BinanceReferencePriceProvider>(provider =>
         {
             var factory = provider.GetRequiredService<IHttpClientFactory>();
@@ -121,6 +122,7 @@ public static class DependencyInjection
             provider.GetRequiredService<IHttpClientFactory>().CreateClient(TwelveDataRestClientName),
             twelveDataOptions,
             provider.GetRequiredService<TwelveDataCreditLimiter>()));
+        services.AddSingleton<TwelveDataPeriodStartCache>();
         services.AddScoped<TwelveDataReferencePriceProvider>();
         services.AddScoped<ReferencePriceProviderRouter>(provider =>
         {
@@ -144,9 +146,11 @@ public static class DependencyInjection
         // The economic calendar is served by a self-hosted ForexFactoryScrapper. Both confirmations may point at the
         // same instance, in which case the guarantee is two independent reads rather than two independent hosts.
         services.AddHttpClient(EconomicCalendarPrimaryClientName, (provider, client) => ConfigureCalendarClient(
-            provider.GetRequiredService<IConfiguration>(), client, "EconomicCalendar:PrimaryBaseUrl"));
+            provider.GetRequiredService<IConfiguration>(), client, "EconomicCalendar:PrimaryBaseUrl"))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddHttpClient(EconomicCalendarVerificationClientName, (provider, client) => ConfigureCalendarClient(
-            provider.GetRequiredService<IConfiguration>(), client, "EconomicCalendar:VerificationBaseUrl"));
+            provider.GetRequiredService<IConfiguration>(), client, "EconomicCalendar:VerificationBaseUrl"))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddTransient<ForexFactoryCalendarProvider>(provider =>
         {
             var factory = provider.GetRequiredService<IHttpClientFactory>();
@@ -182,10 +186,12 @@ public static class DependencyInjection
         // independent reads rather than two independent hosts.
         services.AddHttpClient(EarthquakePrimaryClientName, (provider, client) => ConfigureJsonClient(
             provider.GetRequiredService<IConfiguration>(), client, "NaturalEarthquake:PrimaryBaseUrl",
-            "https://earthquake.usgs.gov", "NaturalEarthquake:UserAgent", "NaturalEarthquake:TimeoutSeconds", 30, 48_000_000));
+            "https://earthquake.usgs.gov", "NaturalEarthquake:UserAgent", "NaturalEarthquake:TimeoutSeconds", 30, 48_000_000))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddHttpClient(EarthquakeVerificationClientName, (provider, client) => ConfigureJsonClient(
             provider.GetRequiredService<IConfiguration>(), client, "NaturalEarthquake:VerificationBaseUrl",
-            "https://earthquake.usgs.gov", "NaturalEarthquake:UserAgent", "NaturalEarthquake:TimeoutSeconds", 30, 48_000_000));
+            "https://earthquake.usgs.gov", "NaturalEarthquake:UserAgent", "NaturalEarthquake:TimeoutSeconds", 30, 48_000_000))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddTransient<UsgsEarthquakeProvider>(provider =>
         {
             var factory = provider.GetRequiredService<IHttpClientFactory>();
@@ -205,16 +211,20 @@ public static class DependencyInjection
         });
         services.AddHttpClient(WeatherForecastClientName, (provider, client) => ConfigureJsonClient(
             provider.GetRequiredService<IConfiguration>(), client, "NaturalWeather:ForecastBaseUrl",
-            "https://api.open-meteo.com", "NaturalWeather:UserAgent", "NaturalWeather:TimeoutSeconds", 20, 4_000_000));
+            "https://api.open-meteo.com", "NaturalWeather:UserAgent", "NaturalWeather:TimeoutSeconds", 20, 4_000_000))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddHttpClient(WeatherEnsembleClientName, (provider, client) => ConfigureJsonClient(
             provider.GetRequiredService<IConfiguration>(), client, "NaturalWeather:EnsembleBaseUrl",
-            "https://ensemble-api.open-meteo.com", "NaturalWeather:UserAgent", "NaturalWeather:TimeoutSeconds", 20, 8_000_000));
+            "https://ensemble-api.open-meteo.com", "NaturalWeather:UserAgent", "NaturalWeather:TimeoutSeconds", 20, 8_000_000))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddHttpClient(WeatherSettlementPrimaryClientName, (provider, client) => ConfigureJsonClient(
             provider.GetRequiredService<IConfiguration>(), client, "NaturalWeather:SettlementBaseUrl",
-            "https://historical-forecast-api.open-meteo.com", "NaturalWeather:UserAgent", "NaturalWeather:TimeoutSeconds", 20, 4_000_000));
+            "https://historical-forecast-api.open-meteo.com", "NaturalWeather:UserAgent", "NaturalWeather:TimeoutSeconds", 20, 4_000_000))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddHttpClient(WeatherSettlementVerificationClientName, (provider, client) => ConfigureJsonClient(
             provider.GetRequiredService<IConfiguration>(), client, "NaturalWeather:SettlementVerificationBaseUrl",
-            "https://historical-forecast-api.open-meteo.com", "NaturalWeather:UserAgent", "NaturalWeather:TimeoutSeconds", 20, 4_000_000));
+            "https://historical-forecast-api.open-meteo.com", "NaturalWeather:UserAgent", "NaturalWeather:TimeoutSeconds", 20, 4_000_000))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddTransient<OpenMeteoWeatherProvider>(provider =>
         {
             var factory = provider.GetRequiredService<IHttpClientFactory>();
@@ -243,7 +253,8 @@ public static class DependencyInjection
         services.AddHttpClient(FootballOddsClientName, (provider, client) => ConfigureJsonClient(
             provider.GetRequiredService<IConfiguration>(), client, "FootballOdds:BaseUrl",
             "https://api.the-odds-api.com/v4", "FootballOdds:UserAgent", "FootballOdds:TimeoutSeconds", 20, 4_000_000))
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RemoveAllLoggers();
         services.AddTransient<OddsApiFootballOddsProvider>(provider =>
             new OddsApiFootballOddsProvider(
                 provider.GetRequiredService<IHttpClientFactory>().CreateClient(FootballOddsClientName),
@@ -262,7 +273,9 @@ public static class DependencyInjection
                     ? provider.GetRequiredService<OddsApiFootballOddsProvider>()
                     : throw new InvalidOperationException("FootballOdds:Mode must be Mock or OddsApi.");
         });
-        services.AddScoped<IFootballOddsAutomationService, EfFootballOddsAutomationService>();
+        services.AddScoped<EfFootballOddsAutomationService>();
+        services.AddScoped<IFootballOddsAutomationService>(sp => sp.GetRequiredService<EfFootballOddsAutomationService>());
+        services.AddScoped<IFootballProtocolService>(sp => sp.GetRequiredService<EfFootballOddsAutomationService>());
     }
 
     private static void ConfigureJsonClient(
@@ -287,6 +300,15 @@ public static class DependencyInjection
         client.MaxResponseContentBufferSize = maximumResponseBytes;
         client.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
         client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+    }
+
+    private static Uri ReadMediaEndpoint(IConfiguration settings)
+    {
+        var rawEndpoint = GetRequiredSetting(settings, "Media:Endpoint");
+        if (!Uri.TryCreate(rawEndpoint, UriKind.Absolute, out var endpoint) || endpoint.Scheme is not ("http" or "https") ||
+            endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 || endpoint.AbsolutePath != "/")
+            throw new InvalidOperationException("Media:Endpoint must be an HTTP(S) origin without credentials, path, query or fragment.");
+        return endpoint;
     }
 
     private static string GetRequiredSetting(IConfiguration configuration, string name)

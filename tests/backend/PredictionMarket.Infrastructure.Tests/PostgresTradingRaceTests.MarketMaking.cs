@@ -39,6 +39,9 @@ public sealed partial class PostgresTradingRaceTests
         Assert.True((await Maker(db, clock).RefreshMarketAsync(seed.MarketId)).Refreshed);
         Assert.Equal(3, (await db.Orders.AsNoTracking().SingleAsync(x => x.Id == placed.OrderId)).RemainingQuantity);
         Assert.Equal(10_200, await db.Fills.SumAsync(x => x.GrossAtoms));
+        Assert.False(await db.Orders.AnyAsync(o => o.MarketId == order.MarketId && o.OutcomeId == order.OutcomeId &&
+            o.Side == OrderSide.Sell && o.Source == OrderSource.MarketMaker && o.LimitPriceAtoms <= order.LimitPriceAtoms &&
+            (o.Status == OrderStatus.Open || o.Status == OrderStatus.PartiallyFilled)));
         await AssertBalancedJournalsAsync(db);
     }
 

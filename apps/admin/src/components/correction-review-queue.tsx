@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAdminI18n } from "@/i18n/provider";
 import { AdminClientApiError, confirmResolutionCorrection, rejectResolutionCorrection } from "@/lib/admin-client-api";
-import { getCurrentAdmin } from "@/lib/auth-api";
+import { useAdminSession } from "./admin-shell";
+import { isPublicSourceUrl } from "@/lib/source-url";
 import type { ResolutionCorrectionSummary } from "@/lib/admin-types";
 import { formatNumber, formatVusdFromAtoms } from "@/lib/format";
 import { Icon } from "./icon";
@@ -33,26 +34,13 @@ export function CorrectionReviewQueue({
   const [pending, setPending] = useState<{ id: string; action: "confirm" | "reject" } | null>(null);
   const [feedback, setFeedback] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
-  const [currentAdminId, setCurrentAdminId] = useState<string | null>(null);
-  const [identityState, setIdentityState] = useState<"loading" | "ready" | "error">(mockMode ? "ready" : "loading");
-
-  useEffect(() => setCorrections(initialCorrections), [initialCorrections]);
-  useEffect(() => {
-    if (mockMode) {
-      setIdentityState("ready");
-      return;
-    }
-    let cancelled = false;
-    void getCurrentAdmin().then((admin) => {
-      if (!cancelled) {
-        setCurrentAdminId(admin.id);
-        setIdentityState("ready");
-      }
-    }).catch(() => {
-      if (!cancelled) setIdentityState("error");
-    });
-    return () => { cancelled = true; };
-  }, [mockMode]);
+  const currentAdminId = useAdminSession()?.id ?? null;
+  const identityState = mockMode || currentAdminId ? "ready" : "error";
+  const [previousCorrections, setPreviousCorrections] = useState(initialCorrections);
+  if (previousCorrections !== initialCorrections) {
+    setPreviousCorrections(initialCorrections);
+    setCorrections(initialCorrections);
+  }
 
   const decide = async (correction: ResolutionCorrectionSummary, action: "confirm" | "reject") => {
     const confirmed = window.confirm(t(action === "confirm"
@@ -121,7 +109,7 @@ export function CorrectionReviewQueue({
                   <td><div className="correction-reference"><Link href={`/markets/${correction.marketId}`}>{t("Рынок")} · {correction.marketId}</Link><small>{t("Инцидент")} · {correction.incidentId}</small><small>{t("Baseline")} · {correction.baselineResolutionId}</small></div></td>
                   <td><strong>{t(correction.method === "Void" ? "Void рынка" : "Победивший исход")}</strong><small className="table-subline">{correction.winningOutcomeId ?? t("Равный payout всем исходам")}</small></td>
                   <td><div className="correction-payouts">{correction.payouts.map((payout) => <span key={payout.outcomeId}><code>{payout.outcomeId.slice(0, 8)}</code><strong>{formatVusdFromAtoms(payout.payoutAtoms, false, locale)}</strong></span>)}</div></td>
-                  <td><div className="correction-evidence"><p>{correction.reason}</p><details><summary>{t("JSON evidence")}</summary><pre>{prettyJson(correction.evidenceJson)}</pre></details>{correction.sourceUrl ? <a href={correction.sourceUrl} target="_blank" rel="noreferrer">{t("Открыть источник")} <Icon name="external" width={12} height={12} /></a> : null}</div></td>
+                  <td><div className="correction-evidence"><p>{correction.reason}</p><details><summary>{t("JSON evidence")}</summary><pre>{prettyJson(correction.evidenceJson)}</pre></details>{isPublicSourceUrl(correction.sourceUrl) ? <a href={correction.sourceUrl} target="_blank" rel="noreferrer">{t("Открыть источник")} <Icon name="external" width={12} height={12} /></a> : null}</div></td>
                   <td><strong><code>{correction.proposedByUserId}</code></strong><small className="table-subline"><LocalDateTime value={correction.proposedAt} /></small></td>
                   <td><div className="correction-actions"><button className="button button--primary" type="button" onClick={() => void decide(correction, "confirm")} disabled={pending !== null || isOwnProposal || isIdentityPending} title={confirmTitle}>{isPending && pending.action === "confirm" ? <span className="button-spinner" /> : <Icon name="check" width={13} height={13} />} {t("Подтвердить")}</button><button className="button button--danger" type="button" onClick={() => void decide(correction, "reject")} disabled={pending !== null}>{isPending && pending.action === "reject" ? <span className="button-spinner" /> : <Icon name="x" width={13} height={13} />} {t("Отклонить")}</button>{isOwnProposal ? <small className="table-subline">{t("Автор proposal не может подтвердить его сам")}</small> : null}{rowError ? <small className="inline-feedback inline-feedback--error" role="alert">{rowError}</small> : null}</div></td>
                 </tr>

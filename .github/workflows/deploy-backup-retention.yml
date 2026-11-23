@@ -1,0 +1,36 @@
+name: Pre-migration backup retention
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prediction-market-backup-retention
+  cancel-in-progress: false
+
+jobs:
+  retain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure SSH
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          VPS_SSH_HOST: ${{ vars.VPS_SSH_HOST || secrets.VPS_SSH_HOST }}
+          VPS_SSH_PORT: ${{ vars.VPS_SSH_PORT || '22' }}
+        run: bash scripts/configure-deploy-ssh.sh
+      - name: Check archives on the database host
+        run: |
+          ssh premarex-production '
+            set -eu
+            directory=/opt/prediction-market/artifacts/deploy-backups
+            [ -d "$directory" ] || exit 0
+            instances=$(docker ps --quiet --filter label=com.docker.compose.project=prediction-market --filter label=com.docker.compose.service=postgres)
+            set -- $instances
+            [ "$#" = 1 ] || { echo "Expected one running PostgreSQL service." >&2; exit 1; }
+            exec python3 - "$directory" docker exec -i "$1" pg_restore --exit-on-error --file=/dev/null
+          ' < scripts/retain-deploy-backups.py

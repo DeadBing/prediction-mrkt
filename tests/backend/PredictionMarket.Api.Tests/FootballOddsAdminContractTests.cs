@@ -2,12 +2,16 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using PredictionMarket.Api;
+using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Application.Automation;
 using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Domain.Trading;
+using PredictionMarket.Infrastructure;
 using PredictionMarket.Infrastructure.Persistence;
 
 namespace PredictionMarket.Api.Tests;
@@ -132,6 +136,7 @@ public sealed class FootballOddsAdminContractTests
 
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(ConflictValue(result)));
         Assert.Equal("football_match_group_resolution_required", json.RootElement.GetProperty("error").GetString());
+        Assert.Contains("официальный протокол", json.RootElement.GetProperty("detail").GetString(), StringComparison.Ordinal);
         Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
     }
 
@@ -240,6 +245,66 @@ public sealed class FootballOddsAdminContractTests
         market.CompleteClosing(Kickoff);
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
+    }
+
+    [Theory]
+    [InlineData("""{"homeScore":0,"sourceUrl":"https://league.example/report"}""")]
+    [InlineData("""{"awayScore":0,"sourceUrl":"https://league.example/report"}""")]
+    [InlineData("""{"homeScore":0,"awayScore":0}""")]
+    public void A_missing_official_score_or_source_fails_binding_instead_of_defaulting_to_a_draw(string body)
+    {
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<FootballProtocolRequest>(body, JsonSerializerOptions.Web));
+        var scoreless = JsonSerializer.Deserialize<FootballProtocolRequest>(
+            """{"homeScore":0,"awayScore":0,"sourceUrl":"https://league.example/report"}""", JsonSerializerOptions.Web);
+        Assert.Equal(new FootballProtocolRequest(0, 0, "https://league.example/report"), scoreless);
+    }
+
+    [Fact]
+    public async Task Historical_provider_credentials_are_redacted_in_public_and_admin_reads_without_rewriting_evidence()
+    {
+        await using var db = CreateDb();
+        var (matchId, _) = await SeedMatchWithMarketsAsync(db, FootballMatchStatus.AwaitingScore);
+        const string oldKey = "retired-symbolic-credential";
+        var url = $"https://api.the-odds-api.com/v4/sports/test/scores?daysFrom=1&apiKey={oldKey}&eventIds=match";
+        var evidence = JsonSerializer.Serialize(new { PreviousObservation = new { PrimarySourceUrl = url }, Keys = new[] { new { apiKey = oldKey } } });
+        var match = await db.FootballMatches.SingleAsync(m => m.Id == matchId);
+        match.RecordScore(2, 1, url, url, Kickoff.AddHours(2));
+        match.ScheduleRetry($"Request to {url} failed", Kickoff.AddHours(3), Kickoff.AddHours(2));
+        var state = FootballOddsSyncState.Create("mock", Now);
+        state.RecordFailure($"Request to {url} failed", Now, TimeSpan.FromMinutes(30));
+        db.FootballOddsSyncStates.Add(state);
+        var market = await db.Markets.Include(m => m.Outcomes).FirstAsync();
+        market.BeginClosing(Kickoff);
+        market.CompleteClosing(Kickoff);
+        market.BeginResolving(Kickoff.AddHours(2));
+        var outcomes = market.Outcomes.OrderBy(o => o.SortOrder).ToArray();
+        var resolution = MarketResolution.Propose(market.Id, ResolutionMethod.OddsApiScores, outcomes[0].Id,
+            Guid.NewGuid(), evidence, url, Kickoff.AddHours(2));
+        resolution.AddPayout(outcomes[0].Id, MarketConstants.PayoutAtoms);
+        resolution.AddPayout(outcomes[1].Id, 0);
+        resolution.Confirm(Kickoff.AddHours(2));
+        db.MarketResolutions.Add(resolution);
+        await db.SaveChangesAsync();
+
+        var admin = await AdminReadEndpoints.LoadFootballOddsAsync(db, null, 100, default);
+        Assert.DoesNotContain(oldKey, JsonSerializer.Serialize(admin));
+        var configuration = new ConfigurationBuilder().Build();
+        var services = new ServiceCollection().AddSingleton<IConfiguration>(configuration)
+            .AddLogging().AddSingleton(TimeProvider.System).AddPredictionMarketInfrastructure(configuration).AddSingleton(db);
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var protocolView = await scope.ServiceProvider.GetRequiredService<IFootballProtocolService>().GetAsync(market.Id, default);
+        var protocolJson = JsonSerializer.SerializeToElement(protocolView, JsonSerializerOptions.Web);
+        Assert.False(protocolJson.GetProperty("reviewsPriorResult").GetBoolean());
+        Assert.Equal(matchId, protocolJson.GetProperty("matchId").GetGuid());
+        var detail = await scope.ServiceProvider.GetRequiredService<IMarketQueryService>().GetMarketAsync(market.Id);
+        Assert.DoesNotContain(oldKey, detail!.Resolution!.SourceUrl!);
+        using var safeEvidence = JsonDocument.Parse(detail.Resolution.EvidenceJson);
+        Assert.Contains("apiKey=[redacted]&eventIds=match", safeEvidence.RootElement
+            .GetProperty("PreviousObservation").GetProperty("PrimarySourceUrl").GetString());
+        Assert.Equal("[redacted]", safeEvidence.RootElement.GetProperty("Keys")[0].GetProperty("apiKey").GetString());
+        Assert.Equal(evidence, await db.MarketResolutions.AsNoTracking().Select(r => r.EvidenceJson).SingleAsync());
+        Assert.Equal(url, await db.FootballMatches.AsNoTracking().Select(m => m.SourceUrl).SingleAsync());
     }
 
     private static async Task<(Guid MatchId, Guid PredictionEventId)> SeedMatchWithMarketsAsync(

@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Application.Automation;
 using PredictionMarket.Application.Trading;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Resolution;
@@ -9,12 +11,12 @@ using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Infrastructure.Markets;
 
-internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimeProvider? timeProvider = null) : IMarketQueryService
+internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimeProvider? timeProvider = null, IConfiguration? configuration = null) : IMarketQueryService
 {
     private static readonly TimeSpan PriceChangeWindow = TimeSpan.FromHours(24);
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
 
-    public async Task<IReadOnlyList<MarketSummaryDto>> GetMarketsAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<MarketSummaryDto>> GetMarketsAsync(CancellationToken cancellationToken = default, Guid? whiteLabelId = null)
     {
         var discoverableStatuses = new[]
         {
@@ -25,7 +27,13 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
         };
         // Automatic Forex markets overlap for a day, month, and year. Keep every non-terminal
         // market discoverable even after newer hourly rows push it past the recent-page limit.
-        var activeIds = await db.Markets.AsNoTracking()
+        var visible = db.Markets.AsNoTracking();
+        if (whiteLabelId is { } brand)
+        {
+            var hidden = MarketCatalogVisibility.HiddenEventIds(db, brand);
+            visible = visible.Where(x => !hidden.Contains(x.EventId));
+        }
+        var activeIds = await visible
             .Where(x => discoverableStatuses.Contains(x.Status))
             .OrderBy(x => x.ClosesAt)
             .ThenByDescending(x => x.CreatedAt)
@@ -33,7 +41,7 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
             .Take(500)
             .ToListAsync(cancellationToken);
         var pendingCapacity = Math.Max(0, 500 - activeIds.Count);
-        var pendingIds = await db.Markets.AsNoTracking()
+        var pendingIds = await visible
             .Where(x => x.Status == MarketStatus.Closed || x.Status == MarketStatus.Resolving ||
                         x.Status == MarketStatus.Settling)
             .OrderByDescending(x => x.ClosesAt)
@@ -41,7 +49,7 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
             .Select(x => x.Id)
             .Take(pendingCapacity)
             .ToListAsync(cancellationToken);
-        var terminalIds = await db.Markets.AsNoTracking()
+        var terminalIds = await visible
             .Where(x => x.Status == MarketStatus.Settled || x.Status == MarketStatus.Cancelled)
             .OrderByDescending(x => x.CreatedAt)
             .Select(x => x.Id)
@@ -134,11 +142,26 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
                                            Count = marketAccounts.Select(account => account.OwnerUserId).Distinct().Count()
                                        })
             .ToDictionaryAsync(x => x.MarketId, x => x.Count, cancellationToken);
-        // MVP history is intentionally bounded by the local play-money deployment. Loading the selected markets' fills once
-        // keeps volume, unique-trader counts and per-market recent trades mutually consistent without N+1 queries.
-        var fills = await db.Fills.AsNoTracking().Where(x => ids.Contains(x.MarketId))
-            .Select(x => new { x.Id, x.MarketId, x.OutcomeId, x.BuyerAccountId, x.SellerAccountId, x.PriceAtoms, x.Quantity, x.GrossAtoms, x.CreatedAt, x.MatchSequence, x.ExecutionIndex })
+        var volumes = await db.Fills.AsNoTracking().Where(x => ids.Contains(x.MarketId))
+            .GroupBy(x => x.MarketId).Select(g => new { MarketId = g.Key, Total = g.Sum(x => x.GrossAtoms),
+                Day = g.Sum(x => x.CreatedAt > dayAgo && x.CreatedAt <= readAt ? x.GrossAtoms : 0L) })
+            .ToDictionaryAsync(x => x.MarketId, cancellationToken);
+        var latestFirst = db.Fills.AsNoTracking().OrderByDescending(x => x.CreatedAt)
+            .ThenByDescending(x => x.MatchSequence).ThenByDescending(x => x.ExecutionIndex).ThenByDescending(x => x.Id);
+        var fills = await (from m in db.Markets.AsNoTracking() where ids.Contains(m.Id)
+                           from f in latestFirst.Where(x => x.MarketId == m.Id).Take(20)
+                           select new { f.Id, f.MarketId, f.OutcomeId, f.PriceAtoms, f.Quantity, f.CreatedAt, f.MatchSequence, f.ExecutionIndex })
             .ToListAsync(cancellationToken);
+        var prices = await (from o in db.Outcomes.AsNoTracking()
+                            join m in db.Markets on o.MarketId equals m.Id
+                            where ids.Contains(m.Id)
+                            let start = m.OpensAt > dayAgo ? m.OpensAt : dayAgo
+                            select new { o.Id,
+                                Last = latestFirst.Where(f => f.OutcomeId == o.Id).Select(f => (int?)f.PriceAtoms).FirstOrDefault(),
+                                WindowLast = latestFirst.Where(f => f.OutcomeId == o.Id && f.CreatedAt > start && f.CreatedAt <= readAt)
+                                    .Select(f => (int?)f.PriceAtoms).FirstOrDefault(),
+                                Reference = latestFirst.Where(f => f.OutcomeId == o.Id && f.CreatedAt <= start)
+                                    .Select(f => (int?)f.PriceAtoms).FirstOrDefault() }).ToDictionaryAsync(x => x.Id, cancellationToken);
         var resolutions = await db.MarketResolutions.AsNoTracking().Include(x => x.Payouts)
             .Where(x => ids.Contains(x.MarketId)).ToListAsync(cancellationToken);
         var corrections = await db.Set<ResolutionCorrection>().AsNoTracking().Include(x => x.Payouts)
@@ -219,7 +242,7 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
             var books = marketOutcomes.Select(outcome =>
             {
                 var outcomeOrders = marketOrders.Where(x => x.OutcomeId == outcome.Id).ToArray();
-                var last = marketFills.FirstOrDefault(x => x.OutcomeId == outcome.Id);
+                var ticks = prices[outcome.Id];
                 var directBestAsk = outcomeOrders.Where(x => x.Side == OrderSide.Sell).Select(x => (int?)x.LimitPriceAtoms).Min();
                 int? impliedBestAsk = null;
                 if (MarketConstants.SupportsParticipantMint(market.Template, marketOutcomes.Length))
@@ -235,24 +258,20 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
                     : directBestAsk ?? impliedBestAsk;
                 // Price change counts trades only: a quote moving without a trade is not a change in the traded price.
                 int? priceChange = null;
-                var latestInPeriod = hasChangePeriod
-                    ? marketFills.FirstOrDefault(x => x.OutcomeId == outcome.Id && x.CreatedAt > changeSince && x.CreatedAt <= readAt)
-                    : null;
-                if (latestInPeriod is not null)
+                if (hasChangePeriod && ticks.WindowLast is { } latest)
                 {
-                    var reference = marketFills.FirstOrDefault(x => x.OutcomeId == outcome.Id && x.CreatedAt <= changeSince)?.PriceAtoms
-                        ?? outcome.InitialProbabilityBps * MarketConstants.PayoutAtoms / MarketConstants.ProbabilityBasisPoints;
-                    priceChange = latestInPeriod.PriceAtoms - reference;
+                    var reference = ticks.Reference ?? outcome.InitialProbabilityBps * MarketConstants.PayoutAtoms / MarketConstants.ProbabilityBasisPoints;
+                    priceChange = latest - reference;
                 }
                 return new OutcomeBookDto(outcome.Id, outcome.Slug, outcome.Title, outcome.SortOrder, outcome.InitialProbabilityBps,
                     outcomeOrders.Where(x => x.Side == OrderSide.Buy).Select(x => (int?)x.LimitPriceAtoms).Max(),
                     executableBestAsk,
-                    last?.PriceAtoms,
+                    ticks.Last,
                     priceChange);
             }).ToArray();
-            var volume = marketFills.Aggregate(0L, (total, fill) => checked(total + fill.GrossAtoms));
-            var volume24h = marketFills.Where(fill => fill.CreatedAt > dayAgo && fill.CreatedAt <= readAt)
-                .Aggregate(0L, (total, fill) => checked(total + fill.GrossAtoms));
+            var totals = volumes.GetValueOrDefault(market.Id);
+            var volume = totals?.Total ?? 0;
+            var volume24h = totals?.Day ?? 0;
             var traders = participantCounts.GetValueOrDefault(market.Id);
             var liquidity = marketOrders.Aggregate(0L, (total, resting) =>
                 checked(total + checked(resting.Remaining * (long)resting.LimitPriceAtoms)));
@@ -278,8 +297,8 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
                     .OrderBy(payout => outcomeSortOrders.GetValueOrDefault(payout.OutcomeId, int.MaxValue))
                     .ThenBy(payout => payout.OutcomeId)
                     .ToArray(),
-                correction?.EvidenceJson ?? resolution.EvidenceJson,
-                correction is null ? resolution.SourceUrl : correction.SourceUrl,
+                FootballEvidenceRedaction.Json(correction?.EvidenceJson ?? resolution.EvidenceJson),
+                FootballEvidenceRedaction.Text(correction is null ? resolution.SourceUrl : correction.SourceUrl),
                 correction?.ProposedAt ?? resolution.ProposedAt,
                 correction?.ConfirmedAt ?? resolution.ConfirmedAt,
                 disputeStatus,
@@ -302,8 +321,10 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
                 ? footballProjection.ToDto()
                 : null;
             var automatic = AutomaticMarketPolicy.Resolve(automaticBaseline, automaticProfiles, marketCategories.GetValueOrDefault(market.Id), market.Id);
+            automatic = AutomaticMarketPolicy.ForOutcomeCount(automatic, books.Length);
             SmartMmQuoteDto? smartQuote = null;
-            if (automatic.Options.TradingMode == "Automatic" && automaticStates.TryGetValue(market.Id, out var state))
+            if (configuration?.GetValue<bool>("AutomaticMarketMaking:Enabled") == true && automatic.Options.TradingMode == "Automatic" &&
+                automatic.Options.AutomaticEnabled && automaticStates.TryGetValue(market.Id, out var state))
             {
                 var yesPrice = (int)Math.Round(10000 * LmsrQuoteEngine.YesProbability(state.B,
                     state.InitialYesPriceBps, state.NetYesContracts, state.NetNoContracts));
@@ -321,7 +342,7 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
                 automatic.Options.TradingMode == "ClassicMm" ? 100 : automatic.Options.MinimumOrderAtoms,
                 automatic.Options.TradingMode == "ClassicMm" ? MarketConstants.MaxUserOrderNotionalAtoms : automatic.Options.MaximumOrderAtoms,
                 automatic.Options.TradingMode == "ClassicMm" ? 1 : automatic.Options.PriceTickAtoms, smartQuote,
-                volume24h, hasChangePeriod ? changeSince : null);
+                volume24h, hasChangePeriod ? changeSince : null, market.TradingEndedAt);
         }).ToArray();
     }
 

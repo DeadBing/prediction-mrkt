@@ -60,7 +60,11 @@ def build_day(year: int, month: int, day: int) -> dict[str, object]:
 
 
 class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
+    protocol_version = "HTTP/1.0"
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(5)
 
     def log_message(self, format: str, *args: object) -> None:
         sys.stderr.write("%s - %s\n" % (self.address_string(), format % args))
@@ -94,7 +98,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    bind = os.environ.get("BIND", "0.0.0.0")
+    bind = os.environ.get("BIND", "127.0.0.1")
     port = int(os.environ.get("PORT", "5000"))
     server = ThreadingHTTPServer((bind, port), Handler)
     actual_port = server.server_address[1]

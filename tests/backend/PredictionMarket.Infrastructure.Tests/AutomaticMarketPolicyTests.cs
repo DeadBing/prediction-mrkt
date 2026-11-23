@@ -13,6 +13,22 @@ public sealed class AutomaticMarketPolicyTests
     private static readonly DateTimeOffset Now = new(2026, 11, 4, 12, 0, 0, TimeSpan.Zero);
 
     [Fact]
+    public void Equal_explicit_loss_limits_keep_their_respective_scopes()
+    {
+        var category = Guid.NewGuid(); var market = Guid.NewGuid();
+        var defaults = new AutomaticTradingOptions { DailyStopLossAtoms = 100, MonthlyStopLossAtoms = 1000 };
+        var categorySettings = AutomaticTradingProfile.Create("Category", category);
+        categorySettings.Update("""{"dailyStopLossAtoms":100}""", 1, Now);
+        var marketSettings = AutomaticTradingProfile.Create("Market", market);
+        marketSettings.Update("""{"monthlyStopLossAtoms":1000}""", 1, Now);
+        var policy = AutomaticMarketPolicy.Resolve(defaults, [categorySettings, marketSettings], category, market);
+        Assert.True(policy.CategoryDailyStopConfigured);
+        Assert.False(policy.CategoryMonthlyStopConfigured);
+        Assert.False(policy.MarketDailyStopConfigured);
+        Assert.True(policy.MarketMonthlyStopConfigured);
+    }
+
+    [Fact]
     public void Lmsr_b_must_fit_the_persisted_decimal_scale_without_silent_rounding()
     {
         AutomaticMarketPolicy.Validate(new() { LmsrB = 200.123456m });

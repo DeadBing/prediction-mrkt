@@ -86,7 +86,7 @@ SeriesKey     = crypto-hourly:{SYMBOL}
 
 Each window owns its own `PredictionEvent` with `Grouping = None`, so an event always means one question and its market is surfaced directly. The retained daily container `crypto-hourly-{yyyyMMdd}` is no longer created; existing rows keep it and keep reading as individual markets.
 
-Provisioning is idempotent through database checks, unique job/market relationships, transactions, and advisory locks. The provisioning and maintenance loops use independent v2 locks while both take the shared v1 compatibility lock; an old worker's exclusive v1 lock therefore cannot overlap them during rolling deployment. If either worker loop dies unexpectedly, supervision stops the sibling and surfaces the failure instead of leaving a silent half-worker.
+Provisioning is idempotent through database checks, unique job/market relationships, transactions, and advisory locks. Each database mutation takes its cycle’s v2 transaction advisory lock and the shared v1 compatibility lock. External reads run with the pooled connection released. A legacy worker that acquires the exclusive v1 lock during a provider read excludes the later write. The next cycle rechecks job identity, market state, and time under lock. Disabling either family stops that family’s new openings and resolutions. Existing order expiration, staged closing and terminal job bookkeeping still run. If either worker loop dies unexpectedly, supervision stops the sibling and surfaces the failure instead of leaving a silent half-worker.
 
 ## Legacy cutover
 
@@ -117,4 +117,4 @@ At minimum, preserve these suites when changing this contract:
 
 New time behavior requires tests immediately before, exactly at, and immediately after the boundary. Slow provider I/O, retries, restart/idempotency, existing rows, and rolling-deploy overlap must be considered explicitly.
 
-Current coverage gaps are not evidence of correctness: there is no dedicated test for worker-loop scheduling/supervision, `ResolveDueMarketsAsync` retry orchestration, or old/new worker overlap on the v1/v2 advisory-lock compatibility protocol. A change touching those paths must add the missing focused PostgreSQL/integration coverage.
+The PostgreSQL race suite also starts a legacy v1 writer during a blocked strike read and checks that the new worker releases its connection, defers persistence, and creates the market after the legacy transaction ends.

@@ -1,5 +1,5 @@
 export type ClientUser = {
-  id: string; accountId: string; loginAccountId?: string; whiteLabelId?: string; whiteLabelName?: string;
+  id: string; accountId: string; loginAccountId?: string | null; loginAccountBlocked?: boolean | null; whiteLabelId?: string; whiteLabelName?: string;
   displayName: string; email: string; role: "User" | "Admin";
   passwordLoginEnabled: boolean; status: string; country: string | null; phone: string | null;
   isPartner: boolean; partnerSince: string | null; note: string | null; revision: number;

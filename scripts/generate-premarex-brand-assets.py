@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
+import subprocess
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
@@ -11,8 +13,23 @@ ROOT = Path(__file__).resolve().parents[1]
 WEB_PUBLIC = ROOT / "apps/web/public"
 WEB_APP = ROOT / "apps/web/app"
 ADMIN_APP = ROOT / "apps/admin/src/app"
-INTER_BOLD = Path("/usr/share/fonts/truetype/macos/Inter-Bold.ttf")
-INTER_SEMIBOLD = Path("/usr/share/fonts/truetype/macos/Inter-SemiBold.ttf")
+def font_path(style: str) -> Path:
+    override = os.environ.get(f"PREMAREX_INTER_{style.upper()}")
+    if override:
+        return Path(override)
+    name = f"Inter-{style}.ttf"
+    for folder in (Path.home() / "Library/Fonts", Path("/Library/Fonts"), Path("/usr/share/fonts/truetype/inter")):
+        if (folder / name).is_file():
+            return folder / name
+    try:
+        family, filename = subprocess.check_output(["fc-match", "-f", "%{family}\n%{file}", f"Inter:style={style}"], text=True).splitlines()
+        if "Inter" in family and Path(filename).is_file():
+            return Path(filename)
+    except (FileNotFoundError, ValueError, subprocess.CalledProcessError):
+        pass
+    raise SystemExit(f"Set PREMAREX_INTER_{style.upper()} to the installed Inter {style} font.")
+
+
 
 LIME = (201, 255, 101, 255)
 DARK = (10, 16, 5, 255)
@@ -108,9 +125,9 @@ def generate_social_preview(path: Path) -> None:
     image.alpha_composite(mark, (96, 168))
 
     draw = ImageDraw.Draw(image)
-    title_font = ImageFont.truetype(str(INTER_BOLD), 92)
-    tag_font = ImageFont.truetype(str(INTER_SEMIBOLD), 28)
-    domain_font = ImageFont.truetype(str(INTER_SEMIBOLD), 22)
+    title_font = ImageFont.truetype(str(font_path("Bold")), 92)
+    tag_font = ImageFont.truetype(str(font_path("SemiBold")), 28)
+    domain_font = ImageFont.truetype(str(font_path("SemiBold")), 22)
     draw.text((280, 188), "Premarex", font=title_font, fill=(241, 244, 237, 255))
     draw.text((280, 300), "Automatic prediction markets", font=tag_font, fill=MUTED)
     draw.text((96, 540), "premarex.com", font=domain_font, fill=LIME)

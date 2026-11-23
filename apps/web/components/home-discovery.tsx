@@ -65,7 +65,7 @@ export function HomeDiscovery({ categories, markets, events, liveMode, children 
     ["volume", t("По объёму торгов", "Trading volume")],
     ["closing", t("Скоро закроются", "Closing soon")],
   ] as const;
-  const locationLabel = family === "natural_weather" ? t("Город", "City") : category === "natural" && family === "all" ? t("Место", "Location") : t("Страна", "Country");
+  const locationLabel = category === "sports" ? t("Лига", "League") : family === "natural_weather" ? t("Город", "City") : category === "natural" && family === "all" ? t("Место", "Location") : t("Страна", "Country");
   const showSubrow = category === "natural" || locations.length > 0 || hasFilters;
 
   return (
@@ -120,7 +120,7 @@ export function HomeDiscovery({ categories, markets, events, liveMode, children 
             <label className="discovery-location">
               <span className="sr-only">{locationLabel}</span>
               <select value={location} onChange={(event) => setFilters({ ...filters, location: event.target.value })}>
-                <option value="all">{family === "natural_weather" ? t("Все города", "All cities") : category === "natural" && family === "all" ? t("Все места", "All locations") : t("Все страны", "All countries")}</option>
+                <option value="all">{category === "sports" ? t("Все лиги", "All leagues") : family === "natural_weather" ? t("Все города", "All cities") : category === "natural" && family === "all" ? t("Все места", "All locations") : t("Все страны", "All countries")}</option>
                 {locations.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
               </select>
             </label>

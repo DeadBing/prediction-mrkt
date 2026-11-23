@@ -67,7 +67,7 @@ internal sealed class NaturalEarthquakeObservationConfiguration : IEntityTypeCon
         b.Property(x => x.CountryCode).HasMaxLength(NaturalMarketLimits.MaximumCountryCodeLength).IsRequired();
         b.Property(x => x.Place).HasMaxLength(NaturalMarketLimits.MaximumPlaceLength);
         b.Property(x => x.GeoVersion).HasMaxLength(NaturalMarketLimits.MaximumGeoVersionLength).IsRequired();
-        b.Property(x => x.Magnitude).HasPrecision(5, 2);
+        b.Property(x => x.Magnitude).HasColumnType("numeric");
         b.Property(x => x.Latitude).HasPrecision(9, 6);
         b.Property(x => x.Longitude).HasPrecision(9, 6);
         b.Property(x => x.DepthKm).HasPrecision(9, 3);
@@ -98,7 +98,7 @@ internal sealed class NaturalEarthquakeIngestionConfiguration : IEntityTypeConfi
         b.Property(x => x.Provider).HasMaxLength(NaturalMarketLimits.MaximumProviderLength).IsRequired();
         b.Property(x => x.GeoVersion).HasMaxLength(NaturalMarketLimits.MaximumGeoVersionLength).IsRequired();
         b.Property(x => x.LastError).HasMaxLength(NaturalMarketLimits.MaximumErrorLength);
-        b.Property(x => x.MinimumMagnitude).HasPrecision(5, 2);
+        b.Property(x => x.MinimumMagnitude).HasColumnType("numeric");
         // A different boundary dataset or magnitude filter is a different ingestion, never a reuse of this one.
         b.HasIndex(x => new { x.Provider, x.WindowStart, x.GeoVersion, x.MinimumMagnitude }).IsUnique();
         b.HasIndex(x => new { x.Provider, x.CompletedAt });
@@ -139,8 +139,8 @@ internal sealed class NaturalEarthquakeOccurrenceConfiguration : IEntityTypeConf
         b.Property(x => x.CountThresholdSource).HasConversion<string>().HasMaxLength(30).IsRequired();
         b.Property(x => x.Status).HasConversion<string>().HasMaxLength(30).IsRequired();
         b.Property(x => x.GeoVersion).HasMaxLength(NaturalMarketLimits.MaximumGeoVersionLength).IsRequired();
-        b.Property(x => x.MinimumMagnitude).HasPrecision(5, 2);
-        b.Property(x => x.ObservedMaximumMagnitude).HasPrecision(5, 2);
+        b.Property(x => x.MinimumMagnitude).HasColumnType("numeric");
+        b.Property(x => x.ObservedMaximumMagnitude).HasColumnType("numeric");
         b.Property(x => x.MonthlyMaximumMagnitudesJson).HasColumnType("jsonb").IsRequired();
         b.Property(x => x.MonthlyCountsJson).HasColumnType("jsonb").IsRequired();
         b.Property(x => x.EvidenceJson).HasColumnType("jsonb");

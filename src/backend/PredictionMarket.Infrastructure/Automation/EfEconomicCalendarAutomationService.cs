@@ -547,7 +547,18 @@ internal sealed class EfEconomicCalendarAutomationService(
             .Select(order => new { order.Id, order.AccountId })
             .ToListAsync(cancellationToken);
 
-        foreach (var order in orders) await orderCommands.ExpireAsync(order.AccountId, order.Id, cancellationToken);
+        List<Exception>? expirationErrors = null;
+        foreach (var order in orders)
+        {
+            try { await orderCommands.ExpireAsync(order.AccountId, order.Id, cancellationToken); }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                (expirationErrors ??= []).Add(exception);
+                db.ChangeTracker.Clear();
+            }
+        }
+        if (expirationErrors is not null)
+            throw new AggregateException("Economic-release order expirations will retry.", expirationErrors);
 
         // Complete all siblings together only after the active-order predicate has been rechecked while every market
         // is locked. This is also the retry path after a previous expiration failure.
@@ -961,6 +972,10 @@ internal sealed class EfEconomicCalendarAutomationService(
                     "Economic release {ReleaseId} resolved against the frozen previous value {Frozen}; the provider now reports {Observed}.",
                     release.Id, previous, release.ObservedPreviousValueNum);
 
+            var resolutionMarketIds = markets.Select(x => x.Id).ToArray();
+            var groupOutcomes = await db.Outcomes.Where(x => resolutionMarketIds.Contains(x.MarketId))
+                .OrderBy(x => x.SortOrder).ToListAsync(cancellationToken);
+            now = clock.GetUtcNow().ToUniversalTime();
             var evidenceJson = JsonSerializer.Serialize(new
             {
                 Provider = release.Provider,
@@ -994,8 +1009,7 @@ internal sealed class EfEconomicCalendarAutomationService(
             foreach (var link in links)
             {
                 var market = markets.Single(candidate => candidate.Id == link.MarketId);
-                var outcomes = await db.Outcomes.Where(x => x.MarketId == market.Id).OrderBy(x => x.SortOrder)
-                    .ToListAsync(cancellationToken);
+                var outcomes = groupOutcomes.Where(x => x.MarketId == market.Id).ToList();
                 if (outcomes.Count != 2 || outcomes.All(x => x.Slug != "yes") || outcomes.All(x => x.Slug != "no"))
                     throw new DomainException("An economic-release market must expose exactly the yes and no outcomes.");
                 var winner = link.Variant == winningVariant

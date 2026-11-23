@@ -1,4 +1,4 @@
-import { automaticErrorMessages, automaticProfile, resolveAutomaticOptions, type AutomaticFundingRequest, type AutomaticHistoryPage, type AutomaticMarket, type AutomaticSettingsRequest, type AutomaticSnapshot, type AutomaticTradingOptions } from "./automatic-market-making.ts";
+import { automaticErrorMessages, automaticProfile, resolveAutomaticOptions, type AutomaticFundingRequest, type AutomaticHistoryPage, type AutomaticLossStopResetRequest, type AutomaticMarket, type AutomaticSettingsRequest, type AutomaticSnapshot, type AutomaticTradingOptions } from "./automatic-market-making.ts";
 
 const fundingOperations = new WeakMap<AutomaticSnapshot, Map<string, string>>();
 function carryFunding(source: AutomaticSnapshot, result: AutomaticSnapshot): AutomaticSnapshot {
@@ -32,7 +32,7 @@ export function createMockAutomaticSnapshot(now = new Date().toISOString()): Aut
     yesPriceAtoms: 5_000, noPriceAtoms: 5_000, yesContracts: 0, noContracts: 0, resultYesAtoms: 0, resultNoAtoms: 0, blockers: [],
     fundedCapitalAtoms: 0, hasOpenMmPositions: false,
   }));
-  return recalculate({ revision: 0, runtimeEnabled: true, canManage: true, defaults, profiles: [], categories, markets, updatedAt: now,
+  return recalculate({ revision: 0, runtimeEnabled: true, canManage: true, defaults, profiles: [], categories, markets, updatedAt: now, lossStops: [],
     centralCeilings: { capitalAtoms: 5_000_000, globalRiskLimitAtoms: 2_000_000, eventRiskLimitAtoms: 500_000, dailyVolumeLimitAtoms: 10_000_000, monthlyVolumeLimitAtoms: 100_000_000, maxOrderSizeAtoms: 100_000, dailyStopLossAtoms: 300_000, monthlyStopLossAtoms: 1_000_000 } });
 }
 function recalculate(snapshot: AutomaticSnapshot): AutomaticSnapshot {
@@ -42,12 +42,25 @@ function recalculate(snapshot: AutomaticSnapshot): AutomaticSnapshot {
     const effective = resolveAutomaticOptions(snapshot, "Market", market.marketId);
     const automatic = effective.tradingMode === "Automatic" && effective.automaticEnabled;
     const blockers = automatic && market.fundedCapitalAtoms === 0 ? ["automatic_capital_required"] : [];
+    if (automatic) for (const stop of snapshot.lossStops ?? []) {
+      if (stop.scope === "Global" || stop.scope === "Category" && stop.scopeId === market.categoryId ||
+          stop.scope === "Market" && stop.scopeId === market.marketId) blockers.push(stop.reason);
+    }
     return { ...market, effective,
       netCompanyPnlAtoms: market.realizedPnlAtoms + market.feesEarnedAtoms - market.otherCostsAtoms,
       worstCaseCompanyPnlAtoms: Math.min(market.resultYesAtoms, market.resultNoAtoms) + market.feesEarnedAtoms - market.otherCostsAtoms,
       tradingMode: effective.tradingMode,
       mmStatus: automatic ? blockers.length ? "RiskLimited" : "Active" : "Disabled", blockers };
   }) };
+}
+export function applyMockAutomaticLossStopReset(snapshot: AutomaticSnapshot, request: AutomaticLossStopResetRequest): AutomaticSnapshot {
+  if (!snapshot.canManage) throw new Error(automaticErrorMessages.automatic_super_admin_required);
+  if (request.reason.trim().length < 5 || request.reason.trim().length > 1000)
+    throw new Error(automaticErrorMessages.automatic_loss_stop_reset_invalid);
+  const stops = snapshot.lossStops ?? [];
+  const stop = stops.find(item => item.scope === request.scope && item.scopeId === request.scopeId);
+  if (!stop || stop.stopId !== request.stopId) throw new Error(automaticErrorMessages.automatic_loss_stop_changed);
+  return carryFunding(snapshot, recalculate({ ...snapshot, lossStops: stops.filter(item => item !== stop), updatedAt: new Date().toISOString() }));
 }
 export function applyMockAutomaticSettings(snapshot: AutomaticSnapshot, input: AutomaticSettingsRequest): AutomaticSnapshot {
   if (!snapshot.canManage) throw new Error(automaticErrorMessages.automatic_super_admin_required);

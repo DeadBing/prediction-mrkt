@@ -13,6 +13,90 @@ namespace PredictionMarket.Api.Tests;
 
 public sealed partial class UserAdministrationTests
 {
+    [Fact]
+    public async Task Client_and_admin_uploads_share_one_document_quota_under_concurrency()
+    {
+        await using var host = await Host.CreateAsync(postgres: true);
+        if (host is null) return;
+        var user = await host.SeedUserAsync();
+        var admin = await host.SeedUserAsync(admin: true);
+        using var owner = host.Client();
+        using var operatorClient = host.Client();
+        await LoginAsync(owner, user.Email);
+        await LoginAsync(operatorClient, admin.Email);
+
+        await using var scope = host.Factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+        var now = DateTimeOffset.UtcNow;
+        var bytes = Encoding.ASCII.GetBytes("%PDF-1.4\nTest document\n%%EOF");
+        db.VerificationDocuments.AddRange(Enumerable.Range(1, 19).Select(i =>
+            VerificationDocument.Submit(user.Id, DocumentType.Passport, $"TEST-{i:D4}", "GB", "identity.pdf",
+                "application/pdf", bytes, null, now)));
+        await db.SaveChangesAsync();
+
+        using var ownerForm = NewForm("TEST-0020");
+        using var adminForm = NewForm("TEST-0021");
+        adminForm.Add(new StringContent(user.Id.ToString()), "userId");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = timeout.Token;
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await db.Database.SqlQuery<Guid>(
+            $"""SELECT "Id" AS "Value" FROM users WHERE "Id" = {user.Id} FOR UPDATE""").SingleAsync(ct);
+        var ownerUpload = owner.PostAsync("/api/account/verification", ownerForm, ct);
+        var adminUpload = operatorClient.PostAsync($"{Clients}/documents", adminForm, ct);
+
+        await using var monitor = host.Factory.Services.CreateAsyncScope();
+        var observer = monitor.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+        while (await observer.Database.SqlQueryRaw<int>("""
+            SELECT count(*)::int AS "Value" FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'
+            """).SingleAsync(ct) < 2)
+            await Task.Delay(25, ct);
+
+        await tx.CommitAsync(ct);
+        using var first = await ownerUpload;
+        using var second = await adminUpload;
+        Assert.Contains(HttpStatusCode.OK, new[] { first.StatusCode, second.StatusCode });
+        Assert.Contains(HttpStatusCode.TooManyRequests, new[] { first.StatusCode, second.StatusCode });
+        Assert.Equal(20, await db.VerificationDocuments.CountAsync(x => x.UserId == user.Id, ct));
+        Assert.Equal(1, await db.OutboxMessages.CountAsync(x => x.Type == "client.operation" ||
+            x.Type == "admin.client-operation", ct));
+
+        MultipartFormDataContent NewForm(string number) => new()
+        {
+            { new StringContent("Passport"), "type" }, { new StringContent(number), "number" }, { new StringContent("GB"), "country" },
+            { new ByteArrayContent(bytes), "file", "identity.pdf" }
+        };
+    }
+
+    [Fact]
+    public async Task Legacy_client_uploads_keep_their_actor_and_cannot_push_operator_actions_out_of_the_audit_window()
+    {
+        await using var host = await Host.CreateAsync(postgres: true);
+        if (host is null) return;
+        var admin = await host.SeedUserAsync(superAdmin: true);
+        var customer = await host.SeedUserAsync();
+        var now = DateTimeOffset.UtcNow;
+        var action = AdminActionAudit.Administration(admin.Id, "category", Guid.NewGuid(), "create", "absent", "published", now);
+        await host.WithDbAsync(db =>
+        {
+            db.OutboxMessages.Add(action);
+            for (var i = 1; i <= 205; i++)
+            {
+                var at = now.AddMilliseconds(i);
+                var payload = System.Text.Json.JsonSerializer.Serialize(new { actorId = customer.Id, entityType = "client-operation",
+                    entityId = Guid.NewGuid(), action = "document-upload", before = "None", after = "Pending", reason = "Document submitted", timestamp = at });
+                db.OutboxMessages.Add(PredictionMarket.Domain.Integration.OutboxMessage.CreateSystem("admin.client-operation", payload, at));
+            }
+            return Task.CompletedTask;
+        });
+        using var reader = host.Client();
+        await LoginAsync(reader, admin.Email);
+        var audit = await JsonOk(await reader.GetAsync("/api/admin/audit"));
+        Assert.Contains(audit.EnumerateArray(), row => row.GetProperty("id").GetGuid() == action.Id && row.GetProperty("actorType").GetString() == "admin");
+        Assert.Equal(20, audit.EnumerateArray().Count(row => row.GetProperty("actorType").GetString() == "client"));
+    }
+
     private const string Clients = "/api/admin/clients";
     private static async Task<JsonElement> JsonOk(HttpResponseMessage response)
     {
@@ -79,7 +163,9 @@ public sealed partial class UserAdministrationTests
         var created = await JsonOk(await owner.PostAsync("/api/account/verification", form)); var id = created.GetProperty("id").GetGuid();
         Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/account/verification/{id}/file")).StatusCode);
         var file = await client.GetAsync($"{Clients}/documents/{id}/file"); Assert.Equal(HttpStatusCode.OK, file.StatusCode);
-        Assert.Equal("no-store", file.Headers.CacheControl?.ToString()); Assert.Equal("attachment", file.Content.Headers.ContentDisposition?.DispositionType);
+        Assert.True(file.Headers.CacheControl?.NoStore);
+        Assert.True(file.Headers.CacheControl?.Private);
+        Assert.Equal("attachment", file.Content.Headers.ContentDisposition?.DispositionType);
         var review = new { status = "Approved", reason = "Identity document checked", revision = 0 };
         await JsonOk(await client.PostAsJsonAsync($"{Clients}/documents/{id}/review", review));
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync($"{Clients}/documents/{id}/review", review)).StatusCode);
@@ -113,6 +199,11 @@ public sealed partial class UserAdministrationTests
         await JsonOk(await client.PostAsJsonAsync($"{Clients}/support/{id}/messages", reply));
         await JsonOk(await client.PostAsJsonAsync($"{Clients}/support/{id}/messages", reply));
         var detail = await JsonOk(await owner.GetAsync($"/api/account/support/{id}"));
+        Assert.False(detail.GetProperty("conversation").TryGetProperty("managerId", out _));
+        Assert.All(detail.GetProperty("messages").EnumerateArray(), msg => {
+            Assert.False(msg.TryGetProperty("authorId", out _));
+            Assert.False(msg.TryGetProperty("idempotencyKey", out _));
+        });
         Assert.Equal(2, detail.GetProperty("messages").GetArrayLength()); Assert.Equal(user.Id, detail.GetProperty("conversation").GetProperty("userId").GetGuid());
         await JsonOk(await client.PostAsJsonAsync($"{Clients}/support/{id}/close", new { status = "Closed", reason = "Question fully answered", revision = detail.GetProperty("conversation").GetProperty("revision").GetInt64() }));
         Assert.Equal(HttpStatusCode.BadRequest, (await owner.PostAsJsonAsync($"/api/account/support/{id}/messages", new { text = "Again", idempotencyKey = "after-close-1" })).StatusCode);

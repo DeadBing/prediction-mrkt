@@ -9,10 +9,10 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test:e2e": "playwright test",
-    "test": "node --experimental-strip-types src/lib/mm-state.test.mjs && node --experimental-strip-types src/lib/market-making.test.mjs && node --experimental-strip-types src/lib/automatic-market-making.test.mjs && node --experimental-strip-types src/lib/trading-fees.test.mjs && node --experimental-strip-types src/lib/client-operations.test.mjs"
+    "test": "node --experimental-strip-types src/lib/mm-state.test.mjs && node --experimental-strip-types src/lib/market-making.test.mjs && node --experimental-strip-types src/lib/automatic-market-making.test.mjs && node --experimental-strip-types src/lib/trading-fees.test.mjs && node --experimental-strip-types src/lib/client-operations.test.mjs && node --experimental-strip-types src/i18n/core.test.mjs"
   },
   "dependencies": {
-    "next": ">=15.0.0 <17.0.0",
+    "next": "^16.4.6",
     "react": ">=19.0.0 <20.0.0",
     "react-dom": ">=19.0.0 <20.0.0"
   },

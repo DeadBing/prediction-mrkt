@@ -23,7 +23,7 @@ import {
   type ReferencePricePoint,
   type ReferencePriceSymbol,
 } from "../lib/reference-price";
-import { createConnection } from "../lib/realtime";
+import { createConnection, useRealtimeWhiteLabel } from "../lib/realtime";
 import type { MarketSummary } from "../lib/types";
 
 export type { HourlyReferenceSeries, HourlyReferenceState };
@@ -52,6 +52,7 @@ export function useHourlyReference(
   markets: MarketSummary[],
   options: { liveMode: boolean },
 ): Record<string, HourlyReferenceSeries> {
+  const whiteLabel = useRealtimeWhiteLabel();
   const { liveMode } = options;
   const [stored, setStored] = useState<Record<string, HourlyReferenceEntry>>({});
   const [clock, setClock] = useState<number | null>(null);
@@ -155,7 +156,7 @@ export function useHourlyReference(
       }
       const symbols = [...new Set(forex.filter((target) => target.realtime).map((target) => target.symbol))];
       if (symbols.length > 0) {
-        const connection: HubConnection = createConnection();
+        const connection: HubConnection = createConnection(whiteLabel);
         const onEvent = (event: unknown) => {
           const symbol = realtimeReferencePriceSymbol((event as { symbol?: string } | null)?.symbol);
           if (!symbol || !symbols.includes(symbol)) return;
@@ -195,7 +196,7 @@ export function useHourlyReference(
       clearInterval(timer);
       cleanups.forEach((cleanup) => cleanup());
     };
-  }, [signature, liveMode]);
+  }, [signature, liveMode, whiteLabel]);
 
   return useMemo(() => {
     const result: Record<string, HourlyReferenceSeries> = {};

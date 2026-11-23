@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { buyReserveAtoms, currentPositionCostAtoms, estimateFeeExecution, maximumTradingFeeAtoms, positionCostAtoms, quantityWithinBuyBudget, tradingFeeAtoms } from "./trading-fees";
-import { effectiveOrderRules, normalizeOrderPrice, orderRuleError, protectedOrderPrice } from "./order-rules";
+import { buyReserveAtoms, currentPositionCostAtoms, estimateFeeExecution, limitPriceFeeAtoms, maximumTradingFeeAtoms, positionCostAtoms, quantityWithinBuyBudget, tradingFeeAtoms } from "./trading-fees";
+import { effectiveOrderRules, normalizeOrderPrice, orderRuleError, ticketNumber, protectedOrderPrice } from "./order-rules";
 
 const fees = { profileId: null, revision: 1, takerFeeRate: 0.04, makerFeeRate: 0 };
 assert.equal(tradingFeeAtoms(100, 5_000, 0.04), 10_000);
@@ -58,3 +58,10 @@ assert.equal(protectedOrderPrice(5075, 200, 100, "buy"), 0.52);
 assert.equal(protectedOrderPrice(5025, 200, 100, "sell"), 0.49);
 assert.equal(protectedOrderPrice(9835, 200, 100, "buy"), 0.99);
 assert.equal(protectedOrderPrice(165, 200, 100, "sell"), 0.01);
+
+assert.equal(2_000 - limitPriceFeeAtoms(10, 200, { ...simple, makerFeeRate: 0.04 }), 1_920);
+assert.equal(ticketNumber("0,1234", 4), 0.1234);
+assert.equal(ticketNumber("0.", 4), 0);
+assert.equal(ticketNumber("12", 0), 12);
+for (const invalid of ["", "1.5", "-2", "1e3"]) assert.equal(ticketNumber(invalid, 0), 0);
+assert.equal(ticketNumber("0.12345", 4), 0);

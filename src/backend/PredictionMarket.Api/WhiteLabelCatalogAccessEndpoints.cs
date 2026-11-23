@@ -44,7 +44,7 @@ public static partial class WhiteLabelEndpoints
         if (!scope.IsSuperAdmin && (request.Status != current.Status || !string.Equals(requestedHost, current.Host, StringComparison.Ordinal)))
             return Results.Json(new { error = "whitelabel_publication_super_admin_only" }, statusCode: StatusCodes.Status403Forbidden);
         var result = await next(context);
-        if (request.Status == WhiteLabelStatus.Suspended && current.Status != WhiteLabelStatus.Suspended)
+        if (result is IStatusCodeHttpResult { StatusCode: >= 200 and < 300 } && request.Status == WhiteLabelStatus.Suspended && current.Status != WhiteLabelStatus.Suspended)
             await CancelOrdersBestEffortAsync(http);
         return result;
     }
@@ -52,7 +52,7 @@ public static partial class WhiteLabelEndpoints
     public static async ValueTask<object?> CancelOrdersAfterDeactivation(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
         var result = await next(context);
-        await CancelOrdersBestEffortAsync(context.HttpContext);
+        if (result is IStatusCodeHttpResult { StatusCode: >= 200 and < 300 }) await CancelOrdersBestEffortAsync(context.HttpContext);
         return result;
     }
 

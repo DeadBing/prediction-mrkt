@@ -59,7 +59,6 @@ public static class AdminReadEndpoints
             var user = await db.Users.FromSqlRaw(BlockUserLockSql, id)
                 .SingleOrDefaultAsync(ct);
             if (user is null || !AdminScope.From(principal).Covers(user.WhiteLabelId)) return Results.NotFound();
-            if (user.Role == UserRole.Admin) return Results.Conflict(new { error = "admin_cannot_be_blocked" });
             var beforeBlocked = user.IsBlocked;
             var now = clock.GetUtcNow();
             user.Block(now);
@@ -97,7 +96,37 @@ public static class AdminReadEndpoints
             return Results.Ok(new { user.Id, user.IsBlocked });
         }).RequirePermission(AdminPermissions.UsersManage).RequireAntiforgery();
 
+        admin.MapPost("/accounts/{id:guid}/block", (Guid id, AdminActionRequest request, HttpContext http,
+            PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct) => SetAccountBlockedAsync(id, true, request, http, db, clock, ct))
+            .RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
+        admin.MapPost("/accounts/{id:guid}/unblock", (Guid id, AdminActionRequest request, HttpContext http,
+            PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct) => SetAccountBlockedAsync(id, false, request, http, db, clock, ct))
+            .RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
         return endpoints;
+    }
+
+    private static async Task<IResult> SetAccountBlockedAsync(Guid id, bool blocked, AdminActionRequest request, HttpContext http,
+        PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
+    {
+        if (!AdminActionAudit.TryNormalizeReason(request.Reason, out var reason)) return Results.BadRequest(new { error = "admin_reason_required" });
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var account = db.Database.IsNpgsql() ? await db.Accounts.FromSqlInterpolated($"""SELECT * FROM accounts WHERE "Id" = {id} FOR UPDATE""").SingleOrDefaultAsync(ct)
+            : await db.Accounts.SingleOrDefaultAsync(x => x.Id == id, ct);
+        if (account is null) return Results.NotFound();
+        var before = account.IsBlocked;
+        var now = clock.GetUtcNow();
+        if (blocked) account.Block(now); else account.Unblock(now);
+        if (blocked)
+        {
+            var sessions = await db.ClientSessions.Where(s => s.RevokedAt == null && db.Users.Any(u => u.Id == s.UserId && u.AccountId == id)).ToListAsync(ct);
+            foreach (var session in sessions) session.Revoke(now);
+        }
+        db.OutboxMessages.Add(PredictionMarket.Domain.Integration.OutboxMessage.CreateSystem("admin.account-access", System.Text.Json.JsonSerializer.Serialize(new {
+            actorId = http.User.GetUserId(), entityType = "login-account", entityId = id, action = blocked ? "block" : "unblock", reason,
+            before = before ? "blocked" : "active", after = blocked ? "blocked" : "active", timestamp = now }), now));
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return Results.Ok(new { account.Id, account.IsBlocked });
     }
 
     private static async Task<IResult> GetDashboardAsync(
@@ -196,7 +225,7 @@ public static class AdminReadEndpoints
         IConfiguration configuration,
         CancellationToken ct) =>
         BuildMarketMonitorAsync(id, openOrdersPage ?? 1, openOrdersPageSize ?? 50, db, configuration, ct,
-            AdminScope.From(principal).ClientFilter(null));
+            AdminScope.From(principal).ClientFilter(null), AdminScope.From(principal).Has(AdminPermissions.PlatformMarketMaking));
 
     internal static Task<IResult> GetMarketMonitorAsync(
         Guid id,
@@ -221,7 +250,7 @@ public static class AdminReadEndpoints
         PredictionMarketDbContext db,
         IConfiguration configuration,
         CancellationToken ct,
-        Guid? identifiedWhiteLabelId = null)
+        Guid? identifiedWhiteLabelId = null, bool mayReadMarketMaking = true)
     {
         await using var snapshotTransaction = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct)
@@ -304,16 +333,17 @@ public static class AdminReadEndpoints
         {
             if (!accounts.TryGetValue(accountId, out var account)) return null;
             var user = account.OwnerUserId is Guid userId ? userRows.GetValueOrDefault(userId) : null;
+            if ((identifiedWhiteLabelId.HasValue || !mayReadMarketMaking) && user is null) return null;
             return new AdminActorRow(account.Id, account.Kind.ToString(), account.Name, user);
         }
 
         static string ActorLabel(AdminActorRow? actor, string fallback) =>
             actor?.User?.DisplayName ?? actor?.AccountName ?? fallback;
-        var config = await db.MarketMakerConfigs.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == id, ct);
-        var state = await db.MarketMakerStates.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == id, ct);
+        var config = identifiedWhiteLabelId.HasValue || !mayReadMarketMaking ? null : await db.MarketMakerConfigs.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == id, ct);
+        var state = !mayReadMarketMaking || identifiedWhiteLabelId.HasValue ? null : await db.MarketMakerStates.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == id, ct);
         var collateral = await db.MarketCollaterals.AsNoTracking().SingleOrDefaultAsync(x => x.MarketId == id, ct);
         var mmWallet = config is null ? null : await db.WalletAccounts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == config.SystemAccountId, ct);
-        var eligibleSystemAccounts = await db.WalletAccounts.AsNoTracking().Where(x => x.Kind == WalletAccountKind.SystemMarketMaker)
+        var eligibleSystemAccounts = await db.WalletAccounts.AsNoTracking().Where(x => mayReadMarketMaking && !identifiedWhiteLabelId.HasValue && x.Kind == WalletAccountKind.SystemMarketMaker)
             .OrderBy(x => x.CreatedAt).Select(x => new { x.Id, x.Name, x.AvailableAtoms, x.ReservedAtoms }).ToListAsync(ct);
         var mmPositions = config is null ? [] : await db.Positions.AsNoTracking()
             .Where(x => x.AccountId == config.SystemAccountId && outcomes.Select(o => o.Id).Contains(x.OutcomeId)).ToListAsync(ct);
@@ -359,9 +389,9 @@ public static class AdminReadEndpoints
                     order.FilledQuantity,
                     RemainingQuantity = order.Quantity - order.FilledQuantity,
                     order.CreatedAt,
-                    AccountId = actor?.AccountId ?? order.AccountId,
-                    AccountKind = actor?.AccountKind ?? "Unknown",
-                    AccountName = actor?.AccountName ?? "Unknown account",
+                    AccountId = actor?.AccountId,
+                    AccountKind = actor?.AccountKind ?? "ExternalParticipant",
+                    AccountName = actor?.AccountName,
                     User = actor?.User
                 };
             }).ToArray(),
@@ -393,8 +423,8 @@ public static class AdminReadEndpoints
                     fill.SellerFeeProfileId, fill.SellerFeeProfileRevision, fill.SellerFeeModel, fill.SellerAppliedFeeRate,
                     MakerFeeAtoms = fill.BuyOrderId == fill.MakerOrderId ? fill.BuyerFeeAtoms : fill.SellerFeeAtoms,
                     TakerFeeAtoms = fill.BuyOrderId == fill.TakerOrderId ? fill.BuyerFeeAtoms : fill.SellerFeeAtoms,
-                    Maker = ActorLabel(makerActor, "maker"),
-                    Taker = ActorLabel(takerActor, "taker"),
+                    Maker = ActorLabel(makerActor, "Participant"),
+                    Taker = ActorLabel(takerActor, "Participant"),
                     MakerActor = makerActor,
                     TakerActor = takerActor
                 };
@@ -907,7 +937,7 @@ public static class AdminReadEndpoints
                 state.NextEligibleAt,
                 state.LastCreditsRemaining,
                 state.Attempts,
-                state.LastError,
+                LastError = FootballEvidenceRedaction.Text(state.LastError),
                 state.UpdatedAt
             }),
             Credits = latestCredits,
@@ -930,14 +960,14 @@ public static class AdminReadEndpoints
                 match.SkipReason,
                 match.ProviderDriftNote,
                 match.PredictionEventId,
-                match.SourceUrl,
-                match.VerificationSourceUrl,
+                SourceUrl = FootballEvidenceRedaction.Text(match.SourceUrl),
+                VerificationSourceUrl = FootballEvidenceRedaction.Text(match.VerificationSourceUrl),
                 match.MarketsCreatedAt,
                 match.ScoreObservedAt,
                 match.ResolvedAt,
                 match.Attempts,
                 match.NextAttemptAt,
-                match.LastError,
+                LastError = FootballEvidenceRedaction.Text(match.LastError),
                 match.CreatedAt,
                 match.UpdatedAt,
                 Markets = links.Where(link => link.MatchId == match.Id)
@@ -964,8 +994,28 @@ public static class AdminReadEndpoints
         CancellationToken ct)
     {
         var maxAttempts = GetOutboxMaxAttempts(configuration);
-        var rows = await db.OutboxMessages.AsNoTracking().OrderByDescending(x => x.OccurredAt).Take(200).ToListAsync(ct);
-        return Results.Ok(rows.Select(row =>
+        var messages = db.OutboxMessages.AsNoTracking();
+        // Old APIs used the admin type for the customer's own uploads and support closures. Classify
+        // them before applying limits so a busy customer cannot displace operator history.
+        var clientIds = db.Database.IsNpgsql() ? db.Database.SqlQueryRaw<Guid>("""
+            SELECT m."Id" AS "Value" FROM outbox_messages m WHERE m."Type"='client.operation'
+            OR (m."Type"='admin.client-operation' AND m."PayloadJson"->>'actorKind' IS NULL
+              AND m."PayloadJson"->>'action' IN ('document-upload','support-close') AND (
+                NOT EXISTS (SELECT FROM admin_accounts a WHERE a."Id"::text=m."PayloadJson"->>'actorId')
+                OR (m."PayloadJson"->>'action'='document-upload' AND EXISTS (SELECT FROM verification_documents d
+                  WHERE d."Id"::text=m."PayloadJson"->>'entityId' AND d."UserId"::text=m."PayloadJson"->>'actorId' AND d."SubmittedByAdminId" IS NULL))
+                OR (m."PayloadJson"->>'action'='support-close' AND EXISTS (SELECT FROM support_conversations c
+                  WHERE c."Id"::text=m."PayloadJson"->>'entityId' AND c."UserId"::text=m."PayloadJson"->>'actorId'))))
+            """) : messages.Where(x => x.Type == "client.operation").Select(x => x.Id);
+        var rows = await messages.Where(x => x.Type.StartsWith("admin.") && !clientIds.Contains(x.Id))
+            .OrderByDescending(x => x.OccurredAt).ThenByDescending(x => x.Sequence).Take(200).ToListAsync(ct);
+        rows.AddRange(await messages.Where(x => !x.Type.StartsWith("admin.") && x.Type != "client.operation")
+            .OrderByDescending(x => x.OccurredAt).ThenByDescending(x => x.Sequence).Take(100).ToListAsync(ct));
+        var clientRows = await messages.Where(x => clientIds.Contains(x.Id))
+            .OrderByDescending(x => x.OccurredAt).ThenByDescending(x => x.Sequence).Take(20).ToListAsync(ct);
+        var customerActions = clientRows.Select(x => x.Id).ToHashSet();
+        rows.AddRange(clientRows);
+        return Results.Ok(rows.OrderByDescending(x => x.OccurredAt).ThenByDescending(x => x.Sequence).Select(row =>
         {
             var metadata = AdminActionAudit.ReadMetadata(row.PayloadJson);
             var deliveryResult = row.ProcessedAt.HasValue ? "success"
@@ -977,7 +1027,7 @@ public static class AdminReadEndpoints
                 row.Id,
                 At = row.OccurredAt,
                 Actor = metadata?.ActorId.ToString() ?? (row.Audience == OutboxAudience.System ? "worker" : "platform"),
-                ActorType = metadata is not null ? "admin"
+                ActorType = customerActions.Contains(row.Id) ? "client" : metadata is not null ? "admin"
                     : row.Type.Contains("market-maker", StringComparison.OrdinalIgnoreCase) ? "mm" : "system",
                 Action = metadata?.Action ?? row.Type,
                 Entity = metadata?.EntityType ?? (row.MarketId.HasValue ? "market" : row.UserId.HasValue ? "user" : "system"),
@@ -986,8 +1036,8 @@ public static class AdminReadEndpoints
                 Ip = "internal",
                 Result = deliveryResult,
                 Detail = metadata is not null
-                    ? $"{metadata.Reason} · {metadata.Before} → {metadata.After}"
-                    : row.LastError ?? Compact(row.PayloadJson, 280)
+                    ? FootballEvidenceRedaction.Text($"{metadata.Reason} · {metadata.Before} → {metadata.After}")
+                    : FootballEvidenceRedaction.Text(row.LastError) ?? Compact(FootballEvidenceRedaction.Json(row.PayloadJson), 280)
             };
         }));
     }
@@ -1249,7 +1299,7 @@ public static class AdminReadEndpoints
             var winning = resolution?.WinningOutcomeId is Guid winningId ? marketOutcomes.SingleOrDefault(x => x.Id == winningId) : null;
             var proposed = resolution?.Method == ResolutionMethod.Void ? "CANCEL"
                 : winning is null ? "CANCEL" : winning.Slug.ToUpperInvariant();
-            var evidence = resolution?.EvidenceJson ?? "{}";
+            var evidence = FootballEvidenceRedaction.Json(resolution?.EvidenceJson ?? "{}");
             return (object)new
             {
                 Id = (resolution?.Id ?? row.market.Id).ToString(),
@@ -1263,14 +1313,15 @@ public static class AdminReadEndpoints
                 row.market.StrikePrice,
                 Rules = row.market.Rules,
                 Outcomes = marketOutcomes.Select(outcome => new { outcome.Id, outcome.Slug, outcome.Title, outcome.SortOrder }),
+                ProposedByAdminId = resolution?.ProposedByUserId,
                 ProposedWinningOutcomeId = resolution?.WinningOutcomeId,
                 ProposedPayouts = resolution?.Payouts.OrderBy(payout => marketOutcomes.Single(outcome => outcome.Id == payout.OutcomeId).SortOrder)
                     .Select(payout => new { payout.OutcomeId, payout.PayoutAtoms }).ToArray() ?? [],
                 ProposedOutcome = proposed,
                 SourceName = resolution?.Method.ToString() ?? "Ожидает preview",
-                SourceUrl = resolution?.SourceUrl ?? string.Empty,
+                SourceUrl = FootballEvidenceRedaction.Text(resolution?.SourceUrl) ?? string.Empty,
                 SourceTimestamp = resolution?.ProposedAt ?? row.market.ClosesAt,
-                EvidenceHash = Hash(evidence),
+                EvidenceHash = Hash(resolution?.EvidenceJson ?? "{}"),
                 ProposedBy = resolution is null ? "Не назначен" : "Администратор",
                 ProposedAt = resolution?.ProposedAt ?? row.market.ClosesAt,
                 ExposureAtoms = collateral.GetValueOrDefault(row.market.Id)?.LockedAtoms ?? 0,
@@ -1282,7 +1333,7 @@ public static class AdminReadEndpoints
                 Checklist = new[]
                 {
                     new { Label = "Рынок закрыт для торговли", Passed = true },
-                    new { Label = "Источник результата указан", Passed = !string.IsNullOrWhiteSpace(resolution?.SourceUrl) },
+                    new { Label = "Источник результата указан", Passed = resolution is not null && (!string.IsNullOrWhiteSpace(resolution.SourceUrl) || !string.IsNullOrWhiteSpace(resolution.EvidenceJson)) },
                     new { Label = "Evidence сохранён", Passed = resolution is not null },
                     new { Label = "Открытые заявки будут сняты settlement worker", Passed = true }
                 }

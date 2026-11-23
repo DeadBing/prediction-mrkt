@@ -82,6 +82,8 @@ internal sealed partial class EfAutomaticTradingControlService(PredictionMarketD
         var affectedIds = markets.Select(x => x.Market.Id).ToArray();
         var states = await db.AutomaticMarketStates.Where(x => affectedIds.Contains(x.MarketId)).ToDictionaryAsync(x => x.MarketId, ct);
         var activating = NeedsConfirmation(beforeScope, scopeOptions);
+        var enteringUnfundedScope = false;
+        var hasFundedBinary = false;
         var leavingClassic = new List<Guid>();
         foreach (var row in markets)
         {
@@ -92,10 +94,22 @@ internal sealed partial class EfAutomaticTradingControlService(PredictionMarketD
             if (old.TradingMode == "ClassicMm" && options.TradingMode != "ClassicMm")
                 leavingClassic.Add(row.Market.Id);
             states.TryGetValue(row.Market.Id, out var state);
+            if (row.Market.Status is not (MarketStatus.Open or MarketStatus.Scheduled or MarketStatus.Suspended) ||
+                row.Market.TradingEndedAt.HasValue || (row.Market.TradingClosesAt ?? row.Market.ClosesAt) <= now) continue;
             if (options.TradingMode == "Automatic")
             {
                 var outcomeIds = await db.Outcomes.Where(x => x.MarketId == row.Market.Id)
                     .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).Select(x => x.Id).ToArrayAsync(ct);
+                if (request.Scope != "Market")
+                {
+                    if (outcomeIds.Length != 2) continue;
+                    if (!await db.MarketMakerCapitals.AnyAsync(c => c.MarketId == row.Market.Id && c.ReturnedAt == null, ct))
+                    {
+                        enteringUnfundedScope |= old.TradingMode != "Automatic" && options.AutomaticEnabled;
+                        continue;
+                    }
+                    hasFundedBinary = true;
+                }
                 if (outcomeIds.Length != 2) throw new DomainException("automatic_binary_market_required");
                 if (old.TradingMode != "Automatic" || (!old.AutomaticEnabled && options.AutomaticEnabled))
                 {
@@ -117,12 +131,15 @@ internal sealed partial class EfAutomaticTradingControlService(PredictionMarketD
                     if (ownsPositions) throw new DomainException("automatic_lmsr_state_in_use");
                     state.Reconfigure(options.LmsrB, options.InitialYesPriceAtoms, now);
                 }
+                if (AutomaticLossLimits.IsStop(state.StopReason)) continue;
                 if (options.TradingMode != "Automatic" || !options.AutomaticEnabled)
                     state.SetStatus("Disabled", "automatic_disabled", now);
                 else if ((old.TradingMode != "Automatic" || !old.AutomaticEnabled) && options.AutoMmActivation)
                     state.SetStatus("Active", null, now);
             }
         }
+        if (enteringUnfundedScope && !hasFundedBinary && beforeScope.TradingMode != "Automatic")
+            throw new DomainException("automatic_capital_required");
         if (activating)
         {
             if (!request.ConfirmActivation) throw new DomainException("automatic_activation_confirmation_required");
@@ -221,6 +238,69 @@ internal sealed partial class EfAutomaticTradingControlService(PredictionMarketD
         if (!await AdminActors.IsActivePlatformAdminAsync(db, actorId, ct)) throw new DomainException("mm_super_admin_required");
     }
 
+    public async Task<AutomaticTradingSnapshot> ResetLossStopAsync(Guid actorId, AutomaticLossStopResetRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var ct = cancellationToken;
+        var reason = request.Reason?.Trim();
+        if (request.Scope is not ("Global" or "Category" or "Market") ||
+            (request.Scope == "Global") != (request.ScopeId is null) || request.ScopeId == Guid.Empty ||
+            request.StopId == Guid.Empty || reason is not { Length: >= 5 and <= 1000 })
+            throw new DomainException("automatic_loss_stop_reset_invalid");
+
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
+        await PlatformSafetyGate.AcquireExclusiveAsync(db, ct);
+        await MarketMakingControlReadModel.AcquireExecutionLockAsync(db, ct);
+        db.ChangeTracker.Clear();
+        if (!AdminActors.IsActiveSuperAdmin(await AdminActors.LockAsync(db, actorId, ct)))
+            throw new DomainException("mm_super_admin_required");
+
+        if (!await PlatformSafetyGate.CanProvisionAsync(db, ct)) throw new DomainException("platform_safe_stop");
+        var key = AutomaticTradingProfile.Key(request.Scope, request.ScopeId);
+        var stop = await db.Set<AutomaticLossStop>().SingleOrDefaultAsync(x => x.ScopeKey == key, ct);
+        if (stop is null || stop.StopId != request.StopId)
+            throw new DomainException("automatic_loss_stop_changed");
+
+        var marketId = request.Scope == "Market" ? request.ScopeId!.Value : Guid.Empty;
+        var categoryId = request.Scope == "Category" ? request.ScopeId!.Value : Guid.Empty;
+        if (request.Scope == "Market")
+            categoryId = await (from market in db.Markets join occurrence in db.Events on market.EventId equals occurrence.Id
+                                where market.Id == marketId select (Guid?)occurrence.CategoryId).SingleOrDefaultAsync(ct)
+                ?? throw new DomainException("automatic_scope_not_found");
+        if (request.Scope == "Category" && !await db.Categories.AnyAsync(x => x.Id == categoryId, ct))
+            throw new DomainException("automatic_scope_not_found");
+
+        var baseline = await AutomaticMarketPolicy.ReadBaselineAsync(db, ct);
+        var profiles = await db.AutomaticTradingProfiles.AsNoTracking().ToArrayAsync(ct);
+        var policy = AutomaticMarketPolicy.Resolve(baseline, profiles, categoryId, marketId);
+        var now = clock.GetUtcNow();
+        var usage = await MarketMakingControlReadModel.ReadUsageAsync(db, now, ct);
+        var limits = await AutomaticLossLimits.ReadAsync(db, marketId, policy, usage, now, ct);
+        if (limits.Any(limit => limit.ScopeKey == key && limit.Limit > 0 && limit.Reached()))
+            throw new DomainException("automatic_loss_stop_limit_reached");
+
+        var states = await (from state in db.AutomaticMarketStates join market in db.Markets on state.MarketId equals market.Id
+                            join occurrence in db.Events on market.EventId equals occurrence.Id
+                            where state.StopReason != null && state.StopReason.EndsWith("_stop_loss") &&
+                                (request.Scope == "Global" || request.Scope == "Category" && occurrence.CategoryId == categoryId || market.Id == marketId)
+                            select new { State = state, occurrence.CategoryId }).ToArrayAsync(ct);
+        foreach (var row in states)
+            if (AutomaticLossLimits.IsStop(row.State.StopReason) &&
+                AutomaticLossLimits.KeyFor(row.State.StopReason!, row.CategoryId, row.State.MarketId) == key)
+                row.State.SetStatus("Disabled", null, now);
+
+        db.Remove(stop);
+        db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.automatic-loss-stop-reset", JsonSerializer.Serialize(new
+        {
+            actorId, scope = request.Scope, scopeId = request.ScopeId, stop.StopId,
+            triggerReason = stop.Reason, stop.TriggeredAt, reason, timestamp = now
+        }), now));
+        await db.SaveChangesAsync(ct);
+        var snapshot = await SnapshotAsync(actorId, ct);
+        if (tx is not null) await tx.CommitAsync(ct);
+        return snapshot;
+    }
+
     private static bool NeedsConfirmation(AutomaticTradingOptions before, AutomaticTradingOptions after) =>
         after.TradingMode == "Automatic" && after.AutomaticEnabled && before != after;
 
@@ -235,6 +315,11 @@ internal sealed partial class EfAutomaticTradingControlService(PredictionMarketD
         var markets = await (from m in db.Markets.AsNoTracking() join e in db.Events on m.EventId equals e.Id
                              orderby m.CreatedAt descending select new { Market = m, e.CategoryId }).ToArrayAsync(ct);
         var states = await db.AutomaticMarketStates.AsNoTracking().ToDictionaryAsync(x => x.MarketId, ct);
+        var savedStops = await db.Set<AutomaticLossStop>().AsNoTracking().OrderBy(x => x.ScopeKey).ToArrayAsync(ct);
+        var lossStops = savedStops.ToDictionary(x => x.ScopeKey, x => x.Reason);
+        foreach (var row in markets)
+            if (states.GetValueOrDefault(row.Market.Id)?.StopReason is { } reason && AutomaticLossLimits.IsStop(reason))
+                lossStops.TryAdd(AutomaticLossLimits.KeyFor(reason, row.CategoryId, row.Market.Id), reason);
         var capitals = await db.MarketMakerCapitals.AsNoTracking().ToDictionaryAsync(x => x.MarketId, ct);
         var capitalCash = await (from c in db.MarketMakerCapitals.AsNoTracking() join w in db.WalletAccounts on c.AccountId equals w.Id
                                  select new { c.MarketId, Cash = w.AvailableAtoms + w.ReservedAtoms + c.ReturnedAtoms })
@@ -266,10 +351,12 @@ internal sealed partial class EfAutomaticTradingControlService(PredictionMarketD
                          select new { MarketId = g.Key, Pnl = g.Sum(x => x.RealizedPnlAtoms ?? 0) }).ToDictionaryAsync(x => x.MarketId, x => x.Pnl, ct);
         var views = markets.Select(row =>
         {
-            var m = row.Market; var policy = AutomaticMarketPolicy.Resolve(baseline, profiles, row.CategoryId, m.Id); var o = policy.Options;
+            var m = row.Market;
+            var binary = outcomes.Where(x => x.MarketId == m.Id).ToArray();
+            var policy = AutomaticMarketPolicy.ForOutcomeCount(AutomaticMarketPolicy.Resolve(baseline, profiles, row.CategoryId, m.Id), binary.Length);
+            var o = policy.Options;
             var state = states.GetValueOrDefault(m.Id); var capital = capitals.GetValueOrDefault(m.Id);
             var risk = risks.GetValueOrDefault(m.Id); var u = usage.GetValueOrDefault(m.Id); var blockers = new List<string>();
-            var binary = outcomes.Where(x => x.MarketId == m.Id).ToArray();
             if (o.TradingMode == "Automatic")
             {
                 if (!RuntimeEnabled) blockers.Add("automatic_runtime_disabled");
@@ -282,20 +369,22 @@ internal sealed partial class EfAutomaticTradingControlService(PredictionMarketD
                     blockers.Add("automatic_positive_limits_required");
                 if (safety?.IsStopped == true) blockers.Add("mm_platform_stopped");
                 if (!m.AcceptsOrdersAt(now)) blockers.Add("automatic_market_not_tradeable");
+                foreach (var key in new[] { "Global", AutomaticTradingProfile.Key("Category", row.CategoryId), AutomaticTradingProfile.Key("Market", m.Id) })
+                    if (lossStops.TryGetValue(key, out var stop)) blockers.Add(stop);
                 if (state?.StopReason is { } reason && !blockers.Contains(reason)) blockers.Add(reason);
             }
             var yesId = state?.YesOutcomeId ?? binary.FirstOrDefault()?.Id;
             var noId = state?.NoOutcomeId ?? binary.Skip(1).FirstOrDefault()?.Id;
             var yesResult = risk?.Risk.Outcomes.FirstOrDefault(x => x.OutcomeId == yesId)?.ProfitLossAtoms ?? 0;
             var noResult = risk?.Risk.Outcomes.FirstOrDefault(x => x.OutcomeId == noId)?.ProfitLossAtoms ?? 0;
-            if (m.Status == MarketStatus.Settled && capital is not null)
+            if (m.Status is (MarketStatus.Settled or MarketStatus.Cancelled) && capital is not null)
                 yesResult = noResult = checked(capitalCash.GetValueOrDefault(m.Id) - capital.FundedAtoms);
             var yes = state is null ? o.InitialYesPriceAtoms : (int)Math.Round(10000 * LmsrQuoteEngine.YesProbability(state.B,
                 state.InitialYesPriceBps, state.NetYesContracts, state.NetNoContracts));
             var mmStatus = o.TradingMode != "Automatic" || !o.AutomaticEnabled ? "Disabled" :
                 blockers.Any(x => x is "automatic_runtime_disabled" or "automatic_kill_switch" or "automatic_category_disabled" or
                     "mm_platform_stopped" or "automatic_market_not_tradeable") ? "Disabled" :
-                capital is null ? "RiskLimited" : state?.Status ?? "Active";
+                capital is null || blockers.Any(AutomaticLossLimits.IsStop) ? "RiskLimited" : state?.Status ?? "Active";
             if (o.TradingMode == "ClassicMm" && classicConfigs.TryGetValue(m.Id, out var config) && config.Enabled &&
                 !config.KillSwitch && classicRuntime.Enabled && classicSettings?.Mode == SystemTradingSettings.ExchangeWithMm &&
                 classicCategories.GetValueOrDefault(row.CategoryId)?.Enabled == true && m.AcceptsOrdersAt(now) && safety?.IsStopped != true)
@@ -321,8 +410,14 @@ internal sealed partial class EfAutomaticTradingControlService(PredictionMarketD
             return new AutomaticTradingProfileView(p.Scope, p.ScopeId, p.Revision, AutomaticMarketPolicy.Read(p),
                 p.Scope == "Global" ? policy.GlobalOptions : p.Scope == "Category" ? policy.CategoryOptions : policy.Options);
         }).ToArray();
+        var stopViews = savedStops.Select(stop =>
+        {
+            var scope = stop.ScopeKey.Split(':', 2);
+            return new AutomaticLossStopView(stop.StopId, scope[0], scope.Length == 2 ? Guid.Parse(scope[1]) : null,
+                stop.Reason, stop.TriggeredAt);
+        }).ToArray();
         return new(profiles.SingleOrDefault(x => x.Scope == "Global")?.Revision ?? 0, RuntimeEnabled,
-            await AdminActors.IsActiveSuperAdminAsync(db, actorId, ct), defaults, profileViews, categories, views, now, baseline.CentralLimits);
+            await AdminActors.IsActiveSuperAdminAsync(db, actorId, ct), defaults, profileViews, categories, views, now, baseline.CentralLimits, stopViews);
     }
 
     private static IReadOnlyDictionary<string, JsonElement> CategoryInheritance(MarketMakingLimitOverrides? limits)

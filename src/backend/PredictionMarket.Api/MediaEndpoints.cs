@@ -46,7 +46,9 @@ public static class MediaEndpoints
                 new RequestSizeLimitAttribute(MaxRequestBytes),
                 new RequestFormLimitsAttribute { MultipartBodyLengthLimit = MaxRequestBytes });
 
-        endpoints.MapPost("/api/admin/whitelabels/{id:guid}/media/{asset}", UploadWhiteLabelAdminMediaAsync)
+        endpoints.MapPost("/api/admin/whitelabels/{id:guid}/media/{asset}", (Guid id, string asset, [FromForm(Name = "file")] IFormFile file,
+            ClaimsPrincipal principal, PredictionMarketDbContext db, IMediaStorage storage, TimeProvider clock, CancellationToken ct) =>
+            UploadWhiteLabelAdminMediaAsync(id, asset, file, db, storage, ct, principal.GetUserId(), clock))
             .WithTags("Admin", "Media", "White label")
             .Accepts<IFormFile>("multipart/form-data")
             .RequireAuthorization(AuthPolicies.Admin)
@@ -90,7 +92,7 @@ public static class MediaEndpoints
     }
 
     private static async Task<IResult> UploadEventImageAsync(
-        Guid id,
+        Guid id, ClaimsPrincipal principal,
         [FromForm(Name = "file")] IFormFile file,
         PredictionMarketDbContext db,
         IMediaStorage mediaStorage,
@@ -112,6 +114,7 @@ public static class MediaEndpoints
             imageUrl,
             predictionEvent.StartsAt,
             clock.GetUtcNow());
+        db.OutboxMessages.Add(AdminActionAudit.Administration(principal.GetUserId(), "event", id, "upload-image", "previous", imageUrl, clock.GetUtcNow()));
         await db.SaveChangesAsync(cancellationToken);
         return Results.Ok(new { imageUrl });
     }
@@ -140,6 +143,7 @@ public static class MediaEndpoints
         // Keep the legacy three-segment path readable by old API instances during rollout. The GUID now identifies
         // a content version, not the draft. Identical retries reuse the same key; different bytes never overwrite it.
         var objectName = WhiteLabelMediaObjectName(id, assetName, upload!.Content, upload.Format.Extension);
+        objectName = await MediaRetentionService.ReserveBrandAssetAsync(db, objectName, cancellationToken);
         var mediaUrl = $"/api/media/{objectName}";
         await mediaStorage.PutAsync(objectName, upload.Content, upload.Format.ContentType, cancellationToken);
         // I/O happens without database locks. Read fresh state afterwards, not the entity tracked before the upload.
@@ -161,7 +165,7 @@ public static class MediaEndpoints
         [FromForm(Name = "file")] IFormFile file,
         PredictionMarketDbContext db,
         IMediaStorage mediaStorage,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Guid? operatorId = null, TimeProvider? clock = null)
     {
         var assetName = asset?.Trim().ToLowerInvariant();
         if (assetName is not ("logo" or "logo-dark" or "favicon")) return Results.NotFound();
@@ -174,9 +178,15 @@ public static class MediaEndpoints
         // from the light one, and every API instance, old or new, accepts that name during a rolling deploy.
         var objectName = WhiteLabelMediaObjectName(
             id, assetName == "favicon" ? "favicon" : "logo", upload!.Content, upload.Format.Extension);
+        objectName = await MediaRetentionService.ReserveBrandAssetAsync(db, objectName, cancellationToken);
         await mediaStorage.PutAsync(objectName, upload.Content, upload.Format.ContentType, cancellationToken);
         // I/O happens without database locks; the tenant is re-read afterwards in case it disappeared meanwhile.
         if (!await db.WhiteLabels.AsNoTracking().AnyAsync(x => x.Id == id, cancellationToken)) return Results.NotFound();
+        if (operatorId.HasValue)
+        {
+            db.OutboxMessages.Add(AdminActionAudit.WhiteLabelAccess(operatorId.Value, id, "upload-" + assetName, "previous", objectName, (clock ?? TimeProvider.System).GetUtcNow()));
+            await db.SaveChangesAsync(cancellationToken);
+        }
         return Results.Ok(new { mediaUrl = $"/api/media/{objectName}" });
     }
 

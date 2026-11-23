@@ -67,7 +67,7 @@ These instructions apply to the entire repository. Keep this file concise and en
 - Preserve server/client boundaries: server-only cookies and reads stay in server adapters; browser mutations use the browser/admin client adapters with credentials, CSRF where required, and `no-store` semantics.
 - All user-visible copy is bilingual. Web uses `pick(...)`/`t(ru, en)`; admin dynamic strings require the exact Russian key, including punctuation and placeholders, in `apps/admin/src/i18n/core.ts`.
 - Time-driven UI must not infer tradeability from lifecycle status alone. Use a shared pure helper with before/at/after tests, keep SSR and the first client render consistent, clean up timers/subscriptions, and do not synchronously call a state setter from an effect.
-- Web tests are an explicit chain in `apps/web/package.json`; adding a `*.test.ts` file does not make it run automatically. Admin currently has no test script, so do not add an unexecuted admin test without wiring a runner and CI step.
+- Web tests are an explicit chain in `apps/web/package.json`; adding a `*.test.ts` file does not make it run automatically. Admin unit tests also run through its workspace test script in CI. Add each new suite to its runner.
 
 ## Code review rules
 
@@ -101,9 +101,15 @@ npm ci
 npm run lint
 npm run typecheck
 npm test --workspace @prediction-market/web
+npm test --workspace @prediction-market/admin
 npm run build:frontends
+npm run test:e2e --workspace @prediction-market/web
+npm run test:e2e --workspace @prediction-market/admin
 
 docker compose --env-file .env.example config --quiet
+docker compose --profile checks --env-file .env.example config --quiet
+bash -n scripts/deploy.sh
+python3 -B -m unittest discover -s tests/deploy
 git diff --check
 ```
 

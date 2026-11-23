@@ -32,6 +32,20 @@ public sealed class NaturalWeatherAutomationTests
     // ---------------------------------------------------------------- provisioning
 
     [Fact]
+    public async Task Per_cycle_limit_applies_after_excluding_cities_outside_their_publication_window()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        db.NaturalWeatherCities.Add(NaturalWeatherCity.Create("london", "London", "Лондон", "в Лондоне", "UK", "Великобритания",
+            "GB", 2643743L, 51.5072m, -0.1276m, 10m, "Europe/London", true, 0, CreationInstant));
+        await db.SaveChangesAsync();
+        var result = await CreateService(db, new StubWeatherProvider(), new MutableClock(CreationInstant),
+            Settings(("NaturalWeather:MaxCitiesPerCycle", "1"))).RunMarketCycleAsync();
+        Assert.Equal(1, result.OccurrencesCreated);
+        Assert.Equal("tokyo", (await db.NaturalWeatherOccurrences.SingleAsync()).CityCode);
+    }
+
+    [Fact]
     public async Task A_city_opens_one_event_with_two_independent_markets_for_the_next_local_day()
     {
         await using var db = CreateDb();
@@ -330,8 +344,10 @@ public sealed class NaturalWeatherAutomationTests
     /// Betting stops a day before observation ends, so resting orders are released at the betting boundary instead of
     /// holding participant reservations through the whole observed day.
     /// </summary>
-    [Fact]
-    public async Task Resting_orders_are_released_at_the_betting_boundary_while_observation_continues()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Resting_orders_are_released_at_the_betting_boundary_while_observation_continues(bool resuming)
     {
         await using var db = CreateDb();
         await SeedPlatformAsync(db);
@@ -346,6 +362,13 @@ public sealed class NaturalWeatherAutomationTests
             OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 3_000, 2, Guid.NewGuid()));
 
         clock.Set(BettingCloses);
+        if (resuming)
+        {
+            var interrupted = await db.Markets.SingleAsync(x => x.Id == market.Id);
+            interrupted.EndBetting(clock.GetUtcNow());
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+        }
         var result = await CreateService(db, provider, clock).RunMarketCycleAsync();
 
         Assert.Equal(0, result.MarketsClosed);

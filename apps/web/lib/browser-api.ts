@@ -1,3 +1,4 @@
+import { safeAssetUrl } from "../../shared/asset-url";
 import type { OrderSide, OrderTimeInForce } from "./types";
 import { pick, readPrefixedCookie, readStoredLocale, type Locale } from "./locale";
 import type { WhiteLabelMode, WhiteLabelPalette } from "./white-label";
@@ -77,6 +78,7 @@ export interface AccountDisputeSummary {
   marketId: string;
   resolutionId: string;
   status: DisputeStatus;
+  bondStatus?: "Reserved" | "Released" | "Forfeited" | "AwaitingDeposit";
   bondAtoms: number;
   submittedAt: string;
   decision?: { kind: "Accept" | "Reject"; reason: string; createdAt: string } | null;
@@ -113,6 +115,7 @@ function browserLocale(): Locale {
 function localizedServerDetail(detail: string | undefined, locale: Locale): string | undefined {
   if (!detail) return undefined;
   const translations: Record<string, [string, string]> = {
+    "Password must contain at least 10 characters, upper and lower case letters, a number and a symbol.": ["Пароль должен содержать от 10 до 256 символов, заглавную и строчную буквы, цифру и специальный знак.", "Use 10 to 256 characters, including uppercase and lowercase letters, a number and a symbol."],
     "Insufficient available VUSD balance.": ["Недостаточно доступного баланса VUSD.", "Insufficient available VUSD balance."],
     "A blocked user cannot place an order.": ["Заблокированный пользователь не может подать заявку.", "A blocked user cannot place an order."],
     "Market is not open for trading.": ["Рынок не открыт для торговли.", "The market is not open for trading."],
@@ -130,7 +133,21 @@ function localizedServerDetail(detail: string | undefined, locale: Locale): stri
 
 function localizedServerCode(code: string | undefined, locale: Locale): string | undefined {
   const translations: Record<string, [string, string]> = {
+    platform_safe_stop: ["Платформа временно приостановила эту операцию.", "This operation is temporarily paused."],
+    invalid_asset_url: ["Проверьте адрес изображения.", "Check the image URL."],
+    brand_asset_expired: ["Срок хранения загруженного изображения истёк. Загрузите файл ещё раз.", "The uploaded image has expired. Upload the file again."],
+    email_already_registered: ["Эта почта уже зарегистрирована.", "This email address is already registered."],
+    handle_already_registered: ["Это имя пользователя уже занято.", "This handle is already taken."],
+    automatic_binary_market_required: ["Для этого режима нужен бинарный рынок.", "This mode requires a binary market."],
+    automatic_classic_quotes_disabled: ["Котирование в этом режиме отключено.", "Quoting is disabled in this mode."],
+    automatic_maker_reservation_changed: ["Резерв встречной заявки изменился. Обновите оценку.", "The counterorder reserve changed. Refresh the estimate."],
+    automatic_outcome_binding_changed: ["Состав исходов изменился. Обновите рынок.", "The market outcomes changed. Refresh the market."],
+    mm_capital_account_mismatch: ["Торговый счёт маркет-мейкера изменился.", "The market maker trading account changed."],
+    mm_capital_approval_required: ["Капитал маркет-мейкера ожидает подтверждения.", "Market maker capital awaits approval."],
+    mm_capital_pilot_limit_exceeded: ["Достигнут предел капитала маркет-мейкера.", "The market maker capital limit was reached."],
+    mm_capital_risk_limit: ["Достигнут предел риска маркет-мейкера.", "The market maker risk limit was reached."],
     empty_file: ["Файл пуст.", "The file is empty."],
+    "Client order id is already used by a different order request.": ["Идентификатор заявки уже использован для другой заявки.", "This order ID was already used for a different order."],
     trading_fee_profile_changed: ["Ставки комиссии изменились. Проверьте обновлённые расходы и подтвердите заявку ещё раз.", "Trading fee rates changed. Review the updated costs and confirm the order again."],
     trading_fee_profile_required: ["Обновите страницу, чтобы проверить текущую торговую комиссию.", "Refresh the page to review the current trading fee."],
     automatic_order_limits_invalid: ["Размер заявки или шаг цены не соответствует настройкам рынка. Обновите данные и проверьте значения.", "The order size or price tick does not match this market's settings. Refresh the data and review the values."],
@@ -169,7 +186,7 @@ function currentBrandId(): string | null {
  * Every browser request names the white label of the page it is made from (ADR 0004). The API uses it to register a
  * visitor on that white label and to treat a session of another white label as anonymous here.
  */
-function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
+export function browserApiFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set(whiteLabelHeader, whiteLabelToken(currentBrandId()));
   return fetch(input, { ...init, headers });
@@ -194,7 +211,7 @@ async function readError(response: Response): Promise<BrowserApiError> {
   } catch {
     // A status-specific message below is more useful than a JSON parse error.
   }
-  const code = payload?.error;
+  const code = payload?.error ?? (payload?.detail && /^[a-z][a-z0-9_]+$/.test(payload.detail) ? payload.detail : undefined);
   const message = localizedServerCode(code, locale)
     ?? localizedServerDetail(payload?.detail, locale)
     ?? localizedServerDetail(payload?.title, locale)
@@ -205,7 +222,7 @@ async function readError(response: Response): Promise<BrowserApiError> {
 }
 
 export async function getCsrfToken(): Promise<CsrfResponse> {
-  const response = await apiFetch(browserApiPath("/auth/csrf"), {
+  const response = await browserApiFetch(browserApiPath("/auth/csrf"), {
     method: "GET",
     credentials: "include",
     cache: "no-store",
@@ -216,7 +233,7 @@ export async function getCsrfToken(): Promise<CsrfResponse> {
 }
 
 export async function getCurrentUser(): Promise<AuthenticatedUser> {
-  const response = await apiFetch(browserApiPath("/auth/me"), {
+  const response = await browserApiFetch(browserApiPath("/auth/me"), {
     method: "GET",
     credentials: "include",
     cache: "no-store",
@@ -233,7 +250,7 @@ async function requestWithCsrf<T>(method: "POST" | "PUT" | "DELETE", path: strin
     [csrf.header]: csrf.token,
   };
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const response = await apiFetch(browserApiPath(path), {
+  const response = await browserApiFetch(browserApiPath(path), {
     method, signal,
     credentials: "include",
     cache: "no-store",
@@ -263,6 +280,10 @@ export function joinWhiteLabel(input: { email: string; password: string; handle?
   return postWithCsrf<AuthenticatedUser>("/auth/join", input);
 }
 
+export function changeAccountPassword(currentPassword: string, newPassword: string): Promise<void> {
+  return postWithCsrf<void>("/auth/password", { currentPassword, newPassword });
+}
+
 export function logout(): Promise<void> {
   return requestWithCsrf<void>("POST", "/auth/logout");
 }
@@ -275,7 +296,7 @@ export async function uploadAccountAvatar(file: File): Promise<UploadAvatarRespo
   const csrf = await getCsrfToken();
   const form = new FormData();
   form.append("file", file);
-  const response = await apiFetch(browserApiPath("/account/avatar"), {
+  const response = await browserApiFetch(browserApiPath("/account/avatar"), {
     method: "POST",
     credentials: "include",
     cache: "no-store",
@@ -300,7 +321,7 @@ export async function uploadWhiteLabelDraftMedia(
   const csrf = await getCsrfToken();
   const form = new FormData();
   form.append("file", file);
-  const response = await apiFetch(browserApiPath(`/whitelabels/drafts/${encodeURIComponent(draftId)}/media/${asset}`), {
+  const response = await browserApiFetch(browserApiPath(`/whitelabels/drafts/${encodeURIComponent(draftId)}/media/${asset}`), {
     method: "POST",
     credentials: "include",
     cache: "no-store",
@@ -312,8 +333,9 @@ export async function uploadWhiteLabelDraftMedia(
   });
   if (!response.ok) throw await readError(response);
   const payload = await response.json() as UploadWhiteLabelMediaResponse;
-  if (!payload.mediaUrl) throw new BrowserApiError(pick(browserLocale(), "Сервер не вернул адрес изображения бренда.", "The server did not return a brand image URL."), 502);
-  return payload;
+  const mediaUrl = safeAssetUrl(payload.mediaUrl);
+  if (!mediaUrl) throw new BrowserApiError(pick(browserLocale(), "Сервер не вернул адрес изображения бренда.", "The server did not return a brand image URL."), 502);
+  return { ...payload, mediaUrl };
 }
 
 export interface WhiteLabelDraftPayload {
@@ -385,7 +407,7 @@ export interface AccountPositionCost {
 }
 
 export async function getAccountPositionCosts(signal?: AbortSignal): Promise<AccountPositionCost[]> {
-  const response = await apiFetch(browserApiPath("/account/portfolio"), {
+  const response = await browserApiFetch(browserApiPath("/account/portfolio"), {
     credentials: "include",
     cache: "no-store",
     headers: { Accept: "application/json" },
@@ -396,7 +418,7 @@ export async function getAccountPositionCosts(signal?: AbortSignal): Promise<Acc
 }
 
 export async function getDisputeEligibility(marketId: string): Promise<DisputeEligibilityResponse> {
-  const response = await apiFetch(browserApiPath(`/markets/${encodeURIComponent(marketId)}/dispute-eligibility`), {
+  const response = await browserApiFetch(browserApiPath(`/markets/${encodeURIComponent(marketId)}/dispute-eligibility`), {
     method: "GET",
     credentials: "include",
     cache: "no-store",
@@ -407,7 +429,7 @@ export async function getDisputeEligibility(marketId: string): Promise<DisputeEl
 }
 
 export async function getAccountDisputes(): Promise<AccountDisputeSummary[]> {
-  const response = await apiFetch(browserApiPath("/account/disputes?take=100"), {
+  const response = await browserApiFetch(browserApiPath("/account/disputes?take=100"), {
     method: "GET",
     credentials: "include",
     cache: "no-store",

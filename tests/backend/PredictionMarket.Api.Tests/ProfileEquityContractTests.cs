@@ -179,7 +179,7 @@ public sealed class ProfileEquityContractTests : IClassFixture<WebApplicationFac
         return user;
     }
 
-    private static Market CreateBinary(Guid eventId, string slug, DateTimeOffset opensAt)
+    internal static Market CreateBinary(Guid eventId, string slug, DateTimeOffset opensAt)
     {
         var market = Market.Create(eventId, slug, slug, "Rules for the equity series.", MarketTemplate.ManualBinary,
             opensAt, opensAt.AddDays(30), opensAt.AddMinutes(-1));
@@ -188,7 +188,7 @@ public sealed class ProfileEquityContractTests : IClassFixture<WebApplicationFac
         return market;
     }
 
-    private static void Settle(Market market, DateTimeOffset settledAt, bool cancel = false)
+    internal static void Settle(Market market, DateTimeOffset settledAt, bool cancel = false)
     {
         var tradingAt = market.OpensAt.AddHours(1);
         market.Open(tradingAt);
@@ -200,7 +200,7 @@ public sealed class ProfileEquityContractTests : IClassFixture<WebApplicationFac
         else market.MarkSettled(settledAt);
     }
 
-    private static Position Realize(Guid accountId, Guid outcomeId, long costAtoms, long payoutAtoms)
+    internal static Position Realize(Guid accountId, Guid outcomeId, long costAtoms, long payoutAtoms)
     {
         var position = Position.Create(accountId, outcomeId);
         position.Acquire(1, costAtoms);

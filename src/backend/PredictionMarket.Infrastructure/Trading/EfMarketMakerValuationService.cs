@@ -70,7 +70,8 @@ internal sealed partial class EfMarketMakerValuationService(PredictionMarketDbCo
         var market = await db.Markets.AsNoTracking().SingleAsync(x => x.Id == marketId, cancellationToken);
         if (!market.AcceptsOrdersAt(clock.GetUtcNow())) return;
         var current = await MarketMakerQuoteSafety.ReadAsync(db, marketId, cancellationToken);
-        if (current?.ValidUntil > clock.GetUtcNow().AddSeconds(30)) return;
+        if (current is not null && (current.ValidUntil > clock.GetUtcNow().AddSeconds(30) ||
+            current.ValidUntil == (market.TradingClosesAt ?? market.ClosesAt))) return;
         var initial = await ValidateApprovalAsync(db, marketId, request, clock.GetUtcNow(), cancellationToken, requireFresh: false);
         var candidate = await CalculateAsync(marketId, approved.Id, cancellationToken);
         if (candidate.Model != request.AutomaticModel || candidate.BindingHash != initial.BindingHash)
@@ -133,6 +134,12 @@ internal sealed partial class EfMarketMakerValuationService(PredictionMarketDbCo
         if (db.Database.CurrentTransaction is not null) throw new InvalidOperationException("Model I/O requires no economic transaction.");
         var question = await LoadQuestionAsync(db, marketId, ct);
         EnsureForecastable(question, clock.GetUtcNow());
+        var outcomes = question.Market.Outcomes;
+        if (outcomes.Count != 2) throw new DomainException("mm_model_unsupported");
+        var direction = question.Market.Template == MarketTemplate.PriceDirection && outcomes.Any(x => x.Slug == "up");
+        var yes = outcomes.SingleOrDefault(x => x.Slug == (direction ? "up" : "yes"));
+        var no = outcomes.SingleOrDefault(x => x.Slug == (direction ? "down" : "no"));
+        if (yes is null || no is null) throw new DomainException("mm_model_unsupported");
         var calculation = question.Family switch
         {
             FootballQuestion f => await FootballAsync(f, ct), WeatherQuestion w => await WeatherAsync(w, ct),
@@ -141,9 +148,6 @@ internal sealed partial class EfMarketMakerValuationService(PredictionMarketDbCo
         };
         var now = clock.GetUtcNow();
         EnsureForecastable(question, now);
-        var yes = question.Market.Outcomes.SingleOrDefault(x => x.Slug == "yes");
-        var no = question.Market.Outcomes.SingleOrDefault(x => x.Slug == "no");
-        if (yes is null || no is null || question.Market.Outcomes.Count != 2) throw new DomainException("mm_model_unsupported");
         var bps = MarketMakerProbabilityModels.BasisPoints(calculation.Probability);
         var cutoff = question.Market.TradingClosesAt ?? question.Market.ClosesAt;
         var expiry = calculation.ObservedAt + calculation.Lease;

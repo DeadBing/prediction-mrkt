@@ -68,6 +68,56 @@ public sealed class HourlyMarketAutomationResolutionTests
         Assert.Equal(winner.Id, resolution.WinningOutcomeId);
     }
 
+    [Fact]
+    public async Task Closed_market_remains_retryable_before_its_published_resolution_boundary()
+    {
+        await using var db = CreateDb();
+        var admin = TestAdmins.Platform("admin@premarex.test", "Admin", Start);
+        var hourly = CreateClosedMarket(100m);
+        db.AddRange(admin, hourly.Market, hourly.Job);
+        await db.SaveChangesAsync();
+        var earlyClock = new FixedTimeProvider(Start.AddHours(1).AddTicks(-1));
+        var candle = new ReferenceCandleData("binance", "BTC-USDT", Start, Start.AddHours(1), 90m, 110m,
+            100m, 110m, 1m, "https://primary.test", "https://verification.test");
+        var result = await CreateService(db, earlyClock).PersistResolutionAsync(hourly.Job.Id, admin.Id, candle,
+            new HourlyAutomationSettings(true, ["BTC-USDT"], 1, 0, TimeSpan.Zero, TimeSpan.FromMinutes(1)), Now, default);
+        Assert.Equal(EfHourlyMarketAutomationService.PersistResolutionOutcome.Retry, result);
+        Assert.Empty(await db.MarketResolutions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Missing_provider_data_schedules_the_retry_from_the_time_the_request_returns()
+    {
+        await using var db = CreateDb();
+        var admin = TestAdmins.Platform("admin@premarex.test", "Admin", Start);
+        var hourly = CreateClosedMarket(100m);
+        db.AddRange(admin, hourly.Market, hourly.Job);
+        await db.SaveChangesAsync();
+        var clock = new MutableClock(Now);
+        var service = new EfHourlyMarketAutomationService(db, new RejectingOrderCommands(), new SlowUnavailableProvider(clock),
+            new ConfigurationBuilder().Build(), clock, NullLogger<EfHourlyMarketAutomationService>.Instance);
+        var timings = AutomationMaintenanceSettings.Uniform(new HourlyAutomationSettings(true, ["BTC-USDT"], 1, 0,
+            TimeSpan.Zero, TimeSpan.FromMinutes(1)));
+        Assert.Equal(1, (await service.ResolveDueMarketsAsync(timings, default)).Retried);
+        var job = await db.HourlyMarketJobs.AsNoTracking().SingleAsync();
+        Assert.Equal(Now.AddMinutes(5), job.LastAttemptAt);
+        Assert.Equal(Now.AddMinutes(6), job.NextAttemptAt);
+        Assert.Equal(0, (await service.ResolveDueMarketsAsync(timings, default)).Retried);
+    }
+
+    private sealed class SlowUnavailableProvider(MutableClock clock) : IReferencePriceProvider
+    {
+        public string Name => "binance";
+        public Task<ReferencePriceFetchResult> FetchHourlyAsync(string productId, DateTimeOffset windowStart,
+            DateTimeOffset windowEnd, CancellationToken cancellationToken = default)
+        {
+            clock.Advance(TimeSpan.FromMinutes(5));
+            return Task.FromResult(ReferencePriceFetchResult.Retryable("Temporarily unavailable."));
+        }
+        public Task<ReferencePriceFetchResult> FetchPeriodStartAsync(string productId, DateTimeOffset windowStart,
+            DateTimeOffset windowEnd, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
     private static (Market Market, HourlyMarketJob Job) CreateClosedMarket(decimal strike)
     {
         var eventId = Guid.NewGuid();

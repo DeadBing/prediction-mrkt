@@ -1,6 +1,7 @@
 "use client";
 
 import { priceFractionDigits } from "@/lib/hourly-reference";
+import { useSharedClock } from "./countdown";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { RefreshCw } from "lucide-react";
 import {
@@ -276,28 +277,30 @@ export function ReferencePriceChart({
   const timeReady = useBrowserTimeReady();
   const [range, setRange] = useState<ReferencePriceRange>("1h");
   const [snapshot, setSnapshot] = useState<ReferencePriceSnapshot | null>(null);
-  const snapshotRef = useRef<ReferencePriceSnapshot | null>(null);
   const [livePoints, setLivePoints] = useState<ReferencePricePoint[]>([]);
-  const [requestState, setRequestState] = useState<RequestState>("loading");
+  const [responseState, setResponseState] = useState<{ key: string; status: "ready" | "error"; error?: string } | null>(null);
   const [streamState, setStreamState] = useState<StreamState>("connecting");
   const [binanceLastUpdateAt, setBinanceLastUpdateAt] = useState<number | null>(null);
-  const [error, setError] = useState("");
   const [retryRevision, setRetryRevision] = useState(0);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
-  const [clock, setClock] = useState(() => Date.now());
+  const clock = useSharedClock();
   const backendMode = provider.toLocaleLowerCase("en") === "twelvedata";
   const binanceSymbol = symbol === "BTC-USDT" || symbol === "ETH-USDT" ? symbol : null;
   const providerLabel = backendMode ? "Twelve Data" : "Binance Spot";
   const parsedObservationEnd = observationEndsAt ? Date.parse(observationEndsAt) : Number.NaN;
   const observationEnd = Number.isFinite(parsedObservationEnd) ? parsedObservationEnd : null;
-  const observationComplete = observationEnd !== null && clock >= observationEnd;
+  const observationComplete = observationEnd !== null && clock !== null && clock >= observationEnd;
   const historyEndTime = observationComplete ? observationEnd - (backendMode ? 0 : 1) : null;
   const activeSnapshot = snapshot?.range === range && snapshot.symbol === symbol && snapshot.endTime === historyEndTime ? snapshot : null;
-  const binanceStreamActive = observationEnd === null || clock < observationEnd + FINAL_CANDLE_GRACE_MS;
+  const requestKey = [marketId, symbol, range, historyEndTime, historyRefreshRevision, retryRevision, localeTag].join("/");
+  const requestState: RequestState = responseState?.key === requestKey ? responseState.status : activeSnapshot ? "refreshing" : "loading";
+  const error = responseState?.key === requestKey ? responseState.error ?? "" : "";
+
+  const binanceStreamActive = observationEnd === null || clock === null || clock < observationEnd + FINAL_CANDLE_GRACE_MS;
   const backendPollingActive = shouldPollBackendReferenceHistory(observationEnd, activeSnapshot?.asOf ?? null);
   const backendLivePoint = backendMode
     && !observationComplete
-    && isFreshReferencePricePoint(livePoint, clock)
+    && clock !== null && isFreshReferencePricePoint(livePoint, clock)
     && (observationEnd === null || Date.parse(livePoint.at) < observationEnd)
     ? livePoint
     : null;
@@ -323,15 +326,7 @@ export function ReferencePriceChart({
     : binanceLastUpdateAt;
 
   useEffect(() => {
-    const timer = window.setInterval(() => setClock(Date.now()), 1_000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
     const controller = new AbortController();
-    const current = snapshotRef.current;
-    setRequestState(current?.range === range && current.symbol === symbol && current.endTime === historyEndTime ? "refreshing" : "loading");
-    setError("");
     const request = backendMode && marketId
       ? fetchBackendReferencePriceHistory(marketId, symbol, range, controller.signal, historyEndTime ?? undefined)
       : binanceSymbol
@@ -339,17 +334,16 @@ export function ReferencePriceChart({
         : Promise.reject(new Error("Unsupported reference price source."));
     void request
       .then((next) => {
-        snapshotRef.current = next;
+        if (controller.signal.aborted) return;
         setSnapshot(next);
-        setRequestState("ready");
+        setResponseState({ key: requestKey, status: "ready" });
       })
       .catch((reason: unknown) => {
-        if (reason instanceof DOMException && reason.name === "AbortError") return;
-        setError(t(`Не удалось загрузить котировки ${providerLabel}.`, `Could not load ${providerLabel} quotes.`));
-        setRequestState("error");
+        if (controller.signal.aborted || (reason instanceof DOMException && reason.name === "AbortError")) return;
+        setResponseState({ key: requestKey, status: "error", error: t(`Не удалось загрузить котировки ${providerLabel}.`, `Could not load ${providerLabel} quotes.`) });
       });
     return () => controller.abort();
-  }, [backendMode, binanceSymbol, historyEndTime, historyRefreshRevision, marketId, providerLabel, range, retryRevision, symbol, t]);
+  }, [backendMode, binanceSymbol, historyEndTime, historyRefreshRevision, marketId, providerLabel, range, retryRevision, symbol, t, requestKey]);
 
   useEffect(() => {
     if (!backendMode || !backendPollingActive) return;
@@ -416,7 +410,7 @@ export function ReferencePriceChart({
       nextSocket.onclose = reconnect;
     }
 
-    connect();
+    reconnectTimer = setTimeout(connect, 0);
     return () => {
       disposed = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -448,7 +442,7 @@ export function ReferencePriceChart({
     && (activeSnapshot?.ticks.length ?? 0) === 0
     && backendTrace.length === 0;
   const isRefreshing = requestState === "refreshing";
-  const updateAge = lastUpdateAt === null ? null : clock - lastUpdateAt;
+  const updateAge = lastUpdateAt === null || clock === null ? null : clock - lastUpdateAt;
   const isFresh = backendMode
     ? backendLivePoint !== null
     : updateAge !== null && updateAge >= 0 && updateAge < 5_000;
@@ -505,7 +499,6 @@ export function ReferencePriceChart({
     if (nextRange === range) return;
     setRange(nextRange);
     setHoverIndex(null);
-    setError("");
   }
 
   function moveTooltip(event: PointerEvent<SVGSVGElement>) {

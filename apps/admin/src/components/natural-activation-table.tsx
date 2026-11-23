@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useAdminI18n } from "@/i18n/provider";
 import { AdminClientApiError, setNaturalCityActive, setNaturalCountryActive } from "@/lib/admin-client-api";
@@ -58,9 +59,14 @@ export function NaturalActivationTable({
   mockMode: boolean;
 }) {
   const { locale, t } = useAdminI18n();
+  const router = useRouter();
   const [scope, setScope] = useState<Scope>("countries");
   const [countryRows, setCountryRows] = useState(countries);
   const [cityRows, setCityRows] = useState(cities);
+  const [previous, setPrevious] = useState({ countries, cities });
+  if (previous.countries !== countries || previous.cities !== cities) {
+    setPrevious({ countries, cities }); setCountryRows(countries); setCityRows(cities);
+  }
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const [pendingKey, setPendingKey] = useState<string | null>(null);
@@ -92,14 +98,16 @@ export function NaturalActivationTable({
     setPendingKey(row.key);
     setFeedback((current) => { const next = { ...current }; delete next[row.key]; return next; });
     try {
-      if (mockMode) await new Promise((resolve) => window.setTimeout(resolve, 350));
-      else if (row.scope === "countries") await setNaturalCountryActive(row.code, { isActive: nextActive, reason: normalizedReason });
-      else await setNaturalCityActive(row.code, { isActive: nextActive, reason: normalizedReason });
+      const result = mockMode ? { isActive: nextActive, code: row.code } : await (
+        row.scope === "countries" ? setNaturalCountryActive : setNaturalCityActive
+      )(row.code, { isActive: nextActive, reason: normalizedReason });
+      const updatedAt = new Date().toISOString();
       if (row.scope === "countries") {
-        setCountryRows((current) => current.map((item) => item.code === row.code ? { ...item, isActive: nextActive } : item));
+        setCountryRows(current => current.map(item => item.code === result.code ? { ...item, isActive: result.isActive, updatedAt } : item));
       } else {
-        setCityRows((current) => current.map((item) => item.code === row.code ? { ...item, isActive: nextActive } : item));
+        setCityRows(current => current.map(item => item.code === result.code ? { ...item, isActive: result.isActive, updatedAt } : item));
       }
+      if (!mockMode) router.refresh();
       setEditingKey(null);
       setReason("");
       setFeedback((current) => ({

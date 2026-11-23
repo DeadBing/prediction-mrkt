@@ -4,6 +4,7 @@ import { LocalDateTime } from "@/components/local-date-time";
 import { Badge, ButtonLink, PageHeader } from "@/components/ui";
 import { WhiteLabelSettings } from "@/components/white-label-settings";
 import { WhiteLabelVisibilityControl } from "@/components/white-label-visibility-control";
+import { canReadBrands, hasPermission } from "@/lib/auth-api";
 import { getAdminI18n } from "@/i18n/server";
 import { getAdminApi, getAdminSession, isAdminMockMode } from "@/lib/admin-api";
 import type { Tone, WhiteLabelStatus } from "@/lib/admin-types";
@@ -45,7 +46,7 @@ export default async function WhiteLabelSettingsPage({ params }: { params: Promi
         description={t("Статус на сайте и Branding: название, логотипы, favicon и цветовая схема бренда.")}
         actions={(
           <>
-            {platform ? <ButtonLink href="/white-labels" icon="arrow-left" variant="secondary">{t("Назад к брендам")}</ButtonLink> : null}
+            {platform && canReadBrands(session) ? <ButtonLink href="/white-labels" icon="arrow-left" variant="secondary">{t("Назад к брендам")}</ButtonLink> : null}
             {/* The brand page lives in the public application, so this leaves the admin router on purpose. */}
             <a className="button button--ghost" href={brand.previewPath} target="_blank" rel="noreferrer">{t("Открыть страницу")}</a>
           </>
@@ -62,7 +63,7 @@ export default async function WhiteLabelSettingsPage({ params }: { params: Promi
 
       {superAdmin ? <WhiteLabelVisibilityControl brand={brand} mockMode={isAdminMockMode()} /> : null}
 
-      <WhiteLabelSettings brand={brand} mockMode={isAdminMockMode()} />
+      {hasPermission(session, "wl-settings.manage") && <WhiteLabelSettings brand={brand} mockMode={isAdminMockMode()} />}
     </div>
   );
 }

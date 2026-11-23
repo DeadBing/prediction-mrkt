@@ -3,7 +3,7 @@
 import { SiteLink as Link } from "@/components/site-link";
 import { ArrowUpRight, Clock3, UsersRound } from "lucide-react";
 import { formatCompactPoints, formatContractPrice } from "@/lib/format";
-import { discoveryMarketRowLabel } from "@/lib/grouped-market-copy";
+import { discoveryMarketRowLabel, marketOutcomeHref } from "@/lib/grouped-market-copy";
 import { naturalConditionMetBadge } from "@/lib/natural-copy";
 import { binaryYesNoOutcomes, displayOutcomeTitle } from "@/lib/outcome-copy";
 import type { MarketSummary } from "@/lib/types";
@@ -73,7 +73,7 @@ export function MarketCard({ market, featured = false, reference }: { market: Ma
       ) : (
         <div className="outcome-list" aria-label={t("Исходы рынка", "Market outcomes")}>
           {market.outcomes.slice(0, maxOutcomes).map((outcome) => (
-            <Link key={outcome.id} href={`/markets/id/${market.id}`} className="outcome-row">
+            <Link key={outcome.id} href={marketOutcomeHref(market.id, outcome.id)} className="outcome-row">
               <span className="outcome-name">
                 <span className="outcome-dot" style={{ backgroundColor: outcome.color }} />
                 {outcome.shortLabel}

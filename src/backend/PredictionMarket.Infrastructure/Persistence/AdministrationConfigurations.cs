@@ -42,3 +42,14 @@ internal sealed class AdminRoleConfiguration : IEntityTypeConfiguration<AdminRol
         b.HasOne<WhiteLabel>().WithMany().HasForeignKey(x => x.WhiteLabelId).OnDelete(DeleteBehavior.Restrict);
     }
 }
+
+internal sealed class AdminSessionConfiguration : IEntityTypeConfiguration<AdminSession>
+{
+    public void Configure(EntityTypeBuilder<AdminSession> b)
+    {
+        b.ToTable("admin_sessions");
+        b.HasKey(x => x.Id);
+        b.HasOne<AdminAccount>().WithMany().HasForeignKey(x => x.AdminId).OnDelete(DeleteBehavior.Restrict);
+        b.HasIndex(x => x.ExpiresAt);
+    }
+}

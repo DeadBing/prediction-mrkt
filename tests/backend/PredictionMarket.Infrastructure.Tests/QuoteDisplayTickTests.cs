@@ -168,6 +168,7 @@ public sealed class QuoteDisplayTickTests
 
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
+            ["ReferenceQuotes:Enabled"] = "true",
             ["ConnectionStrings:Postgres"] = database.ConnectionString
         }).Build();
         var publisher = new PostgresLiveReferenceQuotePublisher(

@@ -194,6 +194,27 @@ public sealed class PostgresNaturalMarketSchemaTests
     }
 
     [Fact]
+    public async Task Catalogue_precision_and_withdrawal_survive_a_postgres_reload()
+    {
+        await using var database = await NaturalDatabase.TryCreateAsync();
+        if (database is null) return;
+        await using var db = database.CreateDbContext();
+        var eventTime = PeriodStart.AddDays(1);
+        var quake = NaturalEarthquakeObservation.Create("usgs", "near-threshold", "JP", eventTime,
+            5.999m, JapanLatitude, JapanLongitude, null, null, eventTime, NaturalCountryLocator.Shared.GeoVersion, eventTime);
+        db.NaturalEarthquakeObservations.Add(quake);
+        db.NaturalEarthquakeIngestions.Add(NaturalEarthquakeIngestion.Create("usgs", PeriodStart, PeriodEnd,
+            3.005m, NaturalCountryLocator.Shared.GeoVersion, eventTime));
+        quake.Withdraw(eventTime.AddHours(1));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var stored = await db.NaturalEarthquakeObservations.AsNoTracking().SingleAsync();
+        Assert.Equal(3.005m, (await db.NaturalEarthquakeIngestions.AsNoTracking().SingleAsync()).MinimumMagnitude);
+        Assert.Equal(5.999m, stored.Magnitude);
+        Assert.Equal(eventTime.AddHours(1), stored.WithdrawnAt);
+    }
+
+    [Fact]
     public async Task One_provider_quake_can_only_be_stored_once()
     {
         await using var database = await NaturalDatabase.TryCreateAsync();

@@ -450,7 +450,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
             <small>{markets[0]?.title ?? t("Первый рынок")}</small>
             <div>{(markets[0]?.outcomes ?? makeOutcomes(2, locale)).slice(0, 3).map((outcome) => <span key={outcome.id}>{outcome.title} <b>{(outcome.probability / 100).toLocaleString(localeTag(locale), { minimumFractionDigits: 2, maximumFractionDigits: 2 })} VUSD</b></span>)}</div>
           </div>
-          <div className="preview-meta"><span><Icon name="layers" width={14} height={14} /> {t("Рынков · {count}", { count: markets.length })}</span><span><Icon name="calendar" width={14} height={14} /> {new Intl.DateTimeFormat(localeTag(locale), { day: "2-digit", month: "short" }).format(new Date(closesAt))}</span></div>
+          <div className="preview-meta"><span><Icon name="layers" width={14} height={14} /> {t("Рынков · {count}", { count: markets.length })}</span><span><Icon name="calendar" width={14} height={14} /> {Number.isFinite(Date.parse(closesAt)) ? new Intl.DateTimeFormat(localeTag(locale), { day: "2-digit", month: "short" }).format(new Date(closesAt)) : "—"}</span></div>
         </aside>
       </div>
     </div>

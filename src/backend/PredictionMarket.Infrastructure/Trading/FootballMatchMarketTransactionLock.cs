@@ -18,7 +18,12 @@ public static class FootballMatchMarketTransactionLock
         CancellationToken cancellationToken)
     {
         var matchId = await LoadMatchIdAsync(db, targetMarketId, cancellationToken);
-        if (!matchId.HasValue) return null;
+        if (!matchId.HasValue)
+        {
+            if (await db.Markets.AnyAsync(x => x.Id == targetMarketId && x.Template == MarketTemplate.FootballMatch, cancellationToken))
+                throw new DomainException("A football market has no match group.");
+            return null;
+        }
 
         var links = await db.FootballMatchMarkets.AsNoTracking()
             .Where(link => link.MatchId == matchId.Value)
@@ -34,7 +39,12 @@ public static class FootballMatchMarketTransactionLock
         CancellationToken cancellationToken)
     {
         var matchId = await LoadMatchIdAsync(db, targetMarketId, cancellationToken);
-        if (!matchId.HasValue) return null;
+        if (!matchId.HasValue)
+        {
+            if (await db.Markets.AnyAsync(x => x.Id == targetMarketId && x.Template == MarketTemplate.FootballMatch, cancellationToken))
+                throw new DomainException("A football market has no match group.");
+            return null;
+        }
 
         var match = await LoadMatchForUpdateAsync(db, matchId.Value, cancellationToken)
             ?? throw new DomainException("Football match was not found for its market group.");
@@ -49,16 +59,16 @@ public static class FootballMatchMarketTransactionLock
                 ?? throw new DomainException("A football-match sibling market was not found."));
         }
 
-        if (match.PredictionEventId is not { } eventId ||
-            markets.Any(market =>
-                market.Template != MarketTemplate.FootballMatch ||
-                market.EventId != eventId ||
-                !string.Equals(market.SourceProvider, match.Provider, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(market.SourceSymbol, match.ExternalEventId, StringComparison.Ordinal)))
+        if (match.PredictionEventId is not { } eventId || markets.Any(market => !MatchesFixture(market, match)))
             throw new DomainException("Football-match market group identity is inconsistent.");
 
         return new FootballMatchMarketLockScope(targetMarketId, match.Id, eventId, markets);
     }
+
+    internal static bool MatchesFixture(Market market, FootballMatch match) =>
+        market.Template == MarketTemplate.FootballMatch && market.EventId == match.PredictionEventId &&
+        string.Equals(market.SourceProvider, match.Provider, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(market.SourceSymbol, match.ExternalEventId, StringComparison.Ordinal);
 
     private static Task<Guid?> LoadMatchIdAsync(
         PredictionMarketDbContext db,

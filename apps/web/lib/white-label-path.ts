@@ -42,7 +42,8 @@ export function withBrandPath(basePath: string, href: string): string {
 
 /** The platform-relative path of a brand page, for active-link checks shared with the platform. */
 export function stripBrandPath(pathname: string, basePath: string): string {
-  if (!basePath || !pathname.startsWith(basePath)) return pathname;
+  if (!basePath || pathname.slice(0, basePath.length).toLowerCase() !== basePath.toLowerCase() ||
+      (pathname.length > basePath.length && !"/?#".includes(pathname[basePath.length]))) return pathname;
   const rest = pathname.slice(basePath.length);
   return rest === "" ? "/" : rest;
 }

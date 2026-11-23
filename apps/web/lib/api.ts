@@ -1,3 +1,4 @@
+import { safeBrandAssets } from "../../shared/asset-url";
 import "server-only";
 
 import { cookies } from "next/headers";
@@ -109,7 +110,7 @@ interface BackendWhiteLabelPreview {
 }
 
 function mapWhiteLabelPreview(raw: BackendWhiteLabelPreview): WhiteLabelPreview {
-  return {
+  return safeBrandAssets({
     id: raw.id,
     slug: raw.slug,
     name: raw.name,
@@ -125,7 +126,7 @@ function mapWhiteLabelPreview(raw: BackendWhiteLabelPreview): WhiteLabelPreview 
       palette: scheme.palette,
       extraTokens: scheme.extraTokens,
     })),
-  };
+  });
 }
 
 interface BackendEvent {
@@ -261,6 +262,7 @@ interface BackendMarket {
   opensAt: string;
   closesAt: string;
   tradingClosesAt: string | null;
+  tradingEndedAt?: string | null;
   expectedResolutionAt: string | null;
   sourceProvider: string | null;
   sourceSymbol: string | null;
@@ -657,6 +659,7 @@ function mapMarketReference(market: Pick<BackendMarket, "sourceProvider" | "sour
 }
 
 function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, locale: Locale): MarketSummary {
+  const tradingAsOf = Date.now();
   const predictionEvent = context.events.get(market.eventId);
   const category = predictionEvent ? context.categories.get(predictionEvent.categoryId) : undefined;
   const template = market.template;
@@ -696,7 +699,9 @@ function mapMarketSummary(market: BackendMarket, context: MarketMappingContext, 
     opensAt: market.opensAt,
     closesAt: market.closesAt,
     tradingClosesAt: market.tradingClosesAt,
-    acceptsOrders: marketAcceptsOrders(status, market.opensAt, market.closesAt, market.tradingClosesAt),
+    tradingEndedAt: market.tradingEndedAt,
+    tradingAsOf,
+    acceptsOrders: marketAcceptsOrders(status, market.opensAt, market.closesAt, market.tradingClosesAt, tradingAsOf, market.tradingEndedAt),
     outcomes,
     volume: atomsToVusd(market.volumeAtoms),
     volume24h: typeof market.volume24hAtoms === "number" ? atomsToVusd(market.volume24hAtoms) : null,
@@ -892,16 +897,16 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
       if (error instanceof BackendApiError && error.status === 404) return null;
       throw error;
     }
-    const { categories, events } = await this.getCatalogContext();
+    const categories = await this.request<BackendCategory[]>("/catalog/categories");
     const context: MarketMappingContext = {
-      events: new Map(events.map((event) => [event.id, event])),
+      events: new Map([[raw.id, { ...raw, marketCount: raw.markets.length }]]),
       categories: new Map(categories.map((category) => [category.id, category])),
     };
     const markets = raw.markets.map((market) => mapMarketSummary(market, context, locale));
     return {
       id: raw.id,
       slug: raw.slug,
-      title: raw.title,
+      title: markets[0]?.footballMatch ? footballEventTitle(markets[0].footballMatch, locale) : raw.title,
       description: localizedEventDescription(markets[0], raw.description, locale),
       grouping: mapMarketGrouping(raw.grouping),
       seriesKey: raw.seriesKey,
@@ -1060,13 +1065,31 @@ export class HttpPredictionMarketAdapter implements PredictionMarketApi {
     };
   }
 
+  private async getAccountOrders(): Promise<BackendOrder[]> {
+    const pageSize = 200;
+    const active = new Map<string, BackendOrder>();
+    let cursor = "";
+    do {
+      const after = cursor ? `&afterId=${encodeURIComponent(cursor)}` : "";
+      const page = await this.request<BackendOrder[]>(`/account/orders?activeOnly=true&take=${pageSize}${after}`, true);
+      const last = page.at(-1);
+      if (!last || active.has(last.id)) break;
+      for (const row of page) active.set(row.id, row);
+      if (page.length < pageSize) break;
+      cursor = last.id;
+    } while (cursor);
+    const recent = await this.request<BackendOrder[]>(`/account/orders?take=${pageSize}`, true);
+    for (const row of recent) active.set(row.id, row);
+    return [...active.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+  }
+
   async getPortfolio(): Promise<PortfolioSnapshot> {
     const locale = await getServerLocale();
     const [user, wallet, positions, orders, fills, ledger] = await Promise.all([
       this.request<BackendAuthenticatedUser>("/auth/me", true),
       this.request<BackendWallet>("/account/wallet", true),
       this.request<BackendPosition[]>("/account/portfolio", true),
-      this.request<BackendOrder[]>("/account/orders?take=200", true),
+      this.getAccountOrders(),
       this.request<BackendFill[]>("/account/fills?take=200", true),
       this.request<BackendLedgerEntry[]>("/account/ledger?take=200", true),
     ]);
@@ -1234,7 +1257,8 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
   private async locale() { return getServerLocale(); }
 
   async getWhiteLabelPreview(id: string): Promise<WhiteLabelPreview | null> {
-    return whiteLabelPreviews.find((brand) => brand.id === id) ?? null;
+    const brand = whiteLabelPreviews.find((candidate) => candidate.id === id);
+    return brand ? safeBrandAssets(brand) : null;
   }
 
   private localizeMarket<T extends MarketSummary>(market: T, locale: Locale): T {
@@ -1346,7 +1370,7 @@ class LocalPredictionMarketAdapter implements PredictionMarketApi {
     const market = marketDetails[slug];
     if (!market) return null;
     const locale = await this.locale();
-    const localized = this.localizeMarket(market, locale);
+    const localized = { ...this.localizeMarket(market, locale), tradingAsOf: Date.now() };
     if (locale === "ru") return localized;
     if (localized.economicRelease) {
       return {

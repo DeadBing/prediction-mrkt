@@ -41,14 +41,14 @@ export function useSharedClock(): number | null {
   return useSyncExternalStore(subscribeClock, clientClock, serverClock);
 }
 
-export type CountdownMarket = Pick<MarketSummary, "status" | "opensAt" | "closesAt" | "tradingClosesAt">;
+export type CountdownMarket = Pick<MarketSummary, "status" | "opensAt" | "closesAt" | "tradingClosesAt" | "tradingEndedAt">;
 
 const URGENT_MS = 60 * 60 * 1_000;
 
 export function usePhase(market: CountdownMarket): { now: number | null; phase: MarketPhase | null; boundaryAt: number | null } {
   const now = useSharedClock();
   if (now === null) return { now, phase: null, boundaryAt: null };
-  const state = marketPhase(market.status, market.opensAt, market.closesAt, market.tradingClosesAt, now);
+  const state = marketPhase(market.status, market.opensAt, market.closesAt, market.tradingClosesAt, now, market.tradingEndedAt);
   return { now, ...state };
 }
 
@@ -88,7 +88,7 @@ export function NextBettingClose({ markets }: { markets: CountdownMarket[] }) {
   const now = useSharedClock();
   if (now === null) return <>—</>;
   const deadlines = markets
-    .map((market) => marketPhase(market.status, market.opensAt, market.closesAt, market.tradingClosesAt, now))
+    .map((market) => marketPhase(market.status, market.opensAt, market.closesAt, market.tradingClosesAt, now, market.tradingEndedAt))
     .filter((state) => state.phase === "trading" && state.boundaryAt !== null)
     .map((state) => state.boundaryAt as number);
   if (!deadlines.length) return <>—</>;

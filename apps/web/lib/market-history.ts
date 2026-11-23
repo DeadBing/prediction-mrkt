@@ -6,7 +6,7 @@ import type {
   MarketHistorySnapshot,
   MarketOutcomeHistory,
 } from "./types";
-import { browserApiPath } from "./browser-api";
+import { browserApiFetch, browserApiPath } from "./browser-api";
 
 export class MarketHistoryError extends Error {
   constructor(
@@ -129,7 +129,7 @@ export async function fetchMarketHistory(
   range: MarketHistoryRange,
   signal: AbortSignal,
 ): Promise<MarketHistorySnapshot> {
-  const response = await fetch(browserApiPath(`/markets/${encodeURIComponent(marketId)}/history?range=${range}`), {
+  const response = await browserApiFetch(browserApiPath(`/markets/${encodeURIComponent(marketId)}/history?range=${range}`), {
     credentials: "include",
     cache: "no-store",
     headers: { Accept: "application/json" },

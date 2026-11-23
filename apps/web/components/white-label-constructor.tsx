@@ -1,5 +1,6 @@
 "use client";
 
+import { safeAssetUrl } from "../../shared/asset-url";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Check, ExternalLink, ImageUp, Loader2, Palette, RotateCcw } from "lucide-react";
@@ -60,7 +61,7 @@ export function WhiteLabelConstructor() {
   const mode = modeForColors(colors);
   const errors = brandFieldErrors(fields);
   const brandName = fields.name.trim() || t("Ваш бренд", "Your brand");
-  const logoPreviewUrl = mediaPreviews.logo ?? fields.logoUrl.trim();
+  const logoPreviewUrl = mediaPreviews.logo ?? safeAssetUrl(fields.logoUrl);
 
   useEffect(() => () => {
     for (const objectUrl of Object.values(mediaObjectUrls.current)) {

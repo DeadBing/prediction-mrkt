@@ -21,7 +21,7 @@ const statusCopy = (status: AccountDisputeSummary["status"], t: (ru: string, en:
   Resolved: t("Спор закрыт новым подтверждённым решением.", "The dispute was resolved by a newly confirmed decision."),
 })[status];
 
-const formatAtoms = (atoms: number, locale: string) => `${(atoms / 10_000).toLocaleString(locale, { maximumFractionDigits: 2 })} VUSD`;
+const formatAtoms = (atoms: number, locale: string) => `${(atoms / 10_000).toLocaleString(locale, { maximumFractionDigits: 4 })} VUSD`;
 
 const ineligibilityCopy = (reason: string | null | undefined, t: (ru: string, en: string) => string) => ({
   challenge_window_closed: t("Окно подачи спора закрыто.", "The dispute window has closed."),
@@ -81,7 +81,7 @@ export function DisputeWorkflow({ marketId, enabled }: { marketId: string; enabl
   if (state === "loading") return <div className="dispute-workflow dispute-workflow--loading" role="status" aria-live="polite"><LoaderCircle size={15} /> {t("Проверяем право на спор…", "Checking dispute eligibility…")}</div>;
   if (state === "anonymous") return <div className="dispute-workflow"><ShieldCheck size={16} /><span>{t("Участник с позицией может оспорить результат в течение окна проверки.", "A participant with a position may dispute the result during the review window.")} <Link href="/login">{t("Войти", "Sign in")}</Link></span></div>;
   if (state === "error") return <div className="dispute-workflow dispute-workflow--error" role="alert"><AlertTriangle size={16} /><span>{message}</span></div>;
-  if (dispute) return <div className={`dispute-workflow dispute-workflow--${dispute.status.toLowerCase()}`} role="status" aria-live="polite"><ShieldCheck size={16} /><span><strong>{statusCopy(dispute.status, t)}</strong>{dispute.decision?.reason ? <small>{dispute.decision.reason}</small> : null}</span></div>;
+  if (dispute) return <div className={`dispute-workflow dispute-workflow--${dispute.status.toLowerCase()}`} role="status" aria-live="polite"><ShieldCheck size={16} /><span><strong>{statusCopy(dispute.status, t)}</strong>{dispute.bondStatus === "AwaitingDeposit" && <small>{t("Спор зарегистрирован. Залог будет зарезервирован после восстановления платформы.", "The dispute is recorded. The bond will be reserved when the platform recovers.")}</small>}{dispute.decision?.reason ? <small>{dispute.decision.reason}</small> : null}</span></div>;
   if (!eligibility?.isEligible || !eligibility.resolutionId) return eligibility
     ? <div className="dispute-workflow" role="status" aria-live="polite"><ShieldCheck size={16} /><span>{ineligibilityCopy(eligibility.ineligibilityReason, t)}</span></div>
     : null;
@@ -131,6 +131,6 @@ export function DisputeWorkflow({ marketId, enabled }: { marketId: string; enabl
     <div><ShieldCheck size={17} /><span><strong>{t("Оспорить предварительный результат", "Dispute the preliminary result")}</strong><small>{t("Bond будет зарезервирован до решения администратора:", "A bond will be reserved until an administrator decides:")} {formatAtoms(eligibility.bondAtoms, localeTag)} · {t("доступно", "available")} {formatAtoms(eligibility.availableAtoms, localeTag)}</small></span></div>
     <label><span>{t("Основание спора", "Basis for dispute")}</span><textarea rows={3} minLength={5} maxLength={2_000} value={reason} onChange={(event) => setReason(event.target.value)} placeholder={t("Укажите проверяемый факт и источник.", "State the verifiable fact and source.")} /></label>
     {message ? <p role="alert">{message}</p> : null}
-    <button className="button button-primary" type="button" disabled={state === "submitting"} onClick={() => void submit()}>{state === "submitting" ? t("Отправляем…", "Submitting…") : t("Подать спор и зарезервировать bond", "Submit dispute and reserve bond")}</button>
+    <button className="button button-primary" type="button" disabled={state === "submitting"} onClick={() => void submit()}>{state === "submitting" ? t("Отправляем…", "Submitting…") : t("Подать спор", "Submit dispute")}</button>
   </div>;
 }

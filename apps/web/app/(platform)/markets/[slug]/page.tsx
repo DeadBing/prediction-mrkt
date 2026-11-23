@@ -1,3 +1,4 @@
+import { serverSitePath } from "@/lib/server-white-label";
 import type { Metadata } from "next";
 import { notFound, permanentRedirect } from "next/navigation";
 import { predictionMarketApi } from "@/lib/api";
@@ -21,5 +22,5 @@ export default async function MarketPage({ params }: MarketPageProps) {
   const { slug } = await params;
   const market = await predictionMarketApi.getMarket(slug);
   if (!market) notFound();
-  permanentRedirect(`/markets/id/${market.id}`);
+  permanentRedirect(await serverSitePath(`/markets/id/${market.id}`));
 }

@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http";
 import { spawn, type ChildProcess } from "node:child_process";
-import { expect, test } from "@playwright/test";
+import { expect, test, type WebSocketRoute } from "@playwright/test";
 
 const apiUrl = "http://127.0.0.1:5591";
 const previewUrl = "http://127.0.0.1:3221";
@@ -8,26 +8,44 @@ const marketId = "16161616-1616-4616-8616-161616161616";
 const yesId = "17171717-1717-4717-8717-171717171717";
 const noId = "18181818-1818-4818-8818-181818181818";
 const feeId = "19191919-1919-4919-8919-191919191919";
+const legacyBrandId = "bbaabbaa-3333-4333-8333-bbaabbaabbaa";
 let server: Server;
 let preview: ChildProcess;
 let yesPrice = 5200;
 let emptyBook = false;
 let received: Record<string, unknown> | null = null;
 let csrfHeader: string | undefined;
+let tickSize = 100;
+let cancelled = false;
+let passwordChanged = false;
+let cursorSeen = false;
+let marketStatus = "Open";
+let executionMode = "Automatic";
+let bestAsk = 6000;
+let availableAtoms = 20_000_000;
+let feeRevision = 7;
+const oldOrderId = "old-active-order";
+
+function portfolioOrder(id: string, active: boolean) {
+  return { id, marketId, marketSlug: "smart-mm-test", marketTitle: id === oldOrderId ? "Old active order" : "Portfolio fixture",
+    outcomeId: yesId, outcomeTitle: "Yes", outcomeSortOrder: 0, side: "Buy", timeInForce: "GoodTillCancelled",
+    source: "User", limitPriceAtoms: 5500, quantity: 1, filledQuantity: active ? 0 : 1, remainingQuantity: active ? 1 : 0,
+    status: active ? "Open" : "Filled", createdAt: active ? "2026-07-01T00:00:00Z" : "2026-09-01T00:00:00Z", closedAt: active ? null : "2026-09-02T00:00:00Z" };
+}
 
 function market() {
   return {
     id: marketId, eventId: "event", slug: "smart-mm-test", title: "Smart MM test market",
-    rules: "The test outcome resolves from recorded evidence.", template: "ManualBinary", status: "Open",
+    rules: "The test outcome resolves from recorded evidence.", template: "ManualBinary", status: marketStatus,
     opensAt: new Date(Date.now() - 3_600_000).toISOString(), closesAt: new Date(Date.now() + 3_600_000).toISOString(),
     tradingClosesAt: null, expectedResolutionAt: null, sourceProvider: null, sourceSymbol: null,
     sourceInterval: null, strikePrice: null, bookVersion: received ? 1 : 0,
     outcomes: [yesId, noId].map((id, index) => ({ outcomeId: id, slug: index ? "no" : "yes",
       title: index ? "No" : "Yes", sortOrder: index, initialProbabilityBps: 5000,
-      bestBidAtoms: index || emptyBook ? null : 4000, bestAskAtoms: index || emptyBook ? null : 6000, lastPriceAtoms: null })),
+      bestBidAtoms: index || emptyBook ? null : 4000, bestAskAtoms: index || emptyBook ? null : bestAsk, lastPriceAtoms: null })),
     volumeAtoms: 0, traderCount: 2, liquidityAtoms: 560_000, recentTrades: [], resolution: null,
-    tradingMode: "Automatic", minimumOrderAtoms: 100, maximumOrderAtoms: 10_000_000, priceTickAtoms: 100,
-    tradingFees: { profileId: feeId, revision: 7, takerFeeRate: .02, makerFeeRate: .02,
+    tradingMode: executionMode, minimumOrderAtoms: 100, maximumOrderAtoms: 10_000_000, priceTickAtoms: tickSize,
+    tradingFees: { profileId: feeId, revision: feeRevision, takerFeeRate: .02, makerFeeRate: .02,
       feeModel: "ExecutedNotional", tradingFeeRate: .02 },
     smartMmQuote: { yesOutcomeId: yesId, noOutcomeId: noId, yesMarginalPriceAtoms: yesPrice,
       noMarginalPriceAtoms: 10000 - yesPrice, updatedAt: new Date().toISOString() },
@@ -37,7 +55,7 @@ function market() {
 function book() {
   return { marketId, bookVersion: received ? 1 : 0, recentTrades: [], outcomes: [
     { id: yesId, title: "Yes", bids: emptyBook ? [] : [{ priceAtoms: 4000, quantity: 50, participantQuantity: 50 }],
-      asks: emptyBook ? [] : [{ priceAtoms: 6000, quantity: 60, participantQuantity: 60 }] },
+      asks: emptyBook ? [] : [{ priceAtoms: bestAsk, quantity: 60, participantQuantity: 60 }] },
     { id: noId, title: "No", bids: [], asks: [] },
   ] };
 }
@@ -45,7 +63,11 @@ function book() {
 test.beforeAll(async () => {
   server = createServer((request, response) => {
     response.setHeader("Content-Type", "application/json");
-    const path = new URL(request.url ?? "/", apiUrl).pathname;
+    const { pathname: path, searchParams } = new URL(request.url ?? "/", apiUrl);
+    if (path === "/api/whitelabels/preview/" + legacyBrandId) return response.end(JSON.stringify({
+      id: legacyBrandId, slug: "legacy-club", name: "Legacy Club", status: "Active", defaultLocale: "en", colorSchemes: [],
+      logoUrl: "http://legacy-assets.example.test/logo.png", logoDarkUrl: "/api/legacy/image", faviconUrl: "ftp://legacy-assets.example.test/favicon.ico",
+    }));
     if (path === `/api/markets/${marketId}`) return response.end(JSON.stringify(market()));
     if (path === `/api/markets/${marketId}/book`) return response.end(JSON.stringify(book()));
     if (path === "/api/catalog/categories") return response.end(JSON.stringify([{ id: "category", slug: "other", title: "Other" }]));
@@ -53,8 +75,30 @@ test.beforeAll(async () => {
       slug: "smart-mm-test", title: "Smart MM test", description: null, imageUrl: null, startsAt: null,
       grouping: "None", seriesKey: null, marketCount: 1 }]));
     if (path === "/api/auth/me") return response.end(JSON.stringify({ id: "user", email: "qa@example.test", handle: "qa",
-      displayName: "Test participant", role: "User", walletId: "wallet", availableAtoms: 20_000_000, reservedAtoms: 0 }));
+      displayName: "Test participant", role: "User", walletId: "wallet", availableAtoms: availableAtoms + (cancelled ? 5500 : 0), reservedAtoms: 0 }));
     if (path === "/api/auth/csrf") return response.end(JSON.stringify({ token: "smart-test-csrf", header: "X-CSRF-TOKEN" }));
+    if (path === "/api/account/wallet") return response.end(JSON.stringify({ availableAtoms: 20_000_000, reservedAtoms: cancelled ? 0 : 5500 }));
+    if (["/api/account/portfolio", "/api/account/fills", "/api/account/ledger"].includes(path)) return response.end("[]");
+    if (path === "/api/account/orders") {
+      if (searchParams.get("activeOnly") !== "true") return response.end(JSON.stringify(Array.from({ length: 200 }, (_, i) => portfolioOrder("filled-" + i, false))));
+      if (!searchParams.has("afterId")) return response.end(JSON.stringify(Array.from({ length: 200 }, (_, i) => portfolioOrder("active-" + i, true))));
+      cursorSeen = searchParams.get("afterId") === "active-199";
+      return response.end(JSON.stringify(cursorSeen && !cancelled ? [portfolioOrder(oldOrderId, true)] : []));
+    }
+    if (path === "/api/orders/" + oldOrderId && request.method === "DELETE") {
+      cancelled = request.headers["x-csrf-token"] === "smart-test-csrf";
+      return response.end(JSON.stringify({ orderId: oldOrderId, status: "Cancelled" }));
+    }
+    if (path === "/api/auth/password" && request.method === "POST") {
+      let data = ""; request.on("data", chunk => { data += chunk; });
+      request.on("end", () => {
+        const input = JSON.parse(data);
+        passwordChanged = request.headers["x-csrf-token"] === "smart-test-csrf" &&
+          input.currentPassword === "Fixture#Current1" && input.newPassword === "Fixture#Changed2";
+        response.writeHead(passwordChanged ? 204 : 400).end();
+      });
+      return;
+    }
     if (path === "/api/orders/preview" && request.method === "POST") {
       let data = ""; request.on("data", chunk => { data += chunk; });
       request.on("end", () => {
@@ -106,6 +150,165 @@ test.beforeEach(() => {
   yesPrice = 5200;
   emptyBook = false;
   received = null;
+  tickSize = 100; cancelled = false; passwordChanged = false; cursorSeen = false;
+  marketStatus = "Open"; executionMode = "Automatic"; bestAsk = 6000; availableAtoms = 20_000_000;
+  feeRevision = 7;
+});
+
+test("a fee revision conflict refreshes the ticket and self-trade prevention explains a cancelled remainder", async ({ page, context }) => {
+  await context.addCookies([{ name: "premarex_locale", value: "en", url: previewUrl }]);
+  const revisions: number[] = [];
+  await page.route("**/api/**", async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/orders/preview") {
+      const revision = route.request().postDataJSON().expectedFeeProfileRevision;
+      revisions.push(revision);
+      if (revision === 7) {
+        feeRevision = 8;
+        return route.fulfill({ status: 409, contentType: "application/problem+json",
+          body: JSON.stringify({ title: "Command rejected", status: 409, detail: "trading_fee_profile_changed" }) });
+      }
+    }
+    if (url.pathname === "/api/orders" && route.request().method() === "POST") {
+      received = route.request().postDataJSON();
+      return route.fulfill({ json: { orderId: "own-remainder", status: "Cancelled", filledQuantity: 0,
+        remainingQuantity: 0, selfTradePrevented: true, fills: [] } });
+    }
+    await route.fulfill({ response: await route.fetch({ url: apiUrl + url.pathname + url.search }) });
+  });
+  await page.goto(previewUrl + "/markets/id/" + marketId);
+  await expect.poll(() => revisions.includes(8)).toBe(true);
+  await page.getByRole("button", { name: "Place buy order", exact: true }).click();
+  await expect(page.locator(".ticket").getByText(/Self-trade prevention stopped execution/)).toBeVisible();
+  expect(revisions).toContain(7);
+  expect(received?.expectedFeeProfileRevision).toBe(8);
+});
+
+test("a brand with legacy image URLs uses its own name and initials in the page and metadata", async ({ page }) => {
+  const paths: string[] = [];
+  page.on("request", request => paths.push(request.url()));
+  await page.goto(previewUrl + "/white-labels/" + legacyBrandId + "/about");
+  const header = page.getByRole("banner");
+  await expect(header.locator(".brand-mark-initials")).toHaveText("LC");
+  await expect(header.locator("img.brand-mark")).toHaveCount(0);
+  await expect(page.locator('meta[property="og:site_name"]')).toHaveAttribute("content", "Legacy Club");
+  expect(await page.locator('link[rel*="icon"]').evaluateAll(elements => elements.map(element => element.getAttribute("href"))))
+    .not.toContain("ftp://legacy-assets.example.test/favicon.ico");
+  expect(paths.filter(url => url.includes("legacy-assets.example.test") || url.endsWith("/api/legacy/image"))).toEqual([]);
+});
+
+test("continuous book and wallet updates remain visible and a suspended P2P market can reopen", async ({ page, context }) => {
+  executionMode = "P2POnly";
+  await context.addCookies([{ name: "premarex_locale", value: "en", url: previewUrl }]);
+  let bookReads = 0, sessionReads = 0, connections = 0;
+  const bookScopes: (string | undefined)[] = [];
+  const socketScopes: (string | null)[] = [];
+  const handshakeScopes: (string | null)[] = [];
+  await page.route("**/api/**", async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/book")) { bookReads++; bookScopes.push(route.request().headers()["x-premarex-white-label"]); }
+    if (url.pathname === "/api/auth/me") sessionReads++;
+    await route.fulfill({ response: await route.fetch({ url: apiUrl + url.pathname + url.search }) });
+  });
+  const separator = String.fromCharCode(30);
+  const sockets = new Set<WebSocketRoute>();
+  let marketSocket: WebSocketRoute | undefined;
+  await page.route("**/hubs/market/negotiate*", route => {
+    const id = String(++connections);
+    handshakeScopes.push(new URL(route.request().url()).searchParams.get("whiteLabel"));
+    return route.fulfill({ json: { negotiateVersion: 1, connectionId: id, connectionToken: id,
+      availableTransports: [{ transport: "WebSockets", transferFormats: ["Text", "Binary"] }] } });
+  });
+  await page.routeWebSocket(/\/hubs\/market(?:\?|$)/, socket => {
+    sockets.add(socket);
+    socketScopes.push(new URL(socket.url()).searchParams.get("whiteLabel"));
+    socket.onClose(() => { sockets.delete(socket); });
+    socket.onMessage(data => {
+      for (const frame of data.toString().split(separator).filter(Boolean)) {
+        const message = JSON.parse(frame);
+        if (message.protocol) socket.send("{}" + separator);
+        else if (message.type === 1 && message.invocationId) {
+          if (message.target.toLowerCase() === "joinmarket") marketSocket = socket;
+          socket.send(JSON.stringify({ type: 3, invocationId: message.invocationId }) + separator);
+        }
+      }
+    });
+  });
+  function broadcast(socket: WebSocketRoute, target: string, type: string, sequence: number) {
+    socket.send(JSON.stringify({ type: 1, target, arguments: [{ sequence, type, payload: { marketId }, occurredAt: new Date().toISOString() }] }) + separator);
+  }
+  await page.goto(previewUrl + "/white-labels/" + legacyBrandId + "/markets/id/" + marketId);
+  await expect.poll(() => !!marketSocket && sockets.size >= 2 && bookReads > 0).toBe(true);
+  expect(new Set(bookScopes)).toEqual(new Set([legacyBrandId]));
+  expect(new Set(handshakeScopes)).toEqual(new Set([legacyBrandId]));
+  expect(new Set(socketScopes)).toEqual(new Set([legacyBrandId]));
+  const baselineBook = bookReads, baselineSession = sessionReads;
+  bestAsk = 6100; availableAtoms = 19_000_000;
+  let sequence = 500;
+  const stream = setInterval(() => {
+    ++sequence;
+    for (const socket of sockets) broadcast(socket, socket === marketSocket ? "marketEvent" : "privateEvent", socket === marketSocket ? "market.book-changed" : "wallet.changed", sequence);
+  }, 30);
+  try {
+    await expect.poll(() => bookReads - baselineBook).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => sessionReads - baselineSession).toBeGreaterThanOrEqual(2);
+    await expect(page.locator(".book-side.asks .book-row strong").first()).toHaveText("0.61 VUSD");
+    await expect(page.locator(".balance-pill")).toContainText("1,900 VUSD");
+  } finally { clearInterval(stream); }
+  marketStatus = "Suspended";
+  broadcast(marketSocket!, "marketEvent", "market.lifecycle-changed", ++sequence);
+  await expect(page.locator(".ticket-unavailable")).toBeVisible();
+  marketStatus = "Open";
+  broadcast(marketSocket!, "marketEvent", "market.lifecycle-changed", 100);
+  await expect(page.locator(".ticket-unavailable")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Buy at available price", exact: true })).toBeEnabled();
+  await page.goto(previewUrl + "/markets/id/" + marketId);
+  await expect.poll(() => bookScopes.includes("platform") && handshakeScopes.includes("platform") && socketScopes.includes("platform")).toBe(true);
+});
+
+test("the portfolio can cancel an old active remainder and keeps the participant's tab and draft", async ({ page, context }) => {
+  await context.addCookies([{ name: "premarex_locale", value: "en", url: previewUrl }]);
+  await page.route("**/api/**", async route => {
+    const url = new URL(route.request().url());
+    await route.fulfill({ response: await route.fetch({ url: apiUrl + url.pathname + url.search }) });
+  });
+  await page.goto(previewUrl + "/portfolio");
+  await page.getByLabel("Public name").fill("Unsaved public name");
+  const orders = page.getByRole("tab", { name: /^Orders/ });
+  await orders.click();
+  expect(cursorSeen).toBe(true);
+  const old = page.getByRole("row", { name: /Old active order/ });
+  await old.getByRole("button", { name: "Cancel remainder" }).click();
+  await expect.poll(() => cancelled).toBe(true);
+  await expect(old).toHaveCount(0);
+  await expect(orders).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByLabel("Public name")).toHaveValue("Unsaved public name");
+  await expect(page.getByRole("button", { name: /unfilled remainder of the .*Old active order.* was cancelled/i })).toBeVisible();
+  await expect(page.locator(".balance-pill")).toContainText("2,000.55");
+  await page.locator("summary").filter({ hasText: "Change password" }).click();
+  await page.getByLabel("Current password").fill("Fixture#Current1");
+  await page.getByLabel("New password", { exact: true }).fill("Fixture#Changed2");
+  await page.getByRole("button", { name: "Change password" }).click();
+  await expect(page.getByText("Your password has been changed.")).toBeVisible();
+  expect(passwordChanged).toBe(true);
+});
+
+test("editing a limit price keeps partial input and sends the exact configured tick", async ({ page, context }) => {
+  tickSize = 25;
+  await context.addCookies([{ name: "premarex_locale", value: "en", url: previewUrl }]);
+  await page.route("**/api/**", async route => {
+    const url = new URL(route.request().url());
+    await route.fulfill({ response: await route.fetch({ url: apiUrl + url.pathname + url.search }) });
+  });
+  await page.goto(previewUrl + "/markets/id/" + marketId);
+  const price = page.getByRole("textbox", { name: "Limit price", exact: true });
+  await price.fill("0.5025");
+  await price.press("End"); await price.press("Backspace");
+  await expect(price).toHaveValue("0.502");
+  await price.press("5");
+  await page.getByRole("textbox", { name: "Contracts", exact: true }).fill("10");
+  await page.getByRole("button", { name: "Place buy order", exact: true }).click();
+  await expect.poll(() => received?.limitPriceAtoms).toBe(5025);
 });
 
 test("Automatic shows separate indicative prices and refreshes them after an order above the Classic limit", async ({ page, context }) => {

@@ -86,6 +86,7 @@ internal sealed class MarketMakingExecutionPolicy
     }
 
     internal static string? StopLoss(MarketMakingLimits limits, long daily, long monthly) =>
+        limits.MonthlyStopLossAtoms <= 0 || limits.DailyStopLossAtoms <= 0 ? "mm_positive_limits_required" :
         monthly < 0 && -monthly >= limits.MonthlyStopLossAtoms ? "mm_monthly_stop_loss" :
         daily < 0 && -daily >= limits.DailyStopLossAtoms ? "mm_daily_stop_loss" : null;
 

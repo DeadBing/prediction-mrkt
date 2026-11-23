@@ -18,7 +18,7 @@ internal sealed class MarketDisputeConfiguration : IEntityTypeConfiguration<Mark
             table.HasCheckConstraint("ck_market_disputes_eligibility", "\"EligibleQuantityAtClose\" > 0 AND \"ExposureAtomsAtClose\" > 0");
             table.HasCheckConstraint("ck_market_disputes_deadline", "\"SubmittedAt\" < \"ChallengeEndsAt\"");
             table.HasCheckConstraint("ck_market_disputes_status", "(" +
-                "\"Status\" = 'PendingReview' AND \"BondStatus\" = 'Reserved' AND \"ResolvedByResolutionId\" IS NULL AND \"ResolvedAt\" IS NULL) OR (" +
+                "\"Status\" = 'PendingReview' AND \"BondStatus\" IN ('Reserved', 'AwaitingDeposit') AND \"ResolvedByResolutionId\" IS NULL AND \"ResolvedAt\" IS NULL) OR (" +
                 "\"Status\" = 'Accepted' AND \"BondStatus\" = 'Released' AND \"ResolvedByResolutionId\" IS NULL AND \"ResolvedAt\" IS NULL) OR (" +
                 "\"Status\" = 'Rejected' AND \"BondStatus\" = 'Forfeited' AND \"ResolvedByResolutionId\" IS NULL AND \"ResolvedAt\" IS NULL) OR (" +
                 "\"Status\" = 'Resolved' AND \"BondStatus\" = 'Released' AND \"ResolvedByResolutionId\" IS NOT NULL AND \"ResolvedAt\" IS NOT NULL)");

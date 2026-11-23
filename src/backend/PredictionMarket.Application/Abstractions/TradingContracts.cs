@@ -30,6 +30,11 @@ public sealed record PlaceOrderResult(
 
 public sealed record CancelOrderResult(Guid OrderId, OrderStatus Status, long ReleasedAtoms, long ReleasedQuantity);
 
+public interface IOrderPreviewService
+{
+    Task<PlaceOrderResult> PreviewAsync(PlaceOrderCommand command, CancellationToken ct = default);
+}
+
 public interface IOrderCommandService
 {
     Task<PlaceOrderResult> PlaceAsync(PlaceOrderCommand command, CancellationToken cancellationToken = default);
@@ -192,11 +197,11 @@ public sealed record MarketSummaryDto(
     // Gross atoms of fills executed in the 24 hours before the read, so a client never sums lifetime volume as a day.
     long Volume24hAtoms = 0,
     // Start of the price-change period: the later of OpensAt and 24 hours before the read; null before the market opens.
-    DateTimeOffset? PriceChangeSince = null);
+    DateTimeOffset? PriceChangeSince = null, DateTimeOffset? TradingEndedAt = null);
 
 public interface IMarketQueryService
 {
-    Task<IReadOnlyList<MarketSummaryDto>> GetMarketsAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<MarketSummaryDto>> GetMarketsAsync(CancellationToken cancellationToken = default, Guid? whiteLabelId = null);
     Task<MarketSummaryDto?> GetMarketAsync(Guid marketId, CancellationToken cancellationToken = default);
     Task<MarketSummaryDto?> GetMarketBySlugAsync(string slug, CancellationToken cancellationToken = default);
 

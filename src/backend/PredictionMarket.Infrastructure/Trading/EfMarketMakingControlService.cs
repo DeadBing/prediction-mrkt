@@ -86,11 +86,12 @@ internal sealed class EfMarketMakingControlService(PredictionMarketDbContext db,
         if (activating)
         {
             var selectedIds = request.Categories.Where(x => x.Enabled).Select(x => x.CategoryId).ToArray();
+            var classicIds = await AutomaticMarketPolicy.ClassicMarketsAsync(db, now, cancellationToken);
             var prepared = await (from config in db.MarketMakerConfigs
                                   join capital in db.MarketMakerCapitals on config.MarketId equals capital.MarketId
                                   join market in db.Markets on config.MarketId equals market.Id
                                   join occurrence in db.Events on market.EventId equals occurrence.Id
-                                  where capital.ReturnedAt == null && capital.PnlBasisVersion >= 1 &&
+                                  where classicIds.Contains(capital.MarketId) && capital.ReturnedAt == null && capital.PnlBasisVersion >= 1 &&
                                       selectedIds.Contains(occurrence.CategoryId) && !config.KillSwitch &&
                                       market.Status == MarketStatus.Open && market.OpensAt <= now && market.ClosesAt > now &&
                                       (market.TradingClosesAt == null || market.TradingClosesAt > now) && market.TradingEndedAt == null
@@ -177,12 +178,15 @@ internal sealed class EfMarketMakingControlService(PredictionMarketDbContext db,
         if (limits.CapitalAtoms <= 0 || limits.GlobalRiskLimitAtoms <= 0 || limits.EventRiskLimitAtoms <= 0 ||
             limits.MaxOrderSizeAtoms <= 0 || limits.DailyVolumeLimitAtoms <= 0 || limits.MonthlyVolumeLimitAtoms <= 0 ||
             limits.DailyStopLossAtoms <= 0 || limits.MonthlyStopLossAtoms <= 0) blockers.Add("mm_positive_limits_required");
+        if (categories.Any(id => categoryLimits.TryGetValue(id, out var value) &&
+            (value.DailyStopLossAtoms <= 0 || value.MonthlyStopLossAtoms <= 0))) blockers.Add("mm_positive_limits_required");
+        var classicIds = await AutomaticMarketPolicy.ClassicMarketsAsync(db, now, ct);
         var funded = await (from capital in db.MarketMakerCapitals.AsNoTracking()
                             join market in db.Markets on capital.MarketId equals market.Id
                             join occurrence in db.Events on market.EventId equals occurrence.Id
                             join config in db.MarketMakerConfigs on market.Id equals config.MarketId
                             join wallet in db.WalletAccounts on capital.AccountId equals wallet.Id
-                            where capital.ReturnedAt == null && categories.Contains(occurrence.CategoryId) &&
+                            where classicIds.Contains(capital.MarketId) && capital.ReturnedAt == null && categories.Contains(occurrence.CategoryId) &&
                                 market.Status == MarketStatus.Open && market.OpensAt <= now && market.ClosesAt > now &&
                                 (market.TradingClosesAt == null || market.TradingClosesAt > now) && market.TradingEndedAt == null
                             select new { Capital = capital, Market = market, Config = config, Wallet = wallet }).ToArrayAsync(ct);

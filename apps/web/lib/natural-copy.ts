@@ -169,7 +169,7 @@ export function formatNaturalDecimal(value: number, locale: NaturalLocale, fract
 }
 
 function formatMagnitude(value: number, locale: NaturalLocale): string {
-  return formatNaturalDecimal(value, locale, 1);
+  return formatNaturalDecimal(value, locale, Number.isInteger(value) ? 1 : undefined);
 }
 
 function formatProbability(bps: number, locale: NaturalLocale): string {

@@ -12,6 +12,7 @@ import type { AccountOrder, AccountOrderStatus, PortfolioSnapshot } from "@/lib/
 import { LocalDateTime } from "./local-date-time";
 import { useI18n } from "./i18n-provider";
 import { MiniLine } from "./mini-line";
+import { PasswordChange } from "./password-change";
 import { UserAvatar } from "./user-avatar";
 
 const allowedAvatarTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
@@ -58,12 +59,21 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
     Split: t("Создание полного набора", "Complete set creation"),
     Merge: t("Объединение полного набора", "Complete set merge"),
     Settlement: t("Выплата по результату", "Outcome payout"),
+    DisputeBondReserve: t("Залог по спору", "Dispute bond reserve"),
+    DisputeBondRelease: t("Возврат залога по спору", "Dispute bond release"),
+    DisputeBondForfeit: t("Удержание залога по спору", "Dispute bond forfeiture"),
+    ResolutionCompensation: t("Доплата после пересмотра", "Resolution compensation"),
     Adjustment: t("Корректирующая операция", "Adjustment"),
   };
   const router = useRouter();
-  const refreshPortfolio = useCallback(() => router.refresh(), [router]);
+  const refreshPortfolio = useCallback(() => {
+    router.refresh();
+  }, [router]);
   const realtimeState = usePrivateRealtime(liveMode, refreshPortfolio);
-  const [orders, setOrders] = useState<AccountOrder[]>(portfolio.orderHistory);
+  const [cancelResults, setCancelResults] = useState<Record<string, AccountOrder>>({});
+  const orders = portfolio.orderHistory.map((order) =>
+    (order.status === "open" || order.status === "partially_filled") && cancelResults[order.id]
+      ? cancelResults[order.id] : order);
   const [tab, setTab] = useState<PortfolioTab>("positions");
   const [notice, setNotice] = useState("");
   const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
@@ -138,13 +148,13 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
     setPendingOrderId(order.id);
     try {
       const resultStatus = liveMode ? mapOrderStatus((await cancelAccountOrder(order.id)).status) : "cancelled";
-      setOrders((current) => current.map((item) => item.id === order.id ? {
-        ...item,
+      setCancelResults((current) => ({ ...current, [order.id]: {
+        ...order,
         status: resultStatus,
-        remaining: resultStatus === "open" || resultStatus === "partially_filled" ? item.remaining : 0,
-        filled: resultStatus === "filled" ? item.quantity : item.filled,
-        closedAt: resultStatus === "open" || resultStatus === "partially_filled" ? item.closedAt : new Date().toISOString(),
-      } : item));
+        remaining: resultStatus === "open" || resultStatus === "partially_filled" ? order.remaining : 0,
+        filled: resultStatus === "filled" ? order.quantity : order.filled,
+        closedAt: resultStatus === "open" || resultStatus === "partially_filled" ? order.closedAt : new Date().toISOString(),
+      } }));
       if (resultStatus === "filled") {
         setNotice(t(`Отменить остаток не удалось: заявка «${order.marketTitle}» уже полностью исполнилась. Обновляем сделки и баланс.`, `The remainder could not be cancelled: the order for “${order.marketTitle}” has already filled. Refreshing trades and balance.`));
       } else if (resultStatus === "cancelled") {
@@ -152,7 +162,10 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
       } else {
         setNotice(t(`Сервер вернул статус «${orderStatusLabels[resultStatus]}». Обновляем актуальное состояние заявки.`, `The server returned “${orderStatusLabels[resultStatus]}”. Refreshing the order state.`));
       }
-      if (liveMode) router.refresh();
+      if (liveMode) {
+        window.dispatchEvent(new Event(sessionChangedEvent));
+        router.refresh();
+      }
     } catch (error) {
       setNotice(error instanceof BrowserApiError ? error.message : t("Не удалось отменить заявку. Попробуйте ещё раз.", "Could not cancel the order. Try again."));
     } finally {
@@ -371,6 +384,7 @@ export function PortfolioView({ portfolio, liveMode = false }: { portfolio: Port
             <button className="button button-primary" type="submit" disabled={profilePending}><Save size={16} />{profilePending ? t("Сохраняем…", "Saving…") : t("Сохранить профиль", "Save profile")}</button>
           </div>
         </form>
+        <PasswordChange liveMode={liveMode} />
       </section>
 
       <p className="sr-only" role="status" aria-live="polite">{notice}</p>

@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Mvc;
 using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Application.Automation;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Infrastructure.Persistence;
@@ -97,9 +98,9 @@ public static class ResolutionCorrectionEndpoints
                 x.ProposedByUserId,
                 x.ConfirmedByUserId,
                 x.RejectedByUserId,
-                x.Reason,
-                x.EvidenceJson,
-                x.SourceUrl,
+                Reason = FootballEvidenceRedaction.Text(x.Reason),
+                EvidenceJson = FootballEvidenceRedaction.Json(x.EvidenceJson),
+                SourceUrl = FootballEvidenceRedaction.Text(x.SourceUrl),
                 x.ProposedAt,
                 x.ConfirmedAt,
                 x.RejectedAt,
@@ -153,7 +154,8 @@ public static class ResolutionCorrectionEndpoints
         catch (DomainException exception)
         {
             var (code, status) = ErrorContractFor(exception.Message);
-            return Results.Json(new { error = code, detail = exception.Message }, statusCode: status);
+            var detail = code == "football_match_group_correction_required" ? AdminEndpoints.FootballGroupProtocolGuidance : exception.Message;
+            return Results.Json(new { error = code, detail }, statusCode: status);
         }
     }
 

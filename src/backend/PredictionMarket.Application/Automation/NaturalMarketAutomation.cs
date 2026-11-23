@@ -95,7 +95,7 @@ public static class NaturalEarthquakePlanner
     public static NaturalEarthquakePeriod Describe(DateTimeOffset now, TimeSpan finalSettlementDelay, int historyMonths)
     {
         var months = historyMonths < 1 ? DefaultHistoryMonths : historyMonths;
-        var delay = finalSettlementDelay <= TimeSpan.Zero ? DefaultFinalSettlementDelay : finalSettlementDelay;
+        var delay = finalSettlementDelay < TimeSpan.Zero ? DefaultFinalSettlementDelay : finalSettlementDelay;
         var periodStart = MonthStart(now);
         var periodEnd = periodStart.AddMonths(1);
         return new NaturalEarthquakePeriod(periodStart, periodEnd, periodEnd + delay, periodStart.AddMonths(-months),
@@ -568,7 +568,7 @@ public static class NaturalMarketCopy
 
     // ------------------------------------------------------------------ formatting
 
-    public static string FormatMagnitude(decimal value) => value.ToString("0.0", CultureInfo.InvariantCulture);
+    public static string FormatMagnitude(decimal value) => value.ToString("0.0###########################", CultureInfo.InvariantCulture);
 
     public static string FormatTemperature(decimal value) => value.ToString("0.###", CultureInfo.InvariantCulture);
 

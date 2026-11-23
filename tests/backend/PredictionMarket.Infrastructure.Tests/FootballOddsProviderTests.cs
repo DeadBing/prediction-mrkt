@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Application.Automation;
 using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Persistence;
@@ -350,6 +351,58 @@ public sealed class FootballOddsProviderTests
         });
         Assert.Equal(cost * requests,
             await db.FootballOddsMonthlyCreditUsages.AsNoTracking().Select(x => x.CreditsUsed).SingleAsync());
+    }
+
+    [Fact]
+    public async Task Missing_key_transport_failure_and_invalid_headers_preserve_quota_and_redact_diagnostics()
+    {
+        await using var db = new PredictionMarketDbContext(new DbContextOptionsBuilder<PredictionMarketDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        const string fixtureKey = "only-a-test-credential";
+        var count = 0;
+        using var http = new HttpClient(new RecordingHandler(request =>
+        {
+            count++;
+            Assert.Equal(fixtureKey, request.Headers.GetValues("x-api-key").Single());
+            Assert.DoesNotContain(fixtureKey, request.RequestUri!.OriginalString, StringComparison.Ordinal);
+            if (count == 1) throw new HttpRequestException($"deliberately echoed header {fixtureKey}");
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("[]") };
+            response.Headers.TryAddWithoutValidation("x-requests-last", "-1");
+            response.Headers.TryAddWithoutValidation("x-requests-remaining", "-1");
+            return response;
+        })) { BaseAddress = new Uri("https://league.example/v4/") };
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        var clock = new FixedClock(new DateTimeOffset(2026, 9, 11, 10, 0, 0, TimeSpan.Zero));
+        IFootballOddsProvider provider = new OddsApiFootballOddsProvider(http, new OddsApiCreditLedger(db, clock), db, clock, config);
+        Assert.False(provider.SuppliesRegulationTimeScores);
+        Assert.False((await provider.FetchOddsAsync("soccer_test", ["match"])).IsAvailable);
+        Assert.Empty(await db.FootballOddsMonthlyCreditUsages.ToListAsync());
+        Assert.Equal(0, count);
+        config["FootballOdds:ApiKey"] = fixtureKey;
+        var failure = await provider.FetchOddsAsync("soccer_test", ["match"]);
+        Assert.False(failure.IsAvailable);
+        Assert.DoesNotContain(fixtureKey, failure.RetryableError!);
+        var recovered = await provider.FetchOddsAsync("soccer_test", ["match"]);
+        Assert.True(recovered.IsAvailable);
+        Assert.Equal(1, recovered.CreditsUsed);
+        Assert.Null(recovered.CreditsRemaining);
+        Assert.Equal(2, (await db.FootballOddsMonthlyCreditUsages.SingleAsync()).CreditsUsed);
+        Assert.All(await db.FootballOddsApiRequestLogs.ToListAsync(), row =>
+            Assert.DoesNotContain(fixtureKey, row.Endpoint + row.Error));
+    }
+
+    [Fact]
+    public void Ambiguous_duplicate_event_ids_are_excluded_from_odds_and_both_score_confirmations()
+    {
+        using var original = JsonDocument.Parse(OddsPayload);
+        var item = original.RootElement[0].GetRawText();
+        using var duplicate = JsonDocument.Parse($"[{item},{item}]");
+        Assert.Empty(OddsApiFootballOddsProvider.ParseOdds(duplicate.RootElement, "soccer_test")!);
+        var now = DateTimeOffset.UnixEpoch;
+        var score = new FootballScoreEntry("match", "soccer_test", "Home", "Away", true, 2, 0, now, now);
+        Assert.Empty(OddsApiFootballOddsProvider.IntersectScores([score], [score, score]));
+        Assert.Empty(OddsApiFootballOddsProvider.IntersectScores([score, score], [score]));
+        Assert.Empty(OddsApiFootballOddsProvider.IntersectScores([score], [score with { Kickoff = now.AddHours(1) }]));
     }
 
     private sealed class RecordingHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler

@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { SiteLink as Link } from "@/components/site-link";
 import { notFound } from "next/navigation";
-import { ArrowUpRight, CalendarDays, CheckCircle2, Layers3, Share2, TrendingUp } from "lucide-react";
+import { ShareProfile } from "@/components/share-profile";
+import { ArrowUpRight, CalendarDays, CheckCircle2, Layers3, TrendingUp } from "lucide-react";
 import { LocalDateTime } from "@/components/local-date-time";
 import { UserAvatar } from "@/components/user-avatar";
 import { formatSignedPoints } from "@/lib/format";
@@ -39,7 +40,7 @@ export default async function PublicProfilePage({ params }: ProfilePageProps) {
           <UserAvatar initials={profile.initials} imageUrl={profile.avatarUrl} size="xl" />
           <div><span className="profile-handle">@{profile.handle}<CheckCircle2 size={15} /></span><h1>{profile.displayName}</h1><p>{profile.bio}</p></div>
         </div>
-        <button className="button button-ghost" type="button"><Share2 size={17} /> {pick(locale, "Поделиться", "Share")}</button>
+        <ShareProfile />
       </header>
 
       <div className="profile-context-row">
@@ -49,7 +50,7 @@ export default async function PublicProfilePage({ params }: ProfilePageProps) {
 
       <section className="profile-stats" aria-label={pick(locale, "Публичная статистика", "Public statistics")}>
         <article className="profile-rank-card"><span>{pick(locale, "Место в сезоне", "Season rank")}</span><strong>{profile.rank > 0 ? `#${profile.rank.toLocaleString(localeTag(locale))}` : "—"}</strong><Link href="/leaderboard">{pick(locale, "Весь рейтинг", "Full leaderboard")} <ArrowUpRight size={15} /></Link></article>
-        <article><span>{pick(locale, "Счёт", "Score")}</span><strong className="positive">{formatSignedPoints(profile.score, locale)}</strong><em>{pick(locale, "по формуле сезона", "using the season formula")}</em></article>
+        <article><span>{pick(locale, "Счёт", "Score")}</span><strong className={profile.score < 0 ? "negative" : "positive"}>{formatSignedPoints(profile.score, locale)}</strong><em>{pick(locale, "по формуле сезона", "using the season formula")}</em></article>
         <article><span>{pick(locale, "Реализованный результат", "Realized result")}</span><strong className={profile.settledPnl >= 0 ? "positive" : "negative"}>{formatSignedPoints(profile.settledPnl, locale)}</strong><em>{pick(locale, "только рассчитанные рынки", "settled markets only")}</em></article>
         <article><span>{pick(locale, "Точность", "Accuracy")}</span><strong>{new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(profile.accuracy)}%</strong><em>{profile.marketsTraded.toLocaleString(localeTag(locale))} {pick(locale, "завершённых рынков", "settled markets")}</em></article>
       </section>

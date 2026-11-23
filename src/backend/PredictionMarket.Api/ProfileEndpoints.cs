@@ -39,6 +39,7 @@ public static class ProfileEndpoints
         TimeProvider clock, CancellationToken ct)
     {
         var whiteLabelId = WhiteLabelContext.Effective(context);
+        if (!await WhiteLabelContext.AcceptsVisitorsAsync(db, whiteLabelId, ct)) return Results.NotFound();
         var normalizedPeriod = period?.Trim().ToLowerInvariant() switch
         {
             "week" => "week",
@@ -52,8 +53,7 @@ public static class ProfileEndpoints
             "month" => new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero),
             _ => DateTimeOffset.UnixEpoch
         };
-        var rows = await LoadPerformanceAsync(db, start, whiteLabelId, ct);
-        var leaders = BuildLeaders(rows, MinimumLeaderboardMarkets);
+        var leaders = await StandingsAsync(db, start, whiteLabelId, null, ct);
         var quarterMonth = ((now.Month - 1) / 3) * 3 + 1;
         var seasonStart = new DateTimeOffset(now.Year, quarterMonth, 1, 0, 0, 0, TimeSpan.Zero);
         var seasonEnd = seasonStart.AddMonths(3);
@@ -66,16 +66,16 @@ public static class ProfileEndpoints
                 StartsAt = seasonStart,
                 EndsAt = seasonEnd
             },
-            Entries = leaders.Select((leader, index) => new
+            Entries = leaders.Where(leader => leader.Rank > 0).OrderBy(leader => leader.Rank).Select(leader => new
             {
-                Rank = index + 1,
+                leader.Rank,
                 leader.Handle,
                 leader.DisplayName,
                 leader.AvatarUrl,
                 ScoreAtoms = leader.RealizedPnlAtoms,
                 leader.RealizedPnlAtoms,
                 leader.AccuracyBps,
-                SettledMarkets = leader.Markets.Count,
+                leader.SettledMarkets,
                 leader.Streak
             })
         });
@@ -85,21 +85,24 @@ public static class ProfileEndpoints
         CancellationToken ct)
     {
         var whiteLabelId = WhiteLabelContext.Effective(context);
+        if (!await WhiteLabelContext.AcceptsVisitorsAsync(db, whiteLabelId, ct)) return Results.NotFound();
         var normalized = handle.Trim().ToLowerInvariant();
         var owner = await (from profile in db.UserProfiles.AsNoTracking()
                            join user in db.Users.AsNoTracking() on profile.UserId equals user.Id
-                           where profile.Handle == normalized && profile.WhiteLabelId == whiteLabelId && profile.IsPublic && !user.IsBlocked
+                           where profile.Handle == normalized && profile.WhiteLabelId == whiteLabelId && profile.IsPublic && !user.IsBlocked && !user.Account!.IsBlocked
                            select new { user, profile }).SingleOrDefaultAsync(ct);
         if (owner is null) return Results.NotFound();
 
-        var rows = await LoadPerformanceAsync(db, DateTimeOffset.UnixEpoch, whiteLabelId, ct);
-        var allLeaders = BuildLeaders(rows, MinimumLeaderboardMarkets);
-        var rank = allLeaders.FindIndex(x => x.UserId == owner.user.Id) + 1;
-        var personalRows = rows.Where(x => x.UserId == owner.user.Id).ToArray();
-        var markets = BuildMarketResults(personalRows).OrderByDescending(x => x.SettledAt).ToArray();
-        var realized = markets.Sum(x => x.RealizedPnlAtoms);
-        var wins = markets.Count(x => x.RealizedPnlAtoms > 0);
-        var accuracy = markets.Length == 0 ? 0 : (int)Math.Round(wins * 10_000m / markets.Length);
+        var stats = (await StandingsAsync(db, DateTimeOffset.UnixEpoch, whiteLabelId, owner.user.Id, ct)).SingleOrDefault();
+        var recentMarketIds = await (from position in db.Positions.AsNoTracking()
+            join wallet in db.WalletAccounts on position.AccountId equals wallet.Id
+            join outcome in db.Outcomes on position.OutcomeId equals outcome.Id
+            join market in db.Markets on outcome.MarketId equals market.Id
+            where wallet.OwnerUserId == owner.user.Id && (market.Status == MarketStatus.Settled || market.Status == MarketStatus.Cancelled)
+            select new { market.Id, market.UpdatedAt }).Distinct().OrderByDescending(x => x.UpdatedAt).ThenBy(x => x.Id)
+            .Take(10).Select(x => x.Id).ToArrayAsync(ct);
+        var personalRows = await LoadPerformanceAsync(db, DateTimeOffset.UnixEpoch, whiteLabelId, ct, owner.user.Id, recentMarketIds);
+        var markets = BuildMarketResults(personalRows).OrderByDescending(x => x.SettledAt).ThenBy(x => x.MarketId);
 
         return Results.Ok(new
         {
@@ -110,11 +113,11 @@ public static class ProfileEndpoints
             JoinedAt = owner.user.CreatedAt,
             Stats = new
             {
-                ScoreAtoms = realized,
-                RealizedPnlAtoms = realized,
-                AccuracyBps = accuracy,
-                SettledMarkets = markets.Length,
-                Rank = rank
+                ScoreAtoms = stats?.RealizedPnlAtoms ?? 0,
+                RealizedPnlAtoms = stats?.RealizedPnlAtoms ?? 0,
+                AccuracyBps = stats?.AccuracyBps ?? 0,
+                SettledMarkets = stats?.SettledMarkets ?? 0,
+                Rank = stats?.Rank ?? 0
             },
             RecentMarkets = markets.Take(10).Select(market => new
             {
@@ -140,24 +143,24 @@ public static class ProfileEndpoints
         context.Response.Headers.CacheControl = "no-store";
         var normalized = handle.Trim().ToLowerInvariant();
         var whiteLabelId = WhiteLabelContext.Effective(context);
+        if (!await WhiteLabelContext.AcceptsVisitorsAsync(db, whiteLabelId, ct)) return Results.NotFound();
         var owner = await (from profile in db.UserProfiles.AsNoTracking()
                            join user in db.Users.AsNoTracking() on profile.UserId equals user.Id
-                           where profile.Handle == normalized && profile.WhiteLabelId == whiteLabelId && profile.IsPublic && !user.IsBlocked
+                           where profile.Handle == normalized && profile.WhiteLabelId == whiteLabelId && profile.IsPublic && !user.IsBlocked && !user.Account!.IsBlocked
                            select new { user.Id, profile.Handle, profile.DisplayName, profile.AvatarUrl, user.CreatedAt })
             .SingleOrDefaultAsync(ct);
         if (owner is null) return Results.NotFound();
 
-        var rows = await (from position in db.Positions.AsNoTracking()
-                          join outcome in db.Outcomes.AsNoTracking() on position.OutcomeId equals outcome.Id
-                          join market in db.Markets.AsNoTracking() on outcome.MarketId equals market.Id
-                          join account in db.WalletAccounts.AsNoTracking() on position.AccountId equals account.Id
-                          where account.OwnerUserId == owner.Id &&
-                                (market.Status == MarketStatus.Settled || market.Status == MarketStatus.Cancelled)
-                          select new PerformanceRow(owner.Id, owner.Handle, owner.DisplayName, owner.AvatarUrl,
-                              market.Id, market.Slug, market.Title, market.UpdatedAt, outcome.Id, outcome.Title,
-                              position.RealizedPnlAtoms)).ToListAsync(ct);
-        var markets = BuildMarketResults(rows).OrderBy(x => x.SettledAt).ThenBy(x => x.MarketId).ToArray();
-        var points = new List<ProfileEquityPoint>(markets.Length + 1) { new(owner.CreatedAt, 0) };
+        var markets = await (from position in db.Positions.AsNoTracking()
+                             join outcome in db.Outcomes on position.OutcomeId equals outcome.Id
+                             join market in db.Markets on outcome.MarketId equals market.Id
+                             join wallet in db.WalletAccounts on position.AccountId equals wallet.Id
+                             where wallet.OwnerUserId == owner.Id &&
+                                   (market.Status == MarketStatus.Settled || market.Status == MarketStatus.Cancelled)
+                             group position by new { market.Id, market.UpdatedAt } into result
+                             orderby result.Key.UpdatedAt, result.Key.Id
+                             select new { SettledAt = result.Key.UpdatedAt, RealizedPnlAtoms = result.Sum(p => p.RealizedPnlAtoms) }).ToListAsync(ct);
+        var points = new List<ProfileEquityPoint>(markets.Count + 1) { new(owner.CreatedAt, 0) };
         long cumulative = 0;
         foreach (var market in markets)
         {
@@ -169,15 +172,61 @@ public static class ProfileEndpoints
         return Results.Ok(new ProfileEquityResponse(owner.Handle, points));
     }
 
+    private sealed record Standing(Guid UserId, string Handle, string DisplayName, string? AvatarUrl,
+        long RealizedPnlAtoms, int AccuracyBps, int SettledMarkets, int Streak, int Rank);
+
+    private static async Task<List<Standing>> StandingsAsync(PredictionMarketDbContext db, DateTimeOffset start,
+        Guid whiteLabelId, Guid? userId, CancellationToken ct)
+    {
+        if (!db.Database.IsNpgsql())
+        {
+            var all = BuildLeaders(await LoadPerformanceAsync(db, start, whiteLabelId, ct), 1);
+            var rank = 0;
+            return all.Select(x => new Standing(x.UserId, x.Handle, x.DisplayName, x.AvatarUrl, x.RealizedPnlAtoms,
+                x.AccuracyBps, x.Markets.Count, x.Streak, x.Markets.Count >= MinimumLeaderboardMarkets ? ++rank : 0))
+                .Where(x => !userId.HasValue || x.UserId == userId).ToList();
+        }
+        // Rank complete market totals first; returning one profile never transfers other participants' history.
+        var standings = db.Database.SqlQuery<Standing>($"""
+            WITH per_market AS (
+                SELECT u."Id" AS uid, m."Id" AS mid, m."UpdatedAt" AS settled, sum(p."RealizedPnlAtoms") AS pnl
+                FROM positions p JOIN outcomes o ON o."Id"=p."OutcomeId" JOIN markets m ON m."Id"=o."MarketId"
+                JOIN wallet_accounts w ON w."Id"=p."AccountId" JOIN users u ON u."Id"=w."OwnerUserId"
+                JOIN user_profiles profile ON profile."UserId"=u."Id" JOIN accounts login ON login."Id"=u."AccountId"
+                WHERE u."WhiteLabelId"={whiteLabelId} AND profile."IsPublic" AND NOT u."IsBlocked" AND NOT login."IsBlocked"
+                  AND m."Status" IN ('Settled','Cancelled') AND m."UpdatedAt">={start}
+                GROUP BY u."Id",m."Id",m."UpdatedAt"
+            ), streaks AS (
+                SELECT *, count(*) FILTER (WHERE pnl<=0) OVER (PARTITION BY uid ORDER BY settled DESC, mid) AS losses
+                FROM per_market
+            ), totals AS (
+                SELECT uid, sum(pnl)::bigint AS total, count(*)::int AS n,
+                       10000*(count(*) FILTER (WHERE pnl>0)) AS points, (count(*) FILTER (WHERE losses=0))::int AS streak
+                FROM streaks GROUP BY uid
+            ), scores AS (
+                SELECT *, (points/n + CASE WHEN 2*(points%n)>n OR (2*(points%n)=n AND (points/n)%2=1) THEN 1 ELSE 0 END)::int AS accuracy
+                FROM totals
+            )
+            SELECT uid AS "UserId",profile."Handle",profile."DisplayName",profile."AvatarUrl",total AS "RealizedPnlAtoms",
+                   n AS "SettledMarkets",accuracy AS "AccuracyBps",streak AS "Streak",
+                   CASE WHEN n>={MinimumLeaderboardMarkets} THEN row_number() OVER
+                        (PARTITION BY (n>={MinimumLeaderboardMarkets}) ORDER BY total DESC, accuracy DESC, profile."Handle" COLLATE "C")::int ELSE 0 END AS "Rank"
+            FROM scores JOIN user_profiles profile ON profile."UserId"=uid
+            """);
+        if (userId is { } id) standings = standings.Where(x => x.UserId == id);
+        return await standings.ToListAsync(ct);
+    }
+
     private static async Task<List<PerformanceRow>> LoadPerformanceAsync(PredictionMarketDbContext db,
-        DateTimeOffset start, Guid whiteLabelId, CancellationToken ct) =>
+        DateTimeOffset start, Guid whiteLabelId, CancellationToken ct, Guid? userId = null, Guid[]? marketIds = null) =>
         await (from position in db.Positions.AsNoTracking()
                join outcome in db.Outcomes.AsNoTracking() on position.OutcomeId equals outcome.Id
                join market in db.Markets.AsNoTracking() on outcome.MarketId equals market.Id
                join account in db.WalletAccounts.AsNoTracking() on position.AccountId equals account.Id
                join profile in db.UserProfiles.AsNoTracking() on account.OwnerUserId equals profile.UserId
                join user in db.Users.AsNoTracking() on profile.UserId equals user.Id
-               where account.OwnerUserId != null && profile.IsPublic && !user.IsBlocked && user.WhiteLabelId == whiteLabelId &&
+               where (!userId.HasValue || profile.UserId == userId) && (marketIds == null || marketIds.Contains(market.Id)) &&
+                     account.OwnerUserId != null && profile.IsPublic && !user.IsBlocked && !user.Account!.IsBlocked && user.WhiteLabelId == whiteLabelId &&
                      (market.Status == MarketStatus.Settled || market.Status == MarketStatus.Cancelled) && market.UpdatedAt >= start
                select new PerformanceRow(profile.UserId, profile.Handle, profile.DisplayName, profile.AvatarUrl,
                    market.Id, market.Slug, market.Title, market.UpdatedAt, outcome.Id, outcome.Title, position.RealizedPnlAtoms))

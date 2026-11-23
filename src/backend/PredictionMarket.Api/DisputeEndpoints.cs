@@ -262,7 +262,7 @@ public static class DisputeEndpoints
         DisputeWorkflowErrors.ExposureOverflow or
         DisputeWorkflowErrors.BondReserveInconsistent => StatusCodes.Status422UnprocessableEntity,
 
-        DisputeWorkflowErrors.TreasuryConfigurationInvalid => StatusCodes.Status503ServiceUnavailable,
+        "platform_safe_stop" or DisputeWorkflowErrors.TreasuryConfigurationInvalid => StatusCodes.Status503ServiceUnavailable,
         _ => StatusCodes.Status400BadRequest
     };
 }

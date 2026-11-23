@@ -371,9 +371,9 @@ export const eventRows: EventSummary[] = [
     seriesKey: "football:mock:soccer_germany_bundesliga",
     category: "Спорт",
     categorySlug: "sports",
-    status: "live",
+    status: "finished",
     marketsCount: 3,
-    liveMarketsCount: 3,
+    liveMarketsCount: 0,
     volumeAtoms: 3_840_000,
     volumeVusd: 3_840_000 / 10_000,
     startsAt: "2026-09-12T16:30:00Z",
@@ -386,10 +386,10 @@ export const eventRows: EventSummary[] = [
         sourceProvider: "oddsapi",
         sourceSymbol: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01",
         sourceInterval: "match",
-        status: "open",
+        status: "closed",
         opensAt: "2026-09-11T10:00:00Z",
         closesAt: "2026-09-12T16:30:00Z",
-        openOrders: 4,
+        openOrders: 0,
         uniqueParticipants: 18,
         fillCount: 11,
         traderCount: 14,
@@ -403,10 +403,10 @@ export const eventRows: EventSummary[] = [
         sourceProvider: "oddsapi",
         sourceSymbol: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01",
         sourceInterval: "match",
-        status: "open",
+        status: "closed",
         opensAt: "2026-09-11T10:00:00Z",
         closesAt: "2026-09-12T16:30:00Z",
-        openOrders: 2,
+        openOrders: 0,
         uniqueParticipants: 9,
         fillCount: 5,
         traderCount: 8,
@@ -420,10 +420,10 @@ export const eventRows: EventSummary[] = [
         sourceProvider: "oddsapi",
         sourceSymbol: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01",
         sourceInterval: "match",
-        status: "open",
+        status: "closed",
         opensAt: "2026-09-11T10:00:00Z",
         closesAt: "2026-09-12T16:30:00Z",
-        openOrders: 1,
+        openOrders: 0,
         uniqueParticipants: 7,
         fillCount: 3,
         traderCount: 6,
@@ -588,7 +588,7 @@ export const jobRows: JobSummary[] = [
     failed: 1,
   },
   {
-    id: "matching-outbox",
+    id: "realtime-outbox",
     name: "Доставка торговых событий",
     group: "Outbox",
     status: "healthy",
@@ -612,7 +612,7 @@ export const jobRows: JobSummary[] = [
     failed: 1,
   },
   {
-    id: "settlement-batches",
+    id: "settlement",
     name: "Пакетный расчёт позиций",
     group: "Settlement",
     status: "healthy",
@@ -714,7 +714,7 @@ export const footballOddsDashboard: FootballOddsDashboard = {
       homeTeam: "Bayern Munich",
       awayTeam: "Borussia Dortmund",
       commenceTime: "2026-09-12T16:30:00Z",
-      status: "MarketsCreated",
+      status: "AwaitingScore",
       result: null,
       homeScore: null,
       awayScore: null,
@@ -738,7 +738,7 @@ export const footballOddsDashboard: FootballOddsDashboard = {
           variant: "Home",
           slug: "fb-mock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01-home",
           title: "Победит ли Bayern Munich в матче с Borussia Dortmund?",
-          status: "Open",
+          status: "Closed",
           closesAt: "2026-09-12T16:30:00Z",
           tradingClosesAt: "2026-09-12T16:25:00Z",
           expectedResolutionAt: "2026-09-12T18:30:00Z",
@@ -749,7 +749,7 @@ export const footballOddsDashboard: FootballOddsDashboard = {
           variant: "Draw",
           slug: "fb-mock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01-draw",
           title: "Закончится ли матч Bayern Munich — Borussia Dortmund вничью?",
-          status: "Open",
+          status: "Closed",
           closesAt: "2026-09-12T16:30:00Z",
           tradingClosesAt: "2026-09-12T16:25:00Z",
           expectedResolutionAt: "2026-09-12T18:30:00Z",
@@ -760,7 +760,7 @@ export const footballOddsDashboard: FootballOddsDashboard = {
           variant: "Away",
           slug: "fb-mock-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01-away",
           title: "Победит ли Borussia Dortmund в матче с Bayern Munich?",
-          status: "Open",
+          status: "Closed",
           closesAt: "2026-09-12T16:30:00Z",
           tradingClosesAt: "2026-09-12T16:25:00Z",
           expectedResolutionAt: "2026-09-12T18:30:00Z",
@@ -1298,6 +1298,9 @@ export const userRows: UserSummary[] = [
 ];
 
 export const auditRows: AuditEntry[] = [
+  { id: "aud_demo_client", at: "2026-08-10T14:39:00Z", actor: userRows[0].displayName, actorType: "client",
+    action: "CLIENT_LOGIN", entity: "User", entityId: userRows[0].id, requestId: "req_demo_client_login",
+    ip: "internal", result: "success", detail: "Вход клиента" },
   {
     id: "aud_9182",
     at: "2026-08-10T14:38:21Z",
@@ -1402,12 +1405,12 @@ const mockSofiaActor: AdminMarketActor = {
   },
 };
 
-const mockSystemActor: AdminMarketActor = {
+const mockSystemActor = {
   accountId: "acc_hourly_mm",
   accountKind: "SystemMarketMaker",
   accountName: "system:mm:btc-hourly",
   user: null,
-};
+} satisfies AdminMarketActor;
 
 export const marketMonitor: MarketMonitor = {
   market: marketRows[0],

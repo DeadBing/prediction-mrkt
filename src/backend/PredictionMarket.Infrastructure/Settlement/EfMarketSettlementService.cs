@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Application.Settlement;
+using PredictionMarket.Domain.Automation;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Integration;
@@ -127,7 +128,11 @@ internal sealed partial class EfMarketSettlementService(
                 db.OutboxMessages.Add(OutboxMessage.CreateUser("user.market-settled", userId,
                     RealtimePayloadJson.Serialize(new { MarketId = market.Id, Status = market.Status.ToString(), PayoutAtoms = payout.Value }), now));
         await db.SaveChangesAsync(cancellationToken);
-        if (hasMarketMakerCapital) await MarketMakingControlReadModel.EnforceAutomaticStopsAsync(db, now, cancellationToken);
+        if (hasMarketMakerCapital)
+        {
+            await AutomaticLossLimits.RecordRealizedAsync(db, market, now, cancellationToken);
+            await MarketMakingControlReadModel.EnforceAutomaticStopsAsync(db, now, cancellationToken);
+        }
         await transaction.CommitAsync(cancellationToken);
         return new SettlementExecutionResult(market.Id, market.Status, false, plan.TotalPayoutAtoms, plan.PositionsToBurn);
     }
@@ -158,6 +163,9 @@ internal sealed partial class EfMarketSettlementService(
     {
         maxMarkets = Math.Clamp(maxMarkets, 1, 100);
         var challengeCutoff = now.Subtract(MarketResolution.SettlementChallengeWindow);
+        var qualifiedLive = db.Database.IsNpgsql()
+            ? db.MarketResolutions.Where(r => EF.Functions.JsonContains(r.EvidenceJson, """{"Scope":"regulation-time"}"""))
+            : db.MarketResolutions.Where(r => r.EvidenceJson.Contains("regulation-time"));
         return (from market in db.Markets.AsNoTracking()
                 join resolution in db.MarketResolutions.AsNoTracking() on market.Id equals resolution.MarketId
                 let latestCorrectionAt = db.Set<ResolutionCorrection>().AsNoTracking()
@@ -165,7 +173,10 @@ internal sealed partial class EfMarketSettlementService(
                     .Max(x => (DateTimeOffset?)x.ConfirmedAt)
                 where (market.Status == MarketStatus.Resolving || market.Status == MarketStatus.Settling) &&
                       resolution.Status == ResolutionStatus.Confirmed &&
-                      (!market.ExpectedResolutionAt.HasValue || market.ExpectedResolutionAt.Value <= now) &&
+                      (resolution.Method != ResolutionMethod.OddsApiScores || qualifiedLive.Any(r => r.Id == resolution.Id) ||
+                       db.FootballMatchMarkets.Any(l => l.MarketId == market.Id &&
+                           db.Set<FootballProtocol>().Any(p => p.MatchId == l.MatchId && p.ConfirmedAt != null))) &&
+                      (market.ExpectedResolutionAt.HasValue ? market.ExpectedResolutionAt.Value <= now : market.Template != MarketTemplate.PriceDirection || market.ClosesAt <= now) &&
                       !db.Set<MarketDispute>().AsNoTracking().Any(dispute =>
                           (dispute.Status == MarketDisputeStatus.PendingReview ||
                            dispute.Status == MarketDisputeStatus.Accepted) &&
@@ -218,7 +229,7 @@ internal sealed partial class EfMarketSettlementService(
 
     private static void EnsureExpectedResolutionTimeReached(Market market, DateTimeOffset now)
     {
-        if (market.ExpectedResolutionAt is { } expectedResolutionAt && now < expectedResolutionAt)
+        if ((market.ExpectedResolutionAt ?? (market.Template == MarketTemplate.PriceDirection ? market.ClosesAt : (DateTimeOffset?)null)) is { } expectedResolutionAt && now < expectedResolutionAt)
             throw new DomainException("Market expected resolution time has not been reached.");
     }
 
@@ -280,6 +291,13 @@ internal sealed partial class EfMarketSettlementService(
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
+        if (resolution.Baseline.Method == ResolutionMethod.OddsApiScores && !FootballProtocol.HasRegulationScope(resolution.Baseline.EvidenceJson))
+        {
+            if (resolution.Correction is null || FootballProtocol.ReadApprovedProtocol(resolution.Correction.EvidenceJson) is not { } protocolId ||
+                !await db.FootballMatchMarkets.AnyAsync(l => l.MarketId == resolution.Baseline.MarketId &&
+                    db.Set<FootballProtocol>().Any(p => p.MatchId == l.MatchId && p.Id == protocolId && p.ConfirmedAt != null), cancellationToken))
+                throw new DomainException("football_protocol_required");
+        }
         if (now < resolution.SettlementEligibleAt)
             throw new DomainException("Resolution challenge window is still open.");
         if (await db.Set<MarketDispute>().AsNoTracking().AnyAsync(x => settlementScopeMarketIds.Contains(x.MarketId) &&

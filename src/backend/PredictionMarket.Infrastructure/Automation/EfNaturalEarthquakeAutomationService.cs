@@ -1,5 +1,8 @@
 using PredictionMarket.Infrastructure.Administration;
 using System.Data;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -64,7 +67,7 @@ internal sealed class EfNaturalEarthquakeAutomationService(
 
         var snapshots = new List<WindowSnapshot>(due.Count);
         foreach (var windowStart in due)
-            snapshots.Add(new WindowSnapshot(windowStart,
+            snapshots.Add(new WindowSnapshot(windowStart, clock.GetUtcNow(),
                 await FetchWindowAsync(windowStart, windowStart.AddMonths(1), settings, cancellationToken)));
 
         if (!await CycleAdvisoryLock.TryAcquireAsync(db, IngestionAdvisoryLockName, cancellationToken))
@@ -84,7 +87,7 @@ internal sealed class EfNaturalEarthquakeAutomationService(
         }
     }
 
-    private sealed record WindowSnapshot(DateTimeOffset WindowStart, NaturalEarthquakeFetchResult Fetch);
+    private sealed record WindowSnapshot(DateTimeOffset WindowStart, DateTimeOffset ReadStartedAt, NaturalEarthquakeFetchResult Fetch);
 
     private async Task<List<DateTimeOffset>> LoadDueWindowsAsync(
         NaturalEarthquakeSettings settings,
@@ -118,11 +121,11 @@ internal sealed class EfNaturalEarthquakeAutomationService(
         var stored = 0;
         var completed = 0;
         var failed = 0;
-        foreach (var (windowStart, fetch) in snapshots)
+        foreach (var (windowStart, readStartedAt, fetch) in snapshots)
         {
             var row = ledger[windowStart];
             // Re-checked under the lock: another worker may have persisted this window while we were reading.
-            if (!IsIngestionDue(row, now, settings)) continue;
+            if (!IsIngestionDue(row, now, settings) || row.LastSuccessAt > readStartedAt) continue;
 
             fetched++;
             try
@@ -151,7 +154,8 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                         continue;
                     }
                 }
-                var outcome = await PersistWindowAsync(row.Id, fetch.Readings!, settings, cancellationToken);
+                var outcome = await PersistWindowAsync(row.Id, fetch.Readings!, readStartedAt, fetch.UnreadableRows == 0,
+                    settings, cancellationToken);
                 stored += outcome.Stored;
                 if (outcome.Completed) completed++;
             }
@@ -292,6 +296,8 @@ internal sealed class EfNaturalEarthquakeAutomationService(
     private async Task<WindowPersistResult> PersistWindowAsync(
         Guid ingestionId,
         IReadOnlyList<NaturalEarthquakeReading> readings,
+        DateTimeOffset readStartedAt,
+        bool allRowsReadable,
         NaturalEarthquakeSettings settings,
         CancellationToken cancellationToken)
     {
@@ -309,7 +315,9 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                 .ToArray();
             var externalIds = located.Select(pair => pair.Reading.ExternalId).ToArray();
             var existing = await db.NaturalEarthquakeObservations
-                .Where(x => x.Provider == catalogue.Name && externalIds.Contains(x.ExternalId))
+                .Where(x => x.Provider == catalogue.Name && (externalIds.Contains(x.ExternalId) ||
+                    (x.WithdrawnAt == null && x.GeoVersion == locator.GeoVersion && x.Magnitude >= row.MinimumMagnitude &&
+                     x.OccurredAt >= row.WindowStart && x.OccurredAt < row.WindowEnd)))
                 .ToDictionaryAsync(x => x.ExternalId, StringComparer.Ordinal, cancellationToken);
 
             var stored = 0;
@@ -349,7 +357,14 @@ internal sealed class EfNaturalEarthquakeAutomationService(
             }
             else
             {
-                row.RecordSuccess(stored, now);
+                if (allRowsReadable)
+                {
+                    var observedIds = externalIds.ToHashSet(StringComparer.Ordinal);
+                    foreach (var previous in existing.Values)
+                        if (!observedIds.Contains(previous.ExternalId) && previous.UpdatedAt <= readStartedAt)
+                            previous.Withdraw(now);
+                }
+                row.RecordSuccess(stored, now, readStartedAt);
             }
             await db.SaveChangesAsync(cancellationToken);
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
@@ -539,7 +554,7 @@ internal sealed class EfNaturalEarthquakeAutomationService(
     {
         var months = NaturalEarthquakePlanner.HistoryMonthStarts(period);
         var rows = await db.NaturalEarthquakeObservations.AsNoTracking()
-            .Where(x => x.Provider == catalogue.Name && x.GeoVersion == locator.GeoVersion &&
+            .Where(x => x.Provider == catalogue.Name && x.WithdrawnAt == null && x.GeoVersion == locator.GeoVersion &&
                         x.Magnitude >= settings.MinimumMagnitude &&
                         x.OccurredAt >= period.HistoryStart && x.OccurredAt < period.HistoryEnd)
             .Select(x => new { x.CountryCode, x.OccurredAt, x.Magnitude })
@@ -618,6 +633,8 @@ internal sealed class EfNaturalEarthquakeAutomationService(
 
         var lastKnownGood = await db.NaturalEarthquakeOccurrences.AsNoTracking()
             .Where(x => x.Provider == catalogue.Name && x.CountryCode == countryCode &&
+                        x.GeoVersion == locator.GeoVersion && x.MinimumMagnitude == settings.MinimumMagnitude &&
+                        x.HistoryMonths == period.HistoryMonths && x.PeriodStart < period.PeriodStart &&
                         x.MagnitudeThresholdSource == NaturalThresholdSource.History &&
                         x.CountThresholdSource == NaturalThresholdSource.History)
             .OrderByDescending(x => x.PeriodStart)
@@ -904,11 +921,25 @@ internal sealed class EfNaturalEarthquakeAutomationService(
         CancellationToken cancellationToken) =>
         db.NaturalEarthquakeObservations.AsNoTracking()
             .Where(x => x.Provider == catalogue.Name && x.CountryCode == countryCode &&
-                        x.GeoVersion == geoVersion && x.Magnitude >= minimumMagnitude &&
+                        x.WithdrawnAt == null && x.GeoVersion == geoVersion && x.Magnitude >= minimumMagnitude &&
                         x.OccurredAt >= periodStart && x.OccurredAt < periodEnd)
             .OrderBy(x => x.OccurredAt).ThenBy(x => x.ExternalId)
             .Select(x => new PeriodObservation(x.ExternalId, x.OccurredAt, x.Magnitude))
             .ToListAsync(cancellationToken);
+
+    private static string HashEvidenceEvents(IEnumerable<NaturalEarthquakeReading> ordered)
+    {
+        using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var row in ordered)
+        {
+            // USGS ids cannot contain separators. UTC and G29 survive JSONB key reordering and decimal rescaling.
+            var record = string.Join('|', row.ExternalId, row.OccurredAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                row.Magnitude.ToString("G29", CultureInfo.InvariantCulture), row.Latitude.ToString("G29", CultureInfo.InvariantCulture),
+                row.Longitude.ToString("G29", CultureInfo.InvariantCulture)) + "\n";
+            digest.AppendData(Encoding.UTF8.GetBytes(record));
+        }
+        return Convert.ToHexString(digest.GetHashAndReset());
+    }
 
     private sealed record PeriodObservation(string ExternalId, DateTimeOffset OccurredAt, decimal Magnitude);
 
@@ -1072,6 +1103,9 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                     "An existing resolution for one of the markets requires administrator review.", settings, now, cancellationToken);
 
             var method = ValidateResolutionProviderIdentity(markets[0].SourceProvider, catalogue.Name);
+            if (fetch.Readings!.Any(reading => reading.Magnitude is < -2m or > 12m))
+                return await ScheduleRetryInTransactionAsync(occurrence, transaction,
+                    "The catalogue returned an out-of-range magnitude.", settings, now, cancellationToken);
             var readings = fetch.Readings!
                 .Where(reading => reading.Magnitude >= occurrence.MinimumMagnitude &&
                                   reading.OccurredAt >= occurrence.PeriodStart && reading.OccurredAt < occurrence.PeriodEnd &&
@@ -1080,6 +1114,7 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                 .GroupBy(reading => reading.ExternalId, StringComparer.Ordinal)
                 .Select(group => group.First())
                 .OrderBy(reading => reading.OccurredAt)
+                .ThenBy(reading => reading.ExternalId, StringComparer.Ordinal)
                 .ToArray();
             // A month with no measurable quake has a maximum magnitude of zero, which is a valid No.
             var observedMaximum = readings.Length == 0 ? 0m : readings.Max(reading => reading.Magnitude);
@@ -1109,6 +1144,14 @@ internal sealed class EfNaturalEarthquakeAutomationService(
             }
 
             occurrence.RecordFinalObservation(observedMaximum, observedCount, fetch.SourceUrl, fetch.VerificationSourceUrl, now);
+            var resolutionMarketIds = markets.Select(x => x.Id).ToArray();
+            var groupOutcomes = await db.Outcomes.Where(x => resolutionMarketIds.Contains(x.MarketId))
+                .OrderBy(x => x.SortOrder).ToListAsync(cancellationToken);
+            now = clock.GetUtcNow().ToUniversalTime();
+            var eventsJson = JsonSerializer.Serialize(readings.Select(reading => new
+                {
+                    reading.ExternalId, reading.OccurredAt, reading.Magnitude, reading.Latitude, reading.Longitude
+                }).ToArray());
             var evidenceJson = JsonSerializer.Serialize(new
             {
                 Family = "natural-earthquake",
@@ -1133,10 +1176,9 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                 occurrence.MagnitudeConditionMetAt,
                 occurrence.MagnitudeTriggerEventId,
                 occurrence.CountConditionMetAt,
-                Events = readings.Select(reading => new
-                {
-                    reading.ExternalId, reading.OccurredAt, reading.Magnitude, reading.Latitude, reading.Longitude
-                }).ToArray(),
+                OccurrenceId = occurrence.Id,
+                EventsHashFormat = "usgs-events-v1",
+                EventsSha256 = HashEvidenceEvents(readings),
                 PrimarySourceUrl = fetch.SourceUrl,
                 VerificationSourceUrl = fetch.VerificationSourceUrl,
                 Confirmations = 2,
@@ -1146,8 +1188,7 @@ internal sealed class EfNaturalEarthquakeAutomationService(
             foreach (var link in links)
             {
                 var market = markets.Single(candidate => candidate.Id == link.MarketId);
-                var outcomes = await db.Outcomes.Where(x => x.MarketId == market.Id).OrderBy(x => x.SortOrder)
-                    .ToListAsync(cancellationToken);
+                var outcomes = groupOutcomes.Where(x => x.MarketId == market.Id).ToList();
                 if (outcomes.Count != 2 || outcomes.All(x => x.Slug != "yes") || outcomes.All(x => x.Slug != "no"))
                     throw new DomainException("An earthquake market must expose exactly the yes and no outcomes.");
                 var yes = link.Kind == NaturalEarthquakeMarketKind.MaximumMagnitude ? magnitudeYes : countYes;
@@ -1175,7 +1216,9 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                     }), now));
             }
 
-            occurrence.MarkResolved(magnitudeYes, countYes, evidenceJson, now);
+            var fullEvidence = System.Text.Json.Nodes.JsonNode.Parse(evidenceJson)!.AsObject();
+            fullEvidence["Events"] = System.Text.Json.Nodes.JsonNode.Parse(eventsJson);
+            occurrence.MarkResolved(magnitudeYes, countYes, fullEvidence.ToJsonString(), now);
             await db.SaveChangesAsync(cancellationToken);
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
             db.ChangeTracker.Clear();

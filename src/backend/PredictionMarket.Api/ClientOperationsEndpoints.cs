@@ -73,7 +73,7 @@ public static partial class ClientOperationsEndpoints
                 .Where(x => x.UserId == principal.GetUserId()).OrderByDescending(x => x.CreatedAt).Take(100).ToListAsync(ct) }));
         account.MapPost("/payments", () => Results.Conflict(new { error = "payment_provider_not_configured" })).RequireAntiforgery();
         account.MapGet("/support", async (ClaimsPrincipal principal, PredictionMarketDbContext db, CancellationToken ct) =>
-            Results.Ok(await db.SupportConversations.AsNoTracking().Where(x => x.UserId == principal.GetUserId()).OrderByDescending(x => x.LastMessageAt).Take(100).ToListAsync(ct)));
+            Results.Ok(await db.SupportConversations.AsNoTracking().Where(x => x.UserId == principal.GetUserId()).OrderByDescending(x => x.LastMessageAt).Take(100).Select(x => new { x.Id, x.UserId, x.Subject, x.Status, x.StartedAt, x.AnsweredAt, x.LastMessageAt, x.FinishedAt, x.Revision }).ToListAsync(ct)));
         account.MapPost("/support", OpenConversationAsync).RequireAntiforgery().RequireRateLimiting(AuthPolicies.MediaRateLimit);
         account.MapGet("/support/{id:guid}", ConversationAsync);
         account.MapPost("/support/{id:guid}/messages", ReplyAsync).RequireAntiforgery().RequireRateLimiting(AuthPolicies.MediaRateLimit);
@@ -100,9 +100,9 @@ public static partial class ClientOperationsEndpoints
     { if (actual != expected) throw new DbUpdateConcurrencyException(); }
     private static string Reason(string? value) => AdminActionAudit.TryNormalizeReason(value, out var reason)
         ? reason : throw new DomainException("admin_reason_required");
-    private static void Audit(PredictionMarketDbContext db, Guid actor, Guid id, string action, string before, string after, string reason, DateTimeOffset now) =>
-        db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.client-operation", JsonSerializer.Serialize(new
-        { actorId = actor, entityType = "client-operation", entityId = id, action, before, after, reason, timestamp = now }), now));
+    private static void Audit(PredictionMarketDbContext db, Guid actor, Guid id, string action, string before, string after, string reason, DateTimeOffset now, bool admin = true) =>
+        db.OutboxMessages.Add(OutboxMessage.CreateSystem(admin ? "admin.client-operation" : "client.operation", JsonSerializer.Serialize(new
+        { actorId = actor, actorKind = admin ? "admin" : "client", entityType = "client-operation", entityId = id, action, before, after, reason, timestamp = now }), now));
 
     private static async Task<IResult> UpdateDetailsAsync(Guid id, ClientDetailsRequest request, ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
@@ -128,9 +128,6 @@ public static partial class ClientOperationsEndpoints
         var file = form.Files.GetFile("file");
         if (file is null || file.Length is < 1 or > 5_000_000) return Results.BadRequest(new { error = "operations_invalid_document" });
         var type = Parse<DocumentType>(form["type"]);
-        var now = clock.GetUtcNow();
-        if (await db.VerificationDocuments.CountAsync(x => x.UserId == userId && x.UploadedAt >= now.AddDays(-1), ct) >= 20)
-            return Results.StatusCode(429);
         DateTimeOffset? expiry = null;
         if (!string.IsNullOrWhiteSpace(form["expiresAt"]))
         {
@@ -143,11 +140,22 @@ public static partial class ClientOperationsEndpoints
             : bytes.AsSpan().StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) ? "image/png"
             : bytes.Length > 3 && bytes[0] == 255 && bytes[1] == 216 && bytes[2] == 255 ? "image/jpeg" : null;
         if (mime is null) return Results.BadRequest(new { error = "operations_invalid_document" });
+
+        await using var transaction = db.Database.IsNpgsql() ? await db.Database.BeginTransactionAsync(ct) : null;
+        if (transaction is not null && await db.Database.SqlQuery<Guid>(
+                $"""SELECT "Id" AS "Value" FROM users WHERE "Id" = {userId} FOR UPDATE""").SingleOrDefaultAsync(ct) == Guid.Empty)
+            return Results.NotFound();
+        var now = clock.GetUtcNow();
+        if (await db.VerificationDocuments.CountAsync(x => x.UserId == userId && x.UploadedAt >= now.AddDays(-1), ct) >= 20)
+            return Results.StatusCode(429);
+
         var document = VerificationDocument.Submit(userId, type, form["number"].ToString(), form["country"].ToString(),
-            Path.GetFileName(file.FileName), mime, bytes, expiry, now);
+            Path.GetFileName(file.FileName), mime, bytes, expiry, now, IsAdmin(context.User) ? context.User.GetUserId() : null);
         db.VerificationDocuments.Add(document);
-        Audit(db, context.User.GetUserId(), document.Id, "document-upload", "None", "Pending", "Document submitted", now);
-        await db.SaveChangesAsync(ct); return Results.Ok(new { document.Id });
+        Audit(db, context.User.GetUserId(), document.Id, "document-upload", "None", "Pending", "Document submitted", now, IsAdmin(context.User));
+        await db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
+        return Results.Ok(new { document.Id });
     }
 
     private static async Task<IResult> DownloadDocumentAsync(Guid id, HttpContext context, PredictionMarketDbContext db, CancellationToken ct)
@@ -157,15 +165,31 @@ public static partial class ClientOperationsEndpoints
         var document = await db.VerificationDocuments.AsNoTracking().Where(x => x.Id == id && (admin
                 ? scope!.IsPlatform || db.Users.Any(u => u.Id == x.UserId && u.WhiteLabelId == scope.WhiteLabelId)
                 : x.UserId == userId))
-            .Select(x => new { x.Content, x.ContentType, x.FileName }).SingleOrDefaultAsync(ct);
+            .Select(x => new { x.Content, x.StoredSha256, x.StoredInPrivateBucket, x.ContentType, x.FileName }).SingleOrDefaultAsync(ct);
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
-        return document is null ? Results.NotFound() : Results.File(document.Content, document.ContentType, document.FileName);
+        context.Response.Headers.CacheControl = "private, no-store";
+        if (document is null) return Results.NotFound();
+        var content = document.Content;
+        if (document.StoredSha256 is { } digest)
+        {
+            var store = context.RequestServices.GetRequiredService<PredictionMarket.Application.Abstractions.IPrivateDocumentStorage>();
+            var stored = document.StoredInPrivateBucket
+                ? await store.GetDocumentAsync(id, ct)
+                : await store.GetLegacyDocumentAsync(id, ct);
+            if (stored is null || !string.Equals(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stored.Content)), digest, StringComparison.Ordinal))
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            content = stored.Content;
+        }
+        return Results.File(content, document.ContentType, document.FileName);
     }
 
     private static async Task<IResult> ReviewDocumentAsync(Guid id, ReviewRequest request, ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var reason = Reason(request.Reason); var document = await db.VerificationDocuments.SingleOrDefaultAsync(x => x.Id == id, ct);
         if (document is null || !await ClientInScopeAsync(db, principal, document.UserId, ct)) return Results.NotFound(); Revision(document.Revision, request.Revision);
+        if (await (from user in db.Users join admin in db.AdminAccounts on user.NormalizedEmail equals admin.NormalizedEmail
+                   where user.Id == document.UserId && admin.Id == principal.GetUserId() select user.Id).AnyAsync(ct))
+            throw new DomainException("operations_self_review");
         var before = document.Status.ToString(); document.Review(Parse<DocumentStatus>(request.Status), principal.GetUserId(), reason, clock.GetUtcNow());
         Audit(db, principal.GetUserId(), id, "document-review", before, document.Status.ToString(), reason, clock.GetUtcNow());
         await db.SaveChangesAsync(ct); return Results.Ok(new { document.Id, document.Status, document.Revision });
@@ -226,7 +250,11 @@ public static partial class ClientOperationsEndpoints
             query = query.Where(x => x.CreatedAt < boundary.CreatedAt || (x.CreatedAt == boundary.CreatedAt && x.Id.CompareTo(boundary.Id) < 0));
         }
         var messages = await query.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id).Take(101).ToListAsync(ct);
-        return Results.Ok(new { conversation = chat, messages = messages.Take(100).Reverse(), next = messages.Count > 100 ? (Guid?)messages[99].Id : null });
+        var page = messages.Take(100).Reverse();
+        var next = messages.Count > 100 ? (Guid?)messages[99].Id : null;
+        if (admin) return Results.Ok(new { conversation = chat, messages = page, next });
+        return Results.Ok(new { conversation = new { chat.Id, chat.UserId, chat.Subject, chat.Status, chat.StartedAt, chat.AnsweredAt, chat.LastMessageAt, chat.FinishedAt, chat.Revision },
+            messages = page.Select(x => new { x.Id, x.IsOperator, x.Text, x.CreatedAt }), next });
     }
 
     private static async Task<IResult> ReplyAsync(Guid id, ChatMessageRequest request, ClaimsPrincipal principal, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct)
@@ -249,7 +277,7 @@ public static partial class ClientOperationsEndpoints
         if (chat is null || (admin && !await ClientInScopeAsync(db, principal, chat.UserId, ct))) return Results.NotFound();
         Revision(chat.Revision, request.Revision);
         var before = chat.Status.ToString(); chat.Close(clock.GetUtcNow());
-        Audit(db, actor, id, "support-close", before, chat.Status.ToString(), reason, clock.GetUtcNow());
+        Audit(db, actor, id, "support-close", before, chat.Status.ToString(), reason, clock.GetUtcNow(), admin);
         await db.SaveChangesAsync(ct); return Results.Ok(new { chat.Id, chat.Status });
     }
 

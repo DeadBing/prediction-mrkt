@@ -23,156 +23,28 @@ jobs:
         env:
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
-        run: |
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/known_hosts
+          VPS_SSH_HOST: ${{ vars.VPS_SSH_HOST || secrets.VPS_SSH_HOST }}
+          VPS_SSH_PORT: ${{ vars.VPS_SSH_PORT || '22' }}
+        run: bash scripts/configure-deploy-ssh.sh
 
-      - name: Upload source
+      - name: Upload candidate source
         run: |
+          ssh premarex-production 'mkdir -p /opt/prediction-market/.deploy-source'
           rsync -az --delete \
-            --exclude='.env' \
-            --exclude='.git/' \
-            --exclude='.local_secrets/' \
-            --exclude='node_modules/' \
-            --exclude='artifacts/' \
-            ./ deploy@88.218.92.54:/opt/prediction-market/
+            --exclude='.env' --exclude='.git/' --exclude='.data/' --exclude='.local_secrets/' \
+            --exclude='node_modules/' --exclude='artifacts/' \
+            ./ premarex-production:/opt/prediction-market/.deploy-source/
 
       - name: Deploy
-        run: |
-          # Read the entire script before execution; Compose commands must not consume its remaining stdin.
-          ssh deploy@88.218.92.54 'deployment_script=$(cat); exec bash -se -c "$deployment_script" </dev/null' <<'REMOTE'
-            set -eu
-            cd /opt/prediction-market
-            deployment_sha='${{ github.sha }}'
-            stop_runtime() {
-              runtime_ids=$(docker ps --quiet \
-                --filter label=com.docker.compose.project=prediction-market \
-                --filter label=com.docker.compose.service=worker) || return $?
-              api_ids=$(docker ps --quiet \
-                --filter label=com.docker.compose.project=prediction-market \
-                --filter label=com.docker.compose.service=api) || return $?
-              for ids in "$runtime_ids" "$api_ids"; do
-                if [ -n "$ids" ]; then docker stop --time 30 $ids || return $?; fi
-              done
-            }
-            services_may_have_changed=false
-            gateway_refreshed=false
-            runtime_must_be_stopped=false
-            cleanup_failed_deploy() {
-              status=$?
-              trap - EXIT
-              if [ "$runtime_must_be_stopped" = true ]; then
-                if ! stop_runtime; then
-                  echo "Could not stop API/Worker while failing the deploy." >&2
-                fi
-              fi
-              if [ "$services_may_have_changed" = true ] && [ "$gateway_refreshed" != true ]; then
-                if ! docker compose restart gateway; then
-                  echo "Could not refresh the gateway after a partial service replacement." >&2
-                fi
-              fi
-              exit "$status"
-            }
-            trap cleanup_failed_deploy EXIT
-            docker compose config --quiet
-            # The isolated syntax check has no application containers to resolve. Add loopback-only aliases inside
-            # this disposable container so nginx can validate the mounted upstream names without touching prod.
-            docker compose run --rm --no-deps --entrypoint sh gateway -ec \
-              "printf \"%s\\n\" \"127.0.0.1 web admin api\" >> /etc/hosts; exec nginx -t"
-            COMPOSE_PARALLEL_LIMIT=1 docker compose build
-            docker compose run --rm --no-deps migrator --validate-seed-config
-            # Old binaries cannot read TradingFeeRevenue or respect fee-inclusive holds. Engage the existing
-            # safety gate only for this schema cutover, preserving any pre-existing operator/reconciliation stop.
-            # Recovery is deliberately manual through the reconciliation-checked admin API after release smoke.
-            runtime_must_be_stopped=true
-            docker compose exec -T postgres sh -ec \
-              'exec psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v release_sha="$1"' \
-              sh "$deployment_sha" <<'SQL'
-            BEGIN;
-            SELECT pg_advisory_xact_lock(hashtextextended('prediction-market:platform-safety:v1', 0));
-            DO $$ BEGIN
-              IF NOT EXISTS (SELECT 1 FROM platform_safety_state WHERE "Id" = '3f33f3e2-7ac8-48cb-a31b-4642b43307d9' FOR UPDATE) THEN
-                RAISE EXCEPTION 'Platform safety singleton missing; abort deployment';
-              END IF;
-            END $$;
-            WITH stopped AS (
-              UPDATE platform_safety_state SET "IsStopped" = true,
-                "StopReason" = 'TradingFees coordinated deployment maintenance', "TriggerMarketId" = NULL,
-                "StoppedAt" = now(), "RecoveredByUserId" = NULL, "RecoveryReason" = NULL,
-                "RecoveredAt" = NULL, "UpdatedAt" = now()
-              WHERE "Id" = '3f33f3e2-7ac8-48cb-a31b-4642b43307d9' AND NOT "IsStopped"
-                AND NOT EXISTS (SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20261009135225_TradingFees')
-              RETURNING *
-            )
-            INSERT INTO outbox_messages ("Id", "Type", "PayloadJson", "Audience", "OccurredAt", "Attempts")
-              SELECT gen_random_uuid(), 'system.platform-safe-stop',
-                jsonb_build_object('reason', "StopReason", 'action', 'deployment-maintenance',
-                  'releaseSha', :'release_sha', 'timestamp', "StoppedAt"), 'System', "StoppedAt", 0
-              FROM stopped;
-            COMMIT;
-          SQL
-            stop_runtime
-            umask 077
-            mkdir -p artifacts/deploy-backups
-            chmod 700 artifacts/deploy-backups
-            backup_path="artifacts/deploy-backups/$deployment_sha-$(date -u +%Y%m%dT%H%M%SZ).pg_dump"
-            docker compose exec -T postgres sh -ec \
-              'exec pg_dump --format=custom -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "$backup_path"
-            chmod 600 "$backup_path"
-            docker compose exec -T postgres pg_restore --list < "$backup_path" >/dev/null
-            services_may_have_changed=true
-            COMPOSE_PARALLEL_LIMIT=1 docker compose up \
-              -d --no-build --remove-orphans \
-              --wait --wait-timeout 240
-            # Compose may recreate named upstream containers while the long-lived nginx process still holds their
-            # previous addresses. Refresh routing and prove the public surfaces before any provider diagnostics.
-            docker compose restart gateway
-            gateway_refreshed=true
-            for path in / /admin /health/ready; do
-              curl --fail --silent --show-error \
-                --retry 20 --retry-delay 1 --retry-all-errors \
-                "http://127.0.0.1$path" >/dev/null
-            done
-            services_may_have_changed=false
-            worker_id=$(docker compose ps --all --quiet worker)
-            worker_started_at=$(docker inspect --format "{{.State.StartedAt}}" "$worker_id")
-            if docker inspect --format "{{json .Config.Env}}" "$worker_id" \
-                | grep -Eq "\"ForexAutomation__Enabled=([Tt][Rr][Uu][Ee])\""; then
-              subscription_ready=false
-              for attempt in $(seq 1 45); do
-                if docker compose logs --no-color --since "$worker_started_at" worker 2>&1 \
-                    | grep -Fq "Twelve Data subscription result: 2 active, 0 REST fallback"; then
-                  subscription_ready=true
-                  break
-                fi
-                sleep 2
-              done
-              if [ "$subscription_ready" != true ]; then
-                # A provider that cannot stream a symbol degrades it to REST; the platform keeps running with
-                # stale or missing reference data, and the admin dashboard raises the alert. That is a data
-                # condition to act on, not a reason to hold back a release.
-                echo "::warning::Worker did not acknowledge both production Twelve Data symbols within 90 seconds; reference quotes are degraded and the admin dashboard reports it."
-                echo "Twelve Data lines the Worker logged since it started:"
-                twelve_data_lines=$(docker compose logs --no-color --since "$worker_started_at" worker 2>&1 \
-                  | grep -E "Twelve Data|WebSocket|TwelveData" \
-                  | tail -40 \
-                  | sed -E "s/(apikey=)[^&[:space:]]+/\\1[REDACTED]/g")
-                if [ -n "$twelve_data_lines" ]; then
-                  printf "%s\n" "$twelve_data_lines"
-                else
-                  echo "(the Worker logged nothing about Twelve Data)"
-                fi
-              fi
-            fi
-            docker compose ps
-            trap - EXIT
-          REMOTE
+        run: ssh premarex-production "cd /opt/prediction-market/.deploy-source && exec bash scripts/deploy.sh '$GITHUB_SHA'" </dev/null
+
   backend:
     runs-on: ubuntu-latest
     services:
+      redis:
+        image: redis:7.4-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
       postgres:
         image: postgres:18.4-alpine
         env:
@@ -190,11 +62,46 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: 10.0.302
+          dotnet-version: 10.0.404
       - run: dotnet restore src/backend/PredictionMarket.slnx
       - run: dotnet build src/backend/PredictionMarket.slnx --no-restore --configuration Release
+      - name: Check deployment against fresh, current and divergent migration histories
+        env:
+          PGHOST: localhost
+          PGUSER: postgres
+          PGPASSWORD: postgres
+          ConnectionStrings__Postgres: Host=localhost;Port=5432;Database=premarex_deploy_schema;Username=postgres;Password=postgres
+          Seed__Enabled: "false"
+        run: |
+          createdb premarex_deploy_schema
+          migrator() { dotnet run --no-build --no-launch-profile -c Release --project src/backend/PredictionMarket.Api -- "$@"; }
+          migrator --schema-status | grep -Fx PREMAREX_SCHEMA=pending
+          migrator --migrate-only
+          migrator --schema-status | grep -Fx PREMAREX_SCHEMA=current
+          psql -X -v ON_ERROR_STOP=1 -d premarex_deploy_schema <<'SQL'
+          INSERT INTO "__EFMigrationsHistory" ("MigrationId","ProductVersion")
+          VALUES ('20990101000000_UnknownToCandidate','10.0.15');
+          SQL
+          if migrator --schema-status; then exit 1; fi
+      - name: Start isolated document and image storage
+        run: |
+          docker build --target server -t premarex-test-minio infra/minio
+          docker build --target client -t premarex-test-mc infra/minio
+          docker run -d --name test-media -p 127.0.0.1:9000:9000 \
+            -e MINIO_ROOT_USER=test_media -e MINIO_ROOT_PASSWORD=test_media_local \
+            premarex-test-minio server /data
+          curl --fail --silent --show-error --retry 20 --retry-all-errors http://localhost:9000/minio/health/ready
+          docker run --rm --network container:test-media --entrypoint /bin/sh premarex-test-mc -ec \
+            'mc alias set local http://127.0.0.1:9000 test_media test_media_local && mc mb local/premarex-test-media local/premarex-test-kyc && mc anonymous set none local/premarex-test-media && mc anonymous set none local/premarex-test-kyc'
       - run: dotnet test src/backend/PredictionMarket.slnx --no-build --configuration Release
         env:
+          PREMAREX_TEST_REDIS: localhost:6379
+          PREMAREX_TEST_MINIO: "1"
+          Media__Endpoint: http://127.0.0.1:9000
+          Media__AccessKey: test_media
+          Media__SecretKey: test_media_local
+          Media__Bucket: premarex-test-media
+          Media__PrivateBucket: premarex-test-kyc
           ConnectionStrings__Postgres: Host=localhost;Port=5432;Database=prediction_market_tests;Username=postgres;Password=postgres
 
   frontends:
@@ -220,3 +127,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker compose --env-file .env.example config --quiet
+      - run: docker compose --profile checks --env-file .env.example config --quiet
+      - name: Verify startup when the private KYC bucket is unavailable
+        run: |
+          init_command=$(docker compose --env-file .env.example config --format json |
+            python3 -c 'import json, sys; print(json.load(sys.stdin)["services"]["minio-init"]["entrypoint"][2].replace("$$", "$"))')
+          mock_bin=$(mktemp -d)
+          trap 'rm -rf "$mock_bin"' EXIT
+          cat > "$mock_bin/mc" <<'SH'
+          #!/bin/sh
+          for arg in "$@"; do
+            if [ "$arg" = "local/$FAILED_BUCKET" ]; then exit 1; fi
+          done
+          exit 0
+          SH
+          chmod +x "$mock_bin/mc"
+          export PATH="$mock_bin:$PATH" MINIO_BUCKET=media MINIO_PRIVATE_BUCKET=kyc
+          sh -ec "$init_command"
+          output=$(FAILED_BUCKET=kyc sh -ec "$init_command" 2>&1)
+          printf '%s\n' "$output" | grep -Fx 'Private KYC bucket setup is pending.'
+          if FAILED_BUCKET=media sh -ec "$init_command"; then exit 1; fi
+      - run: bash -n scripts/deploy.sh
+      - run: python3 -B -m unittest discover -s tests/deploy

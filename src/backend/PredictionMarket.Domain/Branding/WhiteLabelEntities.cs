@@ -159,6 +159,7 @@ public sealed class WhiteLabel
 
     public void SetMarketsEnabled(bool enabled, DateTimeOffset now)
     {
+        if (IsPlatform && !enabled) throw new DomainException("platform_markets_required");
         MarketsEnabled = enabled;
         UpdatedAt = now;
     }
@@ -289,6 +290,7 @@ public sealed class WhiteLabel
     {
         var trimmed = value?.Trim() ?? string.Empty;
         if (trimmed.Length == 0) return null;
+        if (!AssetUrl.IsAllowed(trimmed)) throw new DomainException("invalid_asset_url");
         if (trimmed.Length > MaximumUrlLength) throw new DomainException("White label asset URL is too long.");
         return trimmed;
     }

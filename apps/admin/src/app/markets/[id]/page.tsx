@@ -2,10 +2,12 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Icon } from "@/components/icon";
 import { LocalDateTime } from "@/components/local-date-time";
+import { hasPermission } from "@/lib/auth-api";
+import { FootballProtocol } from "@/components/football-protocol";
 import { MmControl } from "@/components/mm-control";
 import { MarketLifecycleControl } from "@/components/market-lifecycle-control";
 import { Badge, LineChart, SectionHeading, Stat } from "@/components/ui";
-import { getAdminApi, isAdminMockMode } from "@/lib/admin-api";
+import { getAdminApi, getAdminSession, isAdminMockMode } from "@/lib/admin-api";
 import { formatContractPrice, formatNumber, formatVusdFromAtoms, translatedMarketStatus } from "@/lib/format";
 import { getAdminI18n } from "@/i18n/server";
 import type { AdminLocale, TranslationValues } from "@/i18n/core";
@@ -31,6 +33,10 @@ export default async function MarketMonitorPage({ params, searchParams }: { para
   const displayEventTitle = localizedEventTitle({ title: market.eventTitle, markets: [market] }, locale);
   const displayCategory = localizedCategoryTitle(market.category, market.categorySlug, locale);
   const mockMode = isAdminMockMode();
+  const session = await getAdminSession();
+  const canManageMarkets = hasPermission(session, "platform.markets");
+  const canReadMm = hasPermission(session, "platform.market-making");
+  const protocol = market.template === "FootballMatch" && canManageMarkets ? await getAdminApi().getFootballProtocol(market.id) : null;
   const outcomes = market.outcomes?.length ? market.outcomes : [
     { outcomeId: `${market.id}:yes`, slug: "yes", title: "ДА", sortOrder: 0, price: market.yesPrice },
     { outcomeId: `${market.id}:no`, slug: "no", title: "НЕТ", sortOrder: 1, price: market.noPrice },
@@ -88,10 +94,11 @@ export default async function MarketMonitorPage({ params, searchParams }: { para
           </div>
         </div>
         <div className="monitor-header__actions">
-          <MarketLifecycleControl marketId={market.id} initialStatus={market.status} mockMode={mockMode} />
+          {(mockMode || hasPermission(session, "platform.markets")) && <MarketLifecycleControl marketId={market.id} initialStatus={market.status} mockMode={mockMode} />}
         </div>
       </header>
 
+      {protocol && session && <FootballProtocol key={protocol.matchId} initial={protocol} adminId={session.id} mockMode={mockMode} />}
       <section className="market-outcome-strip" aria-label={t("Цены исходов")}>
         {outcomes.map((outcome) => <div className={`ticker-price ticker-price--${outcome.slug === "yes" ? "yes" : outcome.slug === "no" ? "no" : "generic"}`} key={outcome.outcomeId}><span>{t(outcome.title)}</span><strong>{formatContractPrice(outcome.price, locale)}</strong><small>{new Intl.NumberFormat(locale === "en" ? "en-US" : "ru-RU", { maximumFractionDigits: 2 }).format(outcome.price)}% · {t("Последняя сделка или стартовая оценка")}</small></div>)}
       </section>
@@ -101,7 +108,7 @@ export default async function MarketMonitorPage({ params, searchParams }: { para
         <Stat label={t("Оборот")} value={formatVusdFromAtoms(market.volumeAtoms, true, locale)} hint={t("с открытия")} />
         <Stat label={t("Обеспечение")} value={formatVusdFromAtoms(data.collateralAtoms, true, locale)} hint={t("Полные комплекты · {count}", { count: formatNumber(data.mintedPairs, locale) })} tone={collateralSnapshotMatches ? "positive" : data.mintedPairs === 0 ? "neutral" : "warning"} />
         <Stat label={t("Открытые ордера")} value={formatNumber(market.openOrders, locale)} hint={t("в текущем снимке")} />
-        <div className="market-heartbeat"><span /><div><strong>{t("Снимок API")}</strong><small>{data.mm.runtimeEnabled ? <>MM · <LocalDateTime value={data.mm.lastHeartbeat} /></> : t("System MM · запуск отключён")}</small></div></div>
+        {canReadMm && <div className="market-heartbeat"><span /><div><strong>{t("Снимок API")}</strong><small>{data.mm.runtimeEnabled ? <>MM · <LocalDateTime value={data.mm.lastHeartbeat} /></> : t("System MM · запуск отключён")}</small></div></div>}
       </section>
 
       <div className="monitor-grid">
@@ -172,16 +179,16 @@ export default async function MarketMonitorPage({ params, searchParams }: { para
         </div>
 
         <aside className="monitor-side">
-          <MmControl key={market.id} marketId={market.id} initial={data.mm} mockMode={mockMode} />
+          {canReadMm && <MmControl key={market.id} marketId={market.id} initial={data.mm} mockMode={mockMode} />}
           <section className="panel invariant-panel">
             <SectionHeading title={t("Снимок контура")} description={t("Не заменяет транзакционный reconciliation")} />
             <div className="invariant-list">
               <div><span className="check-pending"><Icon name="layers" width={13} height={13} /></span><span><strong>{t("Полные комплекты")}</strong><small>{t("Исходов: {outcomes} · комплектов: {sets}", { outcomes: formatNumber(outcomes.length, locale), sets: formatNumber(data.mintedPairs, locale) })}</small></span></div>
               <div><span className={collateralSnapshotMatches ? "check-ok" : "check-pending"}><Icon name={collateralSnapshotMatches ? "check" : "flag"} width={13} height={13} /></span><span><strong>{t("Снимок обеспечения")}</strong><small>{formatVusdFromAtoms(data.collateralAtoms, false, locale)} / {t("Ожидается {expected}", { expected: formatVusdFromAtoms(expectedCollateral, false, locale) })}</small></span></div>
               <div><span className="check-pending"><Icon name="activity" width={13} height={13} /></span><span><strong>{t("Снимок стакана")}</strong><small>{t("Sequence {sequence} · открытых ордеров {orders}", { sequence: formatNumber(data.sequence, locale), orders: formatNumber(market.openOrders, locale) })}</small></span></div>
-              <div><span className={data.mm.runtimeEnabled ? "check-pending" : "check-ok"}><Icon name={data.mm.runtimeEnabled ? "clock" : "shield"} width={13} height={13} /></span><span><strong>{t("Runtime системного MM")}</strong><small>{data.mm.runtimeEnabled ? <LocalDateTime value={data.mm.lastHeartbeat} /> : t("Отключён конфигурацией запуска")}</small></span></div>
+              {canReadMm && <div><span className={data.mm.runtimeEnabled ? "check-pending" : "check-ok"}><Icon name={data.mm.runtimeEnabled ? "clock" : "shield"} width={13} height={13} /></span><span><strong>{t("Runtime системного MM")}</strong><small>{data.mm.runtimeEnabled ? <LocalDateTime value={data.mm.lastHeartbeat} /> : t("Отключён конфигурацией запуска")}</small></span></div>}
             </div>
-            <a href={`/api/admin/markets/${market.id}/reconciliation`} target="_blank" rel="noreferrer" className="panel__footer-link">{t("Открыть reconciliation JSON")} <Icon name="external" width={15} height={15} /></a>
+            {canManageMarkets && <a href={`/api/admin/markets/${market.id}/reconciliation`} target="_blank" rel="noreferrer" className="panel__footer-link">{t("Открыть reconciliation JSON")} <Icon name="external" width={15} height={15} /></a>}
           </section>
         </aside>
       </div>
@@ -198,6 +205,7 @@ function ActorIdentity({ actor, fallback, t }: { actor?: AdminMarketActor | null
       </span>
     );
   }
+  if (!actor || actor.accountKind === "ExternalParticipant" || actor.accountKind === "User") return <span>{t("Участник")}</span>;
   return (
     <span className="order-actor order-actor--system">
       <Badge tone="neutral">{t("Системный аккаунт")}</Badge>

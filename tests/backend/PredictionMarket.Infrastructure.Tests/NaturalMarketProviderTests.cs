@@ -276,11 +276,12 @@ public sealed class NaturalMarketProviderTests
     public void A_daily_payload_is_read_into_a_forecast()
     {
         const string json = """
-            {"latitude":35.7,"longitude":139.6875,"elevation":44.0,
+            {"latitude":35.7,"longitude":139.6875,"elevation":44.0,"timezone":"Asia/Tokyo",
+             "daily_units":{"temperature_2m_max":"°C","temperature_2m_min":"°C"},
              "daily":{"time":["2026-08-05"],"temperature_2m_max":[33.6],"temperature_2m_min":[24.4]}}
             """;
 
-        var (forecast, error) = OpenMeteoWeatherProvider.ParseDaily(json, new DateOnly(2026, 8, 5));
+        var (forecast, error) = OpenMeteoWeatherProvider.ParseDaily(json, new DateOnly(2026, 8, 5), "Asia/Tokyo");
 
         Assert.Null(error);
         Assert.NotNull(forecast);
@@ -290,16 +291,84 @@ public sealed class NaturalMarketProviderTests
         Assert.Equal(44m, forecast.ResolvedElevation);
     }
 
+    [Fact]
+    public void Missing_elevation_is_not_a_sea_level_observation()
+    {
+        var json = """{"latitude":35,"longitude":139,"timezone":"Asia/Tokyo","daily_units":{"temperature_2m_max":"°C","temperature_2m_min":"°C"},"daily":{"time":["2026-08-05"],"temperature_2m_max":[30],"temperature_2m_min":[20]}}""";
+        var result = OpenMeteoWeatherProvider.ParseDaily(json, new DateOnly(2026, 8, 5), "Asia/Tokyo");
+        Assert.Null(result.Forecast);
+        Assert.Contains("elevation", result.Error);
+    }
+
+    [Fact]
+    public void An_impossible_magnitude_marks_a_USGS_snapshot_as_unreadable()
+    {
+        var result = UsgsEarthquakeProvider.Parse(Catalogue(Feature("us-invalid", 12.001m, WindowStart,
+            139m, 35m, 10m, "Japan")), WindowStart, WindowEnd, 3m);
+        Assert.Equal(1, result.UnreadableRows);
+        Assert.Empty(result.Readings!);
+    }
+
+    [Theory]
+    [InlineData(32, 0)]
+    [InlineData(4096, 400)]
+    public async Task Provider_response_limits_apply_after_headers(int maximumBytes, int bodyDelayMs)
+    {
+        using var client = new HttpClient(new DelayedCatalogueHandler(bodyDelayMs))
+        {
+            BaseAddress = new Uri("https://catalogue.test/"),
+            MaxResponseContentBufferSize = maximumBytes,
+            Timeout = TimeSpan.FromMilliseconds(100)
+        };
+        var provider = new UsgsEarthquakeProvider(client, client);
+        var reading = await provider.FetchWindowAsync(WindowStart, WindowEnd, 3m);
+        Assert.False(reading.IsAvailable);
+        Assert.NotNull(reading.RetryableError);
+    }
+
+    private sealed class DelayedCatalogueHandler(int delay) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new CatalogueContent(delay) });
+    }
+
+    private sealed class CatalogueContent(int delay) : HttpContent
+    {
+        protected override bool TryComputeLength(out long length) { length = 0; return false; }
+
+        protected override Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context) =>
+            SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context, CancellationToken token)
+        {
+            await Task.Delay(delay, token);
+            await stream.WriteAsync("""{"type":"FeatureCollection","metadata":{"status":200},"features":[]}"""u8.ToArray(), token);
+        }
+    }
+
+    [Theory]
+    [InlineData("Asia/Tokyo", "°F", "°F")]
+    [InlineData("Asia/Tokyo", "°C", "°F")]
+    [InlineData("UTC", "°C", "°C")]
+    public void Units_and_timezone_must_match_both_daily_extremes(string timezone, string maxUnit, string minUnit)
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(new { timezone, latitude = 35, longitude = 139, elevation = 44,
+            daily_units = new { temperature_2m_max = maxUnit, temperature_2m_min = minUnit },
+            daily = new { time = new[] { "2026-08-05" }, temperature_2m_max = new[] { 60 }, temperature_2m_min = new[] { 40 } } });
+        Assert.Null(OpenMeteoWeatherProvider.ParseDaily(json, new DateOnly(2026, 8, 5), "Asia/Tokyo").Forecast);
+    }
+
     /// <summary>A payload for another day cannot become a threshold; the requirement refuses to create the market.</summary>
     [Fact]
     public void A_daily_payload_for_another_date_is_refused()
     {
         const string json = """
-            {"latitude":35.7,"longitude":139.6875,"elevation":44.0,
+            {"latitude":35.7,"longitude":139.6875,"elevation":44.0,"timezone":"Asia/Tokyo",
+             "daily_units":{"temperature_2m_max":"°C","temperature_2m_min":"°C"},
              "daily":{"time":["2026-08-06"],"temperature_2m_max":[33.6],"temperature_2m_min":[24.4]}}
             """;
 
-        var (forecast, error) = OpenMeteoWeatherProvider.ParseDaily(json, new DateOnly(2026, 8, 5));
+        var (forecast, error) = OpenMeteoWeatherProvider.ParseDaily(json, new DateOnly(2026, 8, 5), "Asia/Tokyo");
 
         Assert.Null(forecast);
         Assert.Contains("2026-08-06", error, StringComparison.Ordinal);
@@ -315,7 +384,7 @@ public sealed class NaturalMarketProviderTests
     [InlineData("""{"latitude":35.7,"longitude":139.7}""")]
     public void An_unusable_daily_payload_never_becomes_a_forecast(string json)
     {
-        var (forecast, error) = OpenMeteoWeatherProvider.ParseDaily(json, new DateOnly(2026, 8, 5));
+        var (forecast, error) = OpenMeteoWeatherProvider.ParseDaily(json, new DateOnly(2026, 8, 5), "Asia/Tokyo");
 
         Assert.Null(forecast);
         Assert.NotNull(error);
@@ -326,7 +395,7 @@ public sealed class NaturalMarketProviderTests
     {
         const string json = """{"daily":{"time":["2026-08-05"],"temperature_2m_max":[33.6],"temperature_2m_min":[24.4]}}""";
 
-        var (forecast, error) = OpenMeteoWeatherProvider.ParseDaily(json, new DateOnly(2026, 8, 5));
+        var (forecast, error) = OpenMeteoWeatherProvider.ParseDaily(json, new DateOnly(2026, 8, 5), "Asia/Tokyo");
 
         Assert.Null(forecast);
         Assert.Contains("resolved coordinates", error, StringComparison.Ordinal);

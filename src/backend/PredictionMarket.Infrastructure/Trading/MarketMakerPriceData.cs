@@ -14,12 +14,15 @@ internal sealed record MarketMakerPriceHistory(IReadOnlyList<MarketMakerProbabil
 internal sealed class MarketMakerPriceData(IHttpClientFactory clients, TwelveDataRestClient twelveData,
     PredictionMarketDbContext db, TwelveDataLiveQuoteStore liveQuotes)
 {
-    private readonly Dictionary<string, Task<MarketMakerPriceHistory>> batch = new(StringComparer.Ordinal);
-    public Task<MarketMakerPriceHistory> FetchAsync(string provider, string symbol, DateTimeOffset now, CancellationToken ct)
+    private readonly Dictionary<string, MarketMakerPriceHistory> batch = new(StringComparer.Ordinal);
+    public async Task<MarketMakerPriceHistory> FetchAsync(string provider, string symbol, DateTimeOffset now, CancellationToken ct)
     {
         var key = provider + ":" + symbol;
-        if (!batch.TryGetValue(key, out var task)) batch[key] = task = FetchCoreAsync(provider, symbol, now, ct);
-        return task;
+        if (batch.TryGetValue(key, out var previous) && previous.ObservedAt <= now &&
+            now - previous.ObservedAt < TimeSpan.FromSeconds(30)) return previous;
+        var reading = await FetchCoreAsync(provider, symbol, now, ct);
+        batch[key] = reading;
+        return reading;
     }
 
     private async Task<MarketMakerPriceHistory> FetchCoreAsync(string provider, string symbol, DateTimeOffset now, CancellationToken ct)
@@ -51,7 +54,9 @@ internal sealed class MarketMakerPriceData(IHttpClientFactory clients, TwelveDat
         }
         if (provider == "twelvedata")
         {
-            var end = new DateTimeOffset(now.Ticks / TimeSpan.FromMinutes(15).Ticks * TimeSpan.FromMinutes(15).Ticks, TimeSpan.Zero);
+            var hasTick = liveQuotes.TryGetLatest(symbol, out var tick, now) && tick.Timestamp >= now.AddSeconds(-30);
+            var spotTime = hasTick ? tick.Timestamp : now;
+            var end = new DateTimeOffset(spotTime.Ticks / TimeSpan.FromMinutes(15).Ticks * TimeSpan.FromMinutes(15).Ticks, TimeSpan.Zero);
             var stored = await db.QuoteCandles.AsNoTracking().Where(x => x.Provider == provider && x.Symbol == symbol &&
                 x.Interval == "15m" && x.WindowEnd <= end).OrderByDescending(x => x.WindowEnd).Take(64)
                 .Select(x => new MarketMakerProbabilityModels.PricePoint(x.WindowEnd, x.Close)).ToArrayAsync(ct);
@@ -69,7 +74,7 @@ internal sealed class MarketMakerPriceData(IHttpClientFactory clients, TwelveDat
                 history = bars.OrderBy(x => x.End).Select(x => new MarketMakerProbabilityModels.PricePoint(x.End, x.Close)).ToArray();
                 source = fetched.EvidenceSource;
             }
-            if (liveQuotes.TryGetAtOrAfter(symbol, now.AddSeconds(-30), now.AddTicks(1), out var tick))
+            if (hasTick)
                 return new(history, TimeSpan.FromMinutes(15), tick.Price, tick.Timestamp, source + "; Twelve Data provider WS timestamp");
             var start = new DateTimeOffset(now.Ticks / TimeSpan.TicksPerMinute * TimeSpan.TicksPerMinute, TimeSpan.Zero).AddMinutes(-1);
             var latest = await twelveData.FetchExactMinuteAsync([symbol], start, ct);

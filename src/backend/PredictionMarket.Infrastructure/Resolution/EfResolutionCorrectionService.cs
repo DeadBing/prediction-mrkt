@@ -152,11 +152,56 @@ public sealed class EfResolutionCorrectionService(
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
             return ToResult(correction);
         }
-        if (correction.Status != ResolutionCorrectionStatus.Proposed)
-            throw new DomainException("Only a proposed resolution correction can be confirmed.");
+        await ConfirmLockedRevisionsAsync([(market, correction)], confirmingAdminId, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        return ToResult(correction);
+    }
 
+    // The caller owns the safety gate and every market in the group. Discover every wallet before locking them
+    // in one order, so two corrections touching the same customers cannot reverse wallet lock order.
+    internal async Task<DateTimeOffset> ConfirmLockedRevisionsAsync(
+        IReadOnlyList<(Market Market, ResolutionCorrection Correction)> revisions, Guid confirmingAdminId,
+        CancellationToken cancellationToken)
+    {
+        var plans = new List<PreparedCorrection>(revisions.Count);
+        foreach (var (market, correction) in revisions.OrderBy(r => r.Market.Id))
+        {
+            EnsureCorrectableStatus(market.Status);
+            if (correction.MarketId != market.Id || correction.Status != ResolutionCorrectionStatus.Proposed)
+                throw new DomainException("Only a proposed correction for this market can be confirmed.");
+            plans.Add(await PrepareCorrectionAsync(market, correction, cancellationToken));
+        }
+        var walletIds = plans.SelectMany(p => p.WalletIds).Distinct().Order().ToArray();
+        var wallets = await LockWalletsAsync(walletIds, cancellationToken);
+        if (wallets.Count != walletIds.Length) throw new DomainException("A correction wallet was not found.");
+        foreach (var payments in plans.Where(p => p.Treasury.HasValue).GroupBy(p => p.Treasury!.Value))
+            if (wallets[payments.Key].AvailableAtoms < payments.SelectMany(p => p.Compensation).Sum(p => p.PaidAtoms))
+                throw new DomainException("Treasury balance is insufficient for resolution compensation.");
+        foreach (var bonds in plans.SelectMany(p => p.Disputes).Where(d => d.BondStatus == DisputeBondStatus.Reserved).GroupBy(d => d.AccountId))
+            if (wallets[bonds.Key].ReservedAtoms < bonds.Sum(d => d.BondAtoms))
+                throw new DomainException("A reserved dispute bond is inconsistent with its wallet.");
+
+        // An incident references its confirming correction, and a correction references its incident. Insert
+        // a new group's proposals only after it can pay in full, before attaching those reverse references.
+        if (revisions.Any(r => db.Entry(r.Correction).State == EntityState.Added))
+            await db.SaveChangesAsync(cancellationToken);
+        var now = clock.GetUtcNow();
+        foreach (var plan in plans) ApplyCorrection(plan, confirmingAdminId, wallets, now);
+        return now;
+    }
+
+    private sealed record PreparedCorrection(Market Market, ResolutionCorrection Correction, ResolutionIncident Incident,
+        List<ResolutionIncident> Incidents, List<MarketDispute> Disputes, List<ResolutionCompensationPayment> Compensation,
+        Guid? Treasury, Guid[] WalletIds);
+
+    private async Task<PreparedCorrection> PrepareCorrectionAsync(Market market, ResolutionCorrection correction, CancellationToken cancellationToken)
+    {
         var incidents = await LockOpenIncidentsAsync(
             market.Id, correction.BaselineResolutionId, cancellationToken);
+        var newIncident = db.Set<ResolutionIncident>().Local.FirstOrDefault(i => i.Id == correction.IncidentId &&
+            db.Entry(i).State == EntityState.Added);
+        if (newIncident is not null) incidents.Add(newIncident);
         var incident = incidents.SingleOrDefault(x => x.Id == correction.IncidentId);
         if (incident is null)
             throw new DomainException("Resolution incident is not open for this correction.");
@@ -202,22 +247,15 @@ public sealed class EfResolutionCorrectionService(
         var walletIds = compensation.Select(x => x.AccountId)
             .Concat(disputes.Where(x => x.BondStatus == DisputeBondStatus.Reserved).Select(x => x.AccountId))
             .Concat(treasuryIds).Distinct().Order().ToArray();
-        var wallets = await LockWalletsAsync(walletIds, cancellationToken);
-        if (wallets.Count != walletIds.Length)
-            throw new DomainException("A correction wallet was not found.");
-        var totalCompensation = compensation.Aggregate(0L, (total, payment) => checked(total + payment.PaidAtoms));
-        WalletAccount? treasury = null;
-        if (totalCompensation > 0)
-        {
-            treasury = wallets[treasuryIds[0]];
-            if (treasury.AvailableAtoms < totalCompensation)
-                throw new DomainException("Treasury balance is insufficient for resolution compensation.");
-        }
-        foreach (var dispute in disputes.Where(x => x.BondStatus == DisputeBondStatus.Reserved))
-            if (wallets[dispute.AccountId].ReservedAtoms < dispute.BondAtoms)
-                throw new DomainException("A reserved dispute bond is inconsistent with its wallet.");
+        return new(market, correction, incident, incidents, disputes, compensation, treasuryIds.Length > 0 ? treasuryIds[0] : null, walletIds);
+    }
 
-        var now = clock.GetUtcNow();
+    private void ApplyCorrection(PreparedCorrection plan, Guid confirmingAdminId, Dictionary<Guid, WalletAccount> wallets, DateTimeOffset now)
+    {
+        var (market, correction, incident, incidents, disputes, compensation, treasuryId, _) = plan;
+        var treasury = treasuryId.HasValue ? wallets[treasuryId.Value] : null;
+        var totalCompensation = compensation.Sum(p => p.PaidAtoms);
+        var terminal = market.Status is MarketStatus.Settled or MarketStatus.Cancelled;
         correction.Confirm(confirmingAdminId, now);
         Guid? compensationJournalId = null;
         if (totalCompensation > 0)
@@ -306,9 +344,6 @@ public sealed class EfResolutionCorrectionService(
                 compensationAtoms = totalCompensation,
                 resolvedDisputes = disputes.Count
             }), now));
-        await db.SaveChangesAsync(cancellationToken);
-        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
-        return ToResult(correction);
     }
 
     public async Task<ResolutionCorrectionResult> RejectAsync(

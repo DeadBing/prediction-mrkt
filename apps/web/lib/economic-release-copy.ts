@@ -146,7 +146,7 @@ export function economicReleaseRules(
       `The outcome compares the actual reading with the previous value ${facts.previousValueRaw}. The forecast ${facts.forecastValueRaw} is context only and is never used.`,
       "The previous value is frozen when the market is created and does not change even if the source revises it after publication.",
         `A difference smaller than ${formatEpsilon(facts.epsilon)} counts as no change, and the unchanged variant wins.`,
-      `Order acceptance ends ${formatEconomicReleaseDateTime(closesAt, locale)}, five minutes before publication.`,
+      `Order acceptance ends ${formatEconomicReleaseDateTime(closesAt, locale)}.`,
       "Exactly one of the three variants (increase, decrease, unchanged) settles as Yes.",
       "Source: the ForexFactory economic calendar, read through two agreeing confirmations.",
     ];
@@ -162,7 +162,7 @@ export function economicReleaseRules(
     `Результат определяется сравнением факта с предыдущим значением ${facts.previousValueRaw}. Прогноз ${facts.forecastValueRaw} приведён только как контекст и в расчёте не участвует.`,
     "Предыдущее значение зафиксировано при создании рынка и не меняется, даже если источник пересмотрит его после публикации.",
     `Разница меньше ${formatEpsilon(facts.epsilon)} считается отсутствием изменения: в этом случае побеждает вариант «без изменений».`,
-    `Приём заявок прекращается ${formatEconomicReleaseDateTime(closesAt, locale)}, за пять минут до публикации.`,
+    `Приём заявок прекращается ${formatEconomicReleaseDateTime(closesAt, locale)}.`,
     "Ровно один из трёх вариантов (рост, снижение, без изменений) получает «Да».",
     "Источник: экономический календарь ForexFactory, прочитанный двумя совпавшими подтверждениями.",
   ];

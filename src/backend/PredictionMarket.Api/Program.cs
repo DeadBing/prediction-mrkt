@@ -22,6 +22,7 @@ using PredictionMarket.Infrastructure.Persistence;
 var builder = WebApplication.CreateBuilder(args);
 var validateSeedConfigurationOnly = args.Contains("--validate-seed-config", StringComparer.OrdinalIgnoreCase);
 var migrateOnly = args.Contains("--migrate-only", StringComparer.OrdinalIgnoreCase);
+var schemaStatusOnly = args.Contains("--schema-status", StringComparer.OrdinalIgnoreCase);
 if (validateSeedConfigurationOnly || migrateOnly)
 {
     try
@@ -41,12 +42,18 @@ if (validateSeedConfigurationOnly || migrateOnly)
     }
 }
 var googleAuth = GoogleAuthSettings.FromConfiguration(builder.Configuration);
+var requireSecureCookies = builder.Environment.IsProduction() ||
+    (Uri.TryCreate(builder.Configuration["Auth:PublicUrl"], UriKind.Absolute, out var publicUri) && publicUri.Scheme == Uri.UriSchemeHttps);
+var securePolicy = requireSecureCookies ? CookieSecurePolicy.Always : CookieSecurePolicy.SameAsRequest;
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<DomainExceptionHandler>();
 builder.Services.AddHealthChecks();
 builder.Services.AddPredictionMarketInfrastructure(builder.Configuration);
 builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
-builder.Services.AddSignalR().AddJsonProtocol(options => options.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+var realtime = builder.Services.AddSignalR().AddJsonProtocol(options => options.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+if (builder.Configuration.GetConnectionString("SignalR") is { Length: > 0 } redis)
+    realtime.AddStackExchangeRedis(redis, options =>
+        options.Configuration.ChannelPrefix = StackExchange.Redis.RedisChannel.Literal("premarex-signalr"));
 var dataProtection = builder.Services.AddDataProtection().SetApplicationName("prediction-market");
 var dataProtectionKeysPath = builder.Configuration["DataProtection:KeysPath"];
 if (!string.IsNullOrWhiteSpace(dataProtectionKeysPath))
@@ -60,12 +67,10 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
     // The application is reached through exactly one gateway hop. nginx overwrites X-Forwarded-For
     // with its direct peer address so a browser-supplied forwarding chain cannot bypass IP limits.
     options.ForwardLimit = 1;
-    if (builder.Configuration.GetValue("ReverseProxy:TrustAllForLocalGateway", false))
-    {
-        options.KnownIPNetworks.Clear();
-        options.KnownProxies.Clear();
-    }
+    if (builder.Configuration["ReverseProxy:GatewayAddress"] is { Length: > 0 } address)
+        options.KnownProxies.Add(System.Net.IPAddress.Parse(address));
 });
+builder.Services.AddSingleton<PasswordAttempts>();
 builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
 builder.Services.AddScoped<IPasswordHasher<Account>, PasswordHasher<Account>>();
 builder.Services.AddScoped<IPasswordHasher<AdminAccount>, PasswordHasher<AdminAccount>>();
@@ -88,9 +93,9 @@ var authentication = builder.Services.AddAuthentication(options =>
     options.Cookie.HttpOnly = true;
     options.Cookie.IsEssential = true;
     options.Cookie.SameSite = SameSiteMode.Lax;
-    options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+    options.Cookie.SecurePolicy = securePolicy;
     options.ExpireTimeSpan = TimeSpan.FromHours(8);
-    options.SlidingExpiration = true;
+    options.SlidingExpiration = false;
     options.Events.OnRedirectToLogin = context => { context.Response.StatusCode = StatusCodes.Status401Unauthorized; return Task.CompletedTask; };
     options.Events.OnRedirectToAccessDenied = context => { context.Response.StatusCode = StatusCodes.Status403Forbidden; return Task.CompletedTask; };
     options.Events.OnValidatePrincipal = AdminAuthEndpoints.ValidateCookieAsync;
@@ -100,7 +105,7 @@ var authentication = builder.Services.AddAuthentication(options =>
     options.Cookie.HttpOnly = true;
     options.Cookie.IsEssential = true;
     options.Cookie.SameSite = SameSiteMode.Lax;
-    options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+    options.Cookie.SecurePolicy = securePolicy;
     options.ExpireTimeSpan = TimeSpan.FromHours(8);
     options.SlidingExpiration = true;
     options.Events.OnRedirectToLogin = context => { context.Response.StatusCode = StatusCodes.Status401Unauthorized; return Task.CompletedTask; };
@@ -113,7 +118,7 @@ var authentication = builder.Services.AddAuthentication(options =>
     options.Cookie.IsEssential = true;
     options.Cookie.Path = AuthEndpoints.GooglePathPrefix;
     options.Cookie.SameSite = SameSiteMode.Lax;
-    options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+    options.Cookie.SecurePolicy = securePolicy;
     options.ExpireTimeSpan = TimeSpan.FromMinutes(10);
     options.SlidingExpiration = false;
 });
@@ -161,7 +166,7 @@ var authorization = builder.Services.AddAuthorizationBuilder()
 foreach (var permission in AdminPermissions.All)
     authorization.AddPolicy(AdminAuth.PermissionPolicy(permission), policy => policy.RequireAuthenticatedUser()
         .RequireClaim(AdminAuth.AdminClaim, "true").RequireClaim(AdminAuth.PermissionClaim, permission));
-builder.Services.AddAntiforgery(options => { options.HeaderName = "X-CSRF-TOKEN"; options.Cookie.Name = "prediction_market_csrf"; options.Cookie.SameSite = SameSiteMode.Lax; });
+builder.Services.AddAntiforgery(options => { options.HeaderName = "X-CSRF-TOKEN"; options.Cookie.Name = "prediction_market_csrf"; options.Cookie.SecurePolicy = securePolicy; options.Cookie.SameSite = SameSiteMode.Lax; });
 var corsEnabled = builder.Configuration.GetValue("Cors:Enabled", true);
 if (corsEnabled)
 {
@@ -171,6 +176,13 @@ if (corsEnabled)
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy(AuthPolicies.RealtimeRateLimit, context => RateLimitPartition.GetTokenBucketLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new TokenBucketRateLimiterOptions
+        {
+            TokenLimit = 120, TokensPerPeriod = 60, ReplenishmentPeriod = TimeSpan.FromMinutes(1),
+            QueueLimit = 0, AutoReplenishment = true
+        }));
     options.AddPolicy(AuthPolicies.AuthRateLimit, context => RateLimitPartition.GetFixedWindowLimiter(
         context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         _ => new FixedWindowRateLimiterOptions
@@ -223,18 +235,35 @@ builder.Services.AddRateLimiter(options =>
 builder.Services.AddScoped<DemoDataSeeder>();
 builder.Services.AddHostedService<RealtimeOutboxPublisher>();
 builder.Services.AddHostedService<ClientRiskBackgroundService>();
+builder.Services.AddHostedService<MediaRetentionService>();
 builder.Services.AddHostedService<WhiteLabelDeactivationService>();
 builder.Services.AddSingleton<ILiveReferenceQuoteSink, SignalRLiveReferenceQuoteSink>();
 builder.Services.AddHostedService<PostgresLiveReferenceQuoteListener>();
 
 var app = builder.Build();
 
+if (schemaStatusOnly)
+{
+    await using var scope = app.Services.CreateAsyncScope();
+    var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+    var known = db.Database.GetMigrations().ToArray();
+    var applied = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
+    if (!applied.SequenceEqual(known.Take(applied.Length), StringComparer.Ordinal))
+    {
+        Console.Error.WriteLine("Applied database migrations diverge from this release.");
+        Environment.ExitCode = 1;
+        return;
+    }
+    Console.WriteLine(applied.Length == known.Length ? "PREMAREX_SCHEMA=current" : "PREMAREX_SCHEMA=pending");
+    return;
+}
+
 if (migrateOnly)
 {
     await using var scope = app.Services.CreateAsyncScope();
     var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
-    await db.Database.MigrateAsync();
-    if (builder.Configuration.GetValue("Seed:Enabled", true)) await scope.ServiceProvider.GetRequiredService<DemoDataSeeder>().SeedAsync();
+    await TenancyUpgrade.MigrateAsync(db);
+    if (builder.Configuration.GetValue("Seed:Enabled", false)) await scope.ServiceProvider.GetRequiredService<DemoDataSeeder>().SeedAsync();
     return;
 }
 
@@ -270,7 +299,8 @@ app.MapMarketMakingEndpoints();
 app.MapTradingFeeEndpoints();
 app.MapClientOperationsEndpoints();
 app.MapResolutionCorrectionEndpoints();
-app.MapHub<MarketHub>("/hubs/market");
+app.MapHub<MarketHub>("/hubs/market", options => options.CloseOnAuthenticationExpiration = true)
+    .RequireRateLimiting(AuthPolicies.RealtimeRateLimit);
 app.MapGet("/health/live", () => Results.Ok(new { status = "healthy" })).ExcludeFromDescription();
 app.MapGet("/health/ready", async (PredictionMarketDbContext db, CancellationToken ct) =>
     await db.Database.CanConnectAsync(ct)
@@ -290,7 +320,7 @@ namespace PredictionMarket.Api
         {
             if (exception is not DomainException) return false;
             logger.LogWarning(exception, "Domain command was rejected");
-            var status = exception.Message == "trading_fee_profile_changed"
+            var status = exception.Message is "football_protocol_closed" or "football_protocol_required" or "second_admin_required" or "trading_fee_profile_changed" or "Client order id is already used by a different order request."
                 ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest;
             context.Response.StatusCode = status;
             await Results.Problem(statusCode: status, title: "Command rejected", detail: exception.Message)

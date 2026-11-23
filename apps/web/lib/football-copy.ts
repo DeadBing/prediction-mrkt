@@ -130,8 +130,9 @@ export function footballRules(
       `Fixture: ${facts.homeTeam} vs ${facts.awayTeam}. League: ${league}. Kickoff ${kickoff}.`,
       condition,
       "HOME is a home win, DRAW is a draw, AWAY is an away win. Extra time and penalties are ignored. Score equality belongs to DRAW.",
-      `Order acceptance ends ${bettingEnds}, five minutes before kickoff. The market closes at kickoff.`,
-      `Resolution is not eligible before ${resolutionAt} and requires two agreeing Odds API score readings.`,
+      `Order acceptance ends ${bettingEnds}. The market closes at kickoff.`,
+      `Resolution starts at or after ${resolutionAt}. Automatic resolution requires two matching readings from a source that explicitly reports regular time.`,
+      "The live Odds API supplies only the overall score. For all three markets, two different administrators verify the official match report and record the score after 90 minutes including stoppage time. The same procedure applies when the provider removes the score.",
       "Exactly one of the three variants settles as Yes.",
       "Timeout, missing data, a malformed payload, an identity mismatch or a confirmation disagreement stays retryable and never selects a winner.",
       probabilityNote,
@@ -145,8 +146,9 @@ export function footballRules(
     `Матч: ${facts.homeTeam} — ${facts.awayTeam}. Лига: ${league}. Начало ${kickoff}.`,
     condition,
     "HOME — победа хозяев, DRAW — ничья, AWAY — победа гостей. Дополнительное время и пенальти не учитываются. Равенство счёта принадлежит DRAW.",
-    `Приём заявок прекращается ${bettingEnds}, за пять минут до kickoff. Рынок закрывается в момент начала матча.`,
-    `Разрешение не раньше ${resolutionAt} и только по двум совпавшим чтениям счёта The Odds API.`,
+    `Приём заявок прекращается ${bettingEnds}. Рынок закрывается в момент начала матча.`,
+    `Определение исхода возможно с ${resolutionAt}. Для автоматического решения источник должен отдельно указать счёт основного времени в двух совпавших наблюдениях.`,
+    "Действующий The Odds API сообщает только итоговый счёт. Для всех трёх рынков два разных администратора проверяют официальный протокол и указывают счёт за 90 минут с компенсированным временем. Тот же порядок действует, если источник убрал результат.",
     "Ровно один из трёх исходов получает «Да».",
     "Таймаут, отсутствие данных, порча payload, несовпадение идентичности или расхождение подтверждений остаются повторяемыми и никогда не выбирают победителя.",
     probabilityNote,
@@ -162,8 +164,8 @@ export function footballScoreLabel(facts: FootballMatchFacts, locale: FootballLo
       ? facts.awayTeam
       : locale === "en" ? "Draw" : "Ничья";
   return locale === "en"
-    ? `Final ${facts.homeScore}–${facts.awayScore} — ${winner}`
-    : `Счёт ${facts.homeScore}:${facts.awayScore} — ${winner}`;
+    ? `Recorded score ${facts.homeScore}–${facts.awayScore} — ${winner}`
+    : `Зафиксированный счёт ${facts.homeScore}:${facts.awayScore} — ${winner}`;
 }
 
 export function footballScoreEvidence(

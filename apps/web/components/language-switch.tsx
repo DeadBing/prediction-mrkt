@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useTransition } from "react";
+import { useTransition } from "react";
 import { writeLocaleCookie, type Locale } from "@/lib/locale";
 import { useI18n } from "./i18n-provider";
 
@@ -9,22 +9,11 @@ export function LanguageSwitch({ mobile = false }: { mobile?: boolean }) {
   const { locale, t } = useI18n();
   const router = useRouter();
   const [pending, startTransition] = useTransition();
-  const [selected, setSelected] = useState(locale);
-
-  useEffect(() => {
-    writeLocaleCookie(locale);
-  }, [locale]);
-
-  useEffect(() => {
-    if (selected === locale) return;
-    writeLocaleCookie(selected);
-    document.documentElement.lang = selected;
-    startTransition(() => router.refresh());
-  }, [locale, router, selected]);
-
   function select(nextLocale: Locale) {
-    if (nextLocale === selected || pending) return;
-    setSelected(nextLocale);
+    if (nextLocale === locale || pending) return;
+    writeLocaleCookie(nextLocale);
+    document.documentElement.setAttribute("lang", nextLocale);
+    startTransition(() => router.refresh());
   }
 
   return (
@@ -33,8 +22,8 @@ export function LanguageSwitch({ mobile = false }: { mobile?: boolean }) {
         <button
           key={item}
           type="button"
-          className={selected === item ? "active" : undefined}
-          aria-pressed={selected === item}
+          className={locale === item ? "active" : undefined}
+          aria-pressed={locale === item}
           aria-label={item === "ru" ? t("Русский", "Russian") : t("Английский", "English")}
           disabled={pending}
           onClick={() => select(item)}

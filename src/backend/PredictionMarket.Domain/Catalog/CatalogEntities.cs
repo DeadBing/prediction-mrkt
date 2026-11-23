@@ -75,6 +75,7 @@ public sealed class PredictionEvent
     public void Update(string title, string? description, string? imageUrl, DateTimeOffset? startsAt, DateTimeOffset now)
     {
         Title = Category.Required(title, 200); Description = string.IsNullOrWhiteSpace(description) ? null : description.Trim();
+        if (!string.IsNullOrWhiteSpace(imageUrl) && !AssetUrl.IsAllowed(imageUrl.Trim())) throw new DomainException("invalid_asset_url");
         if (imageUrl?.Length > 2048) throw new DomainException("Image URL is too long.");
         ImageUrl = string.IsNullOrWhiteSpace(imageUrl) ? null : imageUrl.Trim(); StartsAt = startsAt; UpdatedAt = now;
     }
@@ -282,6 +283,12 @@ public sealed class Market
     public void Resume(DateTimeOffset now) { if (Status != MarketStatus.Suspended || now >= ClosesAt) throw new DomainException("Suspended market cannot resume."); Status = MarketStatus.Open; UpdatedAt = now; }
     public void BeginResolving(DateTimeOffset now) { if (Status != MarketStatus.Closed) throw new DomainException("Only a closed market can resolve."); EndTrading(now); Status = MarketStatus.Resolving; UpdatedAt = now; }
     public void BeginSettlement(DateTimeOffset now) { if (Status != MarketStatus.Resolving) throw new DomainException("Market is not resolving."); EndTrading(now); Status = MarketStatus.Settling; UpdatedAt = now; }
+    public void ReopenResolutionChallenge(DateTimeOffset now)
+    {
+        if (Status != MarketStatus.Settling) throw new DomainException("Market is not settling.");
+        Status = MarketStatus.Resolving;
+        UpdatedAt = now;
+    }
     public void MarkSettled(DateTimeOffset now) { if (Status != MarketStatus.Settling) throw new DomainException("Market is not settling."); EndTrading(now); Status = MarketStatus.Settled; UpdatedAt = now; }
     public void MarkCancelledAfterVoid(DateTimeOffset now) { if (Status != MarketStatus.Settling) throw new DomainException("Market is not settling."); EndTrading(now); Status = MarketStatus.Cancelled; UpdatedAt = now; }
     public void IncrementBookVersion(DateTimeOffset now) { BookVersion = checked(BookVersion + 1); UpdatedAt = now; }

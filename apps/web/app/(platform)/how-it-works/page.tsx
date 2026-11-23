@@ -1,7 +1,7 @@
 import { SiteLink as Link } from "@/components/site-link";
 import { pick } from "@/lib/locale";
 import { getServerLocale } from "@/lib/server-locale";
-import { pageMetadata } from "@/lib/seo";
+import { currentSiteName, sitePageMetadata as pageMetadata } from "@/lib/server-page-metadata";
 
 export async function generateMetadata() {
   const locale = await getServerLocale();
@@ -12,7 +12,8 @@ export async function generateMetadata() {
 
 export default async function HowItWorksPage() {
   const locale = await getServerLocale();
-  const t = (ru: string, en: string) => pick(locale, ru, en);
+  const site = await currentSiteName();
+  const t = (ru: string, en: string) => pick(locale, ru, en).replaceAll("Premarex", () => site);
   return <article className="shell knowledge-page">
     <header>
       <span className="section-kicker">{t("Руководство", "A practical guide")}</span>

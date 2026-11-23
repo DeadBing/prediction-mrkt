@@ -64,7 +64,7 @@ Product decisions taken with the owner on 2026-10-18:
 - **Session mismatch.** A session whose client's WL differs from the requested WL is anonymous for that request; the cookie is not deleted.
   - On the shared origin, signing in on a brand therefore replaces the platform session, and the reverse.
   - Separate domains will remove this limitation without a model change.
-- **Who may register.** Registration, sign-in and joining are accepted for a WL that is not deactivated: `Draft` or `Active`, and not switched off. A draft brand is reachable by its identifier like its pages are; a suspended or switched-off WL is `404 white_label_unavailable`.
+- **Who may register.** Registration and joining require an active WL and an operational platform. A draft supports preview and sign-in for existing clients. Provisioning checks the platform safety gate and the locked brand before issuing a grant. A suspended or switched-off WL returns HTTP 404.
 - **Brand routes.** `/white-labels/{id}` serves `register`, `login`, `portfolio`, `leaderboard`, `about`, `how-it-works`, markets, events and profiles by re-exporting the platform pages under the brand layout. Internal links, router navigation and server redirects keep the brand prefix (`SiteLink`, `useSitePath`, `serverSitePath`), so navigating within a brand never drops its WL context.
 
 ### Accounts and clients

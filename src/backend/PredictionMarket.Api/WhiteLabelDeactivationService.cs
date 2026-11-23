@@ -46,9 +46,10 @@ internal sealed class WhiteLabelDeactivationService(IServiceScopeFactory scopes,
                                join wallet in db.WalletAccounts.AsNoTracking() on order.AccountId equals wallet.Id
                                join user in db.Users.AsNoTracking() on wallet.OwnerUserId equals user.Id
                                join label in db.WhiteLabels.AsNoTracking() on user.WhiteLabelId equals label.Id
+                               join account in db.Accounts.AsNoTracking() on user.AccountId equals account.Id
                                where (order.Status == OrderStatus.Open || order.Status == OrderStatus.PartiallyFilled) &&
-                                     label.Id != WhiteLabel.PlatformId &&
-                                     (label.Status == WhiteLabelStatus.Suspended || label.DisabledAt != null)
+                                     (account.IsBlocked || user.IsBlocked || (label.Id != WhiteLabel.PlatformId &&
+                                         (label.Status == WhiteLabelStatus.Suspended || label.DisabledAt != null)))
                                orderby order.CreatedAt, order.Id
                                select new { order.Id, order.AccountId }).Take(BatchSize).ToListAsync(ct);
             // An order still listed after its own cancellation attempt is left for the next tick, so one pass always ends.

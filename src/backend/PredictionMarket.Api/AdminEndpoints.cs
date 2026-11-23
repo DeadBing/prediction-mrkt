@@ -54,36 +54,59 @@ public static class AdminEndpoints
     public static IEndpointRouteBuilder MapAdminEndpoints(this IEndpointRouteBuilder endpoints)
     {
         // Market, resolution, safety, market-making and automation commands are platform operations (ADR 0004).
-        var admin = endpoints.MapGroup("/api/admin").WithTags("Admin").RequireAuthorization(AuthPolicies.Admin)
-            .RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.PlatformMarkets);
+        var platform = endpoints.MapGroup("/api/admin").WithTags("Admin").RequireAuthorization(AuthPolicies.Admin);
+        var admin = platform.MapGroup("").RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.PlatformMarkets);
+        var operations = platform.MapGroup("").RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.PlatformOperations);
+        var mm = platform.MapGroup("").RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.PlatformMarketMaking);
 
-        admin.MapPost("/categories", async (CategoryRequest request, PredictionMarketDbContext db, CancellationToken ct) =>
+        admin.MapGet("/markets/{id:guid}/football-protocol", async (Guid id, IFootballProtocolService service, CancellationToken ct) =>
+            await service.GetAsync(id, ct) is { } review ? Results.Ok(review) : Results.NotFound());
+        admin.MapPost("/football-matches/{id:guid}/protocol", async (Guid id, FootballProtocolRequest request,
+            System.Security.Claims.ClaimsPrincipal principal, IFootballProtocolService service, CancellationToken ct) =>
+            Results.Ok(new { proposalId = await service.ProposeAsync(id, request, principal.GetUserId(), ct) })).RequireAntiforgery();
+        admin.MapPost("/football-matches/{id:guid}/protocol/{proposalId:guid}/confirm", async (Guid id, Guid proposalId,
+            System.Security.Claims.ClaimsPrincipal principal, IFootballProtocolService service, CancellationToken ct) =>
+        {
+            await service.ConfirmAsync(id, proposalId, principal.GetUserId(), ct);
+            return Results.NoContent();
+        }).RequireAntiforgery();
+
+        admin.MapGet("/categories", async (PredictionMarketDbContext db, CancellationToken ct) =>
+            Results.Ok(await db.Categories.AsNoTracking().OrderBy(x => x.SortOrder).ThenBy(x => x.Title)
+                .Select(x => new { x.Id, x.Slug, x.Title, x.SortOrder, x.IsActive }).ToListAsync(ct)));
+
+        admin.MapPost("/categories", async (CategoryRequest request, PredictionMarketDbContext db, HttpContext http, TimeProvider clock, CancellationToken ct) =>
         {
             var category = Category.Create(request.Slug, request.Title); category.Update(request.Title, request.SortOrder, request.IsActive);
-            db.Categories.Add(category); await db.SaveChangesAsync(ct); return Results.Created($"/api/catalog/categories/{category.Id}", new { category.Id });
+            db.Categories.Add(category);
+            db.OutboxMessages.Add(AdminActionAudit.Administration(http.User.GetUserId(), "category", category.Id, "create", "absent", category.Title, clock.GetUtcNow())); await db.SaveChangesAsync(ct); return Results.Created($"/api/catalog/categories/{category.Id}", new { category.Id });
         }).RequireAntiforgery();
-        admin.MapPut("/categories/{id:guid}", async (Guid id, CategoryRequest request, PredictionMarketDbContext db, CancellationToken ct) =>
+        admin.MapPut("/categories/{id:guid}", async (Guid id, CategoryRequest request, PredictionMarketDbContext db, HttpContext http, TimeProvider clock, CancellationToken ct) =>
         {
             var category = await db.Categories.FindAsync([id], ct); if (category is null) return Results.NotFound();
-            category.Update(request.Title, request.SortOrder, request.IsActive); await db.SaveChangesAsync(ct); return Results.NoContent();
+            category.Update(request.Title, request.SortOrder, request.IsActive);
+            db.OutboxMessages.Add(AdminActionAudit.Administration(http.User.GetUserId(), "category", category.Id, "update", "existing", category.Title, clock.GetUtcNow())); await db.SaveChangesAsync(ct); return Results.NoContent();
         }).RequireAntiforgery();
 
-        admin.MapPost("/events", async (EventRequest request, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct) =>
+        admin.MapPost("/events", async (EventRequest request, PredictionMarketDbContext db, TimeProvider clock, HttpContext http, CancellationToken ct) =>
         {
             if (!await db.Categories.AnyAsync(x => x.Id == request.CategoryId, ct)) return Results.BadRequest(new { error = "category_not_found" });
             var predictionEvent = PredictionEvent.Create(request.CategoryId, request.Slug, request.Title, request.Description, clock.GetUtcNow());
             predictionEvent.Update(request.Title, request.Description, request.ImageUrl, request.StartsAt, clock.GetUtcNow());
-            db.Events.Add(predictionEvent); await db.SaveChangesAsync(ct); return Results.Created($"/api/catalog/events/{predictionEvent.Id}", new { predictionEvent.Id });
+            db.Events.Add(predictionEvent);
+            db.OutboxMessages.Add(AdminActionAudit.Administration(http.User.GetUserId(), "event", predictionEvent.Id, "create", "absent", predictionEvent.Title, clock.GetUtcNow())); await db.SaveChangesAsync(ct); return Results.Created($"/api/catalog/events/{predictionEvent.Id}", new { predictionEvent.Id });
         }).RequireAntiforgery();
-        admin.MapPut("/events/{id:guid}", async (Guid id, EventRequest request, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct) =>
+        admin.MapPut("/events/{id:guid}", async (Guid id, EventRequest request, PredictionMarketDbContext db, TimeProvider clock, HttpContext http, CancellationToken ct) =>
         {
             var predictionEvent = await db.Events.FindAsync([id], ct); if (predictionEvent is null) return Results.NotFound();
-            predictionEvent.Update(request.Title, request.Description, request.ImageUrl, request.StartsAt, clock.GetUtcNow()); await db.SaveChangesAsync(ct); return Results.NoContent();
+            predictionEvent.Update(request.Title, request.Description, request.ImageUrl, request.StartsAt, clock.GetUtcNow());
+            db.OutboxMessages.Add(AdminActionAudit.Administration(http.User.GetUserId(), "event", predictionEvent.Id, "update", "existing", predictionEvent.Title, clock.GetUtcNow())); await db.SaveChangesAsync(ct); return Results.NoContent();
         }).RequireAntiforgery();
 
-        admin.MapPost("/markets", async (MarketRequest request, PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct) =>
+        admin.MapPost("/markets", async (MarketRequest request, PredictionMarketDbContext db, TimeProvider clock, HttpContext http, CancellationToken ct) =>
         {
             if (!await db.Events.AnyAsync(x => x.Id == request.EventId, ct)) return Results.BadRequest(new { error = "event_not_found" });
+            if (!Enum.IsDefined(request.Template)) return Results.BadRequest(new { error = "invalid_market_template" });
             var economicReleaseGuard = GuardEconomicReleaseCreation(request.Template);
             if (economicReleaseGuard is not null) return economicReleaseGuard;
             var naturalGuard = GuardNaturalMarketCreation(request.Template);
@@ -93,8 +116,9 @@ public static class AdminEndpoints
             var now = clock.GetUtcNow();
             var market = Market.Create(request.EventId, request.Slug, request.Title, request.Rules, request.Template, request.OpensAt, request.ClosesAt, now);
             foreach (var outcome in request.Outcomes.OrderBy(x => x.SortOrder)) market.AddOutcome(outcome.Slug, outcome.Title, outcome.InitialProbabilityBps, outcome.SortOrder);
-            if (request.Template == MarketTemplate.PriceDirection) market.ConfigureBinance(request.SourceSymbol ?? throw new DomainException("Source symbol is required."), request.SourceInterval ?? "1h");
-            db.Markets.Add(market); await db.SaveChangesAsync(ct); return Results.Created($"/api/markets/{market.Id}", new { market.Id, market.Status });
+            if (request.Template == MarketTemplate.PriceDirection) market.ConfigureBinance(request.SourceSymbol ?? throw new DomainException("Source symbol is required."), request.SourceInterval ?? "1h", market.ClosesAt);
+            db.Markets.Add(market);
+            db.OutboxMessages.Add(AdminActionAudit.Administration(http.User.GetUserId(), "market", market.Id, "create", "absent", market.Title, clock.GetUtcNow())); await db.SaveChangesAsync(ct); return Results.Created($"/api/markets/{market.Id}", new { market.Id, market.Status });
         }).RequireAntiforgery();
 
         admin.MapPost("/markets/{id:guid}/lifecycle/{action}", async (Guid id, string action, AdminActionRequest request,
@@ -152,7 +176,10 @@ public static class AdminEndpoints
                 return Results.Ok(new { Id = result.MarketId, result.Status });
             }
 
-            var market = await db.Markets.Include(x => x.Outcomes).SingleAsync(x => x.Id == id, ct);
+            await using var transaction = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
+            await MarketTransactionLock.AcquireAsync(db, id, ct);
+            var market = await MarketTransactionLock.LoadMarketAsync(db, id, ct) ?? throw new DomainException("Market was not found.");
+            beforeStatus = market.Status;
             var now = clock.GetUtcNow();
             var changed = true;
             switch (actionKey)
@@ -169,7 +196,9 @@ public static class AdminEndpoints
                 db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.lifecycle-changed", market.Id,
                     RealtimePayloadJson.Serialize(new { MarketId = market.Id, Status = market.Status.ToString(), Action = actionKey }), clock.GetUtcNow()));
             db.OutboxMessages.Add(AdminActionAudit.MarketLifecycle(actorId, market.Id, actionKey, beforeStatus, market.Status, reason, clock.GetUtcNow()));
-            await db.SaveChangesAsync(ct); return Results.Ok(new { market.Id, market.Status });
+            await db.SaveChangesAsync(ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
+            return Results.Ok(new { market.Id, market.Status });
         }).RequireAntiforgery();
 
         admin.MapPost("/markets/{id:guid}/resolution-preview", async (Guid id, ResolutionPreviewRequest request, PredictionMarketDbContext db,
@@ -181,13 +210,13 @@ public static class AdminEndpoints
         admin.MapPost("/resolutions/{id:guid}/confirm", async (Guid id, PredictionMarketDbContext db,
             System.Security.Claims.ClaimsPrincipal principal, TimeProvider clock, CancellationToken ct) =>
         {
-            return await ConfirmResolutionAsync(id, db, principal.GetUserId(), clock.GetUtcNow(), ct);
+            return await ConfirmResolutionAsync(id, db, principal.GetUserId(), clock.GetUtcNow(), ct, clock);
         }).RequireAntiforgery();
         admin.MapGet("/markets/{id:guid}/reconciliation", async (Guid id, IMarketSettlementService settlements, CancellationToken ct) =>
             Results.Ok(await settlements.ReconcileAsync(id, ct)));
-        admin.MapGet("/platform-safety", async (IPlatformSafetyService safety, CancellationToken ct) =>
+        operations.MapGet("/platform-safety", async (IPlatformSafetyService safety, CancellationToken ct) =>
             Results.Ok(await safety.GetAsync(ct)));
-        admin.MapPost("/platform-safety/recover", async (AdminActionRequest request,
+        operations.MapPost("/platform-safety/recover", async (AdminActionRequest request,
             System.Security.Claims.ClaimsPrincipal principal, IPlatformSafetyService safety, CancellationToken ct) =>
         {
             if (!AdminActionAudit.TryNormalizeReason(request.Reason, out var reason))
@@ -198,40 +227,40 @@ public static class AdminEndpoints
                 });
             return Results.Ok(await safety.RecoverAsync(principal.GetUserId(), reason, ct));
         }).RequireAntiforgery();
-        admin.MapGet("/market-maker/accounts", async (PredictionMarketDbContext db, CancellationToken ct) => Results.Ok(
+        mm.MapGet("/market-maker/accounts", async (PredictionMarketDbContext db, CancellationToken ct) => Results.Ok(
             await db.WalletAccounts.AsNoTracking().Where(x => x.Kind == WalletAccountKind.SystemMarketMaker)
                 .OrderBy(x => x.CreatedAt).Select(x => new
                 {
                     x.Id, x.Name, x.AvailableAtoms, x.ReservedAtoms,
                     ConfiguredMarkets = db.MarketMakerConfigs.Count(config => config.SystemAccountId == x.Id)
                 }).ToListAsync(ct)));
-        admin.MapGet("/markets/{id:guid}/market-maker", GetMarketMakerAsync);
-        admin.MapPost("/markets/{id:guid}/market-maker/valuation", async (Guid id, HttpContext context,
+        mm.MapGet("/markets/{id:guid}/market-maker", GetMarketMakerAsync);
+        mm.MapPost("/markets/{id:guid}/market-maker/valuation", async (Guid id, HttpContext context,
             IMarketMakerValuationService service, CancellationToken ct) =>
         {
             context.Response.Headers.CacheControl = "no-store";
             return Results.Ok(await service.PreviewAsync(id, ct));
         }).RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
-        admin.MapGet("/markets/{id:guid}/market-maker/capital", async (Guid id, HttpContext context,
+        mm.MapGet("/markets/{id:guid}/market-maker/capital", async (Guid id, HttpContext context,
             PredictionMarketDbContext db, IMarketMakerCapitalService service, CancellationToken ct) =>
         {
             context.Response.Headers.CacheControl = "no-store";
             return await db.Markets.AnyAsync(x => x.Id == id, ct) ? Results.Ok(await service.GetAsync(id, ct)) : Results.NotFound();
         });
-        admin.MapPost("/markets/{id:guid}/market-maker/capital/proposals", async (Guid id, MarketMakerCapitalRequest request,
+        mm.MapPost("/markets/{id:guid}/market-maker/capital/proposals", async (Guid id, MarketMakerCapitalRequest request,
             System.Security.Claims.ClaimsPrincipal principal, IMarketMakerCapitalService service, CancellationToken ct) =>
             Results.Ok(await service.ProposeAsync(id, principal.GetUserId(), request, ct))).RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
-        admin.MapPost("/markets/{id:guid}/market-maker/capital/proposals/{proposalId:guid}/confirm", async (Guid id, Guid proposalId,
+        mm.MapPost("/markets/{id:guid}/market-maker/capital/proposals/{proposalId:guid}/confirm", async (Guid id, Guid proposalId,
             System.Security.Claims.ClaimsPrincipal principal, IMarketMakerCapitalService service, CancellationToken ct) =>
             Results.Ok(await service.ConfirmAsync(id, proposalId, principal.GetUserId(), ct))).RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
-        admin.MapPost("/markets/{id:guid}/market-maker/capital/proposals/{proposalId:guid}/valuation", async (Guid id, Guid proposalId,
+        mm.MapPost("/markets/{id:guid}/market-maker/capital/proposals/{proposalId:guid}/valuation", async (Guid id, Guid proposalId,
             MarketMakerCapitalRequest request, HttpContext context, System.Security.Claims.ClaimsPrincipal principal,
             IMarketMakerCapitalService service, CancellationToken ct) =>
         {
             context.Response.Headers.CacheControl = "no-store";
             return Results.Ok(await service.ProposeAsync(id, principal.GetUserId(), request with { ReplacesProposalId = proposalId }, ct));
         }).RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
-        admin.MapPut("/markets/{id:guid}/market-maker", async (Guid id, MarketMakerConfiguration request, PredictionMarketDbContext db,
+        mm.MapPut("/markets/{id:guid}/market-maker", async (Guid id, MarketMakerConfiguration request, PredictionMarketDbContext db,
             IMarketMakerService service, IConfiguration configuration, System.Security.Claims.ClaimsPrincipal principal, CancellationToken ct) =>
         {
             if (request.Enabled && !MarketMakerRuntimeOptions.Read(configuration).Enabled)
@@ -245,7 +274,7 @@ public static class AdminEndpoints
                 return Results.Conflict(new { error = "system_account_is_immutable" });
             return Results.Ok(await service.ConfigureMarketAsync(id, request, principal.GetUserId(), ct));
         }).RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
-        admin.MapPost("/markets/{id:guid}/market-maker/kill-switch", async (Guid id, KillSwitchRequest request,
+        mm.MapPost("/markets/{id:guid}/market-maker/kill-switch", async (Guid id, KillSwitchRequest request,
             IMarketMakerService service, IConfiguration configuration, System.Security.Claims.ClaimsPrincipal principal, CancellationToken ct) =>
         {
             if (!request.Active && !MarketMakerRuntimeOptions.Read(configuration).Enabled)
@@ -256,7 +285,7 @@ public static class AdminEndpoints
 
         // Activation only decides whether the next occurrence opens. Occurrences that already exist keep running to
         // settlement, because turning a country or city off must never strand participant exposure.
-        admin.MapPut("/natural/countries/{code}", async (string code, NaturalActivationRequest request,
+        operations.MapPut("/natural/countries/{code}", async (string code, NaturalActivationRequest request,
             PredictionMarketDbContext db, System.Security.Claims.ClaimsPrincipal principal, TimeProvider clock,
             CancellationToken ct) =>
         {
@@ -287,7 +316,7 @@ public static class AdminEndpoints
             return Results.Ok(new { country.Code, country.IsActive });
         }).RequireAntiforgery();
 
-        admin.MapPut("/natural/cities/{code}", async (string code, NaturalActivationRequest request,
+        operations.MapPut("/natural/cities/{code}", async (string code, NaturalActivationRequest request,
             PredictionMarketDbContext db, System.Security.Claims.ClaimsPrincipal principal, TimeProvider clock,
             CancellationToken ct) =>
         {
@@ -347,12 +376,15 @@ public static class AdminEndpoints
             })
             : null;
 
+    internal const string FootballGroupProtocolGuidance =
+        "Откройте официальный протокол на странице любого из трёх рынков матча. Один администратор указывает счёт за 90 минут с компенсированным временем, второй проверяет и подтверждает его для всей группы.";
+
     internal static IResult? GuardFootballMatchCreation(MarketTemplate template) =>
         template == MarketTemplate.FootballMatch
             ? Results.Conflict(new
             {
                 error = "football_match_automation_only",
-                detail = "Футбольные рынки создаются только автоматикой как целая группа из трёх исходов матча."
+                detail = "Футбольная автоматизация публикует три рынка вместе с матчем. " + FootballGroupProtocolGuidance
             })
             : null;
 
@@ -445,7 +477,7 @@ public static class AdminEndpoints
         return Results.Conflict(new
         {
             error = "football_match_group_lifecycle_required",
-            detail = "Рынками футбольного матча можно управлять только целой группой из трёх исходов."
+            detail = "Торги на трёх рынках матча закрываются вместе. " + FootballGroupProtocolGuidance
         });
     }
 
@@ -475,6 +507,8 @@ public static class AdminEndpoints
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
+        await using var transaction = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await MarketTransactionLock.AcquireAsync(db, marketId, cancellationToken);
         var market = await db.Markets.Include(x => x.Outcomes)
             .SingleOrDefaultAsync(x => x.Id == marketId, cancellationToken);
         if (market is null) return Results.NotFound();
@@ -495,7 +529,7 @@ public static class AdminEndpoints
             return Results.Conflict(new
             {
                 error = "football_match_group_resolution_required",
-                detail = "Футбольный рынок разрешается только автоматикой целой группой из трёх исходов."
+                detail = FootballGroupProtocolGuidance
             });
         var naturalResolutionGuard = await GuardNaturalMarketResolutionAsync(marketId, db, cancellationToken);
         if (naturalResolutionGuard is not null) return naturalResolutionGuard;
@@ -528,7 +562,10 @@ public static class AdminEndpoints
         }
 
         db.MarketResolutions.Add(resolution);
+        db.OutboxMessages.Add(AdminActionAudit.Administration(proposingAdminId, "market-resolution", resolution.Id,
+            "resolution-preview", "unresolved", resolution.Method.ToString(), now));
         await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         return Results.Ok(new { resolution.Id, resolution.Status, resolution.Payouts });
     }
 
@@ -537,8 +574,15 @@ public static class AdminEndpoints
         PredictionMarketDbContext db,
         Guid confirmingAdminId,
         DateTimeOffset now,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, TimeProvider? clock = null)
     {
+        var marketId = await db.MarketResolutions.AsNoTracking().Where(x => x.Id == resolutionId)
+            .Select(x => (Guid?)x.MarketId).SingleOrDefaultAsync(cancellationToken);
+        if (marketId is null) return Results.NotFound();
+        await using var transaction = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        if (!await PredictionMarket.Infrastructure.Safety.PlatformSafetyGate.CanProvisionAsync(db, cancellationToken))
+            return Results.Json(new { error = "platform_safe_stop" }, statusCode: 503);
+        await MarketTransactionLock.AcquireAsync(db, marketId.Value, cancellationToken);
         var resolution = await db.MarketResolutions.Include(x => x.Payouts)
             .SingleOrDefaultAsync(x => x.Id == resolutionId, cancellationToken);
         if (resolution is null) return Results.NotFound();
@@ -559,25 +603,29 @@ public static class AdminEndpoints
             return Results.Conflict(new
             {
                 error = "football_match_group_resolution_required",
-                detail = "Футбольный рынок разрешается только автоматикой целой группой из трёх исходов."
+                detail = FootballGroupProtocolGuidance
             });
         // Guarded here too: a proposal that predates this rule must not be confirmable into a half-resolved occurrence.
         var naturalResolutionGuard = await GuardNaturalMarketResolutionAsync(market.Id, db, cancellationToken);
         if (naturalResolutionGuard is not null) return naturalResolutionGuard;
 
+        if (resolution.Status != ResolutionStatus.Proposed || market.Status != MarketStatus.Closed)
+            return Results.Conflict(new { error = "market_must_be_closed" });
+        now = clock?.GetUtcNow() ?? now;
         resolution.Confirm(now);
         market.BeginResolving(now);
         db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.resolution-confirmed", market.Id,
-            RealtimePayloadJson.Serialize(new { MarketId = market.Id, ResolutionId = resolution.Id, ConfirmedByUserId = confirmingAdminId }), now));
+            RealtimePayloadJson.Serialize(new { MarketId = market.Id, ResolutionId = resolution.Id }), now));
         db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.resolution-confirmed",
             JsonSerializer.Serialize(new { MarketId = market.Id, ResolutionId = resolution.Id, ActorUserId = confirmingAdminId, ProposedByUserId = resolution.ProposedByUserId }), now));
         await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         return Results.Ok(new { resolution.Id, ResolutionStatus = resolution.Status, MarketStatus = market.Status });
     }
 
     private static bool ExpectedResolutionIsPending(Market market, DateTimeOffset now, out DateTimeOffset? expectedResolutionAt)
     {
-        expectedResolutionAt = market.ExpectedResolutionAt;
+        expectedResolutionAt = market.ExpectedResolutionAt ?? (market.Template == MarketTemplate.PriceDirection ? market.ClosesAt : null);
         return expectedResolutionAt.HasValue && now < expectedResolutionAt.Value;
     }
 
@@ -600,7 +648,7 @@ public static class AdminEndpoints
         var beforeStatus = market.Status;
         var transitionNow = clock.GetUtcNow();
         if ((market.Status is MarketStatus.Open or MarketStatus.Suspended or MarketStatus.Closing) &&
-            market.ExpectedResolutionAt is { } expectedResolutionAt && transitionNow < expectedResolutionAt)
+            ExpectedResolutionIsPending(market, transitionNow, out var expectedResolutionAt))
         {
             if (transition is not null) await transition.CommitAsync(cancellationToken);
             return new AdminMarketCloseResult(marketId, market.Status, false, 0, expectedResolutionAt);

@@ -118,6 +118,8 @@ export interface ResolutionCandidate {
   /** Human-readable legacy hint. The authoritative selection is the outcome ID below. */
   proposedOutcome: string;
   proposedWinningOutcomeId?: string | null;
+  proposedPayouts?: Array<{ outcomeId: string; payoutAtoms: number }>;
+  proposedByAdminId?: string | null;
   sourceName: string;
   sourceUrl: string;
   sourceTimestamp: string;
@@ -141,7 +143,7 @@ export interface ResolutionCandidate {
 }
 
 export type DisputeStatus = "PendingReview" | "Accepted" | "Rejected" | "Resolved";
-export type DisputeBondStatus = "Reserved" | "Released" | "Forfeited";
+export type DisputeBondStatus = "Reserved" | "Released" | "Forfeited" | "AwaitingDeposit";
 export type DisputeDecisionKind = "Accept" | "Reject";
 
 export interface AdminDispute {
@@ -264,9 +266,9 @@ export interface AdminUserIdentity {
 }
 
 export interface AdminMarketActor {
-  accountId: string;
+  accountId: string | null;
   accountKind: string;
-  accountName: string;
+  accountName: string | null;
   user: AdminUserIdentity | null;
 }
 
@@ -285,9 +287,9 @@ export interface AdminOpenOrder {
   filledQuantity: number;
   remainingQuantity: number;
   createdAt: string;
-  accountId: string;
+  accountId: string | null;
   accountKind: string;
-  accountName: string;
+  accountName: string | null;
   user: AdminUserIdentity | null;
 }
 
@@ -755,7 +757,7 @@ export interface AuditEntry {
   id: string;
   at: string;
   actor: string;
-  actorType: "admin" | "system" | "mm";
+  actorType: "admin" | "client" | "system" | "mm";
   action: string;
   entity: string;
   entityId: string;
@@ -955,7 +957,15 @@ export interface FootballOddsDashboard {
   matches: FootballOddsMatch[];
 }
 
+export interface FootballProtocolView {
+  matchId: string; homeTeam: string; awayTeam: string; commenceTime: string; canPropose: boolean; reviewsPriorResult: boolean;
+  proposalId: string | null; homeScore: number | null; awayScore: number | null;
+  sourceUrl: string | null; proposedBy: string | null; confirmedBy: string | null;
+  incidentId?: string | null; previousProtocolId?: string | null;
+}
+
 export interface AdminApi {
+  getFootballProtocol(marketId: string): Promise<FootballProtocolView | null>;
   getAutomaticMarketMaking(): Promise<import("./automatic-market-making").AutomaticSnapshot>;
   getTradingFees(): Promise<import("./trading-fees").TradingFeeSnapshot>;
   getMarketMaking(): Promise<import("./market-making").MarketMakingSnapshot>;

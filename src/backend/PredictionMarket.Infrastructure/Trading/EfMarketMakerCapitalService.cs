@@ -190,7 +190,9 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
         var reserved = Math.Max(request.MaxLossAtoms, currentRisk);
         await AutomaticMarketPolicy.EnsureClassicFundingWithinSharedLimitsAsync(db, market, request.CapitalAtoms, reserved, cancellationToken);
         var used = await UsedRiskAsync(cancellationToken);
-        if (checked(used - capital.ReservedRiskAtoms + reserved) > runtime.MaxPilotLossAtoms)
+        var priorClassic = await AutomaticMarketPolicy.ClassicApprovedCapital(db).Where(c => c.MarketId == marketId)
+            .Select(c => (long?)c.ReservedRiskAtoms).SingleOrDefaultAsync(cancellationToken) ?? 0;
+        if (checked(used - priorClassic + reserved) > runtime.MaxPilotLossAtoms)
             throw new DomainException("mm_capital_pilot_limit_exceeded");
         var delta = checked(request.CapitalAtoms - previousFunded);
         var mintAtoms = checked(request.CompleteSets * MarketConstants.PayoutAtoms);
@@ -295,7 +297,7 @@ internal sealed class EfMarketMakerCapitalService(PredictionMarketDbContext db, 
     }
 
     private async Task<long> UsedRiskAsync(CancellationToken ct) =>
-        await db.MarketMakerCapitals.SumAsync(x => (long?)(x.ReservedRiskAtoms + x.FinalLossAtoms), ct) ?? 0;
+        await AutomaticMarketPolicy.ClassicApprovedCapital(db).SumAsync(x => (long?)(x.ReservedRiskAtoms + x.FinalLossAtoms), ct) ?? 0;
 
     private async Task<Dictionary<Guid, WalletAccount>> LockWalletsAsync(IEnumerable<Guid> accountIds, CancellationToken ct)
     {
