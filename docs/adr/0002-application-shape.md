@@ -14,7 +14,7 @@ Status: accepted
 
 ## Deployment and media storage
 
-The gateway accepts the client IP and TLS scheme only from the configured `TRUSTED_EDGE_CIDR`. The TLS terminator must replace both forwarding headers. The API trusts the gateway's fixed address on its private Compose network (`GATEWAY_INTERNAL_IP`, inside `GATEWAY_SUBNET`). Production cookies are Secure. Local HTTP development uses the settings in `.env.example`. The deployment smoke check discovers the published gateway port and checks the web, admin and database readiness before running worker diagnostics.
+The gateway accepts the client IP and TLS scheme only from the configured `TRUSTED_EDGE_CIDR`. The TLS terminator must replace both forwarding headers. The API trusts the gateway's fixed address on its private Compose network (`GATEWAY_INTERNAL_IP`, inside `GATEWAY_SUBNET`). Docker assigns API addresses from `GATEWAY_API_IP_RANGE`, which must lie inside the subnet and exclude the gateway's fixed address. Keep all three values consistent when customizing the network. Production cookies are Secure. Local HTTP development uses the settings in `.env.example`. The deployment smoke check discovers the published gateway port and checks the web, admin and database readiness before running worker diagnostics.
 
 A single API instance uses the in-process SignalR transport. A scaled deployment supplies a shared Redis endpoint through `SIGNALR_REDIS_CONNECTION`, common Data Protection keys and sticky negotiation or WebSocket-only clients. PostgreSQL delivers reference ticks to each API instance. Reference subscriptions are local to each instance, while order and wallet notifications use the shared SignalR transport.
 
