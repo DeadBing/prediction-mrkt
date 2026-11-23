@@ -179,6 +179,9 @@ services:
   api:
     security_opt: [no-new-privileges:true]
     mem_limit: ${API_MEMORY_LIMIT:-1g}
+    labels:
+      # Recreate the API when IPAM changes so it registers its alias on the replacement network.
+      io.premarex.gateway-ipam: "${GATEWAY_SUBNET:-172.30.112.0/28} ${GATEWAY_API_IP_RANGE:-172.30.112.8/29}"
     networks:
       default:
       gateway-api:
@@ -335,6 +338,8 @@ networks:
     ipam:
       config:
         - subnet: ${GATEWAY_SUBNET:-172.30.112.0/28}
+          # Keep the gateway's fixed address outside Docker's dynamic allocation pool.
+          ip_range: ${GATEWAY_API_IP_RANGE:-172.30.112.8/29}
 
 volumes:
   postgres-data:
