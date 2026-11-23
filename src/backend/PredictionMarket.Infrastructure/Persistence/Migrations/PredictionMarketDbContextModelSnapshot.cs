@@ -847,6 +847,9 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.Property<int>("HomeScore")
                         .HasColumnType("integer");
 
+                    b.Property<Guid?>("IncidentId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("MatchId")
                         .HasColumnType("uuid");
 
@@ -868,6 +871,8 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("ConfirmedBy");
 
+                    b.HasIndex("IncidentId");
+
                     b.HasIndex("MatchId")
                         .IsUnique()
                         .HasFilter("\"SupersededAt\" IS NULL");
@@ -876,7 +881,82 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
 
                     b.ToTable("football_protocols", null, t =>
                         {
-                            t.HasCheckConstraint("ck_football_protocol_confirm", "(\"ConfirmedBy\" IS NULL AND \"ConfirmedAt\" IS NULL) OR\n(\"ConfirmedBy\" IS NOT NULL AND \"ConfirmedAt\" IS NOT NULL AND \"ConfirmedBy\" <> \"ProposedBy\" AND \"SupersededAt\" IS NULL)");
+                            t.HasCheckConstraint("ck_football_protocol_confirm", "(\"ConfirmedBy\" IS NULL AND \"ConfirmedAt\" IS NULL) OR\r\n(\"ConfirmedBy\" IS NOT NULL AND \"ConfirmedAt\" IS NOT NULL AND \"ConfirmedBy\" <> \"ProposedBy\" AND \"SupersededAt\" IS NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.FootballProtocolRevision", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AwayScore")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ConfirmedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("HomeScore")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("IncidentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("MatchId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OriginalProtocolId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("PreviousRevisionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ProposedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ProposedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("RevisionNumber")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SourceUrl")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTimeOffset?>("SupersededAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConfirmedBy");
+
+                    b.HasIndex("IncidentId");
+
+                    b.HasIndex("MatchId")
+                        .IsUnique()
+                        .HasFilter("\"ConfirmedAt\" IS NULL AND \"SupersededAt\" IS NULL");
+
+                    b.HasIndex("OriginalProtocolId");
+
+                    b.HasIndex("PreviousRevisionId");
+
+                    b.HasIndex("ProposedBy");
+
+                    b.HasIndex("MatchId", "RevisionNumber")
+                        .IsUnique()
+                        .HasFilter("\"SupersededAt\" IS NULL");
+
+                    b.ToTable("football_protocol_revisions", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_football_protocol_revision_chain", "(\"RevisionNumber\" = 1 AND \"PreviousRevisionId\" IS NULL) OR\n(\"RevisionNumber\" > 1 AND \"PreviousRevisionId\" IS NOT NULL AND \"PreviousRevisionId\" <> \"Id\")");
+
+                            t.HasCheckConstraint("ck_football_protocol_revision_confirmed", "(\"ConfirmedBy\" IS NULL AND \"ConfirmedAt\" IS NULL) OR\n(\"ConfirmedBy\" IS NOT NULL AND \"ConfirmedAt\" IS NOT NULL AND \"ConfirmedBy\" <> \"ProposedBy\" AND \"SupersededAt\" IS NULL)");
                         });
                 });
 
@@ -3372,6 +3452,11 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
 
+                    b.Property<bool>("StoredInPrivateBucket")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("StoredSha256")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
@@ -3398,7 +3483,10 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("UserId", "UploadedAt");
 
-                    b.ToTable("verification_documents", (string)null);
+                    b.ToTable("verification_documents", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_verification_private_bucket", "NOT \"StoredInPrivateBucket\" OR \"StoredSha256\" IS NOT NULL");
+                        });
                 });
 
             modelBuilder.Entity("PredictionMarket.Domain.Resolution.DisputeDecision", b =>
@@ -4005,6 +4093,11 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
+
+                    b.Property<Guid>("StopId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
 
                     b.Property<DateTimeOffset>("TriggeredAt")
                         .HasColumnType("timestamp with time zone");
@@ -5360,11 +5453,53 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .HasForeignKey("ConfirmedBy")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("PredictionMarket.Domain.Resolution.ResolutionIncident", null)
+                        .WithMany()
+                        .HasForeignKey("IncidentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("PredictionMarket.Domain.Automation.FootballMatch", null)
                         .WithMany()
                         .HasForeignKey("MatchId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Administration.AdminAccount", null)
+                        .WithMany()
+                        .HasForeignKey("ProposedBy")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Automation.FootballProtocolRevision", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Administration.AdminAccount", null)
+                        .WithMany()
+                        .HasForeignKey("ConfirmedBy")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PredictionMarket.Domain.Resolution.ResolutionIncident", null)
+                        .WithMany()
+                        .HasForeignKey("IncidentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Automation.FootballMatch", null)
+                        .WithMany()
+                        .HasForeignKey("MatchId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Automation.FootballProtocol", null)
+                        .WithMany()
+                        .HasForeignKey("OriginalProtocolId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Automation.FootballProtocolRevision", null)
+                        .WithMany()
+                        .HasForeignKey("PreviousRevisionId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("PredictionMarket.Domain.Administration.AdminAccount", null)
                         .WithMany()

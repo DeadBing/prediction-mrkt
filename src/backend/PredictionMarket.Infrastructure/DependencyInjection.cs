@@ -63,18 +63,7 @@ public static class DependencyInjection
         services.AddSingleton<IMinioClient>(provider =>
         {
             var settings = provider.GetRequiredService<IConfiguration>();
-            var rawEndpoint = GetRequiredSetting(settings, "Media:Endpoint");
-            if (!Uri.TryCreate(rawEndpoint, UriKind.Absolute, out var endpoint) ||
-                (!string.Equals(endpoint.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
-                 !string.Equals(endpoint.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) ||
-                !string.IsNullOrEmpty(endpoint.UserInfo) ||
-                !string.IsNullOrEmpty(endpoint.Query) ||
-                !string.IsNullOrEmpty(endpoint.Fragment) ||
-                endpoint.AbsolutePath != "/")
-            {
-                throw new InvalidOperationException("Media:Endpoint must be an HTTP(S) origin without credentials, path, query or fragment.");
-            }
-
+            var endpoint = ReadMediaEndpoint(settings);
             return new MinioClient()
                 .WithEndpoint(endpoint.Host, endpoint.Port)
                 .WithCredentials(
@@ -83,9 +72,15 @@ public static class DependencyInjection
                 .WithSSL(string.Equals(endpoint.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
                 .Build();
         });
-        services.AddSingleton(provider => new MinioMediaStorage(
-            provider.GetRequiredService<IMinioClient>(),
-            GetRequiredSetting(provider.GetRequiredService<IConfiguration>(), "Media:Bucket")));
+        services.AddHttpClient(MinioMediaStorage.AnonymousClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+        services.AddSingleton(provider =>
+        {
+            var settings = provider.GetRequiredService<IConfiguration>();
+            return new MinioMediaStorage(provider.GetRequiredService<IMinioClient>(),
+                provider.GetRequiredService<IHttpClientFactory>(), ReadMediaEndpoint(settings),
+                GetRequiredSetting(settings, "Media:Bucket"), settings["Media:PrivateBucket"]?.Trim() ?? "prediction-market-private");
+        });
         services.AddSingleton<IMediaStorage>(sp => sp.GetRequiredService<MinioMediaStorage>());
         services.AddSingleton<IPrivateDocumentStorage>(sp => sp.GetRequiredService<MinioMediaStorage>());
         services.AddSingleton<IBrandMediaMaintenance>(sp => sp.GetRequiredService<MinioMediaStorage>());
@@ -305,6 +300,15 @@ public static class DependencyInjection
         client.MaxResponseContentBufferSize = maximumResponseBytes;
         client.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
         client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+    }
+
+    private static Uri ReadMediaEndpoint(IConfiguration settings)
+    {
+        var rawEndpoint = GetRequiredSetting(settings, "Media:Endpoint");
+        if (!Uri.TryCreate(rawEndpoint, UriKind.Absolute, out var endpoint) || endpoint.Scheme is not ("http" or "https") ||
+            endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 || endpoint.AbsolutePath != "/")
+            throw new InvalidOperationException("Media:Endpoint must be an HTTP(S) origin without credentials, path, query or fragment.");
+        return endpoint;
     }
 
     private static string GetRequiredSetting(IConfiguration configuration, string name)

@@ -14,6 +14,7 @@ using PredictionMarket.Domain.Safety;
 using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Resolution;
 using PredictionMarket.Infrastructure.Settlement;
 using PredictionMarket.Infrastructure.Trading;
 
@@ -747,6 +748,65 @@ public sealed class PostgresFootballOddsSchemaTests
         Assert.Equal(previouslySettled >= 1 ? MarketConstants.PayoutAtoms : 0, paidAfter[participants[1].Id] - paidBefore[participants[1].Id]);
         Assert.Equal(0, (await db.WalletAccounts.AsNoTracking().SingleAsync(w => w.Kind == WalletAccountKind.Treasury)).AvailableAtoms);
         Assert.Equal(FootballMatchWinner.Draw, (await db.FootballMatches.AsNoTracking().SingleAsync()).Result);
+        if (previouslySettled == 1)
+        {
+            var disputes = new EfDisputeWorkflowService(db, clock);
+            var firstUser = participants[0].OwnerUserId!.Value;
+            var secondUser = participants[1].OwnerUserId!.Value;
+            clock.Advance(MarketResolution.SettlementChallengeWindow - TimeSpan.FromSeconds(1));
+            var eligible = await disputes.GetEligibilityAsync(firstUser, marketIds[1]);
+            Assert.True(eligible.IsEligible, eligible.IneligibilityReason);
+            Assert.False((await disputes.GetEligibilityAsync(firstUser, marketIds[0])).IsEligible);
+            var dispute = await disputes.SubmitAsync(new(firstUser, marketIds[1], eligible.ResolutionId!.Value,
+                Guid.NewGuid(), "Review the official regulation time score"));
+            await disputes.DecideAsync(new(dispute.Id, reviewer.Id, DisputeDecisionKind.Accept, "Regulation score needs review"));
+            var incident = await db.Set<ResolutionIncident>().AsNoTracking().SingleAsync(i => i.Status == ResolutionIncidentStatus.Open);
+
+            var other = await db.MarketResolutions.AsNoTracking().SingleAsync(x => x.MarketId == marketIds[2]);
+            db.Add(ResolutionIncident.OpenManually(marketIds[2], other.Id, reviewer.Id, "Related official score incident", clock.GetUtcNow()));
+            await db.SaveChangesAsync();
+            var request = new FootballProtocolRequest(2, 1, "https://league.example/revised-score", incident.Id);
+            await Assert.ThrowsAsync<DomainException>(() => service.ProposeAsync(matchId, request with { IncidentId = Guid.NewGuid() }, proposer.Id, default));
+            var repeated = await service.ProposeAsync(matchId, request, proposer.Id, default);
+            Assert.Equal(repeated, await service.ProposeAsync(matchId, request, proposer.Id, default));
+            foreach (var id in marketIds)
+            {
+                var view = (await service.GetAsync(id, default))!;
+                Assert.True(view.CanPropose);
+                Assert.Equal(repeated, view.ProposalId);
+                Assert.Equal(incident.Id, view.IncidentId);
+                Assert.Equal(proposal, view.PreviousProtocolId);
+            }
+            Assert.Equal("second_admin_required", (await Assert.ThrowsAsync<DomainException>(() =>
+                service.ConfirmAsync(matchId, repeated, proposer.Id, default))).Message);
+            await using (var concurrent = database.CreateDbContext())
+                await Task.WhenAll(service.ConfirmAsync(matchId, repeated, reviewer.Id, default),
+                    CreateService(concurrent, fixtures, clock, enabled: false).ConfirmAsync(matchId, repeated, reviewer.Id, default));
+            Assert.Equal(repeated, await service.ProposeAsync(matchId, request, proposer.Id, default));
+            Assert.Empty(await db.Set<ResolutionIncident>().Where(i => i.Status == ResolutionIncidentStatus.Open).ToArrayAsync());
+            Assert.Equal(MarketDisputeStatus.Resolved, (await db.Set<MarketDispute>().AsNoTracking().SingleAsync()).Status);
+            var allRevisions = await db.Set<ResolutionCorrection>().AsNoTracking().ToArrayAsync();
+            Assert.Equal(6, allRevisions.Length);
+            Assert.Equal(compensationAtoms, allRevisions.Sum(x => x.CompensationAtoms));
+            Assert.Equal(FootballMatchWinner.Home, (await db.FootballMatches.AsNoTracking().SingleAsync()).Result);
+
+            clock.Advance(TimeSpan.FromSeconds(1));
+            var freshChallenge = await disputes.GetEligibilityAsync(secondUser, marketIds[2]);
+            Assert.True(freshChallenge.IsEligible, freshChallenge.IneligibilityReason);
+            Assert.Equal(clock.GetUtcNow().Add(MarketResolution.SettlementChallengeWindow).AddSeconds(-1), freshChallenge.ChallengeEndsAt);
+            var followup = await disputes.SubmitAsync(new(secondUser, marketIds[2], freshChallenge.ResolutionId!.Value,
+                Guid.NewGuid(), "Confirm the further corrected result"));
+            await disputes.DecideAsync(new(followup.Id, reviewer.Id, DisputeDecisionKind.Accept, "Check the latest official report"));
+            var followupId = await db.Set<ResolutionIncident>().Where(i => i.Status == ResolutionIncidentStatus.Open).Select(i => i.Id).SingleAsync();
+            var later = await service.ProposeAsync(matchId, request with { IncidentId = followupId, HomeScore = 0 }, proposer.Id, default);
+            await service.ConfirmAsync(matchId, later, reviewer.Id, default);
+            var chain = await db.Set<FootballProtocolRevision>().AsNoTracking().OrderBy(x => x.RevisionNumber).ToArrayAsync();
+            Assert.Collection(chain, x => Assert.Null(x.PreviousRevisionId), x => Assert.Equal(repeated, x.PreviousRevisionId));
+            Assert.All(chain, x => Assert.Equal(proposal, x.OriginalProtocolId));
+            Assert.Equal(compensationAtoms, await db.Set<ResolutionCompensationPayment>().SumAsync(p => (long?)p.PaidAtoms) ?? 0);
+            var downgrade = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync("20261122174331_OutboxDispatchLeases"));
+            Assert.Contains("Football protocol revision history exists", downgrade.MessageText);
+        }
         foreach (var row in await db.MarketResolutions.AsNoTracking().ToListAsync()) Assert.Equal(originalRows[row.Id], row.EvidenceJson);
         foreach (var id in marketIds.Skip(previouslySettled)) await Assert.ThrowsAsync<DomainException>(() => settlement.SettleAsync(id));
         clock.Advance(MarketResolution.SettlementChallengeWindow);
@@ -754,6 +814,79 @@ public sealed class PostgresFootballOddsSchemaTests
         foreach (var id in marketIds.Skip(previouslySettled)) Assert.Equal(MarketConstants.PayoutAtoms, (await settlement.SettleAsync(id)).PaidAtoms);
         Assert.All(await db.Markets.AsNoTracking().ToListAsync(), m => Assert.Equal(MarketStatus.Settled, m.Status));
         Assert.True((await settlement.SettleAsync(marketIds[0])).AlreadyTerminal);
+    }
+
+    [Fact]
+    public async Task Open_incident_can_replace_a_verified_provider_score_with_the_first_official_protocol()
+    {
+        await using var database = await FootballOddsDatabase.TryCreateAsync();
+        if (database is null) return;
+        await using var db = database.CreateDbContext();
+        await SeedAutomationPlatformAsync(db);
+        var proposer = await db.AdminAccounts.Select(a => a.Id).SingleAsync();
+        var reviewer = TestAdmins.Platform("reviews@premarex.test", "Reviewer", Now);
+        reviewer.SetPasswordHash("test-hash", Now);
+        db.AdminAccounts.Add(reviewer);
+        var (matchId, _, marketIds) = await SeedMatchWithMarketsAsync(db, FootballMatchStatus.AwaitingScore);
+        foreach (var market in await db.Markets.ToListAsync())
+        {
+            market.BeginClosing(Kickoff);
+            market.CompleteClosing(Kickoff);
+        }
+        await db.SaveChangesAsync();
+
+        var clock = new MutableClock(Kickoff.AddHours(2));
+        var provider = new CompletedScoreProvider();
+        await RunMonitorAsync(database, "football-first-official-review", provider, clock);
+        db.ChangeTracker.Clear();
+        var baselines = await db.MarketResolutions.AsNoTracking().ToDictionaryAsync(r => r.MarketId);
+        Assert.Equal(3, baselines.Count);
+        Assert.All(baselines.Values, row => Assert.True(FootballProtocol.HasRegulationScope(row.EvidenceJson)));
+        Assert.Empty(await db.Set<FootballProtocol>().ToArrayAsync());
+        var service = CreateService(db, provider, clock, enabled: false);
+        Assert.False((await service.GetAsync(marketIds[0], default))!.CanPropose);
+
+        var incident = ResolutionIncident.OpenManually(marketIds[1], baselines[marketIds[1]].Id, proposer,
+            "Official league report corrects the provider score", clock.GetUtcNow());
+        db.Add(incident);
+        await db.SaveChangesAsync();
+        clock.Advance(TimeSpan.FromMinutes(1));
+        foreach (var id in marketIds)
+        {
+            var view = (await service.GetAsync(id, default))!;
+            Assert.True(view.CanPropose);
+            Assert.True(view.ReviewsPriorResult);
+            Assert.Equal(incident.Id, view.IncidentId);
+            Assert.Null(view.PreviousProtocolId);
+        }
+        var change = new FootballProtocolRequest(1, 1, "https://league.example/match", incident.Id);
+        Assert.Equal("football_protocol_closed", (await Assert.ThrowsAsync<DomainException>(() =>
+            service.ProposeAsync(matchId, change with { IncidentId = Guid.NewGuid() }, proposer, default))).Message);
+        var proposalId = await service.ProposeAsync(matchId, change, proposer, default);
+        Assert.Equal("second_admin_required", (await Assert.ThrowsAsync<DomainException>(() =>
+            service.ConfirmAsync(matchId, proposalId, proposer, default))).Message);
+        var outdatedWrite = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlInterpolatedAsync(
+            $"""UPDATE football_protocols SET "ConfirmedAt" = {clock.GetUtcNow()}, "ConfirmedBy" = {reviewer.Id} WHERE "Id" = {proposalId}"""));
+        Assert.Equal("ck_football_protocol_incident_evidence", outdatedWrite.ConstraintName);
+
+        await service.ConfirmAsync(matchId, proposalId, reviewer.Id, default);
+        await service.ConfirmAsync(matchId, proposalId, reviewer.Id, default);
+        var protocol = await db.Set<FootballProtocol>().AsNoTracking().SingleAsync();
+        Assert.Equal(incident.Id, protocol.IncidentId);
+        Assert.Equal(reviewer.Id, protocol.ConfirmedBy);
+        Assert.Equal(FootballMatchWinner.Draw, (await db.FootballMatches.AsNoTracking().SingleAsync()).Result);
+        Assert.Equal(3, await db.Set<ResolutionIncident>().CountAsync(i => i.Status == ResolutionIncidentStatus.Resolved));
+        var revisions = await db.Set<ResolutionCorrection>().AsNoTracking().ToArrayAsync();
+        Assert.Equal(3, revisions.Length);
+        Assert.All(revisions, revision =>
+        {
+            Assert.Equal(baselines[revision.MarketId].Id, revision.BaselineResolutionId);
+            Assert.Equal(ResolutionCorrectionStatus.Confirmed, revision.Status);
+            Assert.Equal(clock.GetUtcNow().AddMinutes(5), revision.GetSettlementEligibleAt());
+        });
+        Assert.Empty(await EfMarketSettlementService.LoadEligibleMarketIdsAsync(db, clock.GetUtcNow(), 20, default));
+        clock.Advance(MarketResolution.SettlementChallengeWindow);
+        Assert.Equal(3, (await EfMarketSettlementService.LoadEligibleMarketIdsAsync(db, clock.GetUtcNow(), 20, default)).Count);
     }
 
     [Fact]

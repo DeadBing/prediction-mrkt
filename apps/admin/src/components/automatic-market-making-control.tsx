@@ -2,9 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useAdminI18n } from "@/i18n/provider";
-import { fundAutomaticMarketMaking, getAutomaticHistory, getAutomaticMarketMaking, updateAutomaticMarketMaking } from "@/lib/admin-client-api";
-import { applyMockAutomaticFunding, applyMockAutomaticSettings, mockAutomaticHistory } from "@/lib/automatic-market-making-mock";
-import { automaticErrorMessages, automaticModes, automaticStatusLabels, filterAutomaticMarkets, formatAutomaticAtoms, type AutomaticFundingRequest, type AutomaticHistoryPage, type AutomaticMarket, type AutomaticSettingsRequest, type AutomaticSnapshot } from "@/lib/automatic-market-making";
+import { fundAutomaticMarketMaking, getAutomaticHistory, getAutomaticMarketMaking, resetAutomaticLossStop, updateAutomaticMarketMaking } from "@/lib/admin-client-api";
+import { applyMockAutomaticFunding, applyMockAutomaticLossStopReset, applyMockAutomaticSettings, mockAutomaticHistory } from "@/lib/automatic-market-making-mock";
+import { automaticErrorMessages, automaticModes, automaticStatusLabels, filterAutomaticMarkets, formatAutomaticAtoms, type AutomaticFundingRequest, type AutomaticHistoryPage, type AutomaticLossStopResetRequest, type AutomaticMarket, type AutomaticSettingsRequest, type AutomaticSnapshot } from "@/lib/automatic-market-making";
 import { automaticSections, type AutomaticSection } from "@/lib/automatic-market-making-fields";
 import { mmErrorMessages, mmVusdToAtoms, type MarketMakingSnapshot } from "@/lib/market-making";
 import { AutomaticSettingsEditor } from "./automatic-settings-editor";
@@ -68,6 +68,22 @@ export function AutomaticMarketMakingControl({ initial, classic, mockMode }: { i
     try { const next = mockMode ? applyMockAutomaticFunding(snapshot, marketId, input) : await fundAutomaticMarketMaking(marketId, input); setSnapshot(next); setNotice("Капитал Smart MM выделен."); }
     finally { saving.current = false; setBusy(false); }
   }
+  async function resetLossStop(input: AutomaticLossStopResetRequest) {
+    if (saving.current) throw new Error("Дождитесь завершения текущей операции.");
+    saving.current = true;
+    ++readVersion.current;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = mockMode ? applyMockAutomaticLossStopReset(snapshot, input) : await resetAutomaticLossStop(input);
+      setSnapshot(next);
+      setNotice("Стоп-лосс Automatic сброшен.");
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
+  }
   function openSettings(market: AutomaticMarket) { setSelectedMarket(market.marketId); setEditorKey(value => value + 1); setSection(market.tradingMode === "P2POnly" ? "p2p" : "automatic"); }
   const riskMarket = snapshot.markets.find(market => market.marketId === selectedMarket) ?? snapshot.markets[0];
   return <div className="mm-workspace amm-workspace">
@@ -82,7 +98,7 @@ export function AutomaticMarketMakingControl({ initial, classic, mockMode }: { i
       <div className="amm-filters"><div className="ops-field"><label htmlFor="amm-category-filter">{t("Категория")}</label><select id="amm-category-filter" value={category} onChange={event => setCategory(event.target.value)}><option value="">{t("Все категории")}</option>{snapshot.categories.map(item => <option key={item.id} value={item.id}>{t(item.title)}</option>)}</select></div><div className="ops-field"><label htmlFor="amm-mode-filter">{t("Режим исполнения")}</label><select id="amm-mode-filter" value={mode} onChange={event => setMode(event.target.value)}><option value="">{t("Все режимы")}</option>{automaticModes.map(item => <option value={item.value} key={item.value}>{item.label}</option>)}</select></div><div className="ops-field"><label htmlFor="amm-status-filter">{t("Статус")}</label><select id="amm-status-filter" value={status} onChange={event => setStatus(event.target.value)}><option value="">{t("Все статусы")}</option>{["Active", "Disabled", "Paused"].map(value => <option key={value} value={value}>{statusName(value)}</option>)}</select></div><div className="ops-field"><label htmlFor="amm-search">{t("Название или ID рынка")}</label><input id="amm-search" type="search" value={query} onChange={event => setQuery(event.target.value)} /></div></div>
       <div className="table-wrap"><table className="data-table ops-table amm-overview"><thead><tr>{["Категория", "Рынок", "Режим исполнения", "Статус", "Состояние MM", "Текущий риск / лимит", "Дневной объём", "Месячный объём", "Объём MM", "Объём P2P", "Доля P2P", "Полученные комиссии", "Настройки"].map(label => <th key={label}>{t(label)}</th>)}</tr></thead><tbody>{visible.map(market => <tr key={market.marketId}><td>{categoryName(market.categoryId)}</td><td><strong>{t(market.title)}</strong><small>{market.marketId}</small></td><td>{automaticModes.find(item => item.value === market.tradingMode)?.label}</td><td><Badge tone={market.status === "Active" ? "positive" : "neutral"}>{statusName(market.status)}</Badge></td><td><Badge tone={market.mmStatus === "Active" ? "positive" : market.mmStatus === "RiskLimited" ? "warning" : "neutral"}>{statusName(market.mmStatus)}</Badge></td><td>{money(market.currentRiskAtoms)} / {money(market.effective.eventRiskLimitAtoms)}</td><td>{money(market.dailyVolumeAtoms)}</td><td>{money(market.monthlyVolumeAtoms)}</td><td>{money(market.mmVolumeAtoms)}</td><td>{money(market.p2pVolumeAtoms)}</td><td>{percent(market.p2pFillRate)}</td><td>{money(market.feesEarnedAtoms)}</td><td><button type="button" className="button button--ghost" aria-label={t("Настройки: {market}", { market: t(market.title) })} onClick={() => openSettings(market)}>{t("Настройки")}</button></td></tr>)}</tbody></table></div>{visible.length === 0 && <p className="amm-empty">{t("Нет рынков по выбранным фильтрам.")}</p>}
     </section>}
-    {(section === "p2p" || section === "automatic") && <AutomaticSettingsEditor key={editorKey} snapshot={snapshot} section={section} selectedMarket={selectedMarket} busy={busy} onSave={save} />}
+    {(section === "p2p" || section === "automatic") && <AutomaticSettingsEditor key={editorKey} snapshot={snapshot} section={section} selectedMarket={selectedMarket} busy={busy} onSave={save} onResetLossStop={resetLossStop} />}
     {section === "risk" && <><section className="panel mm-settings-panel"><h2>{t("Мониторинг риска")}</h2><div className="ops-field"><label htmlFor="amm-risk-market">{t("Рынок")}</label><select id="amm-risk-market" value={riskMarket?.marketId ?? ""} onChange={event => setSelectedMarket(event.target.value)}>{snapshot.markets.map(market => <option key={market.marketId} value={market.marketId}>{t(market.title)}</option>)}</select></div></section>{riskMarket ? <>
       <section className="ops-metrics amm-risk-metrics">{[
         ["Режим исполнения", automaticModes.find(item => item.value === riskMarket.tradingMode)?.label ?? riskMarket.tradingMode], ["Состояние Smart MM", statusName(riskMarket.mmStatus)], ["LMSR b", String(riskMarket.effective.lmsrB)],

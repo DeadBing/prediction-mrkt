@@ -26,7 +26,7 @@ import type {
 } from "./admin-types";
 import { mapMarketMakingSnapshot, mmErrorMessages, type BackendMarketMakingSnapshot, type MarketMakingUpdate } from "./market-making";
 import { tradingFeeErrorMessages, type TradingFeeSnapshot, type TradingFeeUpdate } from "./trading-fees";
-import { automaticErrorMessages, type AutomaticSnapshot, type AutomaticSettingsRequest, type AutomaticFundingRequest, type AutomaticHistoryPage } from "./automatic-market-making";
+import { automaticErrorMessages, type AutomaticSnapshot, type AutomaticSettingsRequest, type AutomaticFundingRequest, type AutomaticHistoryPage, type AutomaticLossStopResetRequest } from "./automatic-market-making";
 import { browserSelectedWhiteLabel, withWhiteLabelFilter } from "./white-label-scope";
 
 interface CsrfResponse {
@@ -197,6 +197,7 @@ const adminErrorMessages: Record<string, string> = {
 export const getMarketMaking = async () => mapMarketMakingSnapshot(await request<BackendMarketMakingSnapshot>("/api/admin/market-making"));
 export const getAutomaticMarketMaking = () => request<AutomaticSnapshot>("/api/admin/automatic-market-making");
 export const updateAutomaticMarketMaking = (input: AutomaticSettingsRequest) => csrfRequest<AutomaticSnapshot>("/api/admin/automatic-market-making", { method: "PUT", body: JSON.stringify(input) });
+export const resetAutomaticLossStop = (input: AutomaticLossStopResetRequest) => csrfRequest<AutomaticSnapshot>("/api/admin/automatic-market-making/loss-stops/reset", { method: "POST", body: JSON.stringify(input) });
 export const fundAutomaticMarketMaking = (marketId: string, input: AutomaticFundingRequest) => csrfRequest<AutomaticSnapshot>(`/api/admin/automatic-market-making/markets/${encodeURIComponent(marketId)}/fund`, { method: "POST", body: JSON.stringify(input) });
 export const getAutomaticHistory = (marketId = "", source = "", offset = 0, limit = 50) => {
   const query = new URLSearchParams({ offset: String(offset), limit: String(limit) });
@@ -516,7 +517,7 @@ export const setMarketsEnabled = (whiteLabelId: string, enabled: boolean) =>
   csrfRequest<{ id: string; marketsEnabled: boolean }>(`/api/admin/whitelabels/${encodeURIComponent(whiteLabelId)}/markets-enabled`,
     { method: "PUT", body: JSON.stringify({ enabled }) });
 
-export const proposeFootballProtocol = (matchId: string, input: { homeScore: number; awayScore: number; sourceUrl: string }) =>
+export const proposeFootballProtocol = (matchId: string, input: { homeScore: number; awayScore: number; sourceUrl: string; incidentId?: string | null }) =>
   csrfRequest<{ proposalId: string }>(`/api/admin/football-matches/${encodeURIComponent(matchId)}/protocol`, { method: "POST", body: JSON.stringify(input) });
 
 export const confirmFootballProtocol = (matchId: string, proposalId: string) =>

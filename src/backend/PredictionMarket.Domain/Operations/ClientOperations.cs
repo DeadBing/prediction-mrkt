@@ -72,6 +72,7 @@ public sealed class VerificationDocument
     public string ContentType { get; private set; } = "";
     public byte[] Content { get; private set; } = [];
     public string? StoredSha256 { get; private set; }
+    public bool StoredInPrivateBucket { get; private set; }
     public DocumentStatus Status { get; private set; }
     public DateTimeOffset UploadedAt { get; private set; }
     public DateTimeOffset? ExpiresAt { get; private set; }

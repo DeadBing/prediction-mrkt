@@ -200,7 +200,7 @@ class MockAdminApi implements AdminApi {
       ? { proposalId: "demo-football-proposal", homeScore: 2, awayScore: 1, sourceUrl: "https://example.test/official/match-report", proposedBy: "demo-match-reviewer" }
       : { proposalId: null, homeScore: null, awayScore: null, sourceUrl: null, proposedBy: null };
     return { matchId: match.id, homeTeam: match.homeTeam, awayTeam: match.awayTeam, commenceTime: match.commenceTime,
-      canPropose, reviewsPriorResult: false, confirmedBy: null, ...proposal };
+      canPropose, reviewsPriorResult: false, confirmedBy: null, incidentId: null, previousProtocolId: null, ...proposal };
   }
 
   async getFootballOdds(options?: { status?: FootballMatchStatus; limit?: number }): Promise<FootballOddsDashboard> {

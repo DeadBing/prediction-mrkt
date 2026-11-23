@@ -153,6 +153,7 @@ internal sealed class FootballProtocolConfiguration : IEntityTypeConfiguration<F
         });
         b.HasKey(x => x.Id);
         b.HasOne<FootballMatch>().WithMany().HasForeignKey(x => x.MatchId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<PredictionMarket.Domain.Resolution.ResolutionIncident>().WithMany().HasForeignKey(x => x.IncidentId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<PredictionMarket.Domain.Administration.AdminAccount>().WithMany().HasForeignKey(x => x.ProposedBy).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<PredictionMarket.Domain.Administration.AdminAccount>().WithMany().HasForeignKey(x => x.ConfirmedBy).OnDelete(DeleteBehavior.Restrict);
         b.HasIndex(x => x.MatchId).IsUnique().HasFilter("\"SupersededAt\" IS NULL");

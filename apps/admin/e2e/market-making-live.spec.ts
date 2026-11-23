@@ -112,9 +112,13 @@ test.beforeAll(async () => {
     if (protocol && path === "/api/admin/football-matches/" + protocol.matchId + "/protocol" && request.method === "POST") {
       let data = ""; request.on("data", chunk => { data += chunk; });
       request.on("end", () => {
-        const { homeScore, awayScore, sourceUrl } = JSON.parse(data);
+        const { homeScore, awayScore, sourceUrl, incidentId } = JSON.parse(data);
         csrfHeader = request.headers["x-csrf-token"] as string;
-        protocol = { ...protocol!, homeScore, awayScore, sourceUrl, proposalId: "match-result", proposedBy: reviewer };
+        if ((incidentId ?? null) !== (protocol!.incidentId ?? null)) {
+          response.writeHead(409).end();
+          return;
+        }
+        protocol = { ...protocol!, homeScore, awayScore, sourceUrl, proposalId: "match-result", proposedBy: reviewer, confirmedBy: null };
         response.end(JSON.stringify({ proposalId: protocol.proposalId }));
       });
       return;
@@ -317,7 +321,7 @@ test("the official 90-minute score is proposed and confirmed by different admins
   expect(protocol.confirmedBy).toBe("second-admin");
 });
 
-test("an administrator can review a historical result from resolving and settled markets when the server allows it", async ({ page }) => {
+test("an administrator can revise a confirmed result under an open incident from a settled sibling", async ({ page }) => {
   await page.context().addCookies([{ name: "premarex_locale", value: "en", domain: "127.0.0.1", path: "/" }]);
   protocol = { ...initialProtocol, reviewsPriorResult: true, canPropose: false };
   await page.goto(previewUrl + "/admin/markets/" + marketMonitor.market.id);
@@ -329,12 +333,17 @@ test("an administrator can review a historical result from resolving and settled
   await page.reload();
   await expect(panel).toContainText("a new five-minute challenge period for unpaid markets");
   await expect(propose).toBeVisible();
+  const incidentId = "512f4816-f2c9-4dc7-82a8-8d78ca6aafbf";
+  const previousProtocolId = "previous-protocol";
+  protocol = { ...protocol, incidentId, previousProtocolId, proposalId: previousProtocolId, homeScore: 2, awayScore: 1,
+    sourceUrl: "https://example.test/results/previous", proposedBy: "earlier-admin", confirmedBy: "earlier-reviewer" };
   await page.goto(previewUrl + "/admin/markets/" + paidSiblingId);
+  await expect(panel).toContainText("Review for open incident " + incidentId);
   await expect(panel).toContainText("For settled markets, Treasury pays participants any additional amount owed.");
   await panel.getByLabel("Home United").fill("0");
   await panel.getByLabel("Away City").fill("0");
   await panel.getByLabel("Official match report URL").fill("https://example.test/results/regulation-time");
-  await propose.click();
+  await panel.getByRole("button", { name: "Propose a revised result" }).click();
   await expect(panel).toContainText("Awaiting confirmation by a different administrator.");
   reviewer = "second-admin";
   await page.goto(previewUrl + "/admin/markets/" + marketMonitor.market.id);
@@ -348,7 +357,7 @@ test("an administrator can review a historical result from resolving and settled
   expect(protocol.confirmedBy).toBeNull();
   await confirm.click();
   await expect(panel).toContainText("The result has been confirmed for all three markets.");
-  expect(protocol).toMatchObject({ homeScore: 0, awayScore: 0, confirmedBy: "second-admin", canPropose: false });
+  expect(protocol).toMatchObject({ homeScore: 0, awayScore: 0, incidentId, previousProtocolId, confirmedBy: "second-admin", canPropose: false });
   await page.goto(previewUrl + "/admin/markets/" + paidSiblingId);
   await expect(panel).toContainText("The result has been confirmed for all three markets.");
 });

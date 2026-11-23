@@ -9,6 +9,7 @@ public sealed class FootballProtocol
 
     public Guid Id { get; private set; }
     public Guid MatchId { get; private set; }
+    public Guid? IncidentId { get; private set; }
     public int HomeScore { get; private set; }
     public int AwayScore { get; private set; }
     public string SourceUrl { get; private set; } = "";
@@ -38,12 +39,13 @@ public sealed class FootballProtocol
             value.ValueKind == JsonValueKind.String && value.TryGetGuid(out var id) ? id : null;
     }
 
-    public static FootballProtocol Propose(Guid matchId, int homeScore, int awayScore, string? sourceUrl, Guid actor, DateTimeOffset now)
+    public static FootballProtocol Propose(Guid matchId, int homeScore, int awayScore, string? sourceUrl, Guid actor, DateTimeOffset now,
+        Guid? incidentId = null)
     {
         if (homeScore is < 0 or > 99 || awayScore is < 0 or > 99 || sourceUrl is not { Length: > 0 and <= 500 } ||
             !Uri.TryCreate(sourceUrl, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length > 0)
             throw new DomainException("invalid_football_protocol");
-        return new() { Id = Guid.NewGuid(), MatchId = matchId, HomeScore = homeScore, AwayScore = awayScore,
+        return new() { Id = Guid.NewGuid(), MatchId = matchId, IncidentId = incidentId, HomeScore = homeScore, AwayScore = awayScore,
             SourceUrl = sourceUrl.Trim(), ProposedBy = actor, ProposedAt = now };
     }
 

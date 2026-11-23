@@ -22,7 +22,10 @@ internal sealed class VerificationDocumentConfiguration : IEntityTypeConfigurati
     {
         b.HasOne<PredictionMarket.Domain.Administration.AdminAccount>().WithMany().HasForeignKey(x => x.SubmittedByAdminId).OnDelete(DeleteBehavior.Restrict);
         b.Property(x => x.StoredSha256).HasMaxLength(64);
-        b.ToTable("verification_documents"); b.HasKey(x => x.Id);
+        b.ToTable("verification_documents", table => table.HasCheckConstraint("ck_verification_private_bucket",
+            """NOT "StoredInPrivateBucket" OR "StoredSha256" IS NOT NULL"""));
+        b.Property(x => x.StoredInPrivateBucket).HasDefaultValue(false);
+        b.HasKey(x => x.Id);
         b.HasOne<User>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
         b.Property(x => x.Type).HasConversion<string>().HasMaxLength(30); b.Property(x => x.Status).HasConversion<string>().HasMaxLength(30);
         b.Property(x => x.Number).HasMaxLength(80); b.Property(x => x.Country).HasMaxLength(2);

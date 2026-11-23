@@ -14,6 +14,62 @@ namespace PredictionMarket.Api.Tests;
 public sealed partial class UserAdministrationTests
 {
     [Fact]
+    public async Task Client_and_admin_uploads_share_one_document_quota_under_concurrency()
+    {
+        await using var host = await Host.CreateAsync(postgres: true);
+        if (host is null) return;
+        var user = await host.SeedUserAsync();
+        var admin = await host.SeedUserAsync(admin: true);
+        using var owner = host.Client();
+        using var operatorClient = host.Client();
+        await LoginAsync(owner, user.Email);
+        await LoginAsync(operatorClient, admin.Email);
+
+        await using var scope = host.Factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+        var now = DateTimeOffset.UtcNow;
+        var bytes = Encoding.ASCII.GetBytes("%PDF-1.4\nTest document\n%%EOF");
+        db.VerificationDocuments.AddRange(Enumerable.Range(1, 19).Select(i =>
+            VerificationDocument.Submit(user.Id, DocumentType.Passport, $"TEST-{i:D4}", "GB", "identity.pdf",
+                "application/pdf", bytes, null, now)));
+        await db.SaveChangesAsync();
+
+        using var ownerForm = NewForm("TEST-0020");
+        using var adminForm = NewForm("TEST-0021");
+        adminForm.Add(new StringContent(user.Id.ToString()), "userId");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = timeout.Token;
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await db.Database.SqlQuery<Guid>(
+            $"""SELECT "Id" AS "Value" FROM users WHERE "Id" = {user.Id} FOR UPDATE""").SingleAsync(ct);
+        var ownerUpload = owner.PostAsync("/api/account/verification", ownerForm, ct);
+        var adminUpload = operatorClient.PostAsync($"{Clients}/documents", adminForm, ct);
+
+        await using var monitor = host.Factory.Services.CreateAsyncScope();
+        var observer = monitor.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
+        while (await observer.Database.SqlQueryRaw<int>("""
+            SELECT count(*)::int AS "Value" FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'
+            """).SingleAsync(ct) < 2)
+            await Task.Delay(25, ct);
+
+        await tx.CommitAsync(ct);
+        using var first = await ownerUpload;
+        using var second = await adminUpload;
+        Assert.Contains(HttpStatusCode.OK, new[] { first.StatusCode, second.StatusCode });
+        Assert.Contains(HttpStatusCode.TooManyRequests, new[] { first.StatusCode, second.StatusCode });
+        Assert.Equal(20, await db.VerificationDocuments.CountAsync(x => x.UserId == user.Id, ct));
+        Assert.Equal(1, await db.OutboxMessages.CountAsync(x => x.Type == "client.operation" ||
+            x.Type == "admin.client-operation", ct));
+
+        MultipartFormDataContent NewForm(string number) => new()
+        {
+            { new StringContent("Passport"), "type" }, { new StringContent(number), "number" }, { new StringContent("GB"), "country" },
+            { new ByteArrayContent(bytes), "file", "identity.pdf" }
+        };
+    }
+
+    [Fact]
     public async Task Legacy_client_uploads_keep_their_actor_and_cannot_push_operator_actions_out_of_the_audit_window()
     {
         await using var host = await Host.CreateAsync(postgres: true);

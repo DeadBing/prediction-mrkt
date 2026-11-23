@@ -156,13 +156,22 @@ public sealed class FootballMatch
     }
 
     public void RecordOfficialScore(FootballProtocol protocol, DateTimeOffset now)
+        => RecordOfficialScore(protocol.MatchId, protocol.ConfirmedAt, protocol.HomeScore, protocol.AwayScore,
+            protocol.SourceUrl, protocol.ProposedAt, now);
+
+    public void RecordOfficialScore(FootballProtocolRevision revision, DateTimeOffset now)
+        => RecordOfficialScore(revision.MatchId, revision.ConfirmedAt, revision.HomeScore, revision.AwayScore,
+            revision.SourceUrl, revision.ProposedAt, now);
+
+    private void RecordOfficialScore(Guid matchId, DateTimeOffset? confirmedAt, int homeScore, int awayScore,
+        string sourceUrl, DateTimeOffset proposedAt, DateTimeOffset now)
     {
-        if (protocol.MatchId != Id || !protocol.ConfirmedAt.HasValue || !HasMarkets)
+        if (matchId != Id || !confirmedAt.HasValue || !HasMarkets)
             throw new DomainException("football_protocol_closed");
-        HomeScore = protocol.HomeScore;
-        AwayScore = protocol.AwayScore;
-        SourceUrl = VerificationSourceUrl = protocol.SourceUrl;
-        ScoreObservedAt = protocol.ProposedAt;
+        HomeScore = homeScore;
+        AwayScore = awayScore;
+        SourceUrl = VerificationSourceUrl = sourceUrl;
+        ScoreObservedAt = proposedAt;
         UpdatedAt = now;
         // A correction changes the displayed score and winner. The original evidence and resolution time stay on record.
         if (Status == FootballMatchStatus.Resolved)

@@ -71,7 +71,7 @@ public sealed class EfDisputeWorkflowService(
         if (market is null)
             return Ineligible(marketId, DisputeWorkflowErrors.MarketNotFound);
 
-        var economicGroupIsResolving = true;
+        var groupCanBeDisputed = true;
         if (market.Template is MarketTemplate.EconomicRelease or MarketTemplate.FootballMatch)
         {
             try
@@ -81,14 +81,14 @@ public sealed class EfDisputeWorkflowService(
                 var expected = market.Template == MarketTemplate.FootballMatch
                     ? Enum.GetValues<FootballMatchWinner>().Length
                     : Enum.GetValues<EconomicReleaseVariant>().Length;
-                economicGroupIsResolving = scopeMarketIds.Count == expected &&
-                    await db.Set<Market>().AsNoTracking().CountAsync(
-                        x => scopeMarketIds.Contains(x.Id) && x.Status == MarketStatus.Resolving,
-                        cancellationToken) == scopeMarketIds.Count;
+                var statuses = await db.Set<Market>().AsNoTracking().Where(x => scopeMarketIds.Contains(x.Id))
+                    .Select(x => x.Status).ToArrayAsync(cancellationToken);
+                groupCanBeDisputed = scopeMarketIds.Count == expected && statuses.Length == expected &&
+                    statuses.All(status => IsDisputableGroupStatus(market.Template, status));
             }
             catch (DomainException)
             {
-                economicGroupIsResolving = false;
+                groupCanBeDisputed = false;
             }
         }
 
@@ -118,7 +118,7 @@ public sealed class EfDisputeWorkflowService(
         var availableAtoms = account is null ? 0 : account.AvailableAtoms - await DeferredBondAtomsAsync(account.Id, cancellationToken);
 
         string? reason = null;
-        if (market.Status != MarketStatus.Resolving || !economicGroupIsResolving)
+        if (market.Status != MarketStatus.Resolving || !groupCanBeDisputed)
             reason = DisputeWorkflowErrors.MarketNotResolving;
         else if (market.TradingEndedAt is null) reason = DisputeWorkflowErrors.MarketCloseSnapshotUnavailable;
         else if (clock.GetUtcNow() >= challengeEndsAt) reason = DisputeWorkflowErrors.ChallengeWindowClosed;
@@ -175,10 +175,10 @@ public sealed class EfDisputeWorkflowService(
         }
 
         if (marketScope.IsGroup &&
-            marketScope.Markets.Any(sibling => sibling.Status != MarketStatus.Resolving))
+            marketScope.Markets.Any(sibling => !IsDisputableGroupStatus(market.Template, sibling.Status)))
             throw Error(DisputeWorkflowErrors.MarketNotResolving,
                 market.Template == MarketTemplate.FootballMatch
-                    ? "Every market in the football-match group must remain resolving to submit a dispute."
+                    ? "Each football-match sibling must be resolving or have a terminal payout to submit a dispute."
                     : "Every market in the economic-release group must remain resolving to submit a dispute.");
 
         if (market.Status != MarketStatus.Resolving)
@@ -442,6 +442,9 @@ public sealed class EfDisputeWorkflowService(
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         return ToResult(dispute);
     }
+
+    private static bool IsDisputableGroupStatus(MarketTemplate template, MarketStatus status) =>
+        status == MarketStatus.Resolving || template == MarketTemplate.FootballMatch && status is (MarketStatus.Settled or MarketStatus.Cancelled);
 
     private async Task<GroupedMarketLockScope?> AcquireMarketScopeAsync(
         Guid marketId,

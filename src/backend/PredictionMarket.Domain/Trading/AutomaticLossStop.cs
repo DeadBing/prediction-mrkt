@@ -4,9 +4,10 @@ namespace PredictionMarket.Domain.Trading;
 public sealed class AutomaticLossStop
 {
     private AutomaticLossStop() { }
+    public Guid StopId { get; private set; }
     public string ScopeKey { get; private set; } = "";
     public string Reason { get; private set; } = "";
     public DateTimeOffset TriggeredAt { get; private set; }
     public static AutomaticLossStop Create(string scopeKey, string reason, DateTimeOffset now)
-        => new() { ScopeKey = scopeKey, Reason = reason, TriggeredAt = now };
+        => new() { StopId = Guid.NewGuid(), ScopeKey = scopeKey, Reason = reason, TriggeredAt = now };
 }

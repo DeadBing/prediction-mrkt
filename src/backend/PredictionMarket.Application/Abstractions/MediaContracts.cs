@@ -12,8 +12,10 @@ public interface IMediaStorage
 
 public interface IPrivateDocumentStorage
 {
+    Task VerifyArchiveAccessAsync(CancellationToken ct);
     Task PutDocumentAsync(Guid documentId, byte[] content, string contentType, CancellationToken ct);
     Task<MediaBlob?> GetDocumentAsync(Guid documentId, CancellationToken ct);
+    Task<MediaBlob?> GetLegacyDocumentAsync(Guid documentId, CancellationToken ct);
 }
 
 public interface IBrandMediaMaintenance

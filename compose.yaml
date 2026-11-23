@@ -56,7 +56,8 @@ x-dotnet-environment: &dotnet-environment
 
 x-api-environment: &api-environment
   <<: *dotnet-environment
-  Media__ArchiveDocuments: ${KYC_ARCHIVE_ENABLED:-true}
+  Media__ArchiveDocuments: ${KYC_ARCHIVE_ENABLED:-false}
+  Media__PrivateBucket: ${MINIO_PRIVATE_BUCKET:-prediction-market-private}
   ConnectionStrings__SignalR: ${SIGNALR_REDIS_CONNECTION:-}
   Auth__Google__ClientId: ${GOOGLE_CLIENT_ID:-}
   Auth__Google__ClientSecret: ${GOOGLE_CLIENT_SECRET:-}
@@ -116,13 +117,18 @@ services:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-prediction_market}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-prediction_market_local_secret}
       MINIO_BUCKET: ${MINIO_BUCKET:-prediction-market-media}
+      MINIO_PRIVATE_BUCKET: ${MINIO_PRIVATE_BUCKET:-prediction-market-private}
     entrypoint:
       - /bin/sh
       - -c
       - >-
         mc alias set local http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}" &&
         mc mb --ignore-existing "local/$${MINIO_BUCKET}" &&
-        mc anonymous set none "local/$${MINIO_BUCKET}"
+        mc anonymous set none "local/$${MINIO_BUCKET}" || exit 1;
+        if ! mc mb --ignore-existing "local/$${MINIO_PRIVATE_BUCKET}" ||
+        ! mc anonymous set none "local/$${MINIO_PRIVATE_BUCKET}"; then
+          echo 'Private KYC bucket setup is pending.' >&2;
+        fi
     restart: "no"
 
   mailpit:

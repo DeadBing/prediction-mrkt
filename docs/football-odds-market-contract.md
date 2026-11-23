@@ -8,7 +8,7 @@ The source requirement document is «ТЗ — подключение спорт�
 
 ## Source of data
 
-The live fixture and odds provider is [The Odds API](https://the-odds-api.com/) `v4` at `https://api.the-odds-api.com/v4`. The Worker is the only process that holds `FootballOdds:ApiKey` / `ODDS_API_KEY`.
+The live fixture and odds provider is [The Odds API](https://the-odds-api.com/) `v4` at `https://api.the-odds-api.com/v4`. Compose supplies `ODDS_API_KEY` as `FootballOdds:ApiKey` to the Worker for automation and to the API for model previews.
 
 - Soccer only. The accepted sport keys start with `soccer_`. The MVP seeds Bundesliga (`soccer_germany_bundesliga`) and UEFA Champions League (`soccer_uefa_champs_league`) in `football_leagues`. The table can grow without a code change.
 - Fixture list: `GET /v4/sports/{sport}/events` once per active league. The events endpoint is free and is never called per match. Live request paths are relative to `https://api.the-odds-api.com/v4/` and must not start with `/`; a leading slash would drop the `/v4` prefix.
@@ -22,7 +22,7 @@ The credit-audit request log stores an API-key-free endpoint preview of at most 
 
 The monthly credit budget is 500 by default. A credential is required before reserving credit. It travels in the redacted `x-api-key` header. Diagnostic messages in the database and worker logs use fixed descriptions for transport and malformed-body errors. Nonnegative integer headers `x-requests-remaining`, `x-requests-used` and `x-requests-last` supply the provider accounting. Invalid headers leave the estimate in place. A request is reserved in `football_odds_monthly_credit_usage` before it is sent. Odds reservations multiply the h2h cost by the number of configured `FootballOdds:Regions` (default `eu`). After the response, `x-requests-last` is reconciled against the UTC month of that reservation, including when the Worker clock has crossed midnight on the first of the month: extra billed credits are reserved or recorded on that same month even past the local cap so later requests in the month fail closed, and an over-reserve is released from that month. A missing `FootballOdds:ApiKey` with `Mode=OddsApi` fails closed.
 
-For installations that previously used a live Odds API key in request URLs, rotate that key with the provider, update the Worker's `ODDS_API_KEY`, then restart the Worker. The old value may still exist in historical application logs, database backups or immutable audit evidence. Public market details, admin diagnostics and audit previews redact historical key parameters on read. Original database evidence remains available under existing restricted database access.
+For installations that previously used a live Odds API key in request URLs, replace it with the provider, update the deployment secret `ODDS_API_KEY` and recreate both `api` and `worker`. Revoke the exposed key and follow the [provider rotation procedure](../src/backend/README.md#rotate-provider-keys) to verify both consumers. The old value may still exist in historical application logs, database backups or immutable audit evidence. Public market details, admin diagnostics and audit previews redact historical key parameters on read. Original database evidence remains available under existing restricted database access.
 
 ## Filters
 
@@ -97,6 +97,12 @@ A provider with explicit regulation-time scores, currently the deterministic moc
 A live `OddsApiScores` confirmation recorded before regulation-time evidence was required can have a valid-looking final score which includes extra time. The settlement batch excludes these original vectors. Direct settlement returns `football_protocol_required` and PostgreSQL also rejects a prior binary's attempt to mark a remaining sibling settled. The same two-admin protocol is available from any sibling, including when part or all of the group was paid before upgrade. The safeguard migration refuses to downgrade while an unpaid unscoped live confirmation exists.
 
 The second administrator's approval commits three manual correction or reaffirmation revisions over the original confirmations. The original resolution IDs, evidence and journals remain intact. Each unpaid market settles on its corrected vector after a new five-minute challenge. For paid markets, the ordinary correction service computes positive differences from actual historical positions burned and amounts already credited, then funds those differences from Treasury. Previously credited balances are retained. Group approval locks the combined list of affected wallets in a single order and checks Treasury capacity for the entire group. A platform safe-stop or insufficient funds leaves the pending protocol available for retry and commits no part of the correction or compensation.
+
+### Incidents after resolution
+
+A new open resolution incident on any sibling allows an official proposal for a confirmed provider result or a previously approved protocol. The proposal records the incident and links to the original protocol and the preceding approved revision when available. Confirming requires another active platform administrator and rechecks the incident, fixture, three market links and any preceding protocol under the group locks. Confirmation atomically applies three correction or reaffirmation revisions, closes open incidents and blocking disputes on those baselines, and records the revised score. Each unpaid market starts a fresh five-minute dispute window at that confirmation time. A paid sibling can be present while another sibling is disputed. Each eligible participant can submit one dispute per event. Previously paid markets use the positive Treasury difference after all earlier credits. Retrying an approved proposal returns the original confirmation to its reviewer.
+
+The revision table is additive. Settlement evidence carries the original official protocol id for the existing legacy guard and the new revision id for the audit trail. Original score evidence and prior payouts remain available after rollout.
 
 ## Normal state flow
 

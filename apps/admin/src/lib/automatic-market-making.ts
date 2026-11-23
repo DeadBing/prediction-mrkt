@@ -32,8 +32,12 @@ export interface AutomaticMarket {
 export interface AutomaticSnapshot {
   revision: number; runtimeEnabled: boolean; canManage: boolean; defaults: AutomaticTradingOptions;
   profiles: AutomaticProfile[]; categories: Array<{ id: string; slug: string; title: string; inheritedOverrides?: AutomaticOverrides | null }>;
-  markets: AutomaticMarket[]; updatedAt: string; centralCeilings?: MmAtomLimits | null;
+  markets: AutomaticMarket[]; updatedAt: string; centralCeilings?: MmAtomLimits | null; lossStops?: AutomaticLossStop[];
 }
+export interface AutomaticLossStop {
+  stopId: string; scope: AutomaticScope; scopeId: string | null; reason: string; triggeredAt: string;
+}
+export type AutomaticLossStopResetRequest = Omit<AutomaticLossStop, "triggeredAt">;
 export interface AutomaticSettingsRequest {
   expectedRevision: number; scope: AutomaticScope; scopeId: string | null; overrides: AutomaticOverrides;
   confirmActivation: boolean; reason: string; otherCostsAtoms?: number;
@@ -62,6 +66,9 @@ export const automaticErrorMessages: Record<string, string> = {
   automatic_market_daily_stop_loss: "Достигнут дневной стоп-лосс Automatic на рынке.",
   automatic_market_monthly_stop_loss: "Достигнут месячный стоп-лосс Automatic на рынке.",
   automatic_loss_limit: "Исполнение превысило бы допустимый стоп-лосс Automatic.",
+  automatic_loss_stop_reset_invalid: "Укажите область, срабатывание и причину сброса стоп-лосса.",
+  automatic_loss_stop_changed: "Срабатывание стоп-лосса изменилось. Обновите данные.",
+  automatic_loss_stop_limit_reached: "Дневной или месячный лимит этой области всё ещё достигнут.",
   automatic_category_daily_stop_loss: "Достигнут дневной стоп-лосс Automatic в категории.",
   automatic_category_monthly_stop_loss: "Достигнут месячный стоп-лосс Automatic в категории.",
   automatic_global_daily_stop_loss: "Достигнут глобальный дневной стоп-лосс Automatic.",

@@ -40,6 +40,9 @@ public static class MarketMakingEndpoints
         automatic.MapPut("", async (AutomaticTradingSettingsRequest request, ClaimsPrincipal principal,
             IAutomaticTradingControlService service, CancellationToken ct) => Results.Ok(await service.SaveAsync(principal.GetUserId(), request, ct)))
             .RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
+        automatic.MapPost("/loss-stops/reset", async (AutomaticLossStopResetRequest request, ClaimsPrincipal principal,
+            IAutomaticTradingControlService service, CancellationToken ct) => Results.Ok(await service.ResetLossStopAsync(principal.GetUserId(), request, ct)))
+            .RequireAuthorization(AuthPolicies.SuperAdmin).RequireAntiforgery();
         automatic.MapPost("/markets/{marketId:guid}/fund", async (Guid marketId, AutomaticTradingFundingRequest request,
             ClaimsPrincipal principal, IAutomaticTradingControlService service, CancellationToken ct) =>
             Results.Ok(await service.FundAsync(principal.GetUserId(), marketId, request, ct)))

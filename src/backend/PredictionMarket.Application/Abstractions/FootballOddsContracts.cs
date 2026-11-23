@@ -81,9 +81,11 @@ public sealed record FootballMatchMarketDto(
 public sealed record FootballProtocolRequest(
     [property: System.Text.Json.Serialization.JsonRequired] int HomeScore,
     [property: System.Text.Json.Serialization.JsonRequired] int AwayScore,
-    [property: System.Text.Json.Serialization.JsonRequired] string SourceUrl);
+    [property: System.Text.Json.Serialization.JsonRequired] string SourceUrl,
+    Guid? IncidentId = null);
 public sealed record FootballProtocolView(Guid MatchId, string HomeTeam, string AwayTeam, DateTimeOffset CommenceTime,
-    bool CanPropose, bool ReviewsPriorResult, Guid? ProposalId, int? HomeScore, int? AwayScore, string? SourceUrl, Guid? ProposedBy, Guid? ConfirmedBy);
+    bool CanPropose, bool ReviewsPriorResult, Guid? ProposalId, int? HomeScore, int? AwayScore, string? SourceUrl,
+    Guid? ProposedBy, Guid? ConfirmedBy, Guid? IncidentId = null, Guid? PreviousProtocolId = null);
 
 public interface IFootballProtocolService
 {

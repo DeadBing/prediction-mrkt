@@ -1,5 +1,9 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Minio;
+using Minio.DataModel.Args;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Branding;
 using PredictionMarket.Domain.Operations;
@@ -17,6 +21,7 @@ public sealed partial class UserAdministrationTests
         if (host is null) return;
         var owner = await host.SeedUserAsync();
         var stranger = await host.SeedUserAsync();
+        var administrator = await host.SeedUserAsync(admin: true, superAdmin: true);
         await using var scope = host.Factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<PredictionMarketDbContext>();
         var privateStore = scope.ServiceProvider.GetRequiredService<IPrivateDocumentStorage>();
@@ -28,15 +33,46 @@ public sealed partial class UserAdministrationTests
             "application/pdf", content, now.AddYears(1), now);
         db.VerificationDocuments.Add(doc);
         await db.SaveChangesAsync();
+        var legacy = VerificationDocument.Submit(owner.Id, DocumentType.Passport, "T9002", "US", "legacy.pdf",
+            "application/pdf", content, now.AddYears(1), now);
+        db.VerificationDocuments.Add(legacy);
+        await db.SaveChangesAsync();
+        var mediaConfig = scope.ServiceProvider.GetRequiredService<IConfiguration>();
+        var minio = scope.ServiceProvider.GetRequiredService<IMinioClient>();
+        await using var legacyContent = new MemoryStream(content);
+        await minio.PutObjectAsync(new PutObjectArgs().WithBucket(mediaConfig["Media:Bucket"]!)
+            .WithObject($"private/verification/{legacy.Id:N}").WithContentType("application/pdf")
+            .WithStreamData(legacyContent).WithObjectSize(content.Length));
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(content));
+        await db.VerificationDocuments.Where(x => x.Id == legacy.Id).ExecuteUpdateAsync(x =>
+            x.SetProperty(d => d.StoredSha256, digest).SetProperty(d => d.Content, Array.Empty<byte>()));
+        const string priorSchema = "20261122174331_OutboxDispatchLeases";
+        await db.Database.MigrateAsync(priorSchema);
+        await db.Database.MigrateAsync();
+        Assert.False((await db.VerificationDocuments.AsNoTracking().SingleAsync(x => x.Id == legacy.Id)).StoredInPrivateBucket);
+        using var client = host.Client();
+        await LoginAsync(client, owner.Email);
+        using var admin = host.Client();
+        await LoginAsync(admin, administrator.Email);
+        var legacyUrl = $"/api/account/verification/{legacy.Id}/file";
+        var adminLegacyUrl = $"/api/admin/clients/documents/{legacy.Id}/file";
+        Assert.Equal(content, await client.GetByteArrayAsync(legacyUrl));
+        Assert.Equal(content, await admin.GetByteArrayAsync(adminLegacyUrl));
+
         var name = $"white-labels/{Guid.NewGuid():D}/logo.png";
         await MediaRetentionService.ReserveBrandAssetAsync(db, name, default);
         await publicStore.PutAsync(name, new byte[] { 1, 2, 3 }, "image/png");
-        await MediaRetentionService.ArchiveDocumentsAsync(db, privateStore, default);
+        await MediaRetentionService.ArchiveDocumentsAsync(db, privateStore, null, NullLogger.Instance, default);
         await MediaRetentionService.PurgeUnreferencedAsync(db, maintenance, now.AddDays(31), default);
         Assert.Null(await publicStore.GetAsync(name));
         Assert.NotNull(await privateStore.GetDocumentAsync(doc.Id, default));
-        using var client = host.Client();
-        await LoginAsync(client, owner.Email);
+        Assert.Null(await privateStore.GetLegacyDocumentAsync(doc.Id, default));
+        Assert.Equal(content, (await privateStore.GetDocumentAsync(legacy.Id, default))!.Content);
+        Assert.Equal(content, (await privateStore.GetLegacyDocumentAsync(legacy.Id, default))!.Content);
+        Assert.Equal(content, await client.GetByteArrayAsync(legacyUrl));
+        Assert.Equal(content, await admin.GetByteArrayAsync(adminLegacyUrl));
+        var downgrade = await Assert.ThrowsAsync<Npgsql.PostgresException>(() => db.Database.MigrateAsync(priorSchema));
+        Assert.Contains("KYC documents use the private bucket", downgrade.MessageText);
         var url = $"/api/account/verification/{doc.Id}/file";
         var download = await client.GetAsync(url);
         Assert.Equal(System.Net.HttpStatusCode.OK, download.StatusCode);
@@ -92,14 +128,19 @@ public sealed partial class UserAdministrationTests
             "application/pdf", original, now.AddYears(1), now);
         db.VerificationDocuments.Add(doc);
         await db.SaveChangesAsync();
-        var storage = new RecordingDocuments { Corrupt = true };
-        await Assert.ThrowsAsync<InvalidDataException>(() => MediaRetentionService.ArchiveDocumentsAsync(db, storage, default));
+        var storage = new RecordingDocuments { DenyProbe = true, Corrupt = true };
+        await Assert.ThrowsAsync<InvalidDataException>(() => MediaRetentionService.ArchiveDocumentsAsync(db, storage, null, NullLogger.Instance, default));
+        Assert.Empty(storage.Writes);
+        storage.DenyProbe = false;
+        await MediaRetentionService.ArchiveDocumentsAsync(db, storage, null, NullLogger.Instance, default);
         Assert.Equal(original, (await db.VerificationDocuments.AsNoTracking().SingleAsync()).Content);
         storage.Corrupt = false;
-        await MediaRetentionService.ArchiveDocumentsAsync(db, storage, default);
-        await MediaRetentionService.ArchiveDocumentsAsync(db, storage, default);
+        await MediaRetentionService.ArchiveDocumentsAsync(db, storage, Guid.Empty, NullLogger.Instance, default);
+        await MediaRetentionService.ArchiveDocumentsAsync(db, storage, null, NullLogger.Instance, default);
         var saved = await db.VerificationDocuments.AsNoTracking().SingleAsync();
         Assert.Empty(saved.Content);
+        Assert.True(saved.StoredInPrivateBucket);
+        Assert.Equal(2, storage.Writes.Count);
         Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(original)), saved.StoredSha256);
         Assert.Equal(original, (await storage.GetDocumentAsync(doc.Id, default))!.Content);
     }
@@ -113,11 +154,21 @@ public sealed partial class UserAdministrationTests
 
     private sealed class RecordingDocuments : IPrivateDocumentStorage
     {
+        public bool DenyProbe { get; set; }
         public bool Corrupt { get; set; }
-        private readonly Dictionary<Guid,MediaBlob> blobs = [];
+        public List<Guid> Writes { get; } = [];
+        private readonly Dictionary<Guid, MediaBlob> blobs = [];
+        public Task VerifyArchiveAccessAsync(CancellationToken ct) => DenyProbe
+            ? Task.FromException(new InvalidDataException("Anonymous probe was allowed."))
+            : Task.CompletedTask;
         public Task PutDocumentAsync(Guid id, byte[] content, string contentType, CancellationToken ct)
-        { blobs[id] = new MediaBlob(content.ToArray(), contentType); return Task.CompletedTask; }
+        {
+            Writes.Add(id);
+            blobs[id] = new MediaBlob(content.ToArray(), contentType);
+            return Task.CompletedTask;
+        }
         public Task<MediaBlob?> GetDocumentAsync(Guid id, CancellationToken ct) =>
             Task.FromResult(Corrupt ? new MediaBlob([9], "application/pdf") : blobs.GetValueOrDefault(id));
+        public Task<MediaBlob?> GetLegacyDocumentAsync(Guid id, CancellationToken ct) => Task.FromResult<MediaBlob?>(null);
     }
 }

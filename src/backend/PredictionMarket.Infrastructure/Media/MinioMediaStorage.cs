@@ -1,4 +1,6 @@
+using System.Net;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using Minio;
 using Minio.DataModel.Args;
 using Minio.Exceptions;
@@ -7,8 +9,11 @@ using PredictionMarket.Application.Media;
 
 namespace PredictionMarket.Infrastructure.Media;
 
-internal sealed class MinioMediaStorage(IMinioClient client, string bucket) : IMediaStorage, IPrivateDocumentStorage, IBrandMediaMaintenance
+internal sealed class MinioMediaStorage(IMinioClient client, IHttpClientFactory httpClients, Uri endpoint, string bucket,
+    string privateBucket) : IMediaStorage, IPrivateDocumentStorage, IBrandMediaMaintenance
 {
+    internal const string AnonymousClientName = "minio-anonymous";
+
     public async Task PutAsync(
         string objectName,
         ReadOnlyMemory<byte> content,
@@ -22,18 +27,54 @@ internal sealed class MinioMediaStorage(IMinioClient client, string bucket) : IM
         if (!string.Equals(contentType, expectedFormat.ContentType, StringComparison.Ordinal))
             throw new ArgumentException("The content type does not match the media object extension.", nameof(contentType));
 
-        await PutObjectAsync(objectName, content, contentType, cancellationToken);
+        await PutObjectAsync(bucket, objectName, content, contentType, cancellationToken);
+    }
+
+    public async Task VerifyArchiveAccessAsync(CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(privateBucket) || string.Equals(privateBucket, bucket, StringComparison.Ordinal))
+            throw new InvalidOperationException("Media:PrivateBucket must name a separate KYC bucket.");
+
+        var key = DocumentKey(Guid.NewGuid());
+        var probe = RandomNumberGenerator.GetBytes(32);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        await PutObjectAsync(privateBucket, key, probe, "application/octet-stream", timeout.Token);
+        try
+        {
+            var stored = await GetObjectAsync(privateBucket, key, timeout.Token);
+            if (stored is null || !probe.AsSpan().SequenceEqual(stored.Content))
+                throw new InvalidDataException("KYC storage probe failed authenticated read-back.");
+
+            using var anonymous = httpClients.CreateClient(AnonymousClientName);
+            using var response = await anonymous.GetAsync(new Uri(endpoint, $"{Uri.EscapeDataString(privateBucket)}/{key}"),
+                HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            if (response.StatusCode != HttpStatusCode.Forbidden)
+                throw new InvalidDataException("KYC storage probe must return HTTP 403 to anonymous readers.");
+        }
+        finally
+        {
+            await client.RemoveObjectAsync(new RemoveObjectArgs().WithBucket(privateBucket).WithObject(key), timeout.Token);
+        }
     }
 
     public Task PutDocumentAsync(Guid documentId, byte[] content, string contentType, CancellationToken ct)
     {
         if (documentId == Guid.Empty || content.Length is < 1 or > 5_000_000) throw new ArgumentException("Invalid private document.");
-        return PutObjectAsync($"private/verification/{documentId:N}", content, contentType, ct);
+        return PutObjectAsync(privateBucket, DocumentKey(documentId), content, contentType, ct);
     }
 
-    public async Task<MediaBlob?> GetDocumentAsync(Guid documentId, CancellationToken ct)
+    public Task<MediaBlob?> GetDocumentAsync(Guid documentId, CancellationToken ct) =>
+        ReadDocumentAsync(privateBucket, documentId, ct);
+
+    public Task<MediaBlob?> GetLegacyDocumentAsync(Guid documentId, CancellationToken ct) =>
+        ReadDocumentAsync(bucket, documentId, ct);
+
+    private static string DocumentKey(Guid documentId) => $"private/verification/{documentId:N}";
+
+    private async Task<MediaBlob?> ReadDocumentAsync(string targetBucket, Guid documentId, CancellationToken ct)
     {
-        try { return await GetObjectAsync($"private/verification/{documentId:N}", ct); }
+        try { return await GetObjectAsync(targetBucket, DocumentKey(documentId), ct); }
         catch (Exception ex) when (!ct.IsCancellationRequested &&
             ex is MinioException or HttpRequestException or IOException or InvalidDataException or OperationCanceledException)
         {
@@ -55,11 +96,11 @@ internal sealed class MinioMediaStorage(IMinioClient client, string bucket) : IM
         return client.RemoveObjectAsync(new RemoveObjectArgs().WithBucket(bucket).WithObject(objectName), ct);
     }
 
-    private async Task PutObjectAsync(string objectName, ReadOnlyMemory<byte> content, string contentType, CancellationToken cancellationToken)
+    private async Task PutObjectAsync(string targetBucket, string objectName, ReadOnlyMemory<byte> content, string contentType, CancellationToken cancellationToken)
     {
         await using var stream = new MemoryStream(content.ToArray(), writable: false);
         var arguments = new PutObjectArgs()
-            .WithBucket(bucket)
+            .WithBucket(targetBucket)
             .WithObject(objectName)
             .WithStreamData(stream)
             .WithObjectSize(content.Length)
@@ -72,22 +113,22 @@ internal sealed class MinioMediaStorage(IMinioClient client, string bucket) : IM
         if (!MediaObjectNameValidator.TryValidate(objectName, out _))
             throw new ArgumentException("The media object name is invalid.", nameof(objectName));
 
-        return await GetObjectAsync(objectName, cancellationToken);
+        return await GetObjectAsync(bucket, objectName, cancellationToken);
     }
 
-    private async Task<MediaBlob?> GetObjectAsync(string objectName, CancellationToken cancellationToken)
+    private async Task<MediaBlob?> GetObjectAsync(string targetBucket, string objectName, CancellationToken cancellationToken)
     {
         try
         {
             var stat = await client.StatObjectAsync(
-                new StatObjectArgs().WithBucket(bucket).WithObject(objectName),
+                new StatObjectArgs().WithBucket(targetBucket).WithObject(objectName),
                 cancellationToken);
             if (stat.Size is <= 0 or > MediaFileValidator.MaxBytes)
                 throw new InvalidDataException("The stored media object exceeds the allowed size.");
 
             await using var stream = new MemoryStream((int)stat.Size);
             var arguments = new GetObjectArgs()
-                .WithBucket(bucket)
+                .WithBucket(targetBucket)
                 .WithObject(objectName)
                 .WithCallbackStream(source => CopyWithLimit(source, stream, cancellationToken));
             await client.GetObjectAsync(arguments, cancellationToken);

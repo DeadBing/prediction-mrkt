@@ -961,6 +961,7 @@ export interface FootballProtocolView {
   matchId: string; homeTeam: string; awayTeam: string; commenceTime: string; canPropose: boolean; reviewsPriorResult: boolean;
   proposalId: string | null; homeScore: number | null; awayScore: number | null;
   sourceUrl: string | null; proposedBy: string | null; confirmedBy: string | null;
+  incidentId?: string | null; previousProtocolId?: string | null;
 }
 
 export interface AdminApi {

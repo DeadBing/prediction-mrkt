@@ -1,19 +1,23 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useAdminI18n } from "@/i18n/provider";
 import { automaticFields, automaticInfo } from "@/lib/automatic-market-making-fields";
 import { automaticCeilingKeys, automaticCentralCeiling, automaticDraft, automaticErrorMessages, automaticFieldText, automaticModes, automaticOverridesFromDraft, automaticProfile, automaticSettingsRequest, formatAutomaticAtoms, resolveAutomaticOptions, theoreticalLmsrLoss, type AutomaticDraft, type AutomaticScope, type AutomaticSettingsRequest, type AutomaticSnapshot, type AutomaticTradingOptions } from "@/lib/automatic-market-making";
 import { mmVusdToAtoms } from "@/lib/market-making";
+import type { AutomaticLossStop, AutomaticLossStopResetRequest } from "@/lib/automatic-market-making";
+import { LocalDateTime } from "./local-date-time";
 import { MmInfo } from "./mm-info";
 
-export function AutomaticSettingsEditor({ snapshot, section, selectedMarket, busy, onSave }: {
+export function AutomaticSettingsEditor({ snapshot, section, selectedMarket, busy, onSave, onResetLossStop }: {
   snapshot: AutomaticSnapshot; section: "p2p" | "automatic"; selectedMarket: string | null; busy: boolean;
   onSave: (request: AutomaticSettingsRequest) => Promise<void>;
+  onResetLossStop: (request: AutomaticLossStopResetRequest) => Promise<void>;
 }) {
   const { t, locale } = useAdminI18n();
   const [scope, setScope] = useState<AutomaticScope>(selectedMarket ? "Market" : "Global");
   const [scopeId, setScopeId] = useState<string | null>(selectedMarket);
+  const stop = snapshot.lossStops?.find(item => item.scope === scope && item.scopeId === scopeId);
   const [drafts, setDrafts] = useState<Record<string, { revision: number; draft: AutomaticDraft; reason: string; costs?: string }>>({});
   const [review, setReview] = useState<AutomaticSettingsRequest | null>(null);
   const [error, setError] = useState("");
@@ -70,6 +74,7 @@ export function AutomaticSettingsEditor({ snapshot, section, selectedMarket, bus
       {section === "p2p" && effective.tradingMode === "ClassicMm" && <p className="ops-notice">{t("Classic MM сохраняет действующие комиссии и правила исполнения. Эти параметры применяются к новым заявкам P2P Only и Automatic.")}</p>}
       {section === "automatic" && <div className="amm-fixed-options"><span>{t("Ценообразование")}: <strong>LMSR</strong><MmInfo label={t("Ценообразование")} tip={automaticInfo.pricing} /></span><span>{t("Приоритет исполнения")}: <strong>P2P First</strong><MmInfo label={t("Приоритет исполнения")} tip={automaticInfo.priority} /></span></div>}
     </section>
+    {section === "automatic" && stop && <LossStopForm key={stop.stopId} stop={stop} disabled={busy || !snapshot.canManage} onReset={onResetLossStop} />}
     {groups.map(group => <section className="panel mm-settings-panel" key={group}><h3>{t(names[group])}</h3><div className="mm-fields">
       {automaticFields.filter(field => field.section === group || group === "lmsr" && field.key === "priceTickAtoms").map(field => {
         const key = field.key as keyof AutomaticTradingOptions;
@@ -99,4 +104,31 @@ export function AutomaticSettingsEditor({ snapshot, section, selectedMarket, bus
     {error && !review && <p role="alert" className="mm-error">{t(error)}</p>}
     <dialog ref={dialog} className="ops-dialog mm-confirm-dialog" aria-labelledby="amm-review-title" onCancel={event => { if (busy) event.preventDefault(); else setReview(null); }} onClose={() => setReview(null)}>{review && <><h2 id="amm-review-title">{t("Подтвердить настройки Automatic")}</h2><p>{title}</p><p>{t("Новые настройки применяются к новым заявкам. Открытые позиции, обязательства и история сохраняются.")}</p><dl className="mm-confirm-summary"><div><dt>{t("Режим исполнения")}</dt><dd>{automaticModes.find(mode => mode.value === effective.tradingMode)?.label}</dd></div>{automaticFields.filter(field => draft[field.key] !== automaticDraft(saved?.overrides ?? {})[field.key]).map(field => <div key={field.key}><dt>{t(field.label)}</dt><dd>{draft[field.key] ? field.kind === "boolean" ? t(draft[field.key] === "true" ? "Включено" : "Отключено") : `${draft[field.key]}${field.kind === "atoms" ? " VUSD" : field.kind === "percent" ? "%" : ""}` : t("Наследовать")}</dd></div>)}{review.otherCostsAtoms != null && <div><dt>{t("Прочие расходы")}</dt><dd>{formatAutomaticAtoms(review.otherCostsAtoms, locale)}</dd></div>}</dl><p>{t("Причина")}: {review.reason}</p>{error && <p role="alert" className="mm-error">{t(error)}</p>}<div className="ops-actions"><button type="button" className="button button--secondary" disabled={busy} onClick={() => { setReview(null); dialog.current?.close(); }}>{t("Отмена")}</button><button type="button" className="button button--primary" disabled={busy} onClick={() => void save()}>{t(busy ? "Сохранение…" : "Подтверждаю")}</button></div></>}</dialog>
   </div>;
+}
+
+function LossStopForm({ stop, disabled, onReset }: {
+  stop: AutomaticLossStop; disabled: boolean; onReset: (input: AutomaticLossStopResetRequest) => Promise<void>;
+}) {
+  const { t } = useAdminI18n();
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (disabled || reason.trim().length < 5) return;
+    setError("");
+    try { await onReset({ scope: stop.scope, scopeId: stop.scopeId, stopId: stop.stopId, reason: reason.trim() }); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : "Не удалось сбросить стоп-лосс Automatic."); }
+  }
+
+  return <form className="panel mm-settings-panel" onSubmit={submit}>
+    <h3>{t("Активный стоп-лосс Automatic")}</h3>
+    <p>{t(automaticErrorMessages[stop.reason] ?? stop.reason)} <LocalDateTime value={stop.triggeredAt} /></p>
+    <div className="ops-field">
+      <label htmlFor="amm-loss-stop-reason">{t("Причина сброса стоп-лосса")}</label>
+      <input id="amm-loss-stop-reason" value={reason} onChange={event => setReason(event.target.value)} minLength={5} maxLength={1000} required disabled={disabled} />
+    </div>
+    <div className="ops-actions"><button type="submit" className="button button--secondary" disabled={disabled || reason.trim().length < 5}>{t("Сбросить стоп-лосс")}</button></div>
+    {error && <p className="mm-error" role="alert">{t(error)}</p>}
+  </form>;
 }

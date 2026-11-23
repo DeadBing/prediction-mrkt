@@ -59,7 +59,9 @@ public sealed record AutomaticTradingMarketView(Guid MarketId, Guid EventId, Gui
 public sealed record AutomaticTradingSnapshot(long Revision, bool RuntimeEnabled, bool CanManage,
     AutomaticTradingOptions Defaults, IReadOnlyList<AutomaticTradingProfileView> Profiles,
     IReadOnlyList<AutomaticTradingCategoryView> Categories, IReadOnlyList<AutomaticTradingMarketView> Markets,
-    DateTimeOffset UpdatedAt, MarketMakingLimits? CentralCeilings = null);
+    DateTimeOffset UpdatedAt, MarketMakingLimits? CentralCeilings = null, IReadOnlyList<AutomaticLossStopView>? LossStops = null);
+public sealed record AutomaticLossStopView(Guid StopId, string Scope, Guid? ScopeId, string Reason, DateTimeOffset TriggeredAt);
+public sealed record AutomaticLossStopResetRequest(string Scope, Guid? ScopeId, Guid StopId, string Reason);
 public sealed record AutomaticTradingSettingsRequest(long ExpectedRevision, string Scope, Guid? ScopeId,
     IReadOnlyDictionary<string, JsonElement> Overrides, bool ConfirmActivation, string Reason, long? OtherCostsAtoms = null);
 public sealed record AutomaticTradingFundingRequest(long ExpectedRevision, Guid OperationId,
@@ -75,6 +77,8 @@ public interface IAutomaticTradingControlService
 {
     Task<AutomaticTradingSnapshot> GetAsync(Guid actorId, CancellationToken cancellationToken = default);
     Task<AutomaticTradingSnapshot> SaveAsync(Guid actorId, AutomaticTradingSettingsRequest request,
+        CancellationToken cancellationToken = default);
+    Task<AutomaticTradingSnapshot> ResetLossStopAsync(Guid actorId, AutomaticLossStopResetRequest request,
         CancellationToken cancellationToken = default);
     Task<AutomaticTradingSnapshot> FundAsync(Guid actorId, Guid marketId, AutomaticTradingFundingRequest request,
         CancellationToken cancellationToken = default);

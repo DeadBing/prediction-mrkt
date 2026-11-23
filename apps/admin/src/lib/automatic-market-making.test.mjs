@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { automaticFields, automaticInfo, automaticSections } from "./automatic-market-making-fields.ts";
 import { automaticDraft, automaticErrorMessages, automaticFieldText, automaticOverridesFromDraft, automaticSettingsRequest, filterAutomaticMarkets, formatAutomaticAtoms, resolveAutomaticOptions, theoreticalLmsrLoss } from "./automatic-market-making.ts";
-import { applyMockAutomaticFunding, applyMockAutomaticSettings, createMockAutomaticSnapshot } from "./automatic-market-making-mock.ts";
+import { applyMockAutomaticFunding, applyMockAutomaticLossStopReset, applyMockAutomaticSettings, createMockAutomaticSnapshot } from "./automatic-market-making-mock.ts";
 import { hasEnglishTranslation } from "../i18n/core.ts";
 
 const original = createMockAutomaticSnapshot("2026-11-04T10:00:00Z");
@@ -83,6 +83,16 @@ snapshot = applyMockAutomaticSettings(snapshot, automaticSettingsRequest(snapsho
 assert.equal(snapshot.markets[0].effective.tradingFeeRate, 0.03);
 assert.equal(filterAutomaticMarkets(snapshot.markets, categoryId, "P2POnly", "Active", "BTC").length, 1);
 assert.equal(filterAutomaticMarkets(snapshot.markets, categoryId, "Automatic", "Active").length, 0);
+const triggeredAt = "2026-11-04T10:00:00Z";
+const globalStop = { stopId: "b1000000-0000-4000-8000-000000000001", scope: "Global", scopeId: null, reason: "automatic_global_daily_stop_loss", triggeredAt };
+const categoryStop = { stopId: "b1000000-0000-4000-8000-000000000002", scope: "Category", scopeId: categoryId, reason: "automatic_category_daily_stop_loss", triggeredAt };
+const stopped = { ...snapshot, lossStops: [globalStop, categoryStop] };
+const resetRequest = { scope: globalStop.scope, scopeId: null, stopId: globalStop.stopId, reason: "Reviewed the trigger" };
+const resumed = applyMockAutomaticLossStopReset(stopped, resetRequest);
+assert.deepEqual(resumed.lossStops, [categoryStop]);
+assert.equal(resumed.revision, stopped.revision);
+assert.deepEqual(resumed.markets.map(market => market.tradingMode), stopped.markets.map(market => market.tradingMode));
+assert.throws(() => applyMockAutomaticLossStopReset(resumed, resetRequest), { message: automaticErrorMessages.automatic_loss_stop_changed });
 for (const field of automaticFields) {
   assert.ok(Object.hasOwn(original.defaults, field.key), `Unknown API field ${field.key}`);
   assert.ok(hasEnglishTranslation(field.label), `Missing field translation ${field.label}`);

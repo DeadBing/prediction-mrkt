@@ -2,9 +2,19 @@
 
 Automatic MM valuations are specified in [ADR 0005](../../docs/adr/0005-automatic-market-maker-valuations.md). The SUPER_ADMIN preview endpoint saves independent model evidence without funding or enabling quotes. Optional `automaticModel`/`valuationId` capital fields approve renewal for that exact market; manual proposals keep their original expiry. Provider I/O precedes locks, evidence is append-only, and unknown/stale/extreme inputs use the existing stop path. Keep central MM OFF while applying `20261021202516_AutomaticMarketMakerValuations` and replacing every API/Worker binary. Baseline formula tests do not establish predictive calibration.
 
-API model previews need the same `TWELVE_DATA_API_KEY` and `ODDS_API_KEY` as Worker. Compose passes both to API/migrator without enabling Forex automation there. Existing durable provider credit ledgers/budgets remain shared; do not log or duplicate these secrets into source. An unconfigured football source returns model unavailability before network I/O or credit reservation.
+Compose gives `TWELVE_DATA_API_KEY` and `ODDS_API_KEY` only to `api` and `worker`. The API uses them for model previews that fetch football odds or missing Forex candles. The Worker uses them for automation and valuations. Both processes share the durable provider credit budgets. An unconfigured football source returns model unavailability before network I/O or credit reservation.
 
-Local development requires .NET SDK `10.0.204` or a newer .NET 10 feature band. `global.json` rolls forward to the newest compatible installed feature band; CI and the backend Docker build intentionally install `10.0.302` explicitly.
+### Rotate provider keys
+
+Issue the replacement key with the provider and update the corresponding deployment secret. From the directory containing the deployed `compose.yaml`, use the same environment file as the deployment and recreate both services. The standard deployment uses this command.
+
+```sh
+docker compose --env-file /opt/prediction-market/.env up -d --no-deps --force-recreate --wait api worker
+```
+
+Verify the relevant API preview and Worker provider requests, then revoke the prior key if the provider supports overlapping credentials. Keep key values out of source, logs and deployment output.
+
+Local development uses .NET SDK `10.0.404` or a newer compatible .NET 10 SDK under `global.json`. CI and the backend Docker build pin `10.0.404`.
 
 ## Trading fees
 
@@ -53,7 +63,7 @@ For a local Worker, store the API key outside tracked configuration:
 dotnet user-secrets set "TwelveData:ApiKey" "<test-key>" --project src/backend/PredictionMarket.Worker/PredictionMarket.Worker.csproj
 ```
 
-Containers use `TWELVE_DATA_API_KEY` -> `TwelveData__ApiKey`. Enable with `FOREX_AUTOMATION_ENABLED=true`. Compose also maps that activation value to the API's non-secret `ReferenceQuotes__Enabled` relay and observability flag without sending the provider key to the API. Other overrides include `FOREX_AUTOMATION_COMPLETE_SETS`, `ForexAutomation__CreationGraceSeconds`, `ForexAutomation__CandleGraceMinutes`, `ForexAutomation__RetryMinutes`, `TwelveData__TimeoutSeconds`, `TwelveData__StabilityDelaySeconds`, `TwelveData__CreditsPerMinute`, and `TwelveData__CreditsPerDay`. The key is sent only in the REST authorization header or the required WebSocket connection query and is redacted from logs, evidence, errors, and persisted URLs. Before each REST request, its cost is atomically reserved in the PostgreSQL UTC-minute and UTC-day usage tables; multi-request ranges reserve per chunk and stop before unsent chunks consume credits. Both caps survive Worker restarts and are shared by all processes using the database. Apply migrations and drain old Worker instances before enabling Forex automation.
+Compose maps `TWELVE_DATA_API_KEY` to `TwelveData__ApiKey` in both `api` and `worker`. `FOREX_AUTOMATION_ENABLED=true` starts Forex automation in the Worker and enables the API's `ReferenceQuotes__Enabled` relay. Other overrides include `FOREX_AUTOMATION_COMPLETE_SETS`, `ForexAutomation__CreationGraceSeconds`, `ForexAutomation__CandleGraceMinutes`, `ForexAutomation__RetryMinutes`, `TwelveData__TimeoutSeconds`, `TwelveData__StabilityDelaySeconds`, `TwelveData__CreditsPerMinute`, and `TwelveData__CreditsPerDay`. The key is sent only in the REST authorization header or the required WebSocket connection query and is redacted from logs, evidence, errors, and persisted URLs. Before each REST request, its cost is atomically reserved in the PostgreSQL UTC-minute and UTC-day usage tables. Multi-request ranges reserve per chunk and stop before unsent chunks consume credits. Both caps survive Worker restarts and are shared by all processes using the database. Apply migrations and drain old Worker instances before enabling Forex automation.
 
 The Worker's persisted subscription state is a lease: valid provider traffic refreshes it at most once per minute, a connected snapshot older than three minutes is failed in admin, and graceful shutdown uses an independent five-second deadline to record disconnection. Session failure text is redacted before persistence, including both raw and URI-escaped forms of the provider key.
 
@@ -246,7 +256,7 @@ Useful overrides: `ECONOMIC_CALENDAR_ENABLED`, `EconomicCalendar__PrimaryBaseUrl
 
 ## Football-odds automation
 
-Automated `FootballMatch` markets are created by the Worker from The Odds API. The process default is `FootballOdds:Enabled=false`. Compose interpolates `FOOTBALL_ODDS_ENABLED` (default `false`) and `FOOTBALL_ODDS_MODE` (default `OddsApi`). The Worker is the only process that receives `ODDS_API_KEY` -> `FootballOdds__ApiKey`. A missing key with `Mode=OddsApi` fails closed. `docs/football-odds-market-contract.md` is the normative behavior contract.
+Automated `FootballMatch` markets are created by the Worker from The Odds API. The process default is `FootballOdds:Enabled=false`. Compose interpolates `FOOTBALL_ODDS_ENABLED` (default `false`) and `FOOTBALL_ODDS_MODE` (default `OddsApi`). Compose maps `ODDS_API_KEY` to `FootballOdds__ApiKey` in both `api` and `worker`. A missing key with `Mode=OddsApi` fails closed. `docs/football-odds-market-contract.md` is the normative behavior contract.
 
 Two independent Worker loops run in their own dependency-injection scope:
 

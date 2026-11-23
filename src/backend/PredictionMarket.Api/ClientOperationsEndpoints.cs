@@ -128,9 +128,6 @@ public static partial class ClientOperationsEndpoints
         var file = form.Files.GetFile("file");
         if (file is null || file.Length is < 1 or > 5_000_000) return Results.BadRequest(new { error = "operations_invalid_document" });
         var type = Parse<DocumentType>(form["type"]);
-        var now = clock.GetUtcNow();
-        if (await db.VerificationDocuments.CountAsync(x => x.UserId == userId && x.UploadedAt >= now.AddDays(-1), ct) >= 20)
-            return Results.StatusCode(429);
         DateTimeOffset? expiry = null;
         if (!string.IsNullOrWhiteSpace(form["expiresAt"]))
         {
@@ -143,11 +140,22 @@ public static partial class ClientOperationsEndpoints
             : bytes.AsSpan().StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) ? "image/png"
             : bytes.Length > 3 && bytes[0] == 255 && bytes[1] == 216 && bytes[2] == 255 ? "image/jpeg" : null;
         if (mime is null) return Results.BadRequest(new { error = "operations_invalid_document" });
+
+        await using var transaction = db.Database.IsNpgsql() ? await db.Database.BeginTransactionAsync(ct) : null;
+        if (transaction is not null && await db.Database.SqlQuery<Guid>(
+                $"""SELECT "Id" AS "Value" FROM users WHERE "Id" = {userId} FOR UPDATE""").SingleOrDefaultAsync(ct) == Guid.Empty)
+            return Results.NotFound();
+        var now = clock.GetUtcNow();
+        if (await db.VerificationDocuments.CountAsync(x => x.UserId == userId && x.UploadedAt >= now.AddDays(-1), ct) >= 20)
+            return Results.StatusCode(429);
+
         var document = VerificationDocument.Submit(userId, type, form["number"].ToString(), form["country"].ToString(),
             Path.GetFileName(file.FileName), mime, bytes, expiry, now, IsAdmin(context.User) ? context.User.GetUserId() : null);
         db.VerificationDocuments.Add(document);
         Audit(db, context.User.GetUserId(), document.Id, "document-upload", "None", "Pending", "Document submitted", now, IsAdmin(context.User));
-        await db.SaveChangesAsync(ct); return Results.Ok(new { document.Id });
+        await db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
+        return Results.Ok(new { document.Id });
     }
 
     private static async Task<IResult> DownloadDocumentAsync(Guid id, HttpContext context, PredictionMarketDbContext db, CancellationToken ct)
@@ -157,7 +165,7 @@ public static partial class ClientOperationsEndpoints
         var document = await db.VerificationDocuments.AsNoTracking().Where(x => x.Id == id && (admin
                 ? scope!.IsPlatform || db.Users.Any(u => u.Id == x.UserId && u.WhiteLabelId == scope.WhiteLabelId)
                 : x.UserId == userId))
-            .Select(x => new { x.Content, x.StoredSha256, x.ContentType, x.FileName }).SingleOrDefaultAsync(ct);
+            .Select(x => new { x.Content, x.StoredSha256, x.StoredInPrivateBucket, x.ContentType, x.FileName }).SingleOrDefaultAsync(ct);
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
         context.Response.Headers.CacheControl = "private, no-store";
         if (document is null) return Results.NotFound();
@@ -165,7 +173,9 @@ public static partial class ClientOperationsEndpoints
         if (document.StoredSha256 is { } digest)
         {
             var store = context.RequestServices.GetRequiredService<PredictionMarket.Application.Abstractions.IPrivateDocumentStorage>();
-            var stored = await store.GetDocumentAsync(id, ct);
+            var stored = document.StoredInPrivateBucket
+                ? await store.GetDocumentAsync(id, ct)
+                : await store.GetLegacyDocumentAsync(id, ct);
             if (stored is null || !string.Equals(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stored.Content)), digest, StringComparison.Ordinal))
                 return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             content = stored.Content;

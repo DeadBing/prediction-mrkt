@@ -30,6 +30,7 @@ internal sealed class MediaRetentionService(IServiceScopeFactory scopes, IConfig
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var inventoryAt = DateTimeOffset.MinValue;
+        Guid? archiveCursor = null;
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1), clock);
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
@@ -42,7 +43,7 @@ internal sealed class MediaRetentionService(IServiceScopeFactory scopes, IConfig
                 if (configuration.GetValue("Media:ArchiveDocuments", false))
                 {
                     var documents = scope.ServiceProvider.GetRequiredService<IPrivateDocumentStorage>();
-                    try { await ArchiveDocumentsAsync(db, documents, stoppingToken); }
+                    try { archiveCursor = await ArchiveDocumentsAsync(db, documents, archiveCursor, logger, stoppingToken); }
                     catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
                     { logger.LogWarning(ex, "Private document archiving will retry"); }
                 }
@@ -64,23 +65,45 @@ internal sealed class MediaRetentionService(IServiceScopeFactory scopes, IConfig
         }
     }
 
-    internal static async Task ArchiveDocumentsAsync(PredictionMarketDbContext db, IPrivateDocumentStorage store, CancellationToken ct)
+    internal static async Task<Guid?> ArchiveDocumentsAsync(PredictionMarketDbContext db, IPrivateDocumentStorage store,
+        Guid? afterId, ILogger logger, CancellationToken ct)
     {
-        var ids = await db.VerificationDocuments.Where(d => d.StoredSha256 == null && d.Content.Length > 0)
-            .OrderBy(d => d.UploadedAt).ThenBy(d => d.Id).Select(d => d.Id).Take(20).ToArrayAsync(ct);
+        const int batchSize = 20;
+        var pending = db.VerificationDocuments.Where(d => !d.StoredInPrivateBucket && (d.StoredSha256 != null || d.Content.Length > 0));
+        if (afterId is Guid cursor) pending = pending.Where(d => d.Id.CompareTo(cursor) > 0);
+        var ids = await pending.OrderBy(d => d.Id).Select(d => d.Id).Take(batchSize).ToArrayAsync(ct);
+        if (ids.Length == 0) return null;
+
+        await store.VerifyArchiveAccessAsync(ct);
         foreach (var id in ids)
         {
-            var doc = await db.VerificationDocuments.Where(d => d.Id == id && d.StoredSha256 == null)
-                .Select(d => new { d.Content, d.ContentType }).SingleOrDefaultAsync(ct);
-            if (doc is null) continue;
-            var digest = Convert.ToHexString(SHA256.HashData(doc.Content));
-            await store.PutDocumentAsync(id, doc.Content, doc.ContentType, ct);
-            var stored = await store.GetDocumentAsync(id, ct);
-            if (stored is null || !doc.Content.AsSpan().SequenceEqual(stored.Content))
-                throw new InvalidDataException("Private document read-back failed. The database copy is retained.");
-            await db.VerificationDocuments.Where(d => d.Id == id && d.StoredSha256 == null)
-                .ExecuteUpdateAsync(update => update.SetProperty(d => d.StoredSha256, digest).SetProperty(d => d.Content, Array.Empty<byte>()), ct);
+            try { await ArchiveDocumentAsync(db, store, id, ct); }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            { logger.LogWarning(ex, "Private document copy will retry"); }
         }
+        return ids.Length == batchSize ? ids[^1] : null;
+    }
+
+    private static async Task ArchiveDocumentAsync(PredictionMarketDbContext db, IPrivateDocumentStorage store, Guid id, CancellationToken ct)
+    {
+        var doc = await db.VerificationDocuments.Where(d => d.Id == id && !d.StoredInPrivateBucket)
+            .Select(d => new { d.Content, d.ContentType, d.StoredSha256 }).SingleOrDefaultAsync(ct);
+        if (doc is null) return;
+
+        var content = doc.StoredSha256 is null ? doc.Content : (await store.GetLegacyDocumentAsync(id, ct))?.Content;
+        if (content is not { Length: > 0 })
+            throw new InvalidDataException("The original private document is unavailable.");
+        var digest = Convert.ToHexString(SHA256.HashData(content));
+        if (doc.StoredSha256 is not null && !string.Equals(doc.StoredSha256, digest, StringComparison.Ordinal))
+            throw new InvalidDataException("The original private document did not match its SHA-256 digest.");
+
+        await store.PutDocumentAsync(id, content, doc.ContentType, ct);
+        var stored = await store.GetDocumentAsync(id, ct);
+        if (stored is null || !string.Equals(digest, Convert.ToHexString(SHA256.HashData(stored.Content)), StringComparison.Ordinal))
+            throw new InvalidDataException("Private document read-back did not match its SHA-256 digest.");
+        await db.VerificationDocuments.Where(d => d.Id == id && !d.StoredInPrivateBucket && d.StoredSha256 == doc.StoredSha256)
+            .ExecuteUpdateAsync(update => update.SetProperty(d => d.StoredSha256, digest)
+                .SetProperty(d => d.StoredInPrivateBucket, true).SetProperty(d => d.Content, Array.Empty<byte>()), ct);
     }
 
     private static async Task InventoryBrandAssetsAsync(PredictionMarketDbContext db, IBrandMediaMaintenance media, DateTimeOffset now, CancellationToken ct)
