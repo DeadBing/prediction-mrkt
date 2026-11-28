@@ -18,6 +18,7 @@ from pilot_strategy import PAYOUT, eligible, plan
 
 CADENCE = 45
 REVISIT = 3600
+REVISIT_ATOMS_PER_HOUR = 8 * PAYOUT
 MARKET_DAY_CAP = 10 * PAYOUT
 DAY_CAP = 300 * PAYOUT
 RUN_CAP = 9000 * PAYOUT
@@ -74,6 +75,8 @@ class Pilot:
                 id INTEGER PRIMARY KEY CHECK(id=1), origin TEXT, start TEXT, end TEXT,
                 status TEXT, wallets TEXT, eligible INTEGER DEFAULT 0, rejected INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS visits (market TEXT PRIMARY KEY, at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS repeat_clock (id INTEGER PRIMARY KEY CHECK(id=1), next_at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS deferred_books (market TEXT PRIMARY KEY, until INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS intents (
                 id TEXT PRIMARY KEY, bot INTEGER, market TEXT, title TEXT, body TEXT,
                 previous_order TEXT, pending INTEGER NOT NULL);
@@ -262,22 +265,57 @@ class Pilot:
         self.trace("Scan", "Ok", "catalog_read")
         visits = dict(self.db.execute("SELECT market,at FROM visits").fetchall())
         timestamp = int(now.timestamp())
-        choices = [m for m in markets if m["id"] not in unresolved and timestamp - visits.get(m["id"], 0) >= REVISIT]
-        if not choices or timestamp - max(visits.values(), default=0) < CADENCE or not self.active():
+        if timestamp - max(visits.values(), default=0) < CADENCE or not self.active():
+            return
+        day = now.date().isoformat()
+        spent = dict(self.db.execute("SELECT market,SUM(atoms) FROM charges WHERE day=? GROUP BY market", (day,)))
+        day_spent = sum(spent.values())
+        run_spent = self.db.execute("SELECT COALESCE(SUM(atoms),0) FROM charges").fetchone()[0]
+        if day_spent >= DAY_CAP or run_spent >= RUN_CAP:
+            return
+        next_repeat = self.db.execute("SELECT COALESCE(MAX(next_at),0) FROM repeat_clock").fetchone()[0]
+        deferred = {row[0] for row in self.db.execute("SELECT market FROM deferred_books WHERE until>?", (timestamp,))}
+        choices = []
+        for market in markets:
+            key = market["id"]
+            if key in unresolved or key in deferred:
+                continue
+            available = min(DAY_CAP - day_spent, RUN_CAP - run_spent, MARKET_DAY_CAP - spent.get(key, 0))
+            if key in visits:
+                if timestamp - visits[key] < REVISIT or timestamp < next_repeat:
+                    continue
+                available = min(available, DAY_CAP * 3 // 4 - day_spent)
+            minimum = market.get("minimumOrderAtoms")
+            if available >= max(100, minimum if type(minimum) is int else 100):
+                choices.append(market)
+        if not choices:
             return
         market = min(choices, key=lambda m: (visits.get(m["id"], 0), m.get("tradingClosesAt") or m["closesAt"], m["id"]))
+        self.trace("Scan", "Ok", "market_selected", market)
+        try:
+            book = self.clients[0].get("/api/markets/" + market["id"] + "/book")
+        except ApiError:
+            with self.db:
+                self.db.execute("INSERT OR REPLACE INTO deferred_books VALUES(?,?)", (market["id"], timestamp + CADENCE * 2))
+            raise
+        orders = plan(market, book)
+        gross = sum(body["limitPriceAtoms"] * body["quantity"] for _, body in orders)
+        revisit = market["id"] in visits
+        if self.clock().date() != now.date():
+            return
+        if not self.affordable(market["id"], gross, day) or (revisit and day_spent + gross > DAY_CAP * 3 // 4):
+            midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            with self.db:
+                self.db.execute("INSERT OR REPLACE INTO deferred_books VALUES(?,?)", (market["id"], int(midnight.timestamp())))
+            self.trace("Scan", "Skipped", "budget_limit", market)
+            return
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO visits VALUES(?,?)", (market["id"], timestamp))
-        self.trace("Scan", "Ok", "market_selected", market)
-        book = self.clients[0].get("/api/markets/" + market["id"] + "/book")
-        orders = plan(market, book)
+            if revisit and orders:
+                delay = (gross * 3600 + REVISIT_ATOMS_PER_HOUR - 1) // REVISIT_ATOMS_PER_HOUR
+                self.db.execute("INSERT OR REPLACE INTO repeat_clock VALUES(1,?)", (timestamp + delay,))
         if not orders:
             self.trace("Scan", "Skipped", "no_executable_plan", market)
-            return
-        day = self.clock().date().isoformat()
-        gross = sum(body["limitPriceAtoms"] * body["quantity"] for _, body in orders)
-        if not self.affordable(market["id"], gross, day):
-            self.trace("Scan", "Skipped", "budget_limit", market)
             return
         rotation = self.db.execute("SELECT count(*) FROM intents").fetchone()[0] % len(self.clients)
         try:

@@ -18,6 +18,7 @@ class Exchange:
         self.connects = []
         self.drop, self.delayed = None, None
         self.placed = []
+        self.books_read = []
 
     def market(self, key):
         m, b = fixture()
@@ -41,7 +42,10 @@ class Bot:
             return list(self.x.markets.values())
         if path.startswith("/api/markets/"):
             key = path.split("/")[3]
-            return self.x.books[key] if path.endswith("/book") else self.x.markets[key]
+            if path.endswith("/book"):
+                self.x.books_read.append(key)
+                return self.x.books[key]
+            return self.x.markets[key]
         if "activeOnly" in path:
             return [order for order in self.orders if order["open"]]
         return self.orders[:1] if path.endswith("take=1") else self.orders
@@ -236,6 +240,53 @@ class PilotRunnerTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 with run.singleton(self.private):
                     self.fail("second runner acquired lock")
+
+    def test_revisit_rate_survives_restart_and_protects_late_first_visits(self):
+        for key in ("a", "b"):
+            self.x.market(key)
+        pilot = self.start()
+        pilot.step()
+        self.x.now += timedelta(seconds=46)
+        pilot.step()
+        self.x.now += timedelta(hours=1)
+        pilot.step()  # 1 VUSD repeat on A: the next repeat may start after 450 seconds.
+        resumed = self.start(False)
+        self.x.now += timedelta(seconds=46)
+        resumed.step()
+        self.assertEqual(self.x.books_read, ["a", "b", "a"])
+        self.x.market("new")
+        resumed.step()
+        self.assertEqual(self.x.books_read[-1], "new")
+        self.x.now += timedelta(seconds=405)
+        resumed.step()
+        self.assertEqual(self.x.books_read[-1], "b")
+        day = self.x.now.date().isoformat()
+        with resumed.db:
+            resumed.db.execute("INSERT INTO charges VALUES(?,?,?,?)", (day, "earlier", "old", 220 * run.PAYOUT))
+        self.x.now += timedelta(hours=3)
+        resumed.step()
+        self.assertEqual(self.x.books_read[-1], "b")
+        self.x.market("evening")
+        resumed.step()
+        self.assertEqual(self.x.placed[-1]["marketId"], "evening")
+
+    def test_budget_deferral_skips_book_until_midnight_without_consuming_first_visit(self):
+        self.x.now = self.x.now.replace(hour=23, minute=59)
+        self.x.market("new")
+        pilot = self.start()
+        day = self.x.now.date().isoformat()
+        with pilot.db:
+            pilot.db.execute("INSERT INTO charges VALUES(?,?,?,?)", (day, "earlier", "old", run.DAY_CAP - 5000))
+        pilot.step()
+        self.assertEqual(self.x.books_read, ["new"])
+        self.assertEqual(self.read()["markets"], 0)
+        self.x.now += timedelta(seconds=46)
+        self.start(False).step()
+        self.assertEqual(self.x.books_read, ["new"])
+        self.x.now += timedelta(seconds=46)
+        self.start(False).step()
+        self.assertEqual(self.x.books_read, ["new", "new"])
+        self.assertEqual(self.x.placed[-1]["marketId"], "new")
 
 
 if __name__ == "__main__":
