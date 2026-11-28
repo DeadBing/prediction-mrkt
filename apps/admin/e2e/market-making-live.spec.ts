@@ -4,8 +4,8 @@ import { expect, test } from "@playwright/test";
 import { mmLimitFields, type BackendMarketMakingSnapshot, type MarketMakingUpdate, type MmAtomOverrides } from "../src/lib/market-making";
 import { createMockTradingFeeSnapshot, applyMockTradingFeeUpdate } from "../src/lib/trading-fees-mock";
 import type { TradingFeeSnapshot, TradingFeeUpdate } from "../src/lib/trading-fees";
-import type { FootballProtocolView, MarketMakerCapitalRequest, MarketMakerCapitalSnapshot, MarketMakerResponse } from "../src/lib/admin-types";
-import { marketMonitor, whiteLabelCatalog } from "../src/lib/mock-data";
+import type { GroupReviewView, FootballProtocolView, MarketMakerCapitalRequest, MarketMakerCapitalSnapshot, MarketMakerResponse } from "../src/lib/admin-types";
+import { dashboardData, footballOddsDashboard, jobRows, marketMonitor, whiteLabelCatalog } from "../src/lib/mock-data";
 import { mockClientData } from "../src/lib/client-operations-mock";
 import type { ClientUser } from "../src/lib/client-operations";
 
@@ -32,7 +32,9 @@ let replacePendingOnPreview: boolean;
 let mmMutations: { path: string; csrf: string | undefined }[];
 let reviewer: string;
 let scopedReader: boolean;
+let operationsReader: boolean;
 let protocol: FootballProtocolView | null;
+let groupReview: GroupReviewView | null;
 let monitorReads: string[];
 let loginBlocked: boolean;
 let loginChanges: { path: string; reason: string; csrf: string | undefined }[];
@@ -67,7 +69,8 @@ function reset() {
           probabilitiesBps: { out_btc_up: 5000, out_btc_not_up: 5000 } } } } };
   refreshedProposal = null; valuationError = null; valuationModel = "price-lognormal-v1";
   replacePendingOnPreview = false; mmMutations = [];
-  reviewer = "admin"; scopedReader = false; protocol = null; monitorReads = [];
+  groupReview = null;
+  reviewer = "admin"; scopedReader = false; operationsReader = false; protocol = null; monitorReads = [];
   loginBlocked = false; loginChanges = [];
 }
 
@@ -76,7 +79,15 @@ test.beforeAll(async () => {
     response.setHeader("Content-Type", "application/json");
     const path = new URL(request.url ?? "/", apiUrl).pathname;
     // Administrators sign in through their own endpoint (ADR 0004); a normal platform administrator reads these sections by permission.
-    if (path === "/api/admin/auth/me") return response.end(JSON.stringify({ id: reviewer, email: "qa@example.test", displayName: "QA admin", role: "Admin", isSuperAdmin: !scopedReader && snapshot.canManage, isPlatform: !scopedReader, permissions: scopedReader ? ["markets.read", "users.read"] : ["dashboard.read", "markets.read", "platform.market-making"] }));
+    if (path === "/api/admin/auth/me") return response.end(JSON.stringify({ id: reviewer, email: "qa@example.test", displayName: "QA admin", role: "Admin", isSuperAdmin: !operationsReader && !scopedReader && snapshot.canManage, isPlatform: !scopedReader, permissions: operationsReader ? ["dashboard.read", "platform.operations"] : scopedReader ? ["markets.read", "users.read"] : ["dashboard.read", "markets.read", "platform.market-making"] }));
+    if (path === "/api/admin/clients/dashboard") return response.end(JSON.stringify(mockClientData("dashboard", "")));
+    if (path === "/api/admin/dashboard") return response.end(JSON.stringify(dashboardData));
+    if (path === "/api/admin/jobs") return response.end(JSON.stringify(jobRows));
+    if (path === "/api/admin/football-odds") {
+      const secondSignature = new URL(request.url!, apiUrl).searchParams.get("awaitingConfirmation") === "true";
+      const matches = footballOddsDashboard.matches.filter(match => match.awaitingConfirmation === secondSignature);
+      return response.end(JSON.stringify({ ...footballOddsDashboard, matches, queueTotal: matches.length }));
+    }
     if (path === "/api/admin/auth/csrf") return response.end(JSON.stringify({ token: "mm-test-csrf", header: "X-CSRF-TOKEN" }));
     if (path === "/api/admin/whitelabels/" + whiteLabelCatalog.items[0].id) return response.end(JSON.stringify({
       ...whiteLabelCatalog.items[0], logoUrl: "http://legacy-assets.example.test/logo.png",
@@ -101,13 +112,37 @@ test.beforeAll(async () => {
     if (path === `${marketBase}/monitor`) {
       const redacted = { accountId: null, accountName: null, accountKind: "ExternalParticipant", user: null };
       return response.end(JSON.stringify({ ...marketMonitor,
-        market: protocol ? { ...marketMonitor.market, template: "FootballMatch", id: isPaidSibling ? paidSiblingId : marketMonitor.market.id,
+        market: groupReview ? { ...marketMonitor.market, template: groupReview.family === "economic" ? "EconomicRelease" : "NaturalEarthquake" } : protocol ? { ...marketMonitor.market, template: "FootballMatch", id: isPaidSibling ? paidSiblingId : marketMonitor.market.id,
           status: isPaidSibling ? "settled" : "resolution_pending" } : marketMonitor.market,
         openOrders: scopedReader ? marketMonitor.openOrders!.map(order => ({ ...order, ...redacted })) : marketMonitor.openOrders,
         fills: scopedReader ? marketMonitor.fills.map(fill => ({ ...fill, maker: "Participant", taker: "Participant", makerActor: null, takerActor: null })) : marketMonitor.fills }));
     }
     if (scopedReader && path === "/api/admin/trading-fees") { response.writeHead(403).end(); return; }
     if (path.startsWith(marketBase + "/market-maker") || path === marketBase + "/football-protocol") monitorReads.push(path);
+    if (groupReview && path === marketBase + "/group-review") {
+      if (request.method === "GET") return response.end(JSON.stringify(groupReview));
+      let body = "";
+      request.on("data", chunk => { body += chunk; });
+      request.on("end", () => {
+        const { reason, actual, sourceUrl, incidentId } = JSON.parse(body);
+        if (request.headers["x-csrf-token"] !== "mm-test-csrf" || (incidentId ?? null) !== groupReview!.incidentId) {
+          response.writeHead(400).end(); return;
+        }
+        const facts = groupReview!.family === "economic" ? { Actual: actual, Previous: 5, Epsilon: 0.05, Winner: "Decrease" }
+          : { ObservedMaximumMagnitude: 4, CalculatedMagnitude: 6, ObservedCount: 1, CalculatedCount: 5 };
+        groupReview!.proposal = { id: "review", reason, sourceUrl: sourceUrl ?? "https://earthquake.usgs.gov/",
+          proposedAt: new Date().toISOString(), proposedBy: reviewer, confirmedBy: null, confirmedAt: null, factsJson: JSON.stringify(facts) };
+        response.end(JSON.stringify({ proposalId: "review" }));
+      });
+      return;
+    }
+    if (groupReview?.proposal && path === marketBase + "/group-review/review/confirm" && request.method === "POST") {
+      if (reviewer === groupReview.proposal.proposedBy || request.headers["x-csrf-token"] !== "mm-test-csrf") { response.writeHead(409).end(); return; }
+      groupReview.proposal.confirmedBy = reviewer;
+      groupReview.proposal.confirmedAt = new Date().toISOString();
+      groupReview.canPropose = false;
+      response.writeHead(204).end(); return;
+    }
     if (path === marketBase + "/football-protocol" && protocol) return response.end(JSON.stringify(protocol));
     if (protocol && path === "/api/admin/football-matches/" + protocol.matchId + "/protocol" && request.method === "POST") {
       let data = ""; request.on("data", chunk => { data += chunk; });
@@ -259,7 +294,7 @@ test("global login access uses the account identifier and only the super admin c
 
 test("switching the catalog brand discards late searches and writes to the selected brand", async ({ page }) => {
   const brands = ["a", "b"].map(id => ({ id, name: "Brand " + id.toUpperCase(), slug: id, status: "Active", isPlatform: false, deactivated: false }));
-  await page.route("**/api/admin/white-label-options", route => route.fulfill({ json: brands }));
+  await page.route("**/api/admin/white-label-selector", route => route.fulfill({ json: brands }));
   const writes: string[] = [];
   let searchStarted = false, secondStarted = false, changed = false;
   let releaseSearch!: () => void, releaseSecond!: () => void;
@@ -297,6 +332,29 @@ test("switching the catalog brand discards late searches and writes to the selec
   await expect(target.getByRole("checkbox", { name: "Показывать на сайте" })).not.toBeChecked();
   expect(writes).toEqual(["/api/admin/whitelabels/b/catalog-access/categories/b-category"]);
 });
+
+for (const family of ["economic", "earthquake"] as const) {
+  test(`two administrators review the ${family} group from its market monitor`, async ({ page }) => {
+    groupReview = { family, canPropose: true, incidentId: family === "economic" ? "accepted-dispute" : null, proposal: null };
+    await page.goto(previewUrl + "/admin/markets/" + marketMonitor.market.id);
+    const panel = page.getByRole("region", { name: "Пересмотр результата группы" });
+    if (family === "economic") {
+      await panel.getByLabel("Исправленное фактическое значение").fill("3.25");
+      await panel.getByLabel("Ссылка на официальную публикацию").fill("https://official.example/release");
+    }
+    await panel.getByLabel("Основание пересмотра").fill("Verified published evidence");
+    await panel.getByRole("button", { name: "Предложить пересмотр результата" }).click();
+    await expect(panel).toContainText("Ожидает подтверждения другого администратора.");
+    const confirm = panel.getByRole("button", { name: "Подтвердить решение группы" });
+    await expect(confirm).toHaveCount(0);
+    reviewer = "second-admin";
+    await page.reload();
+    await expect(panel).toContainText(family === "economic" ? "3.25" : "Максимальная магнитуда 4");
+    await confirm.click();
+    await expect(panel).toContainText("Решение подтверждено для всей группы.");
+    expect(groupReview?.proposal?.confirmedBy).toBe("second-admin");
+  });
+}
 
 test("the official 90-minute score is proposed and confirmed by different admins for all three markets", async ({ page }) => {
   protocol = { ...initialProtocol };
@@ -403,6 +461,22 @@ test("Automatic polling preserves drafts and reports stale revision on save", as
   await page.getByRole("dialog").getByRole("button", { name: "Подтверждаю", exact: true }).click();
   await expect(page.getByRole("dialog").getByRole("alert")).toContainText("Настройки Automatic изменены другим администратором");
   expect(automaticReceived?.expectedRevision).toBe(0);
+});
+
+test("an operations-only dashboard links to Jobs and keeps restricted destinations as text", async ({ page }) => {
+  operationsReader = true;
+  await page.goto(previewUrl + "/admin");
+  const verification = page.locator(".ops-metric").filter({ hasText: "Ожидают верификации" });
+  await expect(verification).toBeVisible();
+  await expect(verification).not.toHaveAttribute("href", /.+/);
+  const resolution = page.locator(".queue-card").filter({ hasText: "Нужно проверить preview" });
+  await expect(resolution).toBeVisible();
+  await expect(resolution).not.toHaveAttribute("href", /.+/);
+  await page.getByRole("link", { name: "Диагностика" }).click();
+  await page.getByRole("link", { name: "Ожидает второй подписи" }).click();
+  const queue = page.getByRole("region", { name: /Матчи в очереди протоколов/ });
+  await expect(queue.getByText("Bayern Munich — Borussia Dortmund")).toBeVisible();
+  await expect(queue.getByRole("link", { name: "Bayern Munich — Borussia Dortmund" })).toHaveCount(0);
 });
 
 test("normal admins monitor exact live metrics with all mutations disabled", async ({ page }) => {

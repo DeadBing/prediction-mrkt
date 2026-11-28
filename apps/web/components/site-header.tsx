@@ -8,7 +8,7 @@ import { getCurrentUser, logout, type AuthenticatedUser } from "@/lib/browser-ap
 import { usePrivateRealtime } from "@/lib/realtime";
 import { formatPoints } from "@/lib/format";
 import type { Theme } from "@/lib/theme";
-import { brandName, sessionChangedEvent } from "@/lib/brand";
+import { brandName, notifyCredentialsChanged, sessionChangedEvent, subscribeSessionChanges } from "@/lib/brand";
 import type { BrandChrome } from "@/lib/white-label-chrome";
 import { BrandLogo, BrandWord } from "./brand-logo";
 import { LanguageSwitch } from "./language-switch";
@@ -61,10 +61,10 @@ export function SiteHeader({ theme, liveMode, brand = null }: { theme: Theme; li
     };
 
     refreshSession();
-    window.addEventListener(sessionChangedEvent, refreshSession);
+    const unsubscribe = subscribeSessionChanges(refreshSession);
     return () => {
       cancelled = true;
-      window.removeEventListener(sessionChangedEvent, refreshSession);
+      unsubscribe();
     };
   }, [pathname]);
 
@@ -75,7 +75,7 @@ export function SiteHeader({ theme, liveMode, brand = null }: { theme: Theme; li
       await logout();
       setSession({ status: "anonymous", user: null });
       setMenuOpen(false);
-      window.dispatchEvent(new Event(sessionChangedEvent));
+      notifyCredentialsChanged();
       router.replace(sitePath("/"));
       router.refresh();
     } catch {

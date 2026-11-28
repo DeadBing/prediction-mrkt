@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Icon } from "@/components/icon";
 import { LocalDateTime } from "@/components/local-date-time";
 import { hasPermission } from "@/lib/auth-api";
+import { GroupResolutionReview } from "@/components/group-resolution-review";
 import { FootballProtocol } from "@/components/football-protocol";
 import { MmControl } from "@/components/mm-control";
 import { MarketLifecycleControl } from "@/components/market-lifecycle-control";
@@ -36,6 +37,8 @@ export default async function MarketMonitorPage({ params, searchParams }: { para
   const session = await getAdminSession();
   const canManageMarkets = hasPermission(session, "platform.markets");
   const canReadMm = hasPermission(session, "platform.market-making");
+  const groupReview = canManageMarkets && (market.template === "NaturalEarthquake" || market.template === "EconomicRelease")
+    ? await getAdminApi().getGroupReview(market.id) : null;
   const protocol = market.template === "FootballMatch" && canManageMarkets ? await getAdminApi().getFootballProtocol(market.id) : null;
   const outcomes = market.outcomes?.length ? market.outcomes : [
     { outcomeId: `${market.id}:yes`, slug: "yes", title: "ДА", sortOrder: 0, price: market.yesPrice },
@@ -98,6 +101,7 @@ export default async function MarketMonitorPage({ params, searchParams }: { para
         </div>
       </header>
 
+      {groupReview && session && <GroupResolutionReview marketId={market.id} view={groupReview} adminId={session.id} />}
       {protocol && session && <FootballProtocol key={protocol.matchId} initial={protocol} adminId={session.id} mockMode={mockMode} />}
       <section className="market-outcome-strip" aria-label={t("Цены исходов")}>
         {outcomes.map((outcome) => <div className={`ticker-price ticker-price--${outcome.slug === "yes" ? "yes" : outcome.slug === "no" ? "no" : "generic"}`} key={outcome.outcomeId}><span>{t(outcome.title)}</span><strong>{formatContractPrice(outcome.price, locale)}</strong><small>{new Intl.NumberFormat(locale === "en" ? "en-US" : "ru-RU", { maximumFractionDigits: 2 }).format(outcome.price)}% · {t("Последняя сделка или стартовая оценка")}</small></div>)}

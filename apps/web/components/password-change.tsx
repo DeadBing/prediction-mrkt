@@ -2,7 +2,7 @@
 
 import { useRef, useState, type FormEvent } from "react";
 import { BrowserApiError, changeAccountPassword } from "@/lib/browser-api";
-import { sessionChangedEvent } from "@/lib/brand";
+import { notifyCredentialsChanged } from "@/lib/brand";
 import { useI18n } from "./i18n-provider";
 
 export function PasswordChange({ liveMode }: { liveMode: boolean }) {
@@ -19,7 +19,7 @@ export function PasswordChange({ liveMode }: { liveMode: boolean }) {
     try {
       if (liveMode) {
         await changeAccountPassword(String(data.get("current")), String(data.get("new")));
-        window.dispatchEvent(new Event(sessionChangedEvent));
+        notifyCredentialsChanged();
         setMessage(t("Пароль изменён.", "Your password has been changed."));
       } else setMessage(t("В деморежиме пароль не сохраняется.", "Demo mode does not save passwords."));
       form.reset();

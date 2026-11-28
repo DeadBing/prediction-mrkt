@@ -48,7 +48,6 @@ function recalculate(snapshot: AutomaticSnapshot): AutomaticSnapshot {
     }
     return { ...market, effective,
       netCompanyPnlAtoms: market.realizedPnlAtoms + market.feesEarnedAtoms - market.otherCostsAtoms,
-      worstCaseCompanyPnlAtoms: Math.min(market.resultYesAtoms, market.resultNoAtoms) + market.feesEarnedAtoms - market.otherCostsAtoms,
       tradingMode: effective.tradingMode,
       mmStatus: automatic ? blockers.length ? "RiskLimited" : "Active" : "Disabled", blockers };
   }) };
@@ -80,7 +79,10 @@ export function applyMockAutomaticSettings(snapshot: AutomaticSnapshot, input: A
   if (input.otherCostsAtoms != null) {
     if (input.scope !== "Market" || !Number.isSafeInteger(input.otherCostsAtoms) || input.otherCostsAtoms < 0 || input.otherCostsAtoms > 9e15)
       throw new Error(automaticErrorMessages.automatic_settings_invalid);
-    next.markets = next.markets.map(market => market.marketId === input.scopeId ? { ...market, otherCostsAtoms: input.otherCostsAtoms! } : market);
+    const costs = input.otherCostsAtoms;
+    next.markets = next.markets.map(market => market.marketId === input.scopeId ? {
+      ...market, otherCostsAtoms: costs, worstCaseCompanyPnlAtoms: market.worstCaseCompanyPnlAtoms + market.otherCostsAtoms - costs,
+    } : market);
   }
   const result = recalculate(next);
   for (const prior of affected) {

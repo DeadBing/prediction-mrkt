@@ -191,8 +191,10 @@ public sealed partial class PostgresTradingRaceTests
         await AssertSmartCollateralAsync(db, seed.MarketId); await AssertBalancedJournalsAsync(db);
     }
 
-    [Fact]
-    public async Task Smart_automatic_standby_uses_implied_book_and_reenters_when_real_depth_disappears()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Smart_automatic_standby_uses_implied_book_and_reenters_when_real_depth_disappears(bool blockMakerLogin)
     {
         await using var database = await RaceDatabase.TryCreateAsync(); if (database is null) return;
         var clock = new MutableTimeProvider(Now); var seed = await SeedSmartAsync(database, clock);
@@ -212,10 +214,22 @@ public sealed partial class PostgresTradingRaceTests
         await commands.PlaceAsync(SmartBuy(seed, 4));
         Assert.Equal("Standby", (await db.AutomaticMarketStates.AsNoTracking().SingleAsync(x => x.MarketId == seed.MarketId)).Status);
         Assert.Equal(0, await db.AutomaticExecutionRecords.CountAsync(x => x.LiquiditySource == "SmartMM"));
+        if (blockMakerLogin)
+        {
+            (await db.Accounts.SingleAsync(x => x.Id == other.AccountId)).Block(Now);
+            var eligible = User.RegisterExternal("fresh-depth@example.test", "Fresh maker", Now);
+            var eligibleWallet = WalletAccount.CreateUser(eligible.Id, Now); eligibleWallet.Credit(50_000, Now);
+            db.AddRange(eligible, eligibleWallet); await db.SaveChangesAsync();
+            await commands.PlaceAsync(new(eligibleWallet.Id, seed.MarketId, seed.NoId, OrderSide.Buy,
+                OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4900, 4, Guid.NewGuid()));
+            var p2p = await commands.PlaceAsync(SmartBuy(seed, 4));
+            Assert.Equal(4, p2p.FilledQuantity);
+            Assert.Equal("Active", (await db.AutomaticMarketStates.AsNoTracking().SingleAsync(x => x.MarketId == seed.MarketId)).Status);
+        }
         var result = await commands.PlaceAsync(SmartBuy(seed, 40));
         Assert.Equal(40, result.FilledQuantity);
         var state = await db.AutomaticMarketStates.AsNoTracking().SingleAsync(x => x.MarketId == seed.MarketId);
-        Assert.Equal("Active", state.Status); Assert.Equal(18, state.NetYesContracts);
+        Assert.Equal("Active", state.Status); Assert.Equal(blockMakerLogin ? 40 : 18, state.NetYesContracts);
         await AssertSmartCollateralAsync(db, seed.MarketId); await AssertBalancedJournalsAsync(db);
     }
 

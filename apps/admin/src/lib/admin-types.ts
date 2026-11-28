@@ -876,6 +876,7 @@ export interface WhiteLabelVisibilityResult {
 }
 
 export type FootballMatchStatus = "Discovered" | "MarketsCreated" | "AwaitingScore" | "Stalled" | "Resolved";
+export type FootballListOptions = { status?: FootballMatchStatus; limit?: number; offset?: number; protocolQueue?: boolean; awaitingConfirmation?: boolean };
 export type FootballMatchWinner = "Home" | "Draw" | "Away";
 export type FootballProbabilitySource = "ConsensusOdds" | "Fallback";
 
@@ -920,6 +921,7 @@ export interface FootballOddsMatchMarket {
 }
 
 export interface FootballOddsMatch {
+  awaitingConfirmation?: boolean;
   id: string;
   provider: string;
   externalEventId: string;
@@ -951,10 +953,19 @@ export interface FootballOddsMatch {
 }
 
 export interface FootballOddsDashboard {
+  queueTotal?: number | null;
   leagues: FootballOddsLeague[];
   sync: FootballOddsSyncEntry[];
   credits: FootballOddsCredits | null;
   matches: FootballOddsMatch[];
+}
+
+export interface GroupReviewView {
+  family: "earthquake" | "economic";
+  canPropose: boolean;
+  incidentId: string | null;
+  proposal: { id: string; proposedBy: string; proposedAt: string; confirmedBy: string | null; confirmedAt: string | null;
+    reason: string; sourceUrl: string; factsJson: string } | null;
 }
 
 export interface FootballProtocolView {
@@ -965,6 +976,7 @@ export interface FootballProtocolView {
 }
 
 export interface AdminApi {
+  getGroupReview(marketId: string): Promise<GroupReviewView | null>;
   getFootballProtocol(marketId: string): Promise<FootballProtocolView | null>;
   getAutomaticMarketMaking(): Promise<import("./automatic-market-making").AutomaticSnapshot>;
   getTradingFees(): Promise<import("./trading-fees").TradingFeeSnapshot>;
@@ -983,6 +995,6 @@ export interface AdminApi {
   getNaturalEarthquakes(options?: { status?: NaturalOccurrenceStatus; limit?: number }): Promise<NaturalEarthquakeDashboard>;
   getNaturalWeather(options?: { status?: NaturalOccurrenceStatus; limit?: number }): Promise<NaturalWeatherDashboard>;
   getNaturalConfig(): Promise<NaturalConfig>;
-  getFootballOdds(options?: { status?: FootballMatchStatus; limit?: number }): Promise<FootballOddsDashboard>;
+  getFootballOdds(options?: FootballListOptions): Promise<FootballOddsDashboard>;
   getAudit(): Promise<AuditEntry[]>;
 }

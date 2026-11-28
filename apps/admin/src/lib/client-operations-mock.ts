@@ -1,6 +1,21 @@
 import { userRows } from "./mock-data";
 import { metricNames, type ClientMetric, type ClientUser } from "./client-operations";
 
+// Match the dashboard and statistics drill-downs in ClientStatisticsEndpoints.
+const metricRoutes: Record<string, string> = {
+  activeUsers: "/users?hasTradingActivity=true", activePartners: "/users?partner=true", newPartners: "/users?partner=true",
+  deposits: "/payments/deposits", averageDeposit: "/payments/deposits", withdrawals: "/payments/withdrawals",
+  averageWithdrawal: "/payments/withdrawals", pendingWithdrawals: "/payments/withdrawals",
+  netCashFlow: "/statistics/payments", transactions: "/statistics/payments", tradingVolume: "/statistics/general",
+  tradingVolumeToday: "/statistics/general", numberOfTrades: "/statistics/general", companyPnl: "/trading-fees",
+  floatingPnl: "/statistics/pnl", netPnl: "/statistics/pnl", averagePnl: "/statistics/pnl", clientPnl: "/statistics/pnl",
+  grossProfit: "/statistics/pnl", grossLoss: "/statistics/pnl", profitableTrades: "/statistics/pnl", losingTrades: "/statistics/pnl",
+  pendingVerifications: "/users/documents?status=Pending", activeChats: "/users/support/active", riskAlerts: "/risk?status=Open",
+  openPositions: "/users?hasOpenPositions=true", usersWithPositions: "/users?hasOpenPositions=true",
+  usersWithTrading: "/users?hasTradingActivity=true", verifiedUsers: "/users?verificationStatus=Approved",
+  usersWithDeposit: "/users?hasDeposit=true", usersWithoutDeposit: "/users?hasDeposit=false",
+};
+
 // New workflows start empty in demo mode. No invented KYC, bank transactions or login evidence.
 export function mockClientData(resource: string, rawQuery: string): unknown {
   const query = new URLSearchParams(rawQuery); const now = new Date().toISOString();
@@ -23,12 +38,21 @@ export function mockClientData(resource: string, rawQuery: string): unknown {
   users.sort((a, b) => b.joinedAt.localeCompare(a.joinedAt) || a.id.localeCompare(b.id));
   const clients = users.filter(u => u.role === "User");
   const moneyIds = new Set(["deposits", "withdrawals", "netCashFlow", "tradingVolume", "tradingVolumeToday", "totalBalance", "totalEquity", "floatingPnl", "grossProfit", "grossLoss", "netPnl", "clientPnl", "companyPnl", "averagePnl", "averageDeposit", "averageWithdrawal"]);
-  const metric = (id: string, value = 0): ClientMetric => ({ id, value, unit: moneyIds.has(id) || /^(deposits|withdrawals|netCashFlow)/.test(id) ? "atoms" : "count", href: id === "companyPnl" ? "/trading-fees" : id.includes("eposit") ? "/payments/deposits" : id.includes("ithdraw") ? "/payments/withdrawals" : "/users" });
+  const metric = (id: string, value = 0, href = metricRoutes[id] ?? "/users"): ClientMetric => ({
+    id, value, unit: moneyIds.has(id) || /^(deposits|withdrawals|netCashFlow)/.test(id) ? "atoms" : "count", href,
+  });
+  const periods = [
+    { suffix: "Today", from: now.slice(0, 10) + "T00:00:00.000Z" },
+    ...[7, 30].map(days => ({ suffix: days + "d", from: new Date(Date.parse(now) - days * 86400000).toISOString() })),
+  ];
   const total = clients.reduce((sum, u) => sum + u.balanceAtoms, 0);
   if (resource === "dashboard") return { observedAt: now, paymentsExecutionAvailable: false, groups: [
-    { id: "users", metrics: [metric("totalUsers", clients.length), metric("activeUsers"), metric("activePartners"), ...["Today", "7d", "30d"].flatMap(s => [metric(`newUsers${s}`), metric(`newPartners${s}`)])] },
-    { id: "finance", metrics: ["Today", "7d", "30d"].flatMap(s => [metric(`deposits${s}`), metric(`withdrawals${s}`), metric(`netCashFlow${s}`)]) },
-    { id: "trading", metrics: [metric("tradingVolumeToday"), metric("openPositions"), metric("totalEquity", total), metric("floatingPnl")] },
+    { id: "users", metrics: [metric("totalUsers", clients.length), metric("activeUsers", 0, "/statistics/users"), metric("activePartners"),
+      ...periods.flatMap(({ suffix, from }) => [metric(`newUsers${suffix}`, clients.filter(user => user.joinedAt >= from && user.joinedAt <= now).length, "/users?registeredFrom=" + encodeURIComponent(from)),
+        metric(`newPartners${suffix}`, 0, "/statistics/users?from=" + encodeURIComponent(from))])] },
+    { id: "finance", metrics: periods.flatMap(({ suffix, from }) => ["deposits", "withdrawals", "netCashFlow"].map(base =>
+      metric(base + suffix, 0, metricRoutes[base] + "?from=" + encodeURIComponent(from) + (base === "netCashFlow" ? "" : "&status=Completed")))) },
+    { id: "trading", metrics: [metric("tradingVolumeToday"), metric("openPositions"), metric("totalEquity", total, "/statistics/general"), metric("floatingPnl")] },
     { id: "operations", metrics: [metric("pendingVerifications"), metric("pendingWithdrawals"), metric("activeChats"), metric("riskAlerts")] }] };
   if (resource === "statistics") return { observedAt: now, from: query.get("from") ?? new Date(Date.now() - 30 * 86400000).toISOString(), to: query.get("to") ?? now,
     metrics: Object.keys(metricNames).map(id => metric(id, ["totalBalance", "totalEquity"].includes(id) ? total : id === "usersWithoutDeposit" ? clients.length : 0)),

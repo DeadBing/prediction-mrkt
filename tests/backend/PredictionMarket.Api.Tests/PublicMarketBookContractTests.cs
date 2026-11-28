@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using PredictionMarket.Domain.Branding;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Identity;
@@ -32,16 +33,27 @@ public sealed class PublicMarketBookContractTests
         var participantWallet = WalletAccount.CreateUser(user.Id, now);
         var blockedWallet = WalletAccount.CreateUser(blocked.Id, now);
         var mm = WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "MM", now);
-        db.AddRange(market, user, blocked, participantWallet, blockedWallet, mm);
+        var blockedLogin = User.RegisterExternal("login@example.test", "Blocked login", now);
+        var label = WhiteLabel.Create("other-brand", "Other", "brand.example.test", "ru", now);
+        var tenantClient = User.RegisterNew(Account.CreateExternal("tenant@example.test", now), label.Id, "tenant", "Tenant", now);
+        var loginWallet = WalletAccount.CreateUser(blockedLogin.Id, now);
+        var tenantWallet = WalletAccount.CreateUser(tenantClient.Id, now);
+        db.AddRange(market, user, blocked, participantWallet, blockedWallet, mm, label, tenantClient, blockedLogin, loginWallet, tenantWallet);
         db.Orders.AddRange(
             Order.Create(participantWallet.Id, market.Id, yes.Id, OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_900, 3, Guid.NewGuid(), 1, now),
             Order.Create(mm.Id, market.Id, yes.Id, OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.MarketMaker, 4_900, 10, Guid.NewGuid(), 2, now),
-            Order.Create(blockedWallet.Id, market.Id, yes.Id, OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_900, 4, Guid.NewGuid(), 3, now));
+            Order.Create(blockedWallet.Id, market.Id, yes.Id, OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_900, 4, Guid.NewGuid(), 3, now),
+            Order.Create(loginWallet.Id, market.Id, yes.Id, OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 6_000, 7, Guid.NewGuid(), 4, now),
+            Order.Create(tenantWallet.Id, market.Id, yes.Id, OrderSide.Sell, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_500, 2, Guid.NewGuid(), 5, now));
+        await db.SaveChangesAsync();
+        blockedLogin.Account!.Block(now);
+        label.Disable(now);
         await db.SaveChangesAsync();
         var response = await Endpoints.GetMarketBookAsync(market.Id, new DefaultHttpContext(), db, CancellationToken.None);
         var book = Assert.IsType<MarketBookResponse>(Assert.IsAssignableFrom<IValueHttpResult>(response).Value);
         var bid = Assert.Single(book.Outcomes[0].Bids);
-        Assert.Equal(17, bid.Quantity);
+        Assert.Equal(13, bid.Quantity);
+        Assert.Empty(book.Outcomes[0].Asks);
         Assert.Equal(expectedParticipantQuantity, bid.ParticipantQuantity);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(bid, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
         Assert.Equal(expectedParticipantQuantity, json.RootElement.GetProperty("participantQuantity").GetInt64());
@@ -62,13 +74,18 @@ public sealed class PublicMarketBookContractTests
         market.IncrementBookVersion(now);
         market.IncrementBookVersion(now);
 
-        var sellerId = Guid.NewGuid();
-        var buyerId = Guid.NewGuid();
+        var seller = User.RegisterExternal("seller@example.test", "Seller", now);
+        var buyer = User.RegisterExternal("buyer@example.test", "Buyer", now);
+        var sellerWallet = WalletAccount.CreateUser(seller.Id, now);
+        var buyerWallet = WalletAccount.CreateUser(buyer.Id, now);
+        db.AddRange(seller, buyer, sellerWallet, buyerWallet);
+        var sellerId = sellerWallet.Id;
+        var buyerId = buyerWallet.Id;
         var maker = Order.Create(sellerId, market.Id, yes.Id, OrderSide.Sell,
             OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_200, 100, Guid.NewGuid(), 1, now);
         var taker = Order.Create(buyerId, market.Id, yes.Id, OrderSide.Buy,
             OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_500, 100, Guid.NewGuid(), 2, now);
-        var secondBid = Order.Create(Guid.NewGuid(), market.Id, yes.Id, OrderSide.Buy,
+        var secondBid = Order.Create(buyerId, market.Id, yes.Id, OrderSide.Buy,
             OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_000, 7, Guid.NewGuid(), 3, now);
         var fills = Enumerable.Range(0, 55)
             .Select(index => Fill.Create(maker, taker, 1, now.AddSeconds(index)))

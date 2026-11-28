@@ -152,14 +152,19 @@ public sealed partial class PostgresTradingRaceTests
         if (database is null) return;
         var seed = await database.SeedMarketAsync();
         await using var db = database.CreateDbContext();
-        var placed = await Service(db).PlaceAsync(new(seed.FirstWalletId, seed.MarketId, seed.YesOutcomeId,
-            OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4000, 5, Guid.NewGuid()));
+        await using var oldWriter = TradingFeeTestModel.OpenPreReceiptWriter(db);
+        var command = new PlaceOrderCommand(seed.FirstWalletId, seed.MarketId, seed.YesOutcomeId,
+            OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4000, 5, Guid.NewGuid());
+        var placed = await Service(oldWriter).PlaceAsync(command);
         var held = (await db.Orders.AsNoTracking().SingleAsync(x => x.Id == placed.OrderId)).ReservedAtoms;
         var journalIds = await db.LedgerJournals.Select(x => x.Id).ToArrayAsync();
         await db.Database.MigrateAsync("20261021202516_AutomaticMarketMakerValuations");
         await db.Database.MigrateAsync(); db.ChangeTracker.Clear();
         var old = await db.Orders.SingleAsync(x => x.Id == placed.OrderId);
         Assert.Equal(held, old.ReservedAtoms); Assert.Null(old.FeeProfileId); Assert.Equal(OrderStatus.Open, old.Status);
+        Assert.Null(old.PlacementStatus);
+        var replay = await Service(db).PlaceAsync(command);
+        Assert.Equal((placed.OrderId, placed.Status, placed.RemainingQuantity), (replay.OrderId, replay.Status, replay.RemainingQuantity));
         Assert.Empty(await db.AutomaticTradingProfiles.ToArrayAsync());
         Assert.Equal(journalIds.Order(), (await db.LedgerJournals.Select(x => x.Id).ToArrayAsync()).Order());
         Assert.Equal(held, (await db.WalletAccounts.SingleAsync(x => x.Id == seed.FirstWalletId)).ReservedAtoms);

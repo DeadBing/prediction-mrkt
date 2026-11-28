@@ -6,6 +6,7 @@ using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Application.Automation;
 using PredictionMarket.Application.Trading;
 using PredictionMarket.Domain.Automation;
+using PredictionMarket.Domain.Branding;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Identity;
@@ -24,6 +25,51 @@ namespace PredictionMarket.Infrastructure.Tests;
 public sealed partial class PostgresTradingRaceTests
 {
     private static readonly DateTimeOffset Now = new(2026, 8, 12, 12, 0, 0, TimeSpan.Zero);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Order_replay_preserves_initial_taker_fills_after_later_execution_cancellation_hiding_and_stop(bool legacy)
+    {
+        await using var database = await RaceDatabase.TryCreateAsync(); if (database is null) return;
+        var seed = await database.SeedMarketAsync();
+        await using var db = database.CreateDbContext();
+        var service = Service(db);
+        var opposite = new PlaceOrderCommand(seed.SecondWalletId, seed.MarketId, seed.NoOutcomeId, OrderSide.Buy,
+            OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 5000, 1, Guid.NewGuid());
+        await service.PlaceAsync(opposite);
+        var command = opposite with { AccountId = seed.FirstWalletId, OutcomeId = seed.YesOutcomeId, Quantity = 4, ClientOrderId = Guid.NewGuid() };
+        await using var oldWriter = legacy ? TradingFeeTestModel.OpenPreReceiptWriter(db) : null;
+        var receipt = await (oldWriter is null ? service : Service(oldWriter)).PlaceAsync(command);
+        Assert.Equal(OrderStatus.PartiallyFilled, receipt.Status);
+        Assert.Equal(1, Assert.Single(receipt.Fills).Quantity);
+        // The legacy case cancels at the placement timestamp with no further fills.
+        if (!legacy)
+        {
+            await service.PlaceAsync(opposite with { ClientOrderId = Guid.NewGuid() });
+        }
+        await service.CancelAsync(command.AccountId, receipt.OrderId);
+        var market = await db.Markets.AsNoTracking().SingleAsync(x => x.Id == seed.MarketId);
+        var access = WhiteLabelEventAccess.Create(WhiteLabel.PlatformId, market.EventId, Now);
+        access.SetEnabledByTenant(false, Now);
+        db.Add(access); await db.SaveChangesAsync();
+        var unavailable = await Assert.ThrowsAsync<DomainException>(() => service.PlaceAsync(command with { ClientOrderId = Guid.NewGuid() }));
+        Assert.Equal("market_not_available", unavailable.Message);
+        var state = await db.PlatformSafetyStates.SingleAsync();
+        state.StopForReconciliationDrift(seed.MarketId, ["test stop"], Now); await db.SaveChangesAsync();
+        var totals = (await db.Fills.CountAsync(), await db.OutboxMessages.CountAsync(), await db.LedgerJournals.CountAsync());
+        var replay = await service.PlaceAsync(command with { ExpectedFeeProfileId = Guid.NewGuid(), ExpectedFeeProfileRevision = 123 });
+        Assert.Equal((receipt.OrderId, receipt.Status, receipt.FilledQuantity, receipt.RemainingQuantity, receipt.SelfTradePrevented),
+            (replay.OrderId, replay.Status, replay.FilledQuantity, replay.RemainingQuantity, replay.SelfTradePrevented));
+        Assert.Equal(receipt.Fills, replay.Fills);
+        Assert.Equal(totals, (await db.Fills.CountAsync(), await db.OutboxMessages.CountAsync(), await db.LedgerJournals.CountAsync()));
+        Assert.Equal(OrderStatus.Cancelled, (await db.Orders.AsNoTracking().SingleAsync(x => x.Id == receipt.OrderId)).Status);
+        if (!legacy)
+        {
+            var downgrade = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync("20261123142009_AuditFollowup"));
+            Assert.Contains("order placement receipts", downgrade.MessageText);
+        }
+    }
 
     [Fact]
     public async Task Previous_schema_upgrades_to_resolution_safety_workflow_with_operational_gate_seed()

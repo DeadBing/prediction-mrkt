@@ -3527,6 +3527,65 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.GroupResolutionReview", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ConfirmedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("FactsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("IncidentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ProposedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ProposedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("SourceUrl")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTimeOffset?>("SupersededAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConfirmedBy");
+
+                    b.HasIndex("EventId")
+                        .IsUnique()
+                        .HasFilter(" \"ConfirmedAt\" IS NULL AND \"SupersededAt\" IS NULL ");
+
+                    b.HasIndex("IncidentId");
+
+                    b.HasIndex("ProposedBy");
+
+                    b.ToTable("group_resolution_reviews", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_group_review_signatures", "(\"ConfirmedAt\" IS NULL AND \"ConfirmedBy\" IS NULL) OR (\"ConfirmedAt\" IS NOT NULL AND \"ConfirmedBy\" IS NOT NULL AND \"ConfirmedBy\" <> \"ProposedBy\" AND \"SupersededAt\" IS NULL)");
+                        });
+                });
+
             modelBuilder.Entity("PredictionMarket.Domain.Resolution.MarketDispute", b =>
                 {
                     b.Property<Guid>("Id")
@@ -4785,6 +4844,10 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("OutcomeId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("PlacementStatus")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
                     b.Property<long>("Quantity")
                         .HasColumnType("bigint");
 
@@ -5795,6 +5858,31 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.HasOne("PredictionMarket.Domain.Resolution.MarketDispute", null)
                         .WithOne("Decision")
                         .HasForeignKey("PredictionMarket.Domain.Resolution.DisputeDecision", "DisputeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.GroupResolutionReview", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Administration.AdminAccount", null)
+                        .WithMany()
+                        .HasForeignKey("ConfirmedBy")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PredictionMarket.Domain.Catalog.PredictionEvent", null)
+                        .WithMany()
+                        .HasForeignKey("EventId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PredictionMarket.Domain.Resolution.ResolutionIncident", null)
+                        .WithMany()
+                        .HasForeignKey("IncidentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PredictionMarket.Domain.Administration.AdminAccount", null)
+                        .WithMany()
+                        .HasForeignKey("ProposedBy")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

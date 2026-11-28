@@ -706,6 +706,7 @@ export const footballOddsDashboard: FootballOddsDashboard = {
   matches: [
     {
       id: "fb-bayern-dortmund-20260912",
+      awaitingConfirmation: true,
       provider: "oddsapi",
       externalEventId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01",
       sport: "soccer",

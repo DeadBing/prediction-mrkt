@@ -27,6 +27,8 @@ public sealed class Order
     public Guid ClientOrderId { get; private set; }
     public long BookSequence { get; private set; }
     public OrderStatus Status { get; private set; }
+    // Set once at the end of the placing command. Older writers leave it null.
+    public OrderStatus? PlacementStatus { get; private set; }
     public bool SelfTradePrevented { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
@@ -62,6 +64,11 @@ public sealed class Order
     }
     public long RemainingQuantity => Quantity - FilledQuantity;
     public bool IsOpen => Status is OrderStatus.Open or OrderStatus.PartiallyFilled;
+    public void RecordPlacementStatus()
+    {
+        if (PlacementStatus.HasValue) throw new DomainException("Order placement status is immutable.");
+        PlacementStatus = Status;
+    }
     // Detached economic simulation for atomic FOK planning; identities and immutable terms are preserved.
     public Order CopyForMatching() => (Order)MemberwiseClone();
 

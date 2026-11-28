@@ -1,6 +1,7 @@
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Trading;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Claims;
 
@@ -81,20 +82,21 @@ public static class Endpoints
         context.Response.Headers.CacheControl = "no-store";
         var userId = context.User.GetUserId();
         var accountId = await db.WalletAccounts.Where(x => x.OwnerUserId == userId).Select(x => x.Id).SingleAsync(ct);
-        // A white label that hides a market blocks new exposure there for its clients. Selling owned inventory and
-        // cancelling stay available, so hiding never traps a position (ADR 0004).
-        if (request.Side == OrderSide.Buy)
-        {
-            var whiteLabelId = await db.Users.Where(x => x.Id == userId).Select(x => x.WhiteLabelId).SingleAsync(ct);
-            if (!await WhiteLabelContext.IsMarketVisibleAsync(db, whiteLabelId, request.MarketId, ct))
-                return Results.Conflict(new { error = "market_not_available" });
-        }
         var source = request.TimeInForce == OrderTimeInForce.ImmediateOrCancel ? OrderSource.Quick : OrderSource.Limit;
         var command = new PlaceOrderCommand(accountId, request.MarketId, request.OutcomeId,
             request.Side, request.TimeInForce, source, request.LimitPriceAtoms, request.Quantity, request.ClientOrderId,
             request.ExpectedFeeProfileId, request.ExpectedFeeProfileRevision);
         if (!preview) return Results.Ok(await commands.PlaceAsync(command, ct));
-        if (!db.Database.IsRelational()) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        if (!db.Database.IsRelational())
+        {
+            if (request.Side == OrderSide.Buy)
+            {
+                var label = await db.Users.Where(x => x.Id == userId).Select(x => x.WhiteLabelId).SingleAsync(ct);
+                if (!await WhiteLabelContext.IsMarketVisibleAsync(db, label, request.MarketId, ct))
+                    return Results.Conflict(new { error = "market_not_available" });
+            }
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
         var estimate = await estimates.PreviewAsync(command, ct);
         return Results.Ok(new OrderExecutionEstimate(estimate.FilledQuantity, estimate.Fills.Sum(f => f.GrossAtoms),
             estimate.Fills.Sum(f => f.FeeAtoms)));
@@ -122,14 +124,14 @@ public static class Endpoints
             .OrderBy(x => x.SortOrder)
             .ToListAsync(ct);
         var supportsParticipantMint = MarketConstants.SupportsParticipantMint(market.Template, outcomes.Count);
-        var orders = await db.Orders.AsNoTracking()
-            .Where(x => x.MarketId == marketId && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
-            .Select(x => new
+        var orders = await (from x in db.Orders.AsNoTracking()
+            join wallet in TradingEligibility.TradableWallets(db) on x.AccountId equals wallet.Id
+            where x.MarketId == marketId && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled)
+            select new
             {
                 x.OutcomeId, x.Side, x.LimitPriceAtoms, Remaining = x.Quantity - x.FilledQuantity,
                 Participant = supportsParticipantMint && x.Source != OrderSource.MarketMaker &&
-                    db.WalletAccounts.Any(account => account.Id == x.AccountId && account.Kind == WalletAccountKind.User &&
-                        db.Users.Any(user => user.Id == account.OwnerUserId && !user.IsBlocked))
+                    wallet.Kind == WalletAccountKind.User && wallet.OwnerUserId.HasValue
             })
             .ToListAsync(ct);
         var recentTrades = await db.Fills.AsNoTracking()

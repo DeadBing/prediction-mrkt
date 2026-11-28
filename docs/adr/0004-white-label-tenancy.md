@@ -169,3 +169,5 @@ After every API and worker binary runs this release:
 
 - drop `users.PasswordHash`, and `Role`/`IsSuperAdmin` once legacy statistics no longer read them;
 - decide whether `support_messages` gets an explicit operator-author column with its own foreign key.
+
+The admin brand selector returns the brand name, ID, platform flag and deactivation flag within the administrator’s tenant scope. A platform Market Manager can select a brand for catalog visibility using this selector. Staff administration and its detailed brand list retain their own permissions.

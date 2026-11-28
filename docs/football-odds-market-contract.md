@@ -163,3 +163,5 @@ At minimum, preserve these suites when changing this contract:
 - schema shape on real PostgreSQL, upgrade from the previous schema with existing market rows, unique identity, enum round-trip, concurrent sync, concurrent score persistence, concurrent stall versus resolve, official-protocol reviews racing behind a held lock, real participant payouts after the challenge, fixture-first group close, and fail-closed rollback: `PostgresFootballOddsSchemaTests` with `ConnectionStrings__Postgres` set.
 
 New time behavior requires tests immediately before, exactly at, and immediately after the boundary.
+
+The Jobs screen lists linked fixtures awaiting a protocol in kickoff order, including old stalled fixtures. A separate view lists second signatures on official protocols and revisions. Each view shows its total, the elapsed hours since expected resolution and links to the fixture markets, with pagination after filtering.

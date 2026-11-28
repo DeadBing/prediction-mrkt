@@ -536,6 +536,9 @@ public static class AdminReadEndpoints
     private static async Task<IResult> GetFootballOddsAsync(
         string? status,
         int? limit,
+        int? offset,
+        bool? protocolQueue,
+        bool? awaitingConfirmation,
         PredictionMarketDbContext db,
         CancellationToken ct)
     {
@@ -547,7 +550,8 @@ public static class AdminReadEndpoints
             statusFilter = parsed;
         }
 
-        return Results.Ok(await LoadFootballOddsAsync(db, statusFilter, Math.Clamp(limit ?? 100, 1, 500), ct));
+        return Results.Ok(await LoadFootballOddsAsync(db, statusFilter, Math.Clamp(limit ?? 100, 1, 500), ct,
+            protocolQueue == true, Math.Max(0, offset ?? 0), awaitingConfirmation));
     }
 
     private static async Task<IResult> GetNaturalEarthquakesAsync(
@@ -813,12 +817,18 @@ public static class AdminReadEndpoints
                               link.MarketId,
                               Variant = link.Variant.ToString(),
                               link.ResolutionId,
+                              Review = db.Set<ResolutionCorrection>().Where(c => c.MarketId == link.MarketId &&
+                                  c.Status == ResolutionCorrectionStatus.Confirmed).OrderByDescending(c => c.RevisionNumber)
+                                  .Select(c => c.EvidenceJson).FirstOrDefault(),
                               market.Slug,
                               market.Title,
                               Status = market.Status.ToString(),
                               market.ClosesAt,
                               market.ExpectedResolutionAt
                           }).ToListAsync(ct);
+
+        var reviewed = releases.ToDictionary(r => r.Id, r => ReviewedEconomicActual.FromCorrection(
+            links.FirstOrDefault(l => l.ReleaseId == r.Id && l.Review != null)?.Review, r.ActualValueRaw));
 
         var syncStates = await db.EconomicCalendarSyncStates.AsNoTracking()
             .Select(x => new { x.Provider, x.CompletedEpoch, x.LastRunAt, x.LastSuccessAt, x.Attempts, x.LastError })
@@ -842,18 +852,18 @@ public static class AdminReadEndpoints
                 release.ForecastValueNum,
                 release.PreviousValueRaw,
                 release.PreviousValueNum,
-                release.ActualValueRaw,
-                release.ActualValueNum,
+                ActualValueRaw = reviewed[release.Id]?.Raw ?? release.ActualValueRaw,
+                ActualValueNum = reviewed[release.Id]?.Value ?? release.ActualValueNum,
                 release.ObservedPreviousValueRaw,
                 release.ObservedPreviousValueNum,
                 release.Status,
-                release.Result,
+                Result = reviewed[release.Id]?.Direction.ToString() ?? release.Result,
                 release.EpsilonUsed,
                 release.SkipReason,
                 release.ProviderDriftNote,
                 release.PredictionEventId,
-                release.SourceUrl,
-                release.VerificationSourceUrl,
+                SourceUrl = reviewed[release.Id]?.SourceUrl ?? release.SourceUrl,
+                VerificationSourceUrl = reviewed[release.Id] is null ? release.VerificationSourceUrl : null,
                 release.MarketsCreatedAt,
                 release.ActualObservedAt,
                 release.ResolvedAt,
@@ -883,13 +893,28 @@ public static class AdminReadEndpoints
         PredictionMarketDbContext db,
         FootballMatchStatus? statusFilter,
         int limit,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool protocolQueue = false,
+        int offset = 0,
+        bool? awaitingConfirmation = null)
     {
         var query = db.FootballMatches.AsNoTracking();
         if (statusFilter.HasValue) query = query.Where(match => match.Status == statusFilter.Value);
-        var matches = await query.OrderByDescending(match => match.UpdatedAt).ThenBy(match => match.Id)
-            .Take(limit).ToListAsync(ct);
+        var unsigned = db.Set<FootballProtocol>().Where(p => p.SupersededAt == null && p.ConfirmedAt == null).Select(p => p.MatchId)
+            .Union(db.Set<FootballProtocolRevision>().Where(p => p.SupersededAt == null && p.ConfirmedAt == null).Select(p => p.MatchId));
+        if (protocolQueue)
+        {
+            query = query.Where(match => (match.Status == FootballMatchStatus.AwaitingScore ||
+                match.Status == FootballMatchStatus.Stalled || unsigned.Contains(match.Id))
+                && db.FootballMatchMarkets.Any(link => link.MatchId == match.Id));
+            if (awaitingConfirmation.HasValue)
+                query = query.Where(match => unsigned.Contains(match.Id) == awaitingConfirmation.Value);
+        }
+        var ordered = protocolQueue ? query.OrderBy(match => match.CommenceTime) : query.OrderByDescending(match => match.UpdatedAt);
+        int? queueTotal = protocolQueue ? await query.CountAsync(ct) : null;
+        var matches = await ordered.ThenBy(match => match.Id).Skip(offset).Take(limit).ToListAsync(ct);
         var matchIds = matches.Select(match => match.Id).ToArray();
+        var pendingProposals = await unsigned.Where(id => matchIds.Contains(id)).ToListAsync(ct);
         var links = await (from link in db.FootballMatchMarkets.AsNoTracking()
                            join market in db.Markets.AsNoTracking() on link.MarketId equals market.Id
                            where matchIds.Contains(link.MatchId)
@@ -941,8 +966,10 @@ public static class AdminReadEndpoints
                 state.UpdatedAt
             }),
             Credits = latestCredits,
+            QueueTotal = queueTotal,
             Matches = matches.Select(match => new
             {
+                AwaitingConfirmation = pendingProposals.Contains(match.Id),
                 match.Id,
                 match.Provider,
                 match.ExternalEventId,

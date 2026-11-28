@@ -484,7 +484,7 @@ export function naturalConditionMetBadge(
   facts: NaturalEarthquakeFacts | null | undefined,
   locale: NaturalLocale,
 ): string | null {
-  if (!facts?.conditionMetAt) return null;
+  if (!facts?.conditionMetAt || facts.result !== null) return null;
   return locale === "en" ? "Condition already met" : "Условие уже выполнено";
 }
 
@@ -493,7 +493,7 @@ export function naturalConditionMetNote(
   facts: NaturalEarthquakeFacts | null | undefined,
   locale: NaturalLocale,
 ): string | null {
-  if (!facts?.conditionMetAt) return null;
+  if (!facts?.conditionMetAt || facts.result !== null) return null;
   const at = formatNaturalInstant(facts.conditionMetAt, locale);
   return locale === "en"
     ? `The Yes answer was determined on ${at}: the market is not settled yet, and the payout follows the final full-period check.`

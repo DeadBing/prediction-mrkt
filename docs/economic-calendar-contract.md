@@ -120,15 +120,9 @@ The generic admin market-creation route refuses the `EconomicRelease` template w
 `409 economic_release_automation_only`. Only calendar automation may create it together with the release, event, all
 three variants and their links; a manually created orphan template market is invalid.
 
-Dispute handling is currently a fail-closed containment, not a complete group-correction workflow. A pending or accepted
-dispute, open resolution incident, or proposed correction attached to any one variant blocks both batch eligibility and
-direct settlement for all three variants. Dispute submission/decision and settlement lock the release row, its variant
-links, and then every sibling through the established market lock in ascending market-id order, so a sibling payout
-cannot commit concurrently with a dispute. After acquiring that scope, dispute submission rechecks that every sibling is
-still `Resolving`; if a sibling payout won the lock and committed first, the later dispute is rejected without reserving a
-bond or persisting a dispute. This prevents partial-payout/disputable-sibling state but cannot restore an accepted release
-as one unit: production activation remains blocked until atomic three-market correction/reaffirmation can resolve the
-group and its disputes/incidents together.
+A pending or accepted dispute, open incident, or proposed correction on any sibling blocks settlement for the group. Submission, decision and settlement lock the release, its links and all three markets in market-id order. A new dispute requires every sibling to still be resolving.
+
+An accepted dispute opens the group review in the admin monitor of each sibling. The proposer enters the verified official actual as a decimal string in the published units, a public HTTPS publication URL and a reason. The second active platform administrator confirms the saved proposal, including the frozen previous value, epsilon, release identity, all open incidents, blocking disputes and bond states, and the active revision chain. A changed snapshot requires a new proposal. The service derives exactly one winning variant, appends a correction or reaffirmation to each market and closes related disputes and incidents in the same transaction. Unpaid siblings receive a fresh challenge window. For a terminal payout the shared compensation service credits only the positive outstanding entitlement from Treasury. Insufficient funds or safe-stop leaves all siblings untouched. The original release and baseline evidence stay available for audit. The public and admin read models report the effective actual and direction from the confirmed revision.
 
 The three markets live under one `PredictionEvent` whose `Grouping` is `MutuallyExclusive` and whose `SeriesKey` is `econ:{provider}:{country}:{indicator}`. That declaration is what makes the release browsable as one grouped event; the series key is what relates this occurrence to earlier readings of the same indicator, because the provider's release id is unique per occurrence. A canonical key over the event's 200-character persistence limit is shortened to fit and receives a 16-hex-character SHA-256 suffix computed from the complete canonical key. Existing shorter identities are unchanged, and long indicators with the same visible prefix remain distinct.
 

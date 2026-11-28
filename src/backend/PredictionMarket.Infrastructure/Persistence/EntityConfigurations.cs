@@ -324,6 +324,7 @@ internal sealed class OrderConfiguration : IEntityTypeConfiguration<Order>
         });
         b.HasKey(x => x.Id); b.Property(x => x.Side).HasConversion<string>().HasMaxLength(10); b.Property(x => x.TimeInForce).HasConversion<string>().HasMaxLength(30);
         b.Property(x => x.Source).HasConversion<string>().HasMaxLength(20); b.Property(x => x.Status).HasConversion<string>().HasMaxLength(30);
+        b.Property(x => x.PlacementStatus).HasConversion<string>().HasMaxLength(30);
         b.Property(x => x.FeeModel).HasConversion<string>().HasMaxLength(30);
         b.Property(x => x.SnapshotTakerFeeRate).HasPrecision(7, 6); b.Property(x => x.SnapshotMakerFeeRate).HasPrecision(7, 6);
         b.HasOne<TradingFeeProfile>().WithMany().HasForeignKey(x => x.FeeProfileId).OnDelete(DeleteBehavior.Restrict);

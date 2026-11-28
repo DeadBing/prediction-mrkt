@@ -5,11 +5,12 @@ import { useRouter } from "next/navigation";
 import { useAutomaticOrderPreview } from "./use-automatic-order-preview";
 import { useSitePath } from "@/components/site-link";
 import { ArrowDown, ArrowUp, Check, ChevronDown, Info, Minus, Plus, Radio, RotateCcw, Zap } from "lucide-react";
-import { BrowserApiError, getAccountPositionCosts, placeOrder, type PlaceOrderInput } from "@/lib/browser-api";
+import { BrowserApiError, getAccountPositionCosts, getCsrfToken, getCurrentUser, placeOrder, type PlaceOrderInput } from "@/lib/browser-api";
+import { forgetPendingOrder, readPendingOrder, savePendingOrder, type PendingOrder } from "@/lib/order-recovery";
 import { formatAtomAmount, formatContractPrice, formatProbability } from "@/lib/format";
 import { buyReserveAtoms, currentPositionCostAtoms, estimateFeeExecution, maximumTradingFeeAtoms, limitPriceFeeAtoms, quantityWithinBuyBudget, type PositionCostQuote } from "@/lib/trading-fees";
 import { useMarketRealtime, usePrivateRealtime, type RealtimeConnectionState } from "@/lib/realtime";
-import { sessionChangedEvent } from "@/lib/brand";
+import { sessionChangedEvent, subscribeSessionChanges } from "@/lib/brand";
 import type { MarketDetail, MarketStatus, OrderSide, OrderTimeInForce, Outcome, TradingFeeProfile } from "@/lib/types";
 import { executableBookForOutcome, type ExecutableBook, marketAcceptsOrders, quickOrderHasNoFill, initialOutcomeId as resolveInitialOutcomeId } from "@/lib/market-trading";
 import { shouldShowConfirmedOutcomePresentation } from "@/lib/settled-display";
@@ -182,7 +183,22 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
   }, []);
   usePrivateRealtime(liveMode && side === "sell", refreshPositionCost);
   const pendingRef = useRef(false);
-  const [retryIntent, setRetryIntent] = useState<{ fingerprint: string; clientOrderId: string } | null>(null);
+  const [retryIntent, setRetryIntent] = useState<PendingOrder | null>(null);
+  useEffect(() => {
+    if (!liveMode) return;
+    let generation = 0;
+    function restoreIntent() {
+      const current = ++generation;
+      void getCurrentUser().then(user => {
+        if (current === generation && !pendingRef.current) setRetryIntent(readPendingOrder(user.walletId, marketId));
+      }).catch(() => {
+        if (current === generation && !pendingRef.current) setRetryIntent(null);
+      });
+    }
+    restoreIntent();
+    const unsubscribe = subscribeSessionChanges(restoreIntent, true);
+    return () => { generation++; unsubscribe(); };
+  }, [marketId, liveMode]);
   const bestAsk = book.asks[0]?.price;
   const bestBid = book.bids[0]?.price;
   const smartPriceAtoms = smartMmQuote?.yesOutcomeId === outcome.id ? smartMmQuote.yesMarginalPriceAtoms :
@@ -208,10 +224,7 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
   const tif = mode === "quick" ? "IOC" : timeInForce;
   const profileId = tradingFees?.profileId;
   const revision = tradingFees?.revision;
-  const fingerprint = [marketId, outcome.id, side, tif, submitPriceAtoms, submitQuantity, profileId, revision].join(":");
-  const retrying = retryIntent?.fingerprint === fingerprint;
-  const replayAutomatic = automaticPreview && retrying;
-  const previewInput: PlaceOrderInput | null = automaticPreview && !ruleError && submitPrice !== undefined && submitQuantity > 0 && profileId
+  const previewInput: PlaceOrderInput | null = automaticPreview && !retryIntent && !ruleError && submitPrice !== undefined && submitQuantity > 0 && profileId
     ? { marketId, outcomeId: outcome.id, side, timeInForce: tif, priceVusd: submitPrice, quantity: submitQuantity,
         expectedFeeProfileId: profileId, expectedFeeProfileRevision: revision } : null;
   const preview = useAutomaticOrderPreview(previewInput, [bookSequence, smartMmQuote?.updatedAt, positionRevision].join("/"));
@@ -287,8 +300,8 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
       setNotice(t(`Допустимая стоимость заявки: ${rules.minimumOrderAtoms / 10_000}–${maximumOrderVusd} VUSD; шаг цены ${tick} VUSD.`, `Order value must be ${rules.minimumOrderAtoms / 10_000}–${maximumOrderVusd} VUSD; price tick ${tick} VUSD.`));
       return;
     }
-    if (!retrying && automaticPreview && !estimate) return;
-    if (!replayAutomatic && mode === "quick" && quickOrderHasNoFill(execution.filledQuantity, submitQuantity)) {
+    if (automaticPreview && !estimate) return;
+    if (mode === "quick" && quickOrderHasNoFill(execution.filledQuantity, submitQuantity)) {
       setNoticeTone("error");
       setNotice(side === "buy" ? t("Сейчас нет заявок на продажу в выбранном диапазоне цены.", "There are no sell orders in the selected price range.") : t("Сейчас нет заявок на покупку в выбранном диапазоне цены.", "There are no buy orders in the selected price range."));
       return;
@@ -304,22 +317,31 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
       return;
     }
 
-    const clientOrderId = retrying ? retryIntent.clientOrderId : crypto.randomUUID();
-    setRetryIntent({ fingerprint, clientOrderId });
+    await sendOrder({ marketId, outcomeId: outcome.id, side, timeInForce: tif,
+      priceVusd: submitPrice, quantity: submitQuantity, expectedFeeProfileId: tradingFees.profileId,
+      expectedFeeProfileRevision: tradingFees.revision });
+  }
+
+  async function sendOrder(input: PlaceOrderInput) {
+    if (pendingRef.current) return;
     pendingRef.current = true;
     setPending(true);
+    let command: PendingOrder | null = null;
     try {
-      const result = await placeOrder({
-        marketId,
-        outcomeId: outcome.id,
-        side,
-        timeInForce: tif,
-        priceVusd: submitPrice,
-        quantity: submitQuantity,
-        clientOrderId,
-        expectedFeeProfileId: tradingFees.profileId,
-        expectedFeeProfileRevision: tradingFees.revision,
-      });
+      // Obtain the identity-bound token before reading the wallet. A subsequent
+      // account switch cannot submit this wallet's command with the new identity.
+      const csrf = await getCsrfToken();
+      const { walletId } = await getCurrentUser();
+      const saved = readPendingOrder(walletId, marketId);
+      if (saved?.clientOrderId !== input.clientOrderId) {
+        setRetryIntent(saved);
+        return;
+      }
+      command = saved ?? { ...input, walletId, clientOrderId: crypto.randomUUID() };
+      savePendingOrder(command);
+      const result = await placeOrder(command, csrf);
+      if (!result?.orderId) throw new Error("Missing order receipt");
+      forgetPendingOrder(command);
       setRetryIntent(null);
       setNoticeTone(result.filledQuantity > 0 ? "success" : "neutral");
       if (result.selfTradePrevented) {
@@ -341,21 +363,43 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
       refreshPositionCost();
     } catch (error) {
       setNoticeTone("error");
-      if (error instanceof BrowserApiError && error.status === 401) {
+      const rejected = error instanceof BrowserApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
+      if (command && rejected && !input.clientOrderId) {
+        forgetPendingOrder(command);
         setRetryIntent(null);
+      } else if (command) setRetryIntent(command);
+      if (error instanceof BrowserApiError && error.status === 401) {
         setNotice(t("Для размещения заявки нужно войти в аккаунт.", "Sign in to place an order."));
         router.push(sitePath("/login"));
       } else if (error instanceof BrowserApiError) {
-        if (error.status >= 400 && error.status < 500) setRetryIntent(null);
         setNotice(error.message);
         if (error.code === "trading_fee_profile_changed") router.refresh();
       } else {
-        setNotice(t("Статус заявки не удалось подтвердить. Проверьте портфель или повторите ту же заявку: будет использован прежний идентификатор, поэтому дубликат не создастся.", "The order status could not be confirmed. Check your portfolio or retry the same order; the previous identifier will be reused, so no duplicate will be created."));
+        setNotice(command ? "" : t("Не удалось получить данные сессии. Попробуйте ещё раз.", "Could not load your session. Please try again."));
       }
     } finally {
       pendingRef.current = false;
       setPending(false);
     }
+  }
+
+  if (retryIntent) {
+    const label = outcomes.find(item => item.id === retryIntent.outcomeId)?.shortLabel ?? retryIntent.outcomeId;
+    return <aside className="ticket" aria-labelledby="ticket-title">
+      <h2 id="ticket-title">{t("Статус заявки не подтверждён", "Order status could not be confirmed")}</h2>
+      <p>{retryIntent.side === "buy" ? t("Покупка", "Buy") : t("Продажа", "Sell")} · {label} · {retryIntent.quantity} × {formatContractPrice(retryIntent.priceVusd, locale)} · {retryIntent.timeInForce}</p>
+      <p>{t("Повтор отправит первоначальную заявку с той же ценой, количеством и идентификатором.", "Retry sends the original order with the same price, quantity and identifier.")}</p>
+      <button type="button" className="button ticket-submit" disabled={pending} onClick={() => void sendOrder(retryIntent)}>
+        {pending ? t("Ждём подтверждение…", "Waiting for confirmation…") : t("Повторить исходную заявку", "Retry original order")}
+      </button>
+      <p><a href={sitePath("/portfolio")}>{t("Проверить портфель", "Check portfolio")}</a></p>
+      <button type="button" className="button" disabled={pending} onClick={() => {
+        forgetPendingOrder(retryIntent);
+        setRetryIntent(null);
+        setNotice("");
+      }}>{t("Начать отдельную заявку", "Start a separate order")}</button>
+      {notice && <p role="status">{notice}</p>}
+    </aside>;
   }
 
   return (
@@ -477,7 +521,7 @@ function OrderTicket({ outcome, marketId, book, tradingFees, marketRules, smartM
 
       {ruleError && submitPrice !== undefined && <p className="ticket-limit-warning" role="alert">{t(`Стоимость заявки: от ${rules.minimumOrderAtoms / 10_000} до ${maximumOrderVusd} VUSD. Шаг цены: ${tick} VUSD.`, `Order value: ${rules.minimumOrderAtoms / 10_000} to ${maximumOrderVusd} VUSD. Price tick: ${tick} VUSD.`)}</p>}
 
-      <button type="button" className={`button ticket-submit ${side}`} onClick={() => void submitOrder()} disabled={pending || !tradingFees || submitPrice === undefined || submitQuantity <= 0 || ruleError !== null || (!replayAutomatic && ((automaticPreview && !estimate) || (mode === "quick" && quickOrderHasNoFill(execution.filledQuantity, submitQuantity))))}>
+      <button type="button" className={`button ticket-submit ${side}`} onClick={() => void submitOrder()} disabled={pending || !tradingFees || submitPrice === undefined || submitQuantity <= 0 || ruleError !== null || (automaticPreview && !estimate) || (mode === "quick" && quickOrderHasNoFill(execution.filledQuantity, submitQuantity))}>
         {side === "buy" ? <ArrowUp size={18} /> : <ArrowDown size={18} />}
         {pending ? t("Ждём подтверждение…", "Waiting for confirmation…") : mode === "quick" ? side === "buy" ? t("Купить по доступной цене", "Buy at available price") : t("Продать по доступной цене", "Sell at available price") : side === "buy" ? t("Разместить заявку на покупку", "Place buy order") : t("Разместить заявку на продажу", "Place sell order")}
       </button>

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Infrastructure.Persistence;
 
@@ -6,6 +7,20 @@ namespace PredictionMarket.Infrastructure.Tests;
 
 internal static class TradingFeeTestModel
 {
+    // The previous API wrote orders without the nullable placement status during a rolling upgrade.
+    public static PredictionMarketDbContext OpenPreReceiptWriter(PredictionMarketDbContext db) =>
+        new(new DbContextOptionsBuilder<PredictionMarketDbContext>().UseNpgsql(db.Database.GetConnectionString())
+            .ReplaceService<IModelCustomizer, PreReceiptModel>().Options);
+
+    private sealed class PreReceiptModel(ModelCustomizerDependencies dependencies) : ModelCustomizer(dependencies)
+    {
+        public override void Customize(ModelBuilder modelBuilder, DbContext context)
+        {
+            base.Customize(modelBuilder, context);
+            modelBuilder.Entity<Order>().Ignore(x => x.PlacementStatus);
+        }
+    }
+
     public static async Task UseZeroFeesAsync(PredictionMarketDbContext db, DateTimeOffset now)
     {
         // Historical matching/lock tests explicitly retain their zero-fee economic fixtures.
@@ -23,6 +38,7 @@ internal static class TradingFeeTestModel
     {
         model.Ignore<TradingFeeProfile>(); model.Ignore<TradingFeeSettings>(); model.Ignore<TradingFeeCategorySettings>();
         model.Entity<Order>().Ignore(x => x.ReservedAtoms);
+        model.Entity<Order>().Ignore(x => x.PlacementStatus);
         model.Entity<Order>().Ignore(x => x.FeeProfileId); model.Entity<Order>().Ignore(x => x.FeeProfileRevision);
         model.Entity<Order>().Ignore(x => x.FeeModel); model.Entity<Order>().Ignore(x => x.SnapshotTakerFeeRate);
         model.Entity<Order>().Ignore(x => x.SnapshotMakerFeeRate);

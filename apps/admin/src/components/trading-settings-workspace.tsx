@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAdminI18n } from "@/i18n/provider";
 import * as liveSettings from "@/lib/admin-client-api";
-import { AdminClientApiError, type WhiteLabelOption,
+import { AdminClientApiError, type WhiteLabelSelectorOption,
   type CatalogAccessChange, type CatalogAccessSnapshot } from "@/lib/admin-client-api";
 import { createDemoSettings, type DemoSettingsSeed, type SettingsApi } from "@/lib/admin-settings-demo";
 import { useAdminSession } from "./admin-shell";
@@ -20,18 +20,21 @@ export function TradingSettingsWorkspace({ demo }: { demo?: DemoSettingsSeed }) 
   const { t } = useAdminI18n();
   const session = useAdminSession();
   const isPlatform = session?.isPlatform === true;
-  const [whiteLabels, setWhiteLabels] = useState<WhiteLabelOption[]>([]);
+  const [whiteLabels, setWhiteLabels] = useState<WhiteLabelSelectorOption[]>([]);
+  const [selectorError, setSelectorError] = useState(false);
+  const [selectorAttempt, setSelectorAttempt] = useState(0);
   const [whiteLabelId, setWhiteLabelId] = useState<string>(isPlatform ? "" : session?.whiteLabelId ?? "");
   useEffect(() => {
     if (!isPlatform) return;
     let cancelled = false;
-    void api.getWhiteLabelOptions().then((options) => {
+    void api.getWhiteLabelSelector().then((options) => {
       if (cancelled) return;
       setWhiteLabels(options);
+      setSelectorError(false);
       setWhiteLabelId((current) => current || options.find((option) => !option.isPlatform)?.id || options[0]?.id || "");
-    }).catch(() => undefined);
+    }).catch(() => { if (!cancelled) setSelectorError(true); });
     return () => { cancelled = true; };
-  }, [api, isPlatform]);
+  }, [api, isPlatform, selectorAttempt]);
 
   return (
     <div className="page-stack">
@@ -45,6 +48,7 @@ export function TradingSettingsWorkspace({ demo }: { demo?: DemoSettingsSeed }) 
 
       {isPlatform ? (
         <section className="panel">
+          {selectorError && <p role="alert">{t("Не удалось загрузить список брендов.")} <button type="button" onClick={() => setSelectorAttempt(value => value + 1)}>{t("Повторить")}</button></p>}
           <label className="ops-field"><span>{t("White Label")}</span>
             <select value={whiteLabelId} onChange={(event) => setWhiteLabelId(event.target.value)} aria-label={t("White Label")}>
               {whiteLabels.map((option) => <option key={option.id} value={option.id}>{option.name}{option.isPlatform ? ` · ${t("платформа")}` : ""}</option>)}

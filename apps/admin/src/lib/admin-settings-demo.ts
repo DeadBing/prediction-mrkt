@@ -1,7 +1,7 @@
 import type * as api from "./admin-client-api";
 import { AdminClientApiError } from "./admin-client-api";
 
-export type SettingsApi = Pick<typeof api, "getWhiteLabelOptions" | "getAdministrators" | "getAdminRoles" |
+export type SettingsApi = Pick<typeof api, "getWhiteLabelOptions" | "getWhiteLabelSelector" | "getAdministrators" | "getAdminRoles" |
   "getAdminPermissions" | "createAdministrator" | "updateAdministrator" | "resetAdministratorPassword" |
   "createAdminRole" | "updateAdminRole" | "deleteAdminRole" | "getCatalogAccess" | "setCategoryAccess" | "setEventAccess" | "setMarketsEnabled">;
 
@@ -37,6 +37,7 @@ export function createDemoSettings(seed: DemoSettingsSeed): SettingsApi {
   }
   return {
     async getWhiteLabelOptions() { return seed.brands; },
+    async getWhiteLabelSelector() { return seed.brands.map(({ id, name, isPlatform, deactivated }) => ({ id, name, isPlatform, deactivated })); },
     async getAdministrators(id) { return structuredClone([...admins.values()].filter(row => !id || row.whiteLabelId === id)); },
     async getAdminRoles(id) { return structuredClone([...roles.values()].filter(row => row.isSystem || !id || row.whiteLabelId === id)); },
     async getAdminPermissions() { return [{ key: "markets.read", section: "markets", nameRu: "Просмотр рынков", nameEn: "View markets", platformOnly: false }]; },

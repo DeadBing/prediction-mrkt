@@ -12,6 +12,28 @@ namespace PredictionMarket.Infrastructure.Tests;
 public sealed partial class PostgresTradingRaceTests
 {
     [Fact]
+    public async Task Classic_monitor_includes_loss_on_third_outcome_in_worst_company_scenario()
+    {
+        await using var database = await RaceDatabase.TryCreateAsync(); if (database is null) return;
+        var clock = new MutableTimeProvider(Now);
+        var seed = await SeedMakerAsync(database, clock, outcomeCount: 3);
+        await using var db = database.CreateDbContext();
+        var placed = await Maker(db, clock).ConfigureMarketAsync(seed.MarketId, MakerSettings(seed.AccountId), seed.AdminId);
+        Assert.True(placed.Refreshed, placed.Error);
+        var third = await db.Outcomes.Where(x => x.MarketId == seed.MarketId && x.SortOrder == 2).Select(x => x.Id).SingleAsync();
+        var ask = await db.Orders.Where(x => x.AccountId == seed.AccountId && x.OutcomeId == third && x.Side == OrderSide.Sell &&
+            x.Status == OrderStatus.Open).MinAsync(x => x.LimitPriceAtoms);
+        var commands = new EfOrderCommandService(db, new(), clock, MakerRuntime);
+        var bought = await commands.PlaceAsync(SmartBuy(seed, 1) with { OutcomeId = third, LimitPriceAtoms = ask });
+        Assert.Equal(1, bought.FilledQuantity);
+        var controls = new EfAutomaticTradingControlService(db, commands, MakerRuntime, clock);
+        var view = (await controls.GetAsync(seed.AdminId)).Markets.Single(m => m.MarketId == seed.MarketId);
+        Assert.Equal(ask, view.ResultYesAtoms);
+        Assert.Equal(ask, view.ResultNoAtoms);
+        Assert.Equal(ask - MarketConstants.PayoutAtoms, view.WorstCaseCompanyPnlAtoms);
+    }
+
+    [Fact]
     public async Task Classic_zero_category_stop_limit_disables_only_the_category()
     {
         await using var database = await RaceDatabase.TryCreateAsync(); if (database is null) return;

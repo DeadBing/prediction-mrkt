@@ -15,6 +15,7 @@ using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Persistence;
 using PredictionMarket.Infrastructure.Trading;
+using PredictionMarket.Infrastructure.Resolution;
 
 namespace PredictionMarket.Infrastructure.Tests;
 
@@ -913,6 +914,34 @@ public sealed class NaturalEarthquakeAutomationTests
         Assert.Null(occurrence.MagnitudeResult);
         Assert.Contains("contradicts a published determination", occurrence.LastError, StringComparison.Ordinal);
         Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
+        var proposer = await db.AdminAccounts.Select(a => a.Id).SingleAsync();
+        var confirmer = TestAdmins.Platform("second@premarex.test", "Reviewer", clock.GetUtcNow());
+        db.Add(confirmer);
+        await db.SaveChangesAsync();
+        var marketId = await db.NaturalEarthquakeMarkets.Where(l => l.OccurrenceId == occurrence.Id).Select(l => l.MarketId).FirstAsync();
+        var reviews = new EfGroupResolutionReviewService(db, CreateService(db, catalogue, clock), clock);
+        Assert.True((await reviews.GetAsync(marketId, default))!.CanPropose);
+        var request = new GroupReviewRequest("Withdrawn trigger verified against the complete catalogue");
+        var id = await reviews.ProposeAsync(marketId, request, proposer, default);
+        Assert.Equal(id, await reviews.ProposeAsync(marketId, request, proposer, default));
+        Assert.Equal("second_admin_required", (await Assert.ThrowsAsync<DomainException>(() =>
+            reviews.ConfirmAsync(marketId, id, proposer, default))).Message);
+        catalogue.Readings = [.. history, Quake("updated", 4m, PeriodStart.AddDays(8), JapanLatitude, JapanLongitude)];
+        Assert.Equal("group_review_changed", (await Assert.ThrowsAsync<DomainException>(() =>
+            reviews.ConfirmAsync(marketId, id, confirmer.Id, default))).Message);
+        Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
+        var replacement = await reviews.ProposeAsync(marketId, request, proposer, default);
+        Assert.NotEqual(id, replacement);
+        await reviews.ConfirmAsync(marketId, replacement, confirmer.Id, default);
+        catalogue.ConfirmedError = "offline";
+        await reviews.ConfirmAsync(marketId, replacement, confirmer.Id, default);
+        var resolved = await db.NaturalEarthquakeOccurrences.AsNoTracking().SingleAsync(o => o.Id == occurrence.Id);
+        Assert.Equal(NaturalOccurrenceStatus.Resolved, resolved.Status);
+        Assert.Equal(occurrence.MagnitudeConditionMetAt, resolved.MagnitudeConditionMetAt);
+        Assert.False(resolved.MagnitudeResult);
+        Assert.Contains("updated", resolved.EvidenceJson);
+        Assert.Equal(2, await db.MarketResolutions.CountAsync(r => r.Method == ResolutionMethod.Manual));
+
     }
 
     /// <summary>

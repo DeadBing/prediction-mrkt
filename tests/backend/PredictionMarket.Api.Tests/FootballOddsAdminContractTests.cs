@@ -78,6 +78,30 @@ public sealed class FootballOddsAdminContractTests
     }
 
     [Fact]
+    public async Task Protocol_queue_filters_before_pagination_and_moves_a_proposal_to_second_signature()
+    {
+        await using var db = CreateDb();
+        var (matchId, _) = await SeedMatchWithMarketsAsync(db, FootballMatchStatus.Stalled);
+        for (var i = 0; i < 51; i++)
+            db.FootballMatches.Add(FootballMatch.Create("mock", i.ToString("D30"), "soccer_germany_bundesliga",
+                "Bundesliga", "Other Home", "Other Away", Kickoff.AddDays(3), Kickoff.AddDays(2)));
+        await db.SaveChangesAsync();
+        async Task<JsonElement> Queue(bool second, int offset = 0)
+        {
+            var result = await AdminReadEndpoints.LoadFootballOddsAsync(db, null, 1, default, true, offset, second);
+            return JsonSerializer.SerializeToElement(result);
+        }
+        var first = await Queue(false);
+        Assert.Equal(1, first.GetProperty("QueueTotal").GetInt32());
+        Assert.Equal(matchId, first.GetProperty("Matches")[0].GetProperty("Id").GetGuid());
+        Assert.Empty((await Queue(false, 1)).GetProperty("Matches").EnumerateArray());
+        db.Add(FootballProtocol.Propose(matchId, 1, 0, "https://league.test/report", Guid.NewGuid(), Kickoff.AddDays(1)));
+        await db.SaveChangesAsync();
+        Assert.Equal(0, (await Queue(false)).GetProperty("QueueTotal").GetInt32());
+        Assert.True((await Queue(true)).GetProperty("Matches")[0].GetProperty("AwaitingConfirmation").GetBoolean());
+    }
+
+    [Fact]
     public async Task The_status_filter_selects_only_matching_matches()
     {
         await using var db = CreateDb();

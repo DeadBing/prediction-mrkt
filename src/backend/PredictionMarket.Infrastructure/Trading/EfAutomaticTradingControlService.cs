@@ -377,8 +377,9 @@ internal sealed partial class EfAutomaticTradingControlService(PredictionMarketD
             var noId = state?.NoOutcomeId ?? binary.Skip(1).FirstOrDefault()?.Id;
             var yesResult = risk?.Risk.Outcomes.FirstOrDefault(x => x.OutcomeId == yesId)?.ProfitLossAtoms ?? 0;
             var noResult = risk?.Risk.Outcomes.FirstOrDefault(x => x.OutcomeId == noId)?.ProfitLossAtoms ?? 0;
+            var worstResult = risk?.Risk.Outcomes.Select(x => x.ProfitLossAtoms).DefaultIfEmpty().Min() ?? 0;
             if (m.Status is (MarketStatus.Settled or MarketStatus.Cancelled) && capital is not null)
-                yesResult = noResult = checked(capitalCash.GetValueOrDefault(m.Id) - capital.FundedAtoms);
+                worstResult = yesResult = noResult = checked(capitalCash.GetValueOrDefault(m.Id) - capital.FundedAtoms);
             var yes = state is null ? o.InitialYesPriceAtoms : (int)Math.Round(10000 * LmsrQuoteEngine.YesProbability(state.B,
                 state.InitialYesPriceBps, state.NetYesContracts, state.NetNoContracts));
             var mmStatus = o.TradingMode != "Automatic" || !o.AutomaticEnabled ? "Disabled" :
@@ -398,7 +399,7 @@ internal sealed partial class EfAutomaticTradingControlService(PredictionMarketD
                 o.TradingMode, mmStatus, o, risk?.Risk.WorstLossAtoms ?? 0, capital?.ReservedRiskAtoms ?? 0,
                 risk?.AvailableAtoms ?? 0, u?.Daily ?? 0, u?.Monthly ?? 0, u?.Mm ?? 0, u?.P2p ?? 0,
                 (u?.Mm ?? 0) + (u?.P2p ?? 0) == 0 ? 0 : (decimal)u!.P2p / checked(u.Mm + u.P2p),
-                feeIncome, realized, checked(Math.Min(yesResult, noResult) + feeIncome - costs),
+                feeIncome, realized, checked(worstResult + feeIncome - costs),
                 yes, 10000 - yes, state?.NetYesContracts ?? 0, state?.NetNoContracts ?? 0, yesResult, noResult, blockers,
                 capital?.FundedAtoms ?? 0, positionsInUse.Contains(m.Id), costs, checked(realized + feeIncome - costs));
         }).ToArray();

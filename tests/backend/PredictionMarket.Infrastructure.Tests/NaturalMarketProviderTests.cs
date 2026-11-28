@@ -91,6 +91,20 @@ public sealed class NaturalMarketProviderTests
         Assert.Equal(0, result.UnreadableRows);
     }
 
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"type\":null}")]
+    [InlineData("{\"type\":2}")]
+    [InlineData("{\"type\":\"  \"}")]
+    public void An_ambiguous_event_type_prevents_treating_the_snapshot_as_complete(string properties)
+    {
+        var feature = """{"id":"revised-quake","properties":""" + properties
+            + ""","geometry":{"type":"Point","coordinates":[139,35]}}""";
+        var result = UsgsEarthquakeProvider.Parse(Catalogue(feature), WindowStart, WindowEnd, 3m);
+        Assert.Equal(1, result.UnreadableRows);
+        Assert.Empty(result.Readings!);
+    }
+
     /// <summary>
     /// A page may contain a boundary event the inclusive request rounded in. The half-open window is authoritative, so
     /// such a row is not counted. It was read and belongs to the neighbouring window, so it is not reported as

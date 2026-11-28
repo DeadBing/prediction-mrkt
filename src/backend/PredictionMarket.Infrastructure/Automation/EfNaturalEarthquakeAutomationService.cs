@@ -16,6 +16,7 @@ using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Integration;
 using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Infrastructure.Persistence;
+using PredictionMarket.Infrastructure.Resolution;
 using PredictionMarket.Infrastructure.Safety;
 using PredictionMarket.Infrastructure.Trading;
 
@@ -1032,12 +1033,29 @@ internal sealed class EfNaturalEarthquakeAutomationService(
     /// Resolves both markets of one occurrence in a single transaction, so an occurrence can never be left with one
     /// question paying out and the other still open.
     /// </summary>
+    internal async Task<Guid> ReviewContradictionAsync(Guid occurrenceId, GroupReviewCommand command, CancellationToken ct)
+    {
+        var occurrence = await db.NaturalEarthquakeOccurrences.AsNoTracking().SingleOrDefaultAsync(o => o.Id == occurrenceId, ct);
+        if (occurrence?.Status == NaturalOccurrenceStatus.Resolved && occurrence.PredictionEventId is Guid resolvedEvent)
+        {
+            await command.LoadConfirmedReplayAsync(db, resolvedEvent, ct);
+            return command.Review!.Id;
+        }
+        if (occurrence?.Status != NaturalOccurrenceStatus.Stalled || occurrence.PeriodEnd > clock.GetUtcNow() ||
+            !(occurrence.MagnitudeConditionMetAt.HasValue || occurrence.CountConditionMetAt.HasValue))
+            throw new DomainException("group_review_closed");
+        var fetch = await FetchConfirmedWindowAsync(occurrence.PeriodStart, occurrence.PeriodEnd, occurrence.MinimumMagnitude, ct);
+        if (!fetch.IsAvailable || fetch.UnreadableRows != 0) throw new DomainException("group_review_catalogue_unavailable");
+        await PersistResolutionAsync(occurrenceId, command.Actor, fetch, NaturalEarthquakeSettings.Read(configuration), ct, command);
+        return command.Review?.Id ?? throw new DomainException("group_review_closed");
+    }
+
     private async Task<ResolutionOutcome> PersistResolutionAsync(
         Guid occurrenceId,
         Guid adminId,
         NaturalEarthquakeFetchResult fetch,
         NaturalEarthquakeSettings settings,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, GroupReviewCommand? manual = null)
     {
         db.ChangeTracker.Clear();
         await using var transaction = db.Database.IsRelational()
@@ -1045,16 +1063,21 @@ internal sealed class EfNaturalEarthquakeAutomationService(
             : null;
         try
         {
+            if (manual is not null) await PlatformSafetyGate.AcquireSharedAndEnsureOperationalAsync(db, cancellationToken);
             var occurrence = await LoadOccurrenceForUpdateAsync(occurrenceId, cancellationToken);
             if (occurrence is null || occurrence.Status == NaturalOccurrenceStatus.Resolved)
             {
+                if (manual is not null && occurrence?.PredictionEventId is Guid resolvedEvent)
+                    await manual.LoadConfirmedReplayAsync(db, resolvedEvent, cancellationToken);
                 if (transaction is not null) await transaction.CommitAsync(cancellationToken);
                 return ResolutionOutcome.AlreadyDone;
             }
 
+            if (manual is not null && occurrence.Status != NaturalOccurrenceStatus.Stalled)
+                throw new DomainException("group_review_closed");
             var now = clock.GetUtcNow().ToUniversalTime();
             // A concurrent pass may have scheduled the retry while this transaction waited for the row lock.
-            if (occurrence.NextAttemptAt is { } nextAttemptAt && nextAttemptAt > now)
+            if (manual is null && occurrence.NextAttemptAt is { } nextAttemptAt && nextAttemptAt > now)
             {
                 if (transaction is not null) await transaction.CommitAsync(cancellationToken);
                 return ResolutionOutcome.AlreadyDone;
@@ -1069,12 +1092,12 @@ internal sealed class EfNaturalEarthquakeAutomationService(
             // A published market names the boundary dataset that decides which quakes belong to its country. If the
             // running binary ships a different one, the question can no longer be answered as published.
             if (!string.Equals(occurrence.GeoVersion, locator.GeoVersion, StringComparison.Ordinal))
-                return await ScheduleRetryInTransactionAsync(occurrence, transaction,
+                return manual is not null ? throw new DomainException("group_review_closed") : await ScheduleRetryInTransactionAsync(occurrence, transaction,
                     $"The occurrence was published against boundary dataset {occurrence.GeoVersion} but this instance ships {locator.GeoVersion}; an administrator must reconcile it.",
                     settings, now, cancellationToken);
 
             if (!await AdminActors.IsActivePlatformAdminAsync(db, adminId, cancellationToken))
-                return await ScheduleRetryInTransactionAsync(occurrence, transaction,
+                return manual is not null ? throw new DomainException("group_review_closed") : await ScheduleRetryInTransactionAsync(occurrence, transaction,
                     "The configured automation actor is no longer an active administrator.", settings, now, cancellationToken);
 
             var links = await db.NaturalEarthquakeMarkets.Where(x => x.OccurrenceId == occurrence.Id)
@@ -1092,19 +1115,25 @@ internal sealed class EfNaturalEarthquakeAutomationService(
             }
 
             if (markets.Any(market => market.Status != MarketStatus.Closed))
-                return await ScheduleRetryInTransactionAsync(occurrence, transaction,
+                return manual is not null ? throw new DomainException("group_review_closed") : await ScheduleRetryInTransactionAsync(occurrence, transaction,
                     $"Both markets must be closed before resolution; current statuses: {string.Join(", ", markets.Select(market => market.Status))}.",
                     settings, now, cancellationToken);
             if (markets.Any(market => market.ExpectedResolutionAt is null || now < market.ExpectedResolutionAt.Value))
-                return await ScheduleRetryInTransactionAsync(occurrence, transaction,
+                return manual is not null ? throw new DomainException("group_review_closed") : await ScheduleRetryInTransactionAsync(occurrence, transaction,
                     "The published resolution boundary has not elapsed for every market.", settings, now, cancellationToken);
             if (await db.MarketResolutions.AnyAsync(x => links.Select(link => link.MarketId).Contains(x.MarketId), cancellationToken))
-                return await ScheduleRetryInTransactionAsync(occurrence, transaction,
+                return manual is not null ? throw new DomainException("group_review_closed") : await ScheduleRetryInTransactionAsync(occurrence, transaction,
                     "An existing resolution for one of the markets requires administrator review.", settings, now, cancellationToken);
 
-            var method = ValidateResolutionProviderIdentity(markets[0].SourceProvider, catalogue.Name);
+            if (occurrence.PredictionEventId is not Guid eventId || markets.Any(m =>
+                m.EventId != eventId || m.Template != MarketTemplate.NaturalEarthquake ||
+                m.SourceSymbol != NaturalEarthquakePlanner.OccurrenceKey(occurrence.CountryCode, occurrence.PeriodStart) ||
+                !string.Equals(m.SourceProvider, occurrence.Provider, StringComparison.OrdinalIgnoreCase)) ||
+                !await db.Events.AnyAsync(e => e.Id == eventId && e.Grouping == MarketGrouping.Independent, cancellationToken))
+                throw new DomainException("group_review_closed");
+            var method = ValidateResolutionProviderIdentity(occurrence.Provider, catalogue.Name);
             if (fetch.Readings!.Any(reading => reading.Magnitude is < -2m or > 12m))
-                return await ScheduleRetryInTransactionAsync(occurrence, transaction,
+                return manual is not null ? throw new DomainException("group_review_closed") : await ScheduleRetryInTransactionAsync(occurrence, transaction,
                     "The catalogue returned an out-of-range magnitude.", settings, now, cancellationToken);
             var readings = fetch.Readings!
                 .Where(reading => reading.Magnitude >= occurrence.MinimumMagnitude &&
@@ -1128,7 +1157,8 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                 : occurrence.CountConditionMetAt.HasValue && !countYes
                     ? $"the count condition was recorded as met at {occurrence.CountConditionMetAt:O} but the confirmed period reports {observedCount.ToString(System.Globalization.CultureInfo.InvariantCulture)} event(s)"
                     : null;
-            if (contradiction is not null)
+            if (manual is not null && contradiction is null) throw new DomainException("group_review_changed");
+            if (manual is null && contradiction is not null)
             {
                 occurrence.MarkAwaitingObservation(now);
                 occurrence.ScheduleRetry($"The catalogue contradicts a published determination: {contradiction}.",
@@ -1143,7 +1173,6 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                 return ResolutionOutcome.Stalled;
             }
 
-            occurrence.RecordFinalObservation(observedMaximum, observedCount, fetch.SourceUrl, fetch.VerificationSourceUrl, now);
             var resolutionMarketIds = markets.Select(x => x.Id).ToArray();
             var groupOutcomes = await db.Outcomes.Where(x => resolutionMarketIds.Contains(x.MarketId))
                 .OrderBy(x => x.SortOrder).ToListAsync(cancellationToken);
@@ -1177,13 +1206,41 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                 occurrence.MagnitudeTriggerEventId,
                 occurrence.CountConditionMetAt,
                 OccurrenceId = occurrence.Id,
+                Siblings = links.Select(l => new { l.MarketId, Kind = l.Kind.ToString(),
+                    Outcomes = groupOutcomes.Where(o => o.MarketId == l.MarketId).OrderBy(o => o.Id).Select(o => new { o.Id, o.Slug }) }),
                 EventsHashFormat = "usgs-events-v1",
                 EventsSha256 = HashEvidenceEvents(readings),
                 PrimarySourceUrl = fetch.SourceUrl,
                 VerificationSourceUrl = fetch.VerificationSourceUrl,
                 Confirmations = 2,
-                ResolvedAt = now
             });
+
+            var evidence = System.Text.Json.Nodes.JsonNode.Parse(evidenceJson)!.AsObject();
+            if (manual is not null)
+            {
+                var review = await manual.StageAsync(db, eventId, null, fetch.SourceUrl ?? "", evidenceJson, now, cancellationToken);
+                if (!manual.IsConfirmation)
+                {
+                    await db.SaveChangesAsync(cancellationToken);
+                    if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                    return ResolutionOutcome.Stalled;
+                }
+                review.Confirm(manual.Actor, now);
+                evidence["GroupReviewId"] = review.Id;
+                evidence["ProposedBy"] = review.ProposedBy;
+                evidence["ConfirmedBy"] = manual.Actor;
+                evidence["Reason"] = review.Reason;
+            }
+            else
+            {
+                // The revised full catalogue can again support the published early YES. Retire any stale draft.
+                var pending = await db.Set<GroupResolutionReview>().SingleOrDefaultAsync(r => r.EventId == eventId &&
+                    r.ConfirmedAt == null && r.SupersededAt == null, cancellationToken);
+                pending?.Supersede(now);
+            }
+            evidence["ResolvedAt"] = now;
+            evidenceJson = evidence.ToJsonString();
+            occurrence.RecordFinalObservation(observedMaximum, observedCount, fetch.SourceUrl, fetch.VerificationSourceUrl, now);
 
             foreach (var link in links)
             {
@@ -1193,8 +1250,8 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                     throw new DomainException("An earthquake market must expose exactly the yes and no outcomes.");
                 var yes = link.Kind == NaturalEarthquakeMarketKind.MaximumMagnitude ? magnitudeYes : countYes;
                 var winner = outcomes.Single(x => x.Slug == (yes ? "yes" : "no"));
-                var resolution = MarketResolution.Propose(market.Id, method, winner.Id, adminId, evidenceJson,
-                    fetch.SourceUrl, now);
+                var resolution = MarketResolution.Propose(market.Id, manual is null ? method : ResolutionMethod.Manual, winner.Id,
+                    manual?.Review?.ProposedBy ?? adminId, evidenceJson, fetch.SourceUrl, manual?.Review?.ProposedAt ?? now);
                 foreach (var outcome in outcomes)
                     resolution.AddPayout(outcome.Id, outcome.Id == winner.Id ? MarketConstants.PayoutAtoms : 0);
                 resolution.Confirm(now);
@@ -1206,7 +1263,7 @@ internal sealed class EfNaturalEarthquakeAutomationService(
                     {
                         MarketId = market.Id,
                         ResolutionId = resolution.Id,
-                        Automated = true,
+                        Automated = manual is null,
                         Family = "natural-earthquake",
                         Kind = link.Kind.ToString(),
                         WinningOutcomeSlug = winner.Slug,

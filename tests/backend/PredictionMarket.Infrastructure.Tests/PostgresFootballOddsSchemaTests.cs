@@ -645,11 +645,13 @@ public sealed class PostgresFootballOddsSchemaTests
         var settlement = new EfMarketSettlementService(db, orders, clock, NullLogger<EfMarketSettlementService>.Instance);
         var service = CreateService(db, fixtures, clock, enabled: false);
         var markets = await db.Markets.Include(m => m.Outcomes).AsNoTracking().ToListAsync();
+        await using var oldWriter = TradingFeeTestModel.OpenPreReceiptWriter(db);
+        var priorOrders = new EfOrderCommandService(oldWriter, new OrderMatchingEngine(), clock, new ConfigurationBuilder().Build());
         foreach (var market in markets)
         {
-            await orders.PlaceAsync(new PlaceOrderCommand(participants[0].Id, market.Id, market.Outcomes.Single(o => o.Slug == "yes").Id,
+            await priorOrders.PlaceAsync(new PlaceOrderCommand(participants[0].Id, market.Id, market.Outcomes.Single(o => o.Slug == "yes").Id,
                 OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 6_000, 1, Guid.NewGuid()));
-            await orders.PlaceAsync(new PlaceOrderCommand(participants[1].Id, market.Id, market.Outcomes.Single(o => o.Slug == "no").Id,
+            await priorOrders.PlaceAsync(new PlaceOrderCommand(participants[1].Id, market.Id, market.Outcomes.Single(o => o.Slug == "no").Id,
                 OrderSide.Buy, OrderTimeInForce.GoodTillCancelled, OrderSource.Limit, 4_000, 1, Guid.NewGuid()));
         }
         clock.Set(Kickoff.AddHours(2));

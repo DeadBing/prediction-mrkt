@@ -807,7 +807,7 @@ public sealed class PostgresEconomicCalendarSchemaTests
         return (release.Id, marketIds.ToArray());
     }
 
-    private sealed class EconomicCalendarDatabase(string adminConnectionString, string testConnectionString, string databaseName)
+    internal sealed class EconomicCalendarDatabase(string adminConnectionString, string testConnectionString, string databaseName)
         : IAsyncDisposable
     {
         public static async Task<EconomicCalendarDatabase?> TryCreateAsync(bool applyMigrations = true)

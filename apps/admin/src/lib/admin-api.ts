@@ -13,9 +13,10 @@ import type {
   JobSummary,
   MarketMonitor,
   NaturalConfig,
-  FootballMatchStatus,
+  FootballListOptions,
   FootballOddsDashboard,
   FootballProtocolView,
+  GroupReviewView,
   NaturalEarthquakeDashboard,
   NaturalOccurrenceStatus,
   NaturalWeatherDashboard,
@@ -191,24 +192,37 @@ class MockAdminApi implements AdminApi {
     return naturalConfig;
   }
 
+  async getGroupReview(): Promise<GroupReviewView | null> {
+    // The demo has no accepted release dispute or earthquake with a withdrawn early determination.
+    return null;
+  }
+
   async getFootballProtocol(marketId: string): Promise<FootballProtocolView | null> {
     const match = footballOddsDashboard.matches.find(item => item.markets.some(row => row.marketId === marketId));
     if (!match) return null;
     const canPropose = match.markets.length === 3 && match.markets.every(row => row.status === "Closed" &&
       row.expectedResolutionAt && Date.parse(row.expectedResolutionAt) <= Date.now() && !row.resolutionId);
-    const proposal = canPropose && match.id === "fb-bayern-dortmund-20260912"
+    const proposal = canPropose && match.awaitingConfirmation
       ? { proposalId: "demo-football-proposal", homeScore: 2, awayScore: 1, sourceUrl: "https://example.test/official/match-report", proposedBy: "demo-match-reviewer" }
       : { proposalId: null, homeScore: null, awayScore: null, sourceUrl: null, proposedBy: null };
     return { matchId: match.id, homeTeam: match.homeTeam, awayTeam: match.awayTeam, commenceTime: match.commenceTime,
       canPropose, reviewsPriorResult: false, confirmedBy: null, incidentId: null, previousProtocolId: null, ...proposal };
   }
 
-  async getFootballOdds(options?: { status?: FootballMatchStatus; limit?: number }): Promise<FootballOddsDashboard> {
+  async getFootballOdds(options?: FootballListOptions): Promise<FootballOddsDashboard> {
+    let matches = footballOddsDashboard.matches.filter(match => !options?.status || match.status === options.status);
+    if (options?.protocolQueue) {
+      matches = matches.filter(match => match.markets.length && (match.status === "AwaitingScore" || match.status === "Stalled" || match.awaitingConfirmation))
+        .filter(match => options.awaitingConfirmation === undefined || Boolean(match.awaitingConfirmation) === options.awaitingConfirmation)
+        .sort((a, b) => a.commenceTime.localeCompare(b.commenceTime) || a.id.localeCompare(b.id));
+    }
+    const start = Math.max(0, options?.offset ?? 0);
     return {
       ...footballOddsDashboard,
-      matches: footballOddsDashboard.matches
-        .filter((match) => !options?.status || match.status === options.status)
-        .slice(0, naturalTake(options?.limit)),
+      queueTotal: options?.protocolQueue ? matches.length : null,
+      matches: matches.slice(start, start + naturalTake(options?.limit)).map(match => ({
+        ...match, awaitingConfirmation: match.awaitingConfirmation ?? false,
+      })),
     };
   }
 
@@ -220,10 +234,13 @@ class MockAdminApi implements AdminApi {
 /** The API clamps `limit` to 1..500 and defaults to 100; the mock keeps the same window. */
 const naturalTake = (limit?: number) => Math.min(500, Math.max(1, limit ?? 100));
 
-const listQuery = (options?: { status?: string; limit?: number }) => {
+const listQuery = (options?: { status?: string; limit?: number; offset?: number; protocolQueue?: boolean; awaitingConfirmation?: boolean }) => {
   const query = new URLSearchParams();
   if (options?.status) query.set("status", options.status);
   if (options?.limit) query.set("limit", String(options.limit));
+  if (options?.offset) query.set("offset", String(options.offset));
+  if (options?.protocolQueue) query.set("protocolQueue", "true");
+  if (options?.awaitingConfirmation !== undefined) query.set("awaitingConfirmation", String(options.awaitingConfirmation));
   return query.size ? `?${query.toString()}` : "";
 };
 
@@ -350,11 +367,14 @@ class HttpAdminApi implements AdminApi {
     return this.request<NaturalConfig>("/admin/natural/config");
   }
 
+  getGroupReview(marketId: string) {
+    return this.requestOptional<GroupReviewView>(`/admin/markets/${encodeURIComponent(marketId)}/group-review`);
+  }
   getFootballProtocol(marketId: string) {
     return this.requestOptional<FootballProtocolView>(`/admin/markets/${encodeURIComponent(marketId)}/football-protocol`);
   }
 
-  getFootballOdds(options?: { status?: FootballMatchStatus; limit?: number }) {
+  getFootballOdds(options?: FootballListOptions) {
     return this.request<FootballOddsDashboard>(`/admin/football-odds${listQuery(options)}`);
   }
 

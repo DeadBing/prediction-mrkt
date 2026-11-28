@@ -16,6 +16,8 @@ using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Persistence;
 using PredictionMarket.Infrastructure.Trading;
+using PredictionMarket.Domain.Resolution;
+using PredictionMarket.Infrastructure.Resolution;
 
 namespace PredictionMarket.Infrastructure.Tests;
 
@@ -482,6 +484,56 @@ public sealed class PostgresNaturalMarketSchemaTests
         Assert.Equal("us-trigger", occurrence.MagnitudeTriggerEventId);
         Assert.Null(occurrence.CountConditionMetAt);
         Assert.NotEqual(NaturalOccurrenceStatus.Resolved, occurrence.Status);
+    }
+
+    [Fact]
+    public async Task Group_review_upgrades_a_stalled_occurrence_and_serializes_repeated_confirmation()
+    {
+        const string previous = "20261123142009_AuditFollowup";
+        await using var database = await NaturalDatabase.TryCreateAsync(applyMigrations: false);
+        if (database is null) return;
+        await using var db = database.CreateDbContext();
+        await db.Database.MigrateAsync(previous);
+        await SeedPlatformAsync(db);
+        var fixture = await CreateOccurrenceAsync(db, database, new FixedClock(Now));
+        var clock = new FixedClock(PeriodEnd.AddHours(13));
+        var occurrence = await db.NaturalEarthquakeOccurrences.SingleAsync(o => o.Id == fixture.OccurrenceId);
+        occurrence.RecordConditionMet(NaturalEarthquakeMarketKind.MaximumMagnitude, Now, "withdrawn", Now);
+        occurrence.MarkStalled(clock.GetUtcNow());
+        var markets = await db.Markets.OrderBy(m => m.Id).ToListAsync();
+        foreach (var sibling in markets) { sibling.BeginClosing(PeriodEnd); sibling.CompleteClosing(PeriodEnd); }
+        await db.SaveChangesAsync();
+        await db.Database.MigrateAsync();
+        db.ChangeTracker.Clear();
+        Assert.Equal("withdrawn", (await db.NaturalEarthquakeOccurrences.AsNoTracking().SingleAsync()).MagnitudeTriggerEventId);
+        var proposer = await db.AdminAccounts.Select(a => a.Id).SingleAsync();
+        var confirmer = TestAdmins.Platform("review@premarex.test", "Reviewer", Now);
+        confirmer.SetPasswordHash("test-password-hash", Now);
+        db.Add(confirmer);
+        await db.SaveChangesAsync();
+        var catalogue = new StubCatalogue { Readings = HistoryReadings() };
+        var reviews = new EfGroupResolutionReviewService(db, CreateService(db, catalogue, clock), clock);
+        var id = await reviews.ProposeAsync(markets[0].Id, new GroupReviewRequest("Verified full period after withdrawal"), proposer, default);
+        var safety = await db.PlatformSafetyStates.SingleAsync();
+        safety.StopForReconciliationDrift(markets[0].Id, ["test"], clock.GetUtcNow());
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<DomainException>(() => reviews.ConfirmAsync(markets[0].Id, id, confirmer.Id, default));
+        Assert.Empty(await db.MarketResolutions.ToListAsync());
+        safety = await db.PlatformSafetyStates.SingleAsync();
+        safety.Recover(proposer, "Issue reconciled", clock.GetUtcNow());
+        await db.SaveChangesAsync();
+
+        await using var first = database.CreateDbContext();
+        await using var second = database.CreateDbContext();
+        await Task.WhenAll(new EfGroupResolutionReviewService(first, CreateService(first, catalogue, clock), clock)
+                .ConfirmAsync(markets[0].Id, id, confirmer.Id, default),
+            new EfGroupResolutionReviewService(second, CreateService(second, catalogue, clock), clock)
+                .ConfirmAsync(markets[1].Id, id, confirmer.Id, default));
+        Assert.Equal(2, await db.MarketResolutions.CountAsync());
+        Assert.Equal(1, await db.Set<GroupResolutionReview>().CountAsync(r => r.ConfirmedBy == confirmer.Id));
+        var blocked = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(previous));
+        Assert.Contains("Cannot downgrade while immutable", blocked.MessageText);
+        Assert.Equal(2, await db.MarketResolutions.CountAsync());
     }
 
     // ---------------------------------------------------------------- fixtures

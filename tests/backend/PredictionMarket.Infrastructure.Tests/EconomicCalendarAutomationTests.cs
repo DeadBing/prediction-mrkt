@@ -15,6 +15,8 @@ using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Automation;
 using PredictionMarket.Infrastructure.Persistence;
 using PredictionMarket.Infrastructure.Trading;
+using PredictionMarket.Infrastructure.Resolution;
+using PredictionMarket.Domain.Resolution;
 
 namespace PredictionMarket.Infrastructure.Tests;
 
@@ -527,6 +529,80 @@ public sealed class EconomicCalendarAutomationTests
         Assert.Equal(3, await db.EconomicReleaseMarkets.CountAsync(x => x.ResolutionId != null));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Accepted_dispute_revises_all_three_siblings_with_two_signatures_and_preserves_the_baseline(bool postgres)
+    {
+        await using var database = postgres ? await PostgresEconomicCalendarSchemaTests.EconomicCalendarDatabase.TryCreateAsync() : null;
+        if (postgres && database is null) return;
+        await using var db = database?.CreateDbContext() ?? CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+        await CreateService(db, provider, clock).RunSyncCycleAsync();
+        provider.Entries = [HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%", "0.5%")];
+        clock.Set(Publish.AddMinutes(1));
+        await CreateService(db, provider, clock).RunMonitorCycleAsync();
+        var original = await db.EconomicReleases.AsNoTracking().SingleAsync();
+        var baselines = await db.MarketResolutions.AsNoTracking().ToListAsync();
+        var proposer = await db.AdminAccounts.Select(a => a.Id).SingleAsync();
+        var confirmer = TestAdmins.Platform("verifier@premarex.test", "Verifier", clock.GetUtcNow());
+        confirmer.SetPasswordHash("test-password-hash", BeforePublish);
+        var user = User.RegisterExternal("disputant@premarex.test", "Disputant", BeforePublish);
+        var wallet = WalletAccount.CreateUser(user.Id, BeforePublish);
+        var dispute = MarketDispute.Submit(original.PredictionEventId!.Value, baselines[0].MarketId, baselines[0].Id,
+            user.Id, wallet.Id, Guid.NewGuid(), "The official release has been revised", 10, 20_000, "{}", clock.GetUtcNow(),
+            clock.GetUtcNow().AddMinutes(5));
+        dispute.Accept(proposer, "Corrected official actual", clock.GetUtcNow());
+        var incident = ResolutionIncident.OpenForAcceptedDispute(baselines[0].MarketId, baselines[0].Id,
+            dispute.Id, proposer, "Corrected official actual", clock.GetUtcNow());
+        db.AddRange(confirmer, user, wallet, dispute, incident);
+        await db.SaveChangesAsync();
+        var reviews = new EfGroupResolutionReviewService(db, null!, clock);
+        var request = new GroupReviewRequest("Revised official publication", "-0.8", "https://official.example/release", incident.Id);
+        var id = await reviews.ProposeAsync(baselines[1].MarketId, request, proposer, default);
+        Assert.Equal(id, await reviews.ProposeAsync(baselines[2].MarketId, request, proposer, default));
+        Assert.Equal("second_admin_required", (await Assert.ThrowsAsync<DomainException>(() =>
+            reviews.ConfirmAsync(baselines[0].MarketId, id, proposer, default))).Message);
+        var secondUser = User.RegisterExternal("another-disputant@premarex.test", "Second participant", BeforePublish);
+        var secondWallet = WalletAccount.CreateUser(secondUser.Id, BeforePublish);
+        var later = MarketDispute.Submit(original.PredictionEventId.Value, baselines[1].MarketId, baselines[1].Id,
+            secondUser.Id, secondWallet.Id, Guid.NewGuid(), "New related dispute submitted after the first signature",
+            10, 20_000, "{}", clock.GetUtcNow(), clock.GetUtcNow().AddMinutes(5));
+        later.DeferBond();
+        db.AddRange(secondUser, secondWallet, later);
+        await db.SaveChangesAsync();
+        Assert.Equal("group_review_changed", (await Assert.ThrowsAsync<DomainException>(() =>
+            reviews.ConfirmAsync(baselines[2].MarketId, id, confirmer.Id, default))).Message);
+        Assert.Empty(await db.Set<ResolutionCorrection>().AsNoTracking().ToListAsync());
+        var supersededId = id;
+        id = await reviews.ProposeAsync(baselines[1].MarketId, request, proposer, default);
+        Assert.NotEqual(supersededId, id);
+        await reviews.ConfirmAsync(baselines[2].MarketId, id, confirmer.Id, default);
+        await reviews.ConfirmAsync(baselines[0].MarketId, id, confirmer.Id, default);
+        var corrections = await db.Set<ResolutionCorrection>().Include(r => r.Payouts).ToListAsync();
+        Assert.Equal(3, corrections.Count);
+        var yes = await db.Outcomes.Where(o => o.Slug == "yes").Select(o => o.Id).ToListAsync();
+        var paying = Assert.Single(corrections, c => yes.Contains(c.WinningOutcomeId!.Value));
+        Assert.Equal(EconomicReleaseVariant.Decrease, (await db.EconomicReleaseMarkets.SingleAsync(l => l.MarketId == paying.MarketId)).Variant);
+        Assert.All(corrections, c => {
+            Assert.Equal(ResolutionCorrectionStatus.Confirmed, c.Status);
+            Assert.Equal(MarketConstants.PayoutAtoms, c.Payouts.Sum(p => p.PayoutAtoms));
+        });
+        var publicMarket = await new PredictionMarket.Infrastructure.Markets.EfMarketQueryService(db, clock).GetMarketAsync(paying.MarketId);
+        Assert.Equal(EconomicReleaseDirection.Down, publicMarket!.EconomicRelease!.Result);
+        Assert.Equal("-0.8%", publicMarket.EconomicRelease.ActualValueRaw);
+        Assert.Equal(original.EvidenceJson, (await db.EconomicReleases.AsNoTracking().SingleAsync()).EvidenceJson);
+        Assert.False(await db.Set<ResolutionIncident>().AnyAsync(i => i.Status == ResolutionIncidentStatus.Open));
+        var closedDisputes = await db.Set<MarketDispute>().AsNoTracking().ToListAsync();
+        Assert.Equal(2, closedDisputes.Count);
+        Assert.All(closedDisputes, d => {
+            Assert.Equal(MarketDisputeStatus.Resolved, d.Status);
+            Assert.Equal(DisputeBondStatus.Released, d.BondStatus);
+        });
+    }
+
     [Fact]
     public async Task Resolution_uses_the_frozen_previous_value_even_after_the_provider_revises_it()
     {
@@ -899,6 +975,7 @@ public sealed class EconomicCalendarAutomationTests
     private static async Task SeedPlatformAsync(PredictionMarketDbContext db)
     {
         var admin = TestAdmins.Platform("admin@premarex.test", "Admin", BeforePublish);
+        admin.SetPasswordHash("test-password-hash", BeforePublish);
         db.AdminAccounts.Add(admin);
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.SystemMarketMaker, "System MM", BeforePublish));
         db.WalletAccounts.Add(WalletAccount.CreateSystem(WalletAccountKind.Treasury, "Treasury", BeforePublish));

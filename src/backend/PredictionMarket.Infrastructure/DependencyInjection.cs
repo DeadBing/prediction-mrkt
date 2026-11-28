@@ -3,6 +3,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Minio;
 using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Application.Automation;
 using PredictionMarket.Application.Trading;
 using PredictionMarket.Infrastructure.Media;
 using PredictionMarket.Infrastructure.Markets;
@@ -243,7 +244,9 @@ public static class DependencyInjection
                     ? provider.GetRequiredService<OpenMeteoWeatherProvider>()
                     : throw new InvalidOperationException("NaturalWeather:Mode must be Mock or OpenMeteo.");
         });
-        services.AddScoped<INaturalEarthquakeAutomationService, EfNaturalEarthquakeAutomationService>();
+        services.AddScoped<EfNaturalEarthquakeAutomationService>();
+        services.AddScoped<INaturalEarthquakeAutomationService>(sp => sp.GetRequiredService<EfNaturalEarthquakeAutomationService>());
+        services.AddScoped<IGroupResolutionReviewService, EfGroupResolutionReviewService>();
         services.AddScoped<INaturalWeatherAutomationService, EfNaturalWeatherAutomationService>();
     }
 
