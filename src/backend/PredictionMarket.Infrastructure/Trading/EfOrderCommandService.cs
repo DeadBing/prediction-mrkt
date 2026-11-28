@@ -82,7 +82,7 @@ internal sealed partial class EfOrderCommandService(
 
         var automaticPolicy = await AutomaticMarketPolicy.LoadAsync(db, market, cancellationToken);
         var automatic = automaticPolicy.Options.TradingMode == "Automatic";
-        var classic = automaticPolicy.Options.TradingMode == "ClassicMm";
+        var classic = automaticPolicy.IncludesClassicQuotes;
         if (!classic && command.Source == OrderSource.MarketMaker) throw new DomainException("automatic_classic_quotes_disabled");
         var feeProfile = await EfTradingFeeService.ProfileAsync(db, market.Id, cancellationToken);
         var legacyFeeProfile = feeProfile.Model == TradingFeeModel.ExecutedNotional
@@ -173,12 +173,12 @@ internal sealed partial class EfOrderCommandService(
         var crossing = db.Orders.Where(x => x.MarketId == command.MarketId && x.OutcomeId == command.OutcomeId && x.Side != command.Side &&
             (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled));
         if (previewExcluded.Length > 0) crossing = crossing.Where(x => !previewExcluded.Contains(x.Id));
-        if (!classic) crossing = crossing.Where(x => x.Source != OrderSource.MarketMaker && automaticPolicy.Options.P2pEnabled);
+        if (!classic) crossing = crossing.Where(x => x.Source != OrderSource.MarketMaker && automaticPolicy.IncludesParticipantOrders);
         crossing = command.Side == OrderSide.Buy
             ? crossing.Where(x => x.LimitPriceAtoms <= command.LimitPriceAtoms).OrderBy(x => x.LimitPriceAtoms).ThenBy(x => x.BookSequence)
             : crossing.Where(x => x.LimitPriceAtoms >= command.LimitPriceAtoms).OrderByDescending(x => x.LimitPriceAtoms).ThenBy(x => x.BookSequence);
         var directMakers = await crossing.ToListAsync(cancellationToken);
-        var supportsParticipantMint = (classic || automaticPolicy.Options.P2pEnabled) && command.Side == OrderSide.Buy && command.Source != OrderSource.MarketMaker &&
+        var supportsParticipantMint = automaticPolicy.IncludesParticipantOrders && command.Side == OrderSide.Buy && command.Source != OrderSource.MarketMaker &&
             MarketConstants.SupportsParticipantMint(market.Template, outcomeIds.Length);
         var complementaryMakers = supportsParticipantMint
             ? await db.Orders.Where(x => x.MarketId == command.MarketId && x.OutcomeId != command.OutcomeId &&
@@ -199,15 +199,21 @@ internal sealed partial class EfOrderCommandService(
             collateral = (preview ? await db.MarketCollaterals.SingleOrDefaultAsync(c => c.MarketId == command.MarketId, cancellationToken)
                 : await LockCollateralAsync(command.MarketId, cancellationToken))
                 ?? throw new DomainException("Binary market collateral was not found.");
+        // A resting order reserves only its owner's funds. Include the shared revenue wallet in
+        // the original lock order only if a possible execution can credit it (including saved maker fees).
+        var mayChargeFees = makers.Any(m => feeProfile.TakerFeeRate > 0 || m.EffectiveFees(legacyFeeProfile).MakerRate > 0) ||
+            automaticCapital is not null && (feeProfile.TakerFeeRate > 0 || feeProfile.MakerFeeRate > 0);
         var accountIds = makers.Select(x => x.AccountId).Append(command.AccountId)
             .Concat(automaticCapital is null ? [] : [automaticCapital.AccountId])
-            .Concat(collateral is null ? [] : [collateral.AccountId]).Append(WalletAccount.TradingFeeRevenueId).Distinct().Order().ToArray();
+            .Concat(collateral is null ? [] : [collateral.AccountId])
+            .Concat(mayChargeFees ? [WalletAccount.TradingFeeRevenueId] : Array.Empty<Guid>()).Distinct().Order().ToArray();
         var wallets = await LockWalletsAsync(db, accountIds, cancellationToken, lockRows: !preview);
         // Concurrent reuse on another market shares only the account lock. Its first committed order wins.
         var duplicate = await db.Orders.AsNoTracking().SingleOrDefaultAsync(
             x => x.AccountId == command.AccountId && x.ClientOrderId == command.ClientOrderId, cancellationToken);
         if (duplicate is not null) ValidateIdempotentReplay(duplicate, command);
-        if (!wallets.TryGetValue(WalletAccount.TradingFeeRevenueId, out var feeWallet))
+        var feeWallet = wallets.GetValueOrDefault(WalletAccount.TradingFeeRevenueId);
+        if (mayChargeFees && feeWallet is null)
             throw new DomainException("Trading fee revenue account was not found; apply the database migration.");
         if (!wallets.TryGetValue(command.AccountId, out var takerWallet)) throw new DomainException("Trading account was not found.");
         var userIds = wallets.Values.Where(x => x.OwnerUserId.HasValue).Select(x => x.OwnerUserId!.Value).Distinct().Order().ToArray();
@@ -594,7 +600,7 @@ internal sealed partial class EfOrderCommandService(
         Dictionary<(Guid AccountId, Guid OutcomeId), Position> positions,
         IReadOnlyDictionary<Guid, long> reservationPerContract,
         TradingFeeProfile feeProfile,
-        WalletAccount feeWallet,
+        WalletAccount? feeWallet,
         DateTimeOffset now)
     {
         var makerFill = execution.MakerFill;
@@ -675,10 +681,11 @@ internal sealed partial class EfOrderCommandService(
         return true;
     }
 
-    private void RecordFees(Fill fill, WalletAccount buyerWallet, WalletAccount? sellerWallet, WalletAccount feeWallet, DateTimeOffset now)
+    private void RecordFees(Fill fill, WalletAccount buyerWallet, WalletAccount? sellerWallet, WalletAccount? feeWallet, DateTimeOffset now)
     {
         var total = checked(fill.BuyerFeeAtoms + fill.SellerFeeAtoms);
         if (total == 0) return;
+        if (feeWallet is null) throw new DomainException("Trading fee revenue account is required for a fee-bearing execution.");
         feeWallet.Credit(total, now);
         var entries = new List<(Guid, LedgerBucket, long)> { (feeWallet.Id, LedgerBucket.Available, total) };
         if (fill.BuyerFeeAtoms > 0) entries.Add((buyerWallet.Id, LedgerBucket.Reserved, -fill.BuyerFeeAtoms));

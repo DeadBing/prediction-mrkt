@@ -680,6 +680,11 @@ internal sealed class EfNaturalEarthquakeAutomationService(
             // maker row before re-reading the clock and identities; a waiting creator must see the winner's commit.
             var marketMaker = await NaturalMarketOperations.LockFirstMarketMakerAsync(db, cancellationToken)
                 ?? throw new DomainException("Seeded system market-maker account is required for natural-market automation.");
+            var coverage = db.Database.IsNpgsql()
+                ? db.NaturalEarthquakeCountries.FromSqlInterpolated($"SELECT * FROM natural_earthquake_countries WHERE \"Id\" = {country.Id} FOR SHARE")
+                : db.NaturalEarthquakeCountries.Where(x => x.Id == country.Id);
+            if ((await coverage.AsNoTracking().ToListAsync(cancellationToken)).SingleOrDefault()?.IsActive != true)
+                return false;
             // The clock is re-read inside the transaction so a slow catalogue read cannot open a month whose creation
             // grace has already expired.
             var creationNow = clock.GetUtcNow().ToUniversalTime();
@@ -1160,13 +1165,20 @@ internal sealed class EfNaturalEarthquakeAutomationService(
             if (manual is not null && contradiction is null) throw new DomainException("group_review_changed");
             if (manual is null && contradiction is not null)
             {
+                var error = $"The catalogue contradicts a published determination: {contradiction}.";
+                var delay = settings.RetryDelay;
+                var repeated = occurrence.LastError == error;
+                if (repeated && occurrence.LastAttemptAt is { } last && occurrence.NextAttemptAt is { } next)
+                {
+                    var cap = Math.Max(delay.TotalSeconds, TimeSpan.FromHours(6).TotalSeconds);
+                    delay = TimeSpan.FromSeconds(Math.Clamp((next - last).TotalSeconds * 2, delay.TotalSeconds, cap));
+                }
                 occurrence.MarkAwaitingObservation(now);
-                occurrence.ScheduleRetry($"The catalogue contradicts a published determination: {contradiction}.",
-                    now.Add(settings.RetryDelay), now);
+                occurrence.ScheduleRetry(error, now.Add(delay), now);
                 occurrence.MarkStalled(now);
-                logger.LogCritical(
-                    "Earthquake occurrence {OccurrenceId} was not resolved because {Contradiction}; it never flips automatically and needs an administrator.",
-                    occurrence.Id, contradiction);
+                if (!repeated)
+                    logger.LogCritical("Earthquake occurrence {OccurrenceId} requires administrator review: {Contradiction}.",
+                        occurrence.Id, contradiction);
                 await db.SaveChangesAsync(cancellationToken);
                 if (transaction is not null) await transaction.CommitAsync(cancellationToken);
                 db.ChangeTracker.Clear();

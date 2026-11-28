@@ -57,6 +57,18 @@ public sealed class PublicMarketBookContractTests
         Assert.Equal(expectedParticipantQuantity, bid.ParticipantQuantity);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(bid, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
         Assert.Equal(expectedParticipantQuantity, json.RootElement.GetProperty("participantQuantity").GetInt64());
+        var policy = AutomaticTradingProfile.Create("Market", market.Id);
+        db.Add(policy);
+        foreach (var enabled in new[] { false, true })
+        {
+            policy.Update(JsonSerializer.Serialize(new { tradingMode = "P2POnly", p2pEnabled = enabled }), enabled ? 2 : 1, now);
+            await db.SaveChangesAsync();
+            var snapshot = await Endpoints.GetMarketBookAsync(market.Id, new DefaultHttpContext(), db, default);
+            var levels = Assert.IsType<MarketBookResponse>(Assert.IsAssignableFrom<IValueHttpResult>(snapshot).Value).Outcomes[0];
+            if (enabled) Assert.Equal(3, Assert.Single(levels.Bids).Quantity);
+            else Assert.Empty(levels.Bids);
+            Assert.Empty(levels.Asks);
+        }
     }
 
     [Fact]

@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
 import { EventWizard } from "@/components/event-wizard";
 import { getAdminI18n } from "@/i18n/server";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { hasPermission } from "@/lib/auth-api";
-import { getAdminSession, isAdminMockMode } from "@/lib/admin-api";
+import { getAdminApi, getAdminSession, isAdminMockMode } from "@/lib/admin-api";
+import { canResumeEmptyEvent } from "@/lib/event-publication";
 
 export async function generateMetadata(): Promise<Metadata> {
   const { t } = await getAdminI18n();
@@ -11,8 +12,12 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 export const dynamic = "force-dynamic";
 
-export default async function NewEventPage() {
+export default async function NewEventPage({ searchParams }: { searchParams: Promise<{ eventId?: string }> }) {
   if (!hasPermission(await getAdminSession(), "platform.markets")) redirect("/forbidden");
   const { locale } = await getAdminI18n();
-  return <EventWizard key={locale} mockMode={isAdminMockMode()} />;
+  const { eventId } = await searchParams;
+  const event = eventId ? await getAdminApi().getEvent(eventId) : null;
+  if (eventId && (!event || !canResumeEmptyEvent(event))) notFound();
+  const resume = event ? { id: event.id, slug: event.slug ?? event.id, title: event.title, category: event.category } : undefined;
+  return <EventWizard key={`${locale}-${event?.id ?? "new"}`} mockMode={isAdminMockMode()} resume={resume} />;
 }

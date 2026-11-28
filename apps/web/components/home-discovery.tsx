@@ -14,6 +14,7 @@ import { useHourlyReference } from "./use-hourly-reference";
 
 const initialFilters: DiscoveryFilters = { category: "all", family: "all", location: "all", query: "", sort: "recommended" };
 const categoryIcons = { all: LayoutGrid, crypto: Bitcoin, forex: ArrowDownUp, economy: ChartNoAxesCombined, natural: Leaf, sports: Trophy };
+const cardPageSize = 100;
 
 export function HomeDiscovery({ categories, markets, events, liveMode, children }: {
   categories: Category[];
@@ -26,12 +27,15 @@ export function HomeDiscovery({ categories, markets, events, liveMode, children 
   const { locale, localeTag, t } = useI18n();
   const heading = homeDiscoveryCopy(locale);
   const [filters, setFilters] = useState(initialFilters);
+  const [visibleCount, setVisibleCount] = useState(cardPageSize);
   const { category, family, location, query, sort } = filters;
   const changeSection = (nextCategory: string, nextFamily: DiscoveryFilters["family"] = "all") =>
     setFilters((current) => ({ ...current, category: nextCategory, family: nextFamily, location: "all" }));
   const reset = () => setFilters(initialFilters);
-  const references = useHourlyReference(markets, { liveMode });
   const cards = useMemo(() => selectFilteredDiscoveryCards(markets, events, filters, locale), [events, filters, locale, markets]);
+  const visibleCards = useMemo(() => cards.slice(0, visibleCount), [cards, visibleCount]);
+  const chartMarkets = useMemo(() => visibleCards.flatMap((card) => card.kind === "market" ? [card.market] : []), [visibleCards]);
+  const references = useHourlyReference(chartMarkets, { liveMode });
   const countCards = (items: MarketSummary[]) => buildDiscoveryCards(items, events).length.toLocaleString(localeTag);
   const sections = categories.some((item) => item.slug === "all") ? categories : [{ id: "all", slug: "all", label: t("Все рынки", "All markets"), count: 0 }, ...categories];
   const families = [
@@ -134,7 +138,7 @@ export function HomeDiscovery({ categories, markets, events, liveMode, children 
       <div className="discovery-results">
         {cards.length > 0 ? (
           <div className="market-grid">
-            {cards.map((card) => card.kind === "event"
+            {visibleCards.map((card) => card.kind === "event"
               ? <EventCard key={card.key} event={card.event} markets={card.markets} />
               : <MarketCard key={card.key} market={card.market} reference={references[card.market.id]} />)}
           </div>
@@ -146,6 +150,9 @@ export function HomeDiscovery({ categories, markets, events, liveMode, children 
             <button type="button" onClick={reset}>{t("Сбросить фильтры", "Reset filters")}</button>
           </div>
         )}
+        {visibleCount < cards.length && <button type="button" className="button button-ghost discovery-more" onClick={() => setVisibleCount((count) => count + cardPageSize)}>
+          {t("Показать ещё", "Show more")}
+        </button>}
         {children}
       </div>
     </section>

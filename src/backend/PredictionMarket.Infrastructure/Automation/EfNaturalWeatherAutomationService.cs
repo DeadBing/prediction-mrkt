@@ -290,6 +290,12 @@ internal sealed class EfNaturalWeatherAutomationService(
             // Both natural families use the existing maker row to serialize creators before identity and time checks.
             var marketMaker = await NaturalMarketOperations.LockFirstMarketMakerAsync(db, cancellationToken)
                 ?? throw new DomainException("Seeded system market-maker account is required for natural-market automation.");
+            // The admin update takes a row lock on this city. Keep a shared lock until publication commits.
+            var coverage = db.Database.IsNpgsql()
+                ? db.NaturalWeatherCities.FromSqlInterpolated($"SELECT * FROM natural_weather_cities WHERE \"Id\" = {city.Id} FOR SHARE")
+                : db.NaturalWeatherCities.Where(x => x.Id == city.Id);
+            if ((await coverage.AsNoTracking().ToListAsync(cancellationToken)).SingleOrDefault()?.IsActive != true)
+                return false;
             // The clock and the window are both re-derived inside the transaction: a slow provider read must not open a
             // market whose betting window has already effectively closed.
             var creationNow = clock.GetUtcNow().ToUniversalTime();

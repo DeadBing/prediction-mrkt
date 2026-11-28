@@ -170,6 +170,15 @@ public sealed class MarketQueryServiceTests
         Assert.Equal(5_000, detail.Outcomes[0].BestBidAtoms);
         Assert.Equal(4_000, detail.Outcomes[0].BestAskAtoms);
         Assert.Equal(4_000, detail.Outcomes[0].LastPriceAtoms);
+        var policy = AutomaticTradingProfile.Create("Market", market.Id);
+        policy.Update("""{"tradingMode":"P2POnly","p2pEnabled":false}""", 1, now);
+        db.Add(policy);
+        await db.SaveChangesAsync();
+        var disabled = (await new EfMarketQueryService(db).GetMarketAsync(market.Id))!;
+        Assert.Equal(0, disabled.LiquidityAtoms);
+        Assert.All(disabled.Outcomes, outcome => { Assert.Null(outcome.BestBidAtoms); Assert.Null(outcome.BestAskAtoms); });
+        Assert.Equal(detail.VolumeAtoms, disabled.VolumeAtoms);
+        policy.Update("""{"tradingMode":"P2POnly","p2pEnabled":true}""", 2, now);
         buyerUser.Account!.Block(now);
         await db.SaveChangesAsync();
         var afterBlock = await new EfMarketQueryService(db).GetMarketAsync(market.Id);

@@ -5,7 +5,7 @@ import { isPublicSourceUrl } from "@/lib/source-url";
 import { Fragment, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAdminI18n } from "@/i18n/provider";
-import { AdminClientApiError, decideDispute, getMarketOutcomes, proposeResolutionCorrection } from "@/lib/admin-client-api";
+import { AdminClientApiError, decideDispute, getMarketOutcomes, isMeaningfulReason, proposeResolutionCorrection } from "@/lib/admin-client-api";
 import type { AdminDispute, DisputeStatus, Tone } from "@/lib/admin-types";
 import { formatNumber, formatVusdFromAtoms } from "@/lib/format";
 import { Icon } from "./icon";
@@ -30,11 +30,6 @@ const bondConfig: Record<AdminDispute["bondStatus"], { label: string; tone: Tone
 };
 
 const decisionLabel = { Accept: "Принят", Reject: "Отклонён" } as const;
-
-const isMeaningfulReason = (value: string, maximumLength = 500) => {
-  const normalized = value.trim();
-  return normalized.length >= 5 && normalized.length <= maximumLength && (normalized.match(/[\p{L}\p{N}]/gu)?.length ?? 0) >= 3;
-};
 
 const isJsonObject = (value: string) => {
   try {

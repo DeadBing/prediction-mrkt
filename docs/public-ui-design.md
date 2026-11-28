@@ -1,6 +1,6 @@
 # Public UI presentation
 
-The public site keeps the Premarex logo, graphite/light palettes, existing font stack and lime accent. White-label pages use the same components and their own palette variables. This presentation pass changes no HTTP fields, money units, market lifecycle predicates, trading calculations or authentication flows.
+The public site keeps the Premarex logo, graphite/light palettes, existing font stack and lime accent. White-label pages use the same components and their own palette variables.
 
 ## Readability and hierarchy
 
@@ -18,6 +18,10 @@ The public site keeps the Premarex logo, graphite/light palettes, existing font 
 - Feedback transitions name their properties and share one easing curve. Loading spinners remain tied to pending work; reduced-motion overrides remain in place. Keyboard focus rings and the skip link stay visible.
 
 ## Content and verification
+
+Discovery applies search, category filters and volume sorting to every Open or Scheduled market returned by the catalog. The first 100 matching cards appear immediately. Show more displays the next 100. The chance indicator displays the market estimate. A Buy link quotes the API’s best ask in atoms, including a complementary participant bid. An empty book offers a limit order on the selected outcome. A closed window offers a view link. Market details open in Limit mode when the selected outcome has no offers.
+
+Market sign-in and registration carry the selected outcome through password or Google authentication. The return path must identify a market on the originating white label or platform. Unrecognized destinations lead to the corresponding portfolio. A participant can recover their submitted order receipt after suspension or the betting cutoff using the original wallet and command ID.
 
 The portfolio loads recent order history and every active remainder independently. A fill or cancellation refreshes the balance and order rows while preserving the selected tab and any profile draft. A participant can change the password from the portfolio using the current password. The demo never submits credentials.
 

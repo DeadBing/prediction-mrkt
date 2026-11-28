@@ -22,6 +22,8 @@ Accepted extension: 2026-10-09. Trading fees apply to participant and MM executi
 
 The Automatic order ticket estimates both execution sources using `POST /api/orders/preview`. It shows the expected charge on executed notional alongside the maximum BUY reserve. In company reporting, cumulative other costs reduce net P&L and are independent of fee revenue, reservations and risk authorization.
 
+For an Automatic GTC BUY, the expected immediate cost uses the preview fills. Potential payout and profit additionally assume that every resting contract fills at the limit under its saved fee terms. The ticket identifies the remainder and warns when executing it at that price would lose money even on the winning outcome. A P2P fill-or-kill estimate with insufficient depth shows zero fills and zero fees.
+
 ## Calculation and accounting
 
 For each executed side, `feeVusd = quantity × feeRate × priceVusd × (1 − priceVusd)`. With integer contract prices, `feeAtoms = ceil(quantity × feeRate × priceAtoms × (10_000 − priceAtoms) / 10_000)`. Calculate with decimal arithmetic and round upward once per side of each actual fill to the next atom. One atom is `0.0001 VUSD`; rounding a displayed total to cents must not hide an expense. Rates are decimal coefficients, not percentages: `0.04` is 4%, with an effective fee of 1% of the possible payout at price 0.50. Accepted rates are `0..1` with at most six decimal places; defaults are taker `0.04`, maker `0`.
@@ -59,6 +61,8 @@ Every market exposes `tradingFees: { profileId, revision, takerFeeRate, makerFee
 Before either BUY or SELL submission, the ticket shows contract price, quantity, gross order value, estimated Trading Fee with a calculation hint, Total Cost/Net Proceeds, Potential Payout and Potential Profit after the opening fee. Quick-order estimates use executable depth and the taker rate. LIMIT previews disclose the conservative maximum, maker/taker distinction and dependence on actual executions, fragmentation, prices and future rate changes. The BUY affordability check includes the maximum reserve. A SELL disposes of the selected contracts and receives no future payout for those sold contracts; its net proceeds are shown explicitly. Filled-order and trade history use immutable actual fees, not current estimates. All copy and errors are bilingual.
 
 ## Migration and verification
+
+The matching transaction includes the revenue wallet in its ordered locks when a candidate execution could credit a fee, including the maker rate saved on a resting order. A new resting order with no matching candidate, or an entirely fee-free execution, can commit while another market holds the revenue wallet.
 
 The append-only fee migration adds profiles/settings/history and nullable legacy order holds plus fill fee fields without rewriting economic history. Fresh database and upgrade tests include existing orders, fills, balances and balanced journals. Down must refuse to erase used fee configuration or financial history; use a compatible forward repair.
 

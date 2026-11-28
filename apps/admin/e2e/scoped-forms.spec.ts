@@ -1,6 +1,32 @@
 import { expect, test } from "@playwright/test";
 import { formatContractPrice, formatMagnitude } from "../src/lib/format";
 
+test("a reviewer returns a proposal and the author cannot sign its replacement", async ({ page }) => {
+  await page.goto("/admin/resolution");
+  const review = page.locator(".resolution-review");
+  const inbox = page.locator(".resolution-inbox__list button");
+  await expect(review.getByRole("button", { name: "Продолжить подтверждение" })).toBeEnabled();
+  await review.getByRole("button", { name: "Вернуть на доработку" }).click();
+  const reason = "Проверяйте окончательный протокол за этот час";
+  await review.getByLabel("Причина возврата").fill(reason);
+  await review.getByRole("button", { name: "Отклонить предложение" }).click();
+  await expect(review.getByText(reason)).toBeVisible();
+  const note = "Окончательный протокол: итоговое значение ниже порога. ".repeat(8) + "Конец обоснования.";
+  await review.getByLabel("Evidence / обоснование").fill(note);
+  await review.getByLabel("Название источника").fill("Окончательный протокол");
+  await review.locator(".outcome-switch button").nth(1).click();
+  await review.getByRole("button", { name: /Создать preview/ }).click();
+  const confirm = review.getByRole("button", { name: "Продолжить подтверждение" });
+  await expect(confirm).toBeDisabled();
+  await inbox.nth(1).click();
+  await inbox.first().click();
+  await expect(review.locator("blockquote")).toHaveText(note);
+  await review.getByText("Полная запись источника").click();
+  await expect(review.locator("pre")).toContainText("Конец обоснования.");
+  await expect(confirm).toBeDisabled();
+  await expect(review.locator(".outcome-switch .active")).toHaveText("Нет");
+});
+
 test("demo settings and support use the same records throughout navigation", async ({ page }) => {
   const mutations: string[] = [];
   page.on("request", request => { if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/admin/")) mutations.push(request.url()); });

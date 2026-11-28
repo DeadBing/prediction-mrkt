@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
-import { brandBasePath, brandIdFromPath, stripBrandPath, whiteLabelToken, withBrandPath } from "./white-label-path";
+import { authReturnPath, brandBasePath, brandIdFromPath, stripBrandPath, whiteLabelToken, withBrandPath } from "./white-label-path";
 
 const id = "0b9f6d2e-1c3a-4f5b-8d7e-112233445566";
 const base = `/white-labels/${id}`;
+const target = "/markets/id/market-123?outcome=no-2";
+assert.equal(authReturnPath(target, ""), target);
+assert.equal(authReturnPath(base + target, base), base + target);
+assert.equal(authReturnPath(target, base), base + "/portfolio");
+assert.equal(authReturnPath(base + target, ""), "/portfolio");
+for (const invalid of [undefined, "https://other.test", "//other.test", "/markets/../login", "/markets/id/%2f%2fother.test",
+  "/api/auth/logout", "/markets/id/id?outcome=x&next=/login", "/markets/id/test\\next", "/markets/id/id\n"]) {
+  assert.equal(authReturnPath(invalid, ""), "/portfolio");
+}
 
 assert.equal(brandIdFromPath(base), id);
 assert.equal(brandIdFromPath(`${base}/markets/id/x`), id);

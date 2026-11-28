@@ -14,6 +14,7 @@ import type { AutomaticSettingsRequest, AutomaticSnapshot } from "../src/lib/aut
 
 const apiUrl = "http://127.0.0.1:5590";
 const previewUrl = "http://127.0.0.1:3220";
+const emptyEventId = "01010101-0202-4303-8404-050505050505";
 let server: Server;
 let preview: ChildProcess;
 let snapshot: BackendMarketMakingSnapshot;
@@ -82,6 +83,11 @@ test.beforeAll(async () => {
     if (path === "/api/admin/auth/me") return response.end(JSON.stringify({ id: reviewer, email: "qa@example.test", displayName: "QA admin", role: "Admin", isSuperAdmin: !operationsReader && !scopedReader && snapshot.canManage, isPlatform: !scopedReader, permissions: operationsReader ? ["dashboard.read", "platform.operations"] : scopedReader ? ["markets.read", "users.read"] : ["dashboard.read", "markets.read", "platform.market-making"] }));
     if (path === "/api/admin/clients/dashboard") return response.end(JSON.stringify(mockClientData("dashboard", "")));
     if (path === "/api/admin/dashboard") return response.end(JSON.stringify(dashboardData));
+    if (path === "/api/admin/events/" + emptyEventId) return response.end(JSON.stringify({
+      id: emptyEventId, slug: "x".repeat(100), title: "Interrupted publication", grouping: "None", seriesKey: null,
+      category: "Economy", status: "draft", marketsCount: 0, liveMarketsCount: 0, volumeAtoms: 0, volumeVusd: 0,
+      startsAt: new Date().toISOString(), markets: [], owner: "Administrator",
+    }));
     if (path === "/api/admin/jobs") return response.end(JSON.stringify(jobRows));
     if (path === "/api/admin/football-odds") {
       const secondSignature = new URL(request.url!, apiUrl).searchParams.get("awaitingConfirmation") === "true";
@@ -244,6 +250,34 @@ test.beforeEach(async ({ page }) => {
 });
 test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: "wait" });
+});
+
+test("resume a saved event with a 100-character slug and publish its missing market", async ({ page }) => {
+  let newEvents = 0;
+  const submitted: { eventId: string; slug: string }[] = [];
+  await page.route("**/api/admin/events", async route => { newEvents++; await route.fulfill({ json: { id: "duplicate" } }); });
+  await page.route("**/api/admin/markets", async route => {
+    submitted.push(route.request().postDataJSON());
+    await route.fulfill({ json: { id: "saved-market" } });
+  });
+  await page.route("**/api/admin/markets/saved-market/lifecycle/schedule", route => route.fulfill({ json: { status: "Scheduled" } }));
+  await page.goto(previewUrl + "/admin/events/" + emptyEventId);
+  await page.getByRole("link", { name: "Продолжить создание рынков" }).click();
+  await page.getByLabel("Вопрос рынка").fill("Will the indicator increase?");
+  await page.getByRole("button", { name: "Продолжить", exact: true }).click();
+  const date = (days: number) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 16);
+  await page.getByLabel("Открыть торги").fill(date(1));
+  await page.getByLabel("Закрыть торги").fill(date(2));
+  await page.getByLabel("Правила определения исхода").fill("Use the official value published for this period.");
+  await page.getByLabel("Основной источник").fill("Official statistics");
+  await page.getByLabel("URL источника").fill("https://example.org/statistics");
+  await page.getByRole("button", { name: "Продолжить", exact: true }).click();
+  await page.getByLabel("Причина публикации").fill("Rules and primary source verified.");
+  await page.getByRole("button", { name: "Продолжить", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Опубликовано", exact: true })).toBeVisible();
+  expect(newEvents).toBe(0);
+  expect(submitted).toHaveLength(1);
+  expect(submitted[0]).toMatchObject({ eventId: emptyEventId, slug: "event-" + emptyEventId + "-market-1" });
 });
 
 test("the brand market reader sees redacted identities and a single forbidden redirect", async ({ page }) => {

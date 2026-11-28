@@ -120,6 +120,9 @@ export interface ResolutionCandidate {
   proposedWinningOutcomeId?: string | null;
   proposedPayouts?: Array<{ outcomeId: string; payoutAtoms: number }>;
   proposedByAdminId?: string | null;
+  proposalRevision?: number;
+  lastRejection?: { id: string; revision: number; reason: string; rejectedAt: string } | null;
+  evidenceJson?: string | null;
   sourceName: string;
   sourceUrl: string;
   sourceTimestamp: string;
@@ -427,6 +430,8 @@ export interface AdminActionInput {
 }
 
 export interface ResolutionPreviewInput {
+  clientRequestId?: string;
+  expectedRejectedProposalId?: string | null;
   winningOutcomeId: string | null;
   void: boolean;
   evidenceJson: string;

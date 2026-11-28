@@ -34,6 +34,34 @@ public sealed class PostgresEconomicCalendarSchemaTests
     private static readonly DateTimeOffset Publish = new(2026, 8, 13, 12, 30, 0, TimeSpan.Zero);
 
     [Fact]
+    public async Task Discovery_upgrade_recovers_the_latest_provider_day_and_preserves_frozen_markets()
+    {
+        const string previous = "20261128095800_GroupResolutionReviews";
+        const string current = "20261128113756_EconomicCalendarDiscovery";
+        await using var database = await EconomicCalendarDatabase.TryCreateAsync(applyMigrations: false);
+        if (database is null) return;
+        await using var db = database.CreateDbContext();
+        await db.Database.MigrateAsync(current);
+        var category = Category.Create("economy", "Economy");
+        db.Add(category);
+        await db.SaveChangesAsync();
+        var group = await SeedReleaseWithMarketsAsync(db, category.Id, "148387");
+        await db.Database.MigrateAsync(previous);
+        var moved = Publish.AddDays(1);
+        var note = $"Provider drift after market creation: publish time moved from {Publish:O} to {moved:O}. The frozen basis is unchanged.";
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE economic_releases SET \"ProviderDriftNote\" = {note} WHERE \"Id\" = {group.ReleaseId}");
+        await db.Database.MigrateAsync(current);
+        db.ChangeTracker.Clear();
+        var restored = await db.EconomicReleases.AsNoTracking().SingleAsync();
+        Assert.Equal(moved, restored.ProviderPublishTime);
+        Assert.Equal(Publish, restored.PublishTime);
+        Assert.Equal(note, restored.ProviderDriftNote);
+        Assert.All(await db.Markets.ToListAsync(), market => Assert.Equal(Publish, market.ExpectedResolutionAt));
+        await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(previous));
+    }
+
+    [Fact]
     public async Task Upgrading_from_the_previous_schema_preserves_existing_market_history()
     {
         await using var database = await EconomicCalendarDatabase.TryCreateAsync(applyMigrations: false);

@@ -48,6 +48,8 @@ public sealed class EconomicRelease
 
     /// <summary>Publish instant in UTC. Frozen once the market group exists.</summary>
     public DateTimeOffset PublishTime { get; private set; }
+    /// <summary>The last time reported by discovery. It locates the provider page without moving the published market.</summary>
+    public DateTimeOffset? ProviderPublishTime { get; private set; }
 
     public string? ForecastValueRaw { get; private set; }
     public decimal? ForecastValueNum { get; private set; }
@@ -105,6 +107,7 @@ public sealed class EconomicRelease
     {
         LastSyncedAt = now;
         UpdatedAt = now;
+        ProviderPublishTime = RequireUtc(publishTime);
         if (HasMarkets)
         {
             var drift = DescribeDrift(publishTime, previousRaw, previousNum);
@@ -329,6 +332,10 @@ public sealed class EconomicCalendarSyncState
     public Guid Id { get; private set; }
     public string Provider { get; private set; } = string.Empty;
     public DateTimeOffset? CompletedEpoch { get; private set; }
+    public DateTimeOffset? ScanEpoch { get; private set; }
+    public DateOnly? ScanStartedOn { get; private set; }
+    public DateOnly[]? ScannedDates { get; private set; }
+    public DateOnly[]? ReadableDates { get; private set; }
     public DateTimeOffset? LastRunAt { get; private set; }
     public DateTimeOffset? LastSuccessAt { get; private set; }
     public int Attempts { get; private set; }
@@ -340,10 +347,32 @@ public sealed class EconomicCalendarSyncState
 
     public bool IsEpochComplete(DateTimeOffset epoch) => CompletedEpoch.HasValue && CompletedEpoch.Value >= epoch;
 
+    public void RecordDay(DateTimeOffset epoch, DateOnly start, DateOnly date, bool readable)
+    {
+        if (ScanEpoch != epoch)
+        {
+            ScanEpoch = epoch;
+            ScanStartedOn = start;
+            ScannedDates = [];
+            ReadableDates = [];
+        }
+        if (ScannedDates?.Contains(date) != true) ScannedDates = [.. ScannedDates ?? [], date];
+        if (readable && ReadableDates?.Contains(date) != true) ReadableDates = [.. ReadableDates ?? [], date];
+    }
+
+    public void ClearScan()
+    {
+        ScanEpoch = null;
+        ScanStartedOn = null;
+        ScannedDates = null;
+        ReadableDates = null;
+    }
+
     public void RecordSuccess(DateTimeOffset epoch, DateTimeOffset now)
     {
         if (epoch.Offset != TimeSpan.Zero) throw new DomainException("Calendar sync epoch must be UTC.");
         if (!CompletedEpoch.HasValue || CompletedEpoch.Value < epoch) CompletedEpoch = epoch;
+        ClearScan();
         LastRunAt = now;
         LastSuccessAt = now;
         Attempts = 0;

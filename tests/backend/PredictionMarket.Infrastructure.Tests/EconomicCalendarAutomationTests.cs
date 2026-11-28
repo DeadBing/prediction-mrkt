@@ -13,6 +13,7 @@ using PredictionMarket.Domain.Safety;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Automation;
+using PredictionMarket.Infrastructure.Markets;
 using PredictionMarket.Infrastructure.Persistence;
 using PredictionMarket.Infrastructure.Trading;
 using PredictionMarket.Infrastructure.Resolution;
@@ -185,6 +186,100 @@ public sealed class EconomicCalendarAutomationTests
         Assert.Single(await db.Events.AsNoTracking().ToListAsync());
         Assert.Equal(3, await db.Markets.CountAsync());
         Assert.Equal(3, await db.EconomicReleaseMarkets.CountAsync());
+    }
+
+    [Fact]
+    public async Task New_and_legacy_baselines_link_to_the_public_archive_and_preserve_the_recorded_transport()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        const string transport = "http://economic-calendar:5000/api/forex/daily?day=13&month=8&year=2026";
+        const string expected = "https://www.forexfactory.com/calendar?day=aug13.2026#detail=148387";
+        var entry = HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%");
+        var provider = new StubCalendarProvider([entry]) { Name = "forexfactory", ConfirmationUrl = transport };
+        var worker = CreateService(db, provider, clock);
+        await worker.RunSyncCycleAsync();
+        provider.Entries = [entry with { ActualRaw = "0.1%" }];
+        clock.Set(Publish);
+        Assert.Equal(1, (await worker.RunMonitorCycleAsync()).ReleasesResolved);
+        var resolution = await db.MarketResolutions.FirstAsync();
+        Assert.Equal(expected, resolution.SourceUrl);
+        using var evidence = JsonDocument.Parse(resolution.EvidenceJson);
+        Assert.Equal(transport, evidence.RootElement.GetProperty("PrimarySourceUrl").GetString());
+        // Simulate a baseline stored before this public mapping was deployed.
+        db.Entry(resolution).Property(x => x.SourceUrl).CurrentValue = transport;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var detail = await new EfMarketQueryService(db, clock).GetMarketAsync(resolution.MarketId);
+        Assert.Equal(expected, detail!.Resolution!.SourceUrl);
+        Assert.Equal(transport, (await db.MarketResolutions.AsNoTracking().SingleAsync(r => r.Id == resolution.Id)).SourceUrl);
+    }
+
+    [Fact]
+    public async Task A_cycle_deadline_preserves_completed_days_and_restarts_on_the_next_page()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var first = EconomicCalendarClock.ToProviderDate(BeforePublish);
+        var provider = new StubCalendarProvider([HighImpact("111", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+        var settings = Configuration(true, new Dictionary<string, string?> { ["EconomicCalendar:SyncHorizonDays"] = "28" });
+        EfEconomicCalendarAutomationService Worker() => new(db, RealOrders(db, clock), provider, settings, clock,
+            NullLogger<EfEconomicCalendarAutomationService>.Instance);
+        using var cutoff = new CancellationTokenSource();
+        provider.BeforeDay = day => { if (day == first.AddDays(22)) cutoff.Cancel(); };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Worker().RunSyncCycleAsync(cutoff.Token));
+        var progress = await db.EconomicCalendarSyncStates.AsNoTracking().SingleAsync();
+        Assert.Null(progress.CompletedEpoch);
+        Assert.Equal(22, progress.ScannedDates!.Length);
+        Assert.Equal(3, await db.Markets.CountAsync());
+
+        db.ChangeTracker.Clear();
+        provider.BeforeDay = null;
+        clock.Advance(TimeSpan.FromDays(1));
+        var resumed = await Worker().RunSyncCycleAsync();
+        Assert.Equal(6, resumed.DaysFetched);
+        Assert.Equal(0, resumed.Failed);
+        Assert.Equal(0, resumed.MarketGroupsCreated);
+        progress = await db.EconomicCalendarSyncStates.AsNoTracking().SingleAsync();
+        Assert.NotNull(progress.CompletedEpoch);
+        Assert.Null(progress.ScannedDates);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_release_moved_to_another_provider_day_resolves_on_its_frozen_basis(bool rediscovered)
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var clock = new MutableClock(BeforePublish);
+        var initial = HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%");
+        var moved = Publish.AddDays(1);
+        var provider = new StubCalendarProvider([initial]);
+        var service = CreateService(db, provider, clock);
+        await service.RunSyncCycleAsync();
+        // Some calendars keep a placeholder on the original day after moving the occurrence.
+        provider.Entries = [initial, initial with { PublishTime = moved, PreviousRaw = "0.5%", ActualRaw = "0.1%" }];
+        if (rediscovered)
+        {
+            await ClearSyncStateAsync(db);
+            clock.Set(moved.AddHours(-3));
+            await service.RunSyncCycleAsync();
+        }
+        clock.Set(moved.AddMinutes(-1));
+        await service.RunMonitorCycleAsync();
+        Assert.Empty(await db.MarketResolutions.ToListAsync());
+        clock.Set(moved.AddMinutes(2));
+        var monitor = await service.RunMonitorCycleAsync();
+        Assert.Equal(1, monitor.ReleasesResolved);
+        var release = await db.EconomicReleases.AsNoTracking().SingleAsync();
+        Assert.Equal(Publish, release.PublishTime);
+        Assert.Equal(-0.4m, release.PreviousValueNum);
+        Assert.Equal(0.5m, release.ObservedPreviousValueNum);
+        Assert.Equal(EconomicReleaseDirection.Up, release.Result);
+        Assert.All(await db.Markets.ToListAsync(), m => Assert.Equal(Publish, m.ExpectedResolutionAt));
     }
 
     [Fact]
@@ -685,13 +780,16 @@ public sealed class EconomicCalendarAutomationTests
         Assert.Null((await db.EconomicReleases.AsNoTracking().SingleAsync()).ActualValueNum);
     }
 
-    [Fact]
-    public async Task A_missing_actual_value_stalls_the_release_and_never_voids_it()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("+")]
+    [InlineData("+-1")]
+    public async Task An_unreadable_actual_value_stalls_the_release_and_never_voids_it(string? actual)
     {
         await using var db = CreateDb();
         await SeedPlatformAsync(db);
         var clock = new MutableClock(BeforePublish);
-        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%")]);
+        var provider = new StubCalendarProvider([HighImpact("148387", "PPI m/m", "USD", "0.2%", "-0.4%", actual)]);
         await CreateService(db, provider, clock).RunSyncCycleAsync();
 
         clock.Set(Publish.AddMinutes(11));
@@ -1006,16 +1104,20 @@ public sealed class EconomicCalendarAutomationTests
 
     private sealed class StubCalendarProvider(IReadOnlyList<EconomicCalendarEntry> entries) : IEconomicCalendarProvider
     {
-        public string Name => "mock";
+        public string Name { get; init; } = "mock";
+        public string ConfirmationUrl { get; init; } = "mock://primary";
         public IReadOnlyList<EconomicCalendarEntry> Entries { get; set; } = entries;
         public string? DayError { get; set; }
         public string? ConfirmedError { get; set; }
         public int DayFetches { get; private set; }
         public int ConfirmedFetches { get; private set; }
+        public Action<DateOnly>? BeforeDay { get; set; }
 
         public Task<EconomicCalendarFetchResult> FetchDayAsync(DateOnly calendarDate, CancellationToken cancellationToken = default)
         {
             DayFetches++;
+            BeforeDay?.Invoke(calendarDate);
+            cancellationToken.ThrowIfCancellationRequested();
             return Task.FromResult(DayError is null
                 ? EconomicCalendarFetchResult.Available(ForDate(calendarDate), "mock://primary", "mock://verification")
                 : EconomicCalendarFetchResult.Retryable(DayError));
@@ -1025,7 +1127,7 @@ public sealed class EconomicCalendarAutomationTests
         {
             ConfirmedFetches++;
             return Task.FromResult(ConfirmedError is null
-                ? EconomicCalendarFetchResult.Available(ForDate(calendarDate), "mock://primary", "mock://verification")
+                ? EconomicCalendarFetchResult.Available(ForDate(calendarDate), ConfirmationUrl, "mock://verification")
                 : EconomicCalendarFetchResult.Retryable(ConfirmedError));
         }
 

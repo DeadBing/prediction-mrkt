@@ -96,6 +96,9 @@ internal sealed partial class EfAutomaticTradingControlService(PredictionMarketD
             states.TryGetValue(row.Market.Id, out var state);
             if (row.Market.Status is not (MarketStatus.Open or MarketStatus.Scheduled or MarketStatus.Suspended) ||
                 row.Market.TradingEndedAt.HasValue || (row.Market.TradingClosesAt ?? row.Market.ClosesAt) <= now) continue;
+            if (old.TradingMode != options.TradingMode || old.P2pEnabled != options.P2pEnabled)
+                db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.trading-policy-changed", row.Market.Id,
+                    JsonSerializer.Serialize(new { marketId = row.Market.Id, revision }), now));
             if (options.TradingMode == "Automatic")
             {
                 var outcomeIds = await db.Outcomes.Where(x => x.MarketId == row.Market.Id)

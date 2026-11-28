@@ -39,31 +39,69 @@ internal sealed class EfEconomicCalendarAutomationService(
         var settings = EconomicCalendarSettings.Read(configuration);
         if (!settings.Enabled) return new EconomicCalendarSyncResult(false, false, false, 0, 0, 0, 0, 0, 0);
 
-        var fetchStartedAt = clock.GetUtcNow().ToUniversalTime();
-        var epoch = EconomicCalendarSyncSchedule.CurrentEpoch(fetchStartedAt);
-        var initialState = await db.EconomicCalendarSyncStates.AsNoTracking()
+        var startedAt = clock.GetUtcNow().ToUniversalTime();
+        var epoch = EconomicCalendarSyncSchedule.CurrentEpoch(startedAt);
+        var state = await db.EconomicCalendarSyncStates.AsNoTracking()
             .SingleOrDefaultAsync(x => x.Provider == calendar.Name, cancellationToken);
-        if (initialState is not null && !ShouldRunSync(initialState, epoch, fetchStartedAt, settings.RetryDelay))
-            return new EconomicCalendarSyncResult(true, false, false, 0, 0, 0, 0, 0, 0);
+        var result = new EconomicCalendarSyncResult(true, false, false, 0, 0, 0, 0, 0, 0);
+        if (state is not null && !ShouldRunSync(state, epoch, startedAt, settings.RetryDelay)) return result;
+        var start = state?.ScanEpoch == epoch && state.ScanStartedOn is { } saved
+            ? saved : EconomicCalendarClock.ToProviderDate(startedAt);
+        var dates = EconomicCalendarSyncSchedule.HorizonDates(start, settings.SyncHorizonDays);
+        foreach (var date in dates)
+        {
+            if (state?.ScanEpoch == epoch && state.ScannedDates?.Contains(date) == true) continue;
+            EconomicCalendarFetchResult fetch;
+            try { fetch = await calendar.FetchDayAsync(date, cancellationToken); }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                fetch = EconomicCalendarFetchResult.Retryable($"{calendar.Name} failed for {date:yyyy-MM-dd}: {exception.Message}");
+            }
+            if (!await CycleAdvisoryLock.TryAcquireAsync(db, SyncAdvisoryLockName, cancellationToken))
+            {
+                await CloseCycleConnectionAsync();
+                return result;
+            }
+            try
+            {
+                var now = clock.GetUtcNow().ToUniversalTime();
+                if (EconomicCalendarSyncSchedule.CurrentEpoch(now) != epoch) return result;
+                state = await LoadSyncStateAsync(now, cancellationToken);
+                if (!result.SyncRan && !ShouldRunSync(state, epoch, now, settings.RetryDelay)) return result;
+                if (state.IsEpochComplete(epoch) || (state.ScanEpoch == epoch && state.ScanStartedOn != start)) return result;
+                if (state.ScanEpoch == epoch && state.ScannedDates?.Contains(date) == true) continue;
 
-        // Provider I/O deliberately precedes the cross-worker advisory lock. Multiple workers may fetch the same
-        // immutable calendar horizon, but only one can persist it; the winner rechecks epoch/backoff under the lock.
-        var snapshot = await FetchSyncSnapshotAsync(settings, fetchStartedAt, epoch, cancellationToken);
-        if (!await CycleAdvisoryLock.TryAcquireAsync(db, SyncAdvisoryLockName, cancellationToken))
-        {
-            await CloseCycleConnectionAsync();
-            return new EconomicCalendarSyncResult(true, false, false, 0, 0, 0, 0, 0, 0);
+                var day = await PersistDayAsync(settings, date, fetch, cancellationToken);
+                state = await db.EconomicCalendarSyncStates.SingleAsync(x => x.Provider == calendar.Name, cancellationToken);
+                var error = day.Error;
+                if (error is null)
+                {
+                    state.RecordDay(epoch, start, date, fetch.Entries!.Count > 0);
+                    if (dates.All(state.ScannedDates!.Contains))
+                    {
+                        if (dates.Any(state.ReadableDates!.Contains)) state.RecordSuccess(epoch, now);
+                        else
+                        {
+                            state.ClearScan();
+                            error = $"calendar horizon {dates[0]:yyyy-MM-dd}..{dates[^1]:yyyy-MM-dd} returned zero readable rows";
+                        }
+                    }
+                }
+                if (error is not null && result.Failed == 0) state.RecordFailure(error, now);
+                await db.SaveChangesAsync(cancellationToken);
+                result = new(true, true, true, result.DaysFetched + (fetch.IsAvailable ? 1 : 0),
+                    result.ReleasesDiscovered + day.Releases.Discovered, result.ReleasesUpdated + day.Releases.Updated,
+                    result.MarketGroupsCreated + day.Created, result.Skipped + day.Releases.Skipped,
+                    result.Failed + day.Failures + (day.Error is null && error is not null ? 1 : 0));
+                db.ChangeTracker.Clear();
+            }
+            finally
+            {
+                await CycleAdvisoryLock.ReleaseAsync(db, SyncAdvisoryLockName);
+                await CloseCycleConnectionAsync();
+            }
         }
-
-        try
-        {
-            return await PersistSyncSnapshotAsync(settings, snapshot, cancellationToken);
-        }
-        finally
-        {
-            await CycleAdvisoryLock.ReleaseAsync(db, SyncAdvisoryLockName);
-            await CloseCycleConnectionAsync();
-        }
+        return result;
     }
 
     public async Task<EconomicCalendarMonitorResult> RunMonitorCycleAsync(CancellationToken cancellationToken = default)
@@ -105,85 +143,30 @@ internal sealed class EfEconomicCalendarAutomationService(
 
     // ---------------------------------------------------------------- synchronisation
 
-    private sealed record SyncSnapshot(
-        DateTimeOffset Epoch,
-        IReadOnlyList<EconomicCalendarEntry> Readings,
-        int DaysFetched,
-        IReadOnlyList<string> Failures);
+    private sealed record DayResult(PersistOutcome Releases, int Created, int Failures, string? Error);
 
     private static bool ShouldRunSync(
-        EconomicCalendarSyncState state,
-        DateTimeOffset epoch,
-        DateTimeOffset now,
-        TimeSpan retryDelay) =>
+        EconomicCalendarSyncState state, DateTimeOffset epoch, DateTimeOffset now, TimeSpan retryDelay) =>
         !state.IsEpochComplete(epoch) &&
         !(state.LastRunAt is { } lastRunAt && state.Attempts > 0 && now < lastRunAt.Add(retryDelay));
 
-    private async Task<SyncSnapshot> FetchSyncSnapshotAsync(
-        EconomicCalendarSettings settings,
-        DateTimeOffset now,
-        DateTimeOffset epoch,
-        CancellationToken cancellationToken)
+    private async Task<DayResult> PersistDayAsync(EconomicCalendarSettings settings, DateOnly date,
+        EconomicCalendarFetchResult fetch, CancellationToken cancellationToken)
     {
-        var dates = EconomicCalendarSyncSchedule.HorizonDates(now, settings.SyncHorizonDays);
-        var readings = new List<EconomicCalendarEntry>();
-        var fetched = 0;
-        var failures = new List<string>();
-        foreach (var date in dates)
-        {
-            EconomicCalendarFetchResult fetch;
-            try { fetch = await calendar.FetchDayAsync(date, cancellationToken); }
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                fetch = EconomicCalendarFetchResult.Retryable($"{calendar.Name} calendar failed for {date:yyyy-MM-dd}: {exception.Message}");
-            }
-
-            if (!fetch.IsAvailable)
-            {
-                failures.Add(fetch.RetryableError ?? $"calendar day {date:yyyy-MM-dd} is unavailable");
-                continue;
-            }
-
-            fetched++;
-            if (fetch.UnreadableRows > 0)
-                logger.LogWarning(
-                    "Calendar day {Date} returned {Count} row(s) that could not be read; no market is created from them.",
-                    date, fetch.UnreadableRows);
-            readings.AddRange(fetch.Entries!);
-        }
-
-        // HTTP 200 with `results: []` is also how a miswired or semantically broken scraper can fail. Across the
-        // complete configured horizon, not one readable row means we have no proof that discovery is operating, so
-        // keep the epoch open and retry instead of reporting a healthy zero-market sync.
-        if (readings.Count == 0)
-            failures.Add(
-                $"calendar horizon {dates[0]:yyyy-MM-dd}..{dates[^1]:yyyy-MM-dd} returned zero readable rows across {fetched} available day(s)");
-
-        return new SyncSnapshot(epoch, readings, fetched, failures);
-    }
-
-    private async Task<EconomicCalendarSyncResult> PersistSyncSnapshotAsync(
-        EconomicCalendarSettings settings,
-        SyncSnapshot snapshot,
-        CancellationToken cancellationToken)
-    {
-        var persistenceStartedAt = clock.GetUtcNow().ToUniversalTime();
-        var state = await LoadSyncStateAsync(persistenceStartedAt, cancellationToken);
-        if (!ShouldRunSync(state, snapshot.Epoch, persistenceStartedAt, settings.RetryDelay))
-            return new EconomicCalendarSyncResult(true, true, false, 0, 0, 0, 0, 0, 0);
-
-        var failures = snapshot.Failures.ToList();
-        var eligible = snapshot.Readings.Where(entry => EconomicCalendarFilter.IsHighImpact(entry.Impact)
+        if (!fetch.IsAvailable)
+            return new(new(0, 0, 0, []), 0, 1, fetch.RetryableError ?? $"calendar day {date:yyyy-MM-dd} is unavailable");
+        if (fetch.UnreadableRows > 0)
+            logger.LogWarning("Calendar day {Date} returned {Count} unreadable row(s)", date, fetch.UnreadableRows);
+        var eligible = fetch.Entries!.Where(entry => EconomicCalendarFilter.IsHighImpact(entry.Impact)
                                                && EconomicCalendarFilter.IsEnglishEventName(entry.EventName)
                                                && EconomicCalendarFilter.TryMapCurrency(entry.Currency, out _))
             .GroupBy(entry => entry.ExternalId, StringComparer.Ordinal)
-            .Select(group => group.First())
-            .OrderBy(entry => entry.PublishTime)
-            .ToList();
-
-        var persisted = await PersistReleasesAsync(eligible, settings, cancellationToken);
+            .Select(group => group.First()).OrderBy(entry => entry.PublishTime).ToList();
+        var releases = await PersistReleasesAsync(eligible, settings, cancellationToken);
         var created = 0;
-        foreach (var releaseId in persisted.CreatableReleaseIds)
+        var failed = 0;
+        string? error = null;
+        foreach (var releaseId in releases.CreatableReleaseIds)
         {
             try
             {
@@ -191,14 +174,13 @@ internal sealed class EfEconomicCalendarAutomationService(
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                failures.Add($"market creation failed for release {releaseId}: {exception.Message}");
+                failed++;
+                error ??= $"market creation failed for release {releaseId}: {exception.Message}";
                 logger.LogError(exception, "Economic-calendar market creation failed for release {ReleaseId}", releaseId);
             }
         }
-
-        await RecordSyncOutcomeAsync(snapshot.Epoch, failures, cancellationToken);
-        return new EconomicCalendarSyncResult(true, true, true, snapshot.DaysFetched, persisted.Discovered, persisted.Updated,
-            created, persisted.Skipped, failures.Count);
+        db.ChangeTracker.Clear();
+        return new(releases, created, failed, error);
     }
 
     private async Task<EconomicCalendarSyncState> LoadSyncStateAsync(DateTimeOffset now, CancellationToken cancellationToken)
@@ -223,18 +205,6 @@ internal sealed class EfEconomicCalendarAutomationService(
 
         db.ChangeTracker.Clear();
         return created;
-    }
-
-    private async Task RecordSyncOutcomeAsync(DateTimeOffset epoch, IReadOnlyList<string> failures, CancellationToken cancellationToken)
-    {
-        db.ChangeTracker.Clear();
-        var now = clock.GetUtcNow().ToUniversalTime();
-        var state = await db.EconomicCalendarSyncStates.SingleOrDefaultAsync(x => x.Provider == calendar.Name, cancellationToken);
-        if (state is null) return;
-        if (failures.Count == 0) state.RecordSuccess(epoch, now);
-        else state.RecordFailure($"{failures.Count} calendar operation(s) failed: {failures[0]}", now);
-        await db.SaveChangesAsync(cancellationToken);
-        db.ChangeTracker.Clear();
     }
 
     private sealed record PersistOutcome(int Discovered, int Updated, int Skipped, IReadOnlyList<Guid> CreatableReleaseIds);
@@ -631,13 +601,14 @@ internal sealed class EfEconomicCalendarAutomationService(
                         && x.ActualValueNum == null
                         && x.Status != EconomicReleaseStatus.Resolved
                         && x.PublishTime <= monitorFrom
+                        && (x.ProviderPublishTime == null || x.ProviderPublishTime <= now)
                         && (x.NextAttemptAt == null || x.NextAttemptAt <= now))
             .OrderBy(x => x.LastAttemptAt.HasValue)
             .ThenBy(x => x.LastAttemptAt)
             .ThenBy(x => x.PublishTime)
             .ThenBy(x => x.Id)
             .Take(MaximumMonitoredReleasesPerCycle)
-            .Select(x => new { x.Id, x.ExternalId, x.PublishTime, x.PreviousValueNum })
+            .Select(x => new { x.Id, x.ExternalId, x.PublishTime, x.ProviderPublishTime, x.MarketsCreatedAt, x.Attempts })
             .ToListAsync(cancellationToken);
         if (pending.Count == 0) return new ObservationPassResult(0, 0, 0, 0);
 
@@ -648,47 +619,69 @@ internal sealed class EfEconomicCalendarAutomationService(
         var retried = 0;
         var failed = 0;
 
-        foreach (var group in readable.GroupBy(release => EconomicCalendarClock.ToProviderDate(release.PublishTime)))
+        var today = EconomicCalendarClock.ToProviderDate(now);
+        var confirmed = new Dictionary<DateOnly, EconomicCalendarFetchResult>();
+        async Task<EconomicCalendarFetchResult> ReadDayAsync(DateOnly date)
         {
-            EconomicCalendarFetchResult fetch;
-            try { fetch = await calendar.FetchConfirmedDayAsync(group.Key, cancellationToken); }
+            if (confirmed.TryGetValue(date, out var cached)) return cached;
+            try { return confirmed[date] = await calendar.FetchConfirmedDayAsync(date, cancellationToken); }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                fetch = EconomicCalendarFetchResult.Retryable($"{calendar.Name} confirmed calendar failed for {group.Key:yyyy-MM-dd}: {exception.Message}");
+                return confirmed[date] = EconomicCalendarFetchResult.Retryable($"{calendar.Name} confirmed calendar failed for {date:yyyy-MM-dd}: {exception.Message}");
             }
+        }
 
-            foreach (var release in group)
+        foreach (var release in readable)
+        {
+            var expectedDay = EconomicCalendarClock.ToProviderDate(release.ProviderPublishTime ?? release.PublishTime);
+            if (expectedDay > today) continue;
+            // A date change may occur between weekly scans. Check today's page and revisit intervening days
+            // after downtime, sharing both provider confirmations for a date across the entire monitor pass.
+            var days = new List<DateOnly> { expectedDay };
+            if (today > expectedDay) days.Add(today);
+            var firstPossibleDay = EconomicCalendarClock.ToProviderDate(release.MarketsCreatedAt ?? release.PublishTime);
+            var historyDays = today.DayNumber - firstPossibleDay.DayNumber;
+            if (release.Attempts > 0 && historyDays > 0)
             {
-                try
+                var recoveryDay = today.AddDays(-1 - (release.Attempts - 1) % historyDays);
+                if (!days.Contains(recoveryDay)) days.Add(recoveryDay);
+            }
+            var fetch = await ReadDayAsync(days[0]);
+            foreach (var date in days.Skip(1))
+            {
+                if (!fetch.IsAvailable || fetch.Entries!.Any(row => row.ExternalId == release.ExternalId &&
+                    !string.IsNullOrWhiteSpace(row.ActualRaw))) break;
+                fetch = await ReadDayAsync(date);
+            }
+            try
+            {
+                string? error;
+                if (!fetch.IsAvailable)
                 {
-                    string? error;
-                    if (!fetch.IsAvailable)
-                    {
-                        error = fetch.RetryableError ?? "Confirmed calendar reading is unavailable.";
-                    }
-                    else
-                    {
-                        var entry = fetch.Entries!.FirstOrDefault(candidate => candidate.ExternalId == release.ExternalId);
-                        error = entry is null
-                            ? "The release was absent from both confirmed calendar readings."
-                            : !EconomicValueParser.TryParse(entry.ActualRaw, out var actual)
-                                ? "The confirmed actual value is missing or not numeric."
-                                : await TryRecordActualAsync(release.Id, entry, actual, fetch, cancellationToken)
-                                    ? null
-                                    : "The release was no longer eligible to record an actual value.";
-                    }
+                    error = fetch.RetryableError ?? "Confirmed calendar reading is unavailable.";
+                }
+                else
+                {
+                    var entry = fetch.Entries!.FirstOrDefault(candidate => candidate.ExternalId == release.ExternalId);
+                    error = entry is null
+                        ? "The release was absent from both confirmed calendar readings."
+                        : !EconomicValueParser.TryParse(entry.ActualRaw, out var actual)
+                            ? "The confirmed actual value is missing or not numeric."
+                            : await TryRecordActualAsync(release.Id, entry, actual, fetch, cancellationToken)
+                                ? null
+                                : "The release was no longer eligible to record an actual value.";
+                }
 
-                    if (error is null) { observed++; continue; }
-                    var retry = await ScheduleObservationRetryAsync(
-                        release.Id, error, settings, cancellationToken, skipIfActualAvailable: true);
-                    if (retry.Scheduled) retried++;
-                    if (retry.Stalled) stalled++;
-                }
-                catch (Exception exception) when (exception is not OperationCanceledException)
-                {
-                    failed++;
-                    logger.LogError(exception, "Economic-calendar observation failed for release {ReleaseId}", release.Id);
-                }
+                if (error is null) { observed++; continue; }
+                var retry = await ScheduleObservationRetryAsync(
+                    release.Id, error, settings, cancellationToken, skipIfActualAvailable: true);
+                if (retry.Scheduled) retried++;
+                if (retry.Stalled) stalled++;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                failed++;
+                logger.LogError(exception, "Economic-calendar observation failed for release {ReleaseId}", release.Id);
             }
         }
 
@@ -736,6 +729,11 @@ internal sealed class EfEconomicCalendarAutomationService(
             }
 
             var now = clock.GetUtcNow().ToUniversalTime();
+            if (now < release.PublishTime || now < release.ProviderPublishTime || now < entry.PublishTime ||
+                !string.Equals(entry.ExternalId, release.ExternalId, StringComparison.Ordinal) ||
+                !string.Equals(entry.Currency, release.Currency, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(entry.EventName, release.EventName, StringComparison.OrdinalIgnoreCase))
+                return false;
             var hasObservedPrevious = EconomicValueParser.TryParse(entry.PreviousRaw, out var observedPrevious);
             release.RecordActual(entry.ActualRaw!, actual, entry.PreviousRaw, hasObservedPrevious ? observedPrevious : null,
                 fetch.SourceUrl, fetch.VerificationSourceUrl, now);
@@ -1015,7 +1013,9 @@ internal sealed class EfEconomicCalendarAutomationService(
                 var winner = link.Variant == winningVariant
                     ? outcomes.Single(x => x.Slug == "yes")
                     : outcomes.Single(x => x.Slug == "no");
-                var resolution = MarketResolution.Propose(market.Id, method, winner.Id, adminId, evidenceJson, release.SourceUrl, now);
+                var publicSource = method == ResolutionMethod.EconomicRelease
+                    ? EconomicCalendarClock.PublicEvidenceUrl(release.SourceUrl, release.ExternalId) : release.SourceUrl;
+                var resolution = MarketResolution.Propose(market.Id, method, winner.Id, adminId, evidenceJson, publicSource, now);
                 foreach (var outcome in outcomes)
                     resolution.AddPayout(outcome.Id, outcome.Id == winner.Id ? MarketConstants.PayoutAtoms : 0);
                 resolution.Confirm(now);

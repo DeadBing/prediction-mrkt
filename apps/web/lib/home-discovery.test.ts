@@ -53,6 +53,10 @@ assert.equal(sumVolume24h([]), 0);
 assert.equal(sumVolume24h([{ volume24h: 5 }, { volume24h: null }]), null);
 
 const filters: DiscoveryFilters = { category: "all", family: "all", location: "all", query: "", sort: "recommended" };
+const largeCatalog = Array.from({ length: 125 }, (_, i) => market(`question-${i}`, "open", "2026-08-18T06:00:00Z", i));
+const discoverable = selectHomeDiscoveryMarkets(largeCatalog, new Map());
+assert.equal(selectFilteredDiscoveryCards(discoverable, [], { ...filters, query: "question-124" }, "en")[0]?.key, "question-124");
+assert.equal(selectFilteredDiscoveryCards(discoverable, [], { ...filters, sort: "volume" }, "en")[0]?.key, "question-124");
 const catalog = (overrides: Partial<DiscoveryFilters>, locale: "ru" | "en" = "ru") =>
   selectFilteredDiscoveryCards(homeSnapshot.markets, homeSnapshot.events, { ...filters, ...overrides }, locale);
 

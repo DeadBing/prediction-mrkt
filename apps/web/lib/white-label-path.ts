@@ -47,3 +47,14 @@ export function stripBrandPath(pathname: string, basePath: string): string {
   const rest = pathname.slice(basePath.length);
   return rest === "" ? "/" : rest;
 }
+
+/** A ticket can return only to a market in the same tenant. Rebuild the destination from known route fields. */
+export function authReturnPath(value: string | undefined, base: string): string {
+  const fallback = withBrandPath(base, "/portfolio");
+  if (!value || value.length > 2048 || !value.startsWith("/") || /[%\\#\s]/.test(value)) return fallback;
+  const route = stripBrandPath(value, base);
+  if (base && route === value) return fallback;
+  const match = /^\/markets\/(id\/)?([A-Za-z0-9_-]+)(?:\?outcome=([A-Za-z0-9_-]+))?$/.exec(route);
+  if (!match) return fallback;
+  return withBrandPath(base, `/markets/${match[1] ?? ""}${match[2]}${match[3] ? `?outcome=${match[3]}` : ""}`);
+}

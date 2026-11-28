@@ -2,6 +2,7 @@ using System.Data;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Application.Automation;
@@ -136,7 +137,9 @@ public static class AdminReadEndpoints
         CancellationToken ct)
     {
         var markets = await LoadMarketSummariesAsync(db, 8, ct);
-        var resolutions = await LoadResolutionCandidatesAsync(db, clock.GetUtcNow(), 5, ct);
+        var resolutionReadAt = clock.GetUtcNow();
+        var resolutions = await LoadResolutionCandidatesAsync(db, resolutionReadAt, 5, ct);
+        var resolutionCount = await ManualResolutionMarkets(db, resolutionReadAt).CountAsync(ct);
         var jobs = await LoadJobsAsync(db, clock.GetUtcNow(), configuration, ct);
         var userCount = await db.Users.CountAsync(x => x.Role == UserRole.User, ct);
         var openMarketCount = await db.Markets.CountAsync(x => x.Status == MarketStatus.Open, ct);
@@ -163,7 +166,7 @@ public static class AdminReadEndpoints
         };
         object[] queues =
         {
-            Queue("resolution", "Ждут решения", "Закрытые рынки и preview результата", resolutions.Count, "ручная очередь", resolutions.Count > 0 ? "warning" : "positive", "/resolution"),
+            Queue("resolution", "Ждут решения", "Закрытые рынки и preview результата", resolutionCount, "ручная очередь", resolutionCount > 0 ? "warning" : "positive", "/resolution"),
             Queue("settlement", "Очередь расчёта", "Подтверждённые payout-векторы", settlementQueue, "worker cycle", settlementQueue > 0 ? "info" : "positive", "/jobs"),
             Queue("outbox", "Dead letters", "Realtime-события после исчерпания попыток", deadLetters, "ручной разбор", deadLetters > 0 ? "danger" : "positive", "/jobs"),
             Queue("jobs", "Ошибки ликвидности", "MM kill switch и повторные попытки", failedMm, "текущие ошибки", failedMm > 0 ? "danger" : "positive", "/jobs"),
@@ -1292,25 +1295,30 @@ public static class AdminReadEndpoints
         }).ToList();
     }
 
+    internal static IQueryable<Domain.Catalog.Market> ManualResolutionMarkets(PredictionMarketDbContext db, DateTimeOffset now) =>
+        db.Markets.AsNoTracking().Where(market => market.Status == MarketStatus.Closed &&
+            !db.EconomicReleaseMarkets.Any(link => link.MarketId == market.Id) &&
+            !db.NaturalEarthquakeMarkets.Any(link => link.MarketId == market.Id) &&
+            !db.NaturalWeatherMarkets.Any(link => link.MarketId == market.Id) &&
+            !db.FootballMatchMarkets.Any(link => link.MarketId == market.Id) &&
+            (market.ExpectedResolutionAt.HasValue ? market.ExpectedResolutionAt.Value <= now :
+                market.Template != MarketTemplate.PriceDirection || market.ClosesAt <= now));
+
     internal static async Task<List<object>> LoadResolutionCandidatesAsync(
         PredictionMarketDbContext db,
         DateTimeOffset now,
         int take,
         CancellationToken ct)
     {
-        var markets = await (from market in db.Markets.AsNoTracking()
+        var markets = await (from market in ManualResolutionMarkets(db, now)
                              join predictionEvent in db.Events.AsNoTracking() on market.EventId equals predictionEvent.Id
-                             // Automated families resolve their own markets from confirmed provider evidence, so they
-                             // must never appear in the manual resolution queue.
-                             where market.Status == MarketStatus.Closed &&
-                                   !db.EconomicReleaseMarkets.Any(link => link.MarketId == market.Id) &&
-                                   !db.NaturalEarthquakeMarkets.Any(link => link.MarketId == market.Id) &&
-                                   !db.NaturalWeatherMarkets.Any(link => link.MarketId == market.Id) &&
-                                   !db.FootballMatchMarkets.Any(link => link.MarketId == market.Id) &&
-                                   (!market.ExpectedResolutionAt.HasValue || market.ExpectedResolutionAt.Value <= now)
-                             orderby market.ClosesAt
+                             orderby market.ClosesAt, market.Id
                              select new { market, predictionEvent }).Take(take).ToListAsync(ct);
         var ids = markets.Select(x => x.market.Id).ToArray();
+        var rejected = await db.Set<RejectedManualResolution>().AsNoTracking().Where(x => ids.Contains(x.MarketId))
+            .GroupBy(x => x.MarketId).Select(g => g.OrderByDescending(x => x.Revision)
+                .Select(x => new { x.Id, x.MarketId, x.Revision, x.Reason, x.RejectedAt }).First())
+            .ToDictionaryAsync(x => x.MarketId, ct);
         var outcomes = await db.Outcomes.AsNoTracking().Where(x => ids.Contains(x.MarketId)).OrderBy(x => x.SortOrder).ToListAsync(ct);
         var resolutions = await db.MarketResolutions.AsNoTracking().Include(x => x.Payouts).Where(x => ids.Contains(x.MarketId)).ToListAsync(ct);
         var collateral = await db.MarketCollaterals.AsNoTracking().Where(x => ids.Contains(x.MarketId)).ToDictionaryAsync(x => x.MarketId, ct);
@@ -1327,6 +1335,13 @@ public static class AdminReadEndpoints
             var proposed = resolution?.Method == ResolutionMethod.Void ? "CANCEL"
                 : winning is null ? "CANCEL" : winning.Slug.ToUpperInvariant();
             var evidence = FootballEvidenceRedaction.Json(resolution?.EvidenceJson ?? "{}");
+            using var parsed = JsonDocument.Parse(evidence);
+            string? EvidenceText(string name) => parsed.RootElement.ValueKind == JsonValueKind.Object &&
+                parsed.RootElement.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            var sourceTime = parsed.RootElement.ValueKind == JsonValueKind.Object &&
+                parsed.RootElement.TryGetProperty("sourceTimestamp", out var timestamp) && timestamp.ValueKind == JsonValueKind.String &&
+                timestamp.TryGetDateTimeOffset(out var recorded) ? recorded.ToUniversalTime() : resolution?.ProposedAt ?? row.market.ClosesAt;
+            var lastRejection = rejected.GetValueOrDefault(row.market.Id);
             return (object)new
             {
                 Id = (resolution?.Id ?? row.market.Id).ToString(),
@@ -1341,13 +1356,16 @@ public static class AdminReadEndpoints
                 Rules = row.market.Rules,
                 Outcomes = marketOutcomes.Select(outcome => new { outcome.Id, outcome.Slug, outcome.Title, outcome.SortOrder }),
                 ProposedByAdminId = resolution?.ProposedByUserId,
+                ProposalRevision = (lastRejection?.Revision ?? 0) + 1,
+                LastRejection = lastRejection,
+                EvidenceJson = resolution is null ? null : evidence,
                 ProposedWinningOutcomeId = resolution?.WinningOutcomeId,
                 ProposedPayouts = resolution?.Payouts.OrderBy(payout => marketOutcomes.Single(outcome => outcome.Id == payout.OutcomeId).SortOrder)
                     .Select(payout => new { payout.OutcomeId, payout.PayoutAtoms }).ToArray() ?? [],
                 ProposedOutcome = proposed,
-                SourceName = resolution?.Method.ToString() ?? "Ожидает preview",
+                SourceName = EvidenceText("sourceName") ?? resolution?.Method.ToString() ?? "Ожидает preview",
                 SourceUrl = FootballEvidenceRedaction.Text(resolution?.SourceUrl) ?? string.Empty,
-                SourceTimestamp = resolution?.ProposedAt ?? row.market.ClosesAt,
+                SourceTimestamp = sourceTime,
                 EvidenceHash = Hash(resolution?.EvidenceJson ?? "{}"),
                 ProposedBy = resolution is null ? "Не назначен" : "Администратор",
                 ProposedAt = resolution?.ProposedAt ?? row.market.ClosesAt,
@@ -1356,7 +1374,7 @@ public static class AdminReadEndpoints
                 HoldersCount = holders.GetValueOrDefault(row.market.Id),
                 PayoutAtoms = collateral.GetValueOrDefault(row.market.Id)?.LockedAtoms ?? 0,
                 PayoutVusd = MarketConstants.AtomsToVusd(collateral.GetValueOrDefault(row.market.Id)?.LockedAtoms ?? 0),
-                Note = resolution is null ? "Выберите исход, добавьте evidence и выполните preview перед подтверждением." : Compact(evidence, 500),
+                Note = resolution is null ? "Выберите исход, добавьте evidence и выполните preview перед подтверждением." : EvidenceText("note") ?? evidence,
                 Checklist = new[]
                 {
                     new { Label = "Рынок закрыт для торговли", Passed = true },

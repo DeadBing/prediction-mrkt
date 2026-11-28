@@ -5,7 +5,9 @@ import { Icon } from "@/components/icon";
 import { LocalDateTime } from "@/components/local-date-time";
 import { Badge, ButtonLink, PageHeader, Stat } from "@/components/ui";
 import { getAdminI18n } from "@/i18n/server";
-import { getAdminApi } from "@/lib/admin-api";
+import { getAdminApi, getAdminSession } from "@/lib/admin-api";
+import { hasPermission } from "@/lib/auth-api";
+import { canResumeEmptyEvent } from "@/lib/event-publication";
 import {
   formatSourceSymbol,
   formatSourceProvider,
@@ -28,6 +30,7 @@ export default async function EventDetailPage({ params }: { params: Promise<{ id
   const { locale, t } = await getAdminI18n();
   const event = await getAdminApi().getEvent(id);
   if (!event) notFound();
+  const canResume = canResumeEmptyEvent(event) && hasPermission(await getAdminSession(), "platform.markets");
 
   const markets = event.markets ?? [];
   const displayTitle = localizedEventTitle(event, locale);
@@ -92,7 +95,7 @@ export default async function EventDetailPage({ params }: { params: Promise<{ id
                   </tr>
                 );
               })}
-              {!markets.length ? <tr><td colSpan={9}><div className="table-empty"><strong>{t("Нет активных рынков")}</strong><span>{t("Рынки события")}</span></div></td></tr> : null}
+              {!markets.length ? <tr><td colSpan={9}><div className="table-empty"><strong>{t("Нет активных рынков")}</strong>{canResume && <Link href={`/events/new?eventId=${encodeURIComponent(event.id)}`}>{t("Продолжить создание рынков")}</Link>}</div></td></tr> : null}
             </tbody>
           </table>
         </div>

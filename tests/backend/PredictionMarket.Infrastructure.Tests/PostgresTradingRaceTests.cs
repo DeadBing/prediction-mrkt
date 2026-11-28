@@ -285,6 +285,11 @@ public sealed partial class PostgresTradingRaceTests
         Assert.Equal(MarketDisputeStatus.PendingReview, dispute.Status);
         Assert.Contains("unresolved dispute", settlementError.Message, StringComparison.OrdinalIgnoreCase);
         await using var verify = database.CreateDbContext();
+        var publicMarkets = new Infrastructure.Markets.EfMarketQueryService(verify);
+        foreach (var marketId in new[] { seeded.DisputeMarketId, seeded.SettlementMarketId })
+            Assert.Equal(dispute.Status, (await publicMarkets.GetMarketAsync(marketId))?.Resolution?.DisputeStatus);
+        Assert.Contains(await verify.OutboxMessages.Where(x => x.Type == "market.group-dispute-changed")
+            .Select(x => x.PayloadJson).ToArrayAsync(), payload => payload.Contains(seeded.SettlementMarketId.ToString()));
         Assert.Equal(MarketStatus.Resolving,
             (await verify.Markets.SingleAsync(market => market.Id == seeded.SettlementMarketId)).Status);
         Assert.Single(await verify.Set<MarketDispute>().Where(x => x.MarketId == seeded.DisputeMarketId).ToListAsync());

@@ -3,7 +3,8 @@
 import { memo, type CSSProperties } from "react";
 import { SiteLink as Link } from "@/components/site-link";
 import { ArrowUpRight, CalendarDays, UsersRound } from "lucide-react";
-import { marketsLabel, formatCompactPoints, formatContractPrice, formatContractPriceNumber } from "@/lib/format";
+import { marketsLabel, formatCompactPoints } from "@/lib/format";
+import { outcomeAction } from "@/lib/outcome-action";
 import { groupTotals } from "@/lib/discovery-grouping";
 import { economicReleaseEventTitle } from "@/lib/economic-release-copy";
 import { footballVariantLabel, type FootballMatchWinner } from "@/lib/football-copy";
@@ -57,17 +58,17 @@ function FootballPick({ market, label, color }: { market: MarketSummary; label: 
   const winnerId = market.resolution?.winningOutcomeId ?? null;
   const resolved = shouldShowConfirmedOutcomePresentation(market.status, market.resolution) && winnerId !== null;
   const result = !resolved ? "" : winnerId === yes.id ? " is-winner" : " is-loser";
-  const action = tradeable ? t("Купить", "Buy") : t("Открыть", "Open");
+  const { action, value, price } = outcomeAction(yes, tradeable, locale);
   return (
     <Link
       href={marketOutcomeHref(market.id, yes.id)}
       className={`football-pick${tradeable ? "" : " is-closed"}${result}`}
       style={{ "--pick": color } as CSSProperties}
-      aria-label={`${action} «${t("Да", "Yes")}» · ${label} · ${formatContractPrice(yes.probability / 100, locale)}`}
+      aria-label={[`${action} «${t("Да", "Yes")}»`, label, price].filter(Boolean).join(" · ")}
     >
       <span>{label}</span>
       <strong>{yes.probability.toLocaleString(localeTag)}%</strong>
-      <small>{t("Да", "Yes")} {formatContractPriceNumber(yes.probability / 100, locale)}</small>
+      <small>{t("Да", "Yes")} {value}</small>
     </Link>
   );
 }

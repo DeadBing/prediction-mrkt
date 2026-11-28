@@ -1,7 +1,7 @@
 "use client";
 
 import { SiteLink as Link, useSitePath, useSitePathname } from "@/components/site-link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { LogOut, Menu, WalletCards, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { getCurrentUser, logout, type AuthenticatedUser } from "@/lib/browser-api";
@@ -37,6 +37,9 @@ export function SiteHeader({ theme, liveMode, brand = null }: { theme: Theme; li
   // Active links compare platform-relative paths, so a brand page highlights the same item as the platform.
   const sitePathname = useSitePathname();
   const sitePath = useSitePath();
+  const chosenOutcome = useSearchParams().get("outcome");
+  const returnToMarket = sitePathname.startsWith("/markets/")
+    ? `?returnUrl=${encodeURIComponent(pathname + (chosenOutcome ? `?outcome=${encodeURIComponent(chosenOutcome)}` : ""))}` : "";
   const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
   const [session, setSession] = useState<SessionState>({ status: "loading", user: null });
@@ -132,8 +135,8 @@ export function SiteHeader({ theme, liveMode, brand = null }: { theme: Theme; li
             </>
           ) : session.status === "anonymous" ? (
             <div className="header-auth-links">
-              <Link href="/login">{t("Войти", "Sign in")}</Link>
-              <Link className="header-register-link" href="/register">{t("Регистрация", "Register")}</Link>
+              <Link href={`/login${returnToMarket}`}>{t("Войти", "Sign in")}</Link>
+              <Link className="header-register-link" href={`/register${returnToMarket}`}>{t("Регистрация", "Register")}</Link>
             </div>
           ) : null}
           <button
@@ -162,8 +165,8 @@ export function SiteHeader({ theme, liveMode, brand = null }: { theme: Theme; li
             </>
           ) : (
             <>
-              <Link href="/login" onClick={() => setMenuOpen(false)}>{t("Войти", "Sign in")}</Link>
-              <Link href="/register" onClick={() => setMenuOpen(false)}>{t("Регистрация", "Register")}</Link>
+              <Link href={`/login${returnToMarket}`} onClick={() => setMenuOpen(false)}>{t("Войти", "Sign in")}</Link>
+              <Link href={`/register${returnToMarket}`} onClick={() => setMenuOpen(false)}>{t("Регистрация", "Register")}</Link>
             </>
           )}
         </nav>

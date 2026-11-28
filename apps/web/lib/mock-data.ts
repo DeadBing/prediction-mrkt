@@ -24,7 +24,7 @@ import {
   economicReleaseTitle,
   type EconomicReleaseFacts,
 } from "./economic-release-copy";
-import { marketAcceptsOrders } from "./market-trading";
+import { executableBookForOutcome, marketAcceptsOrders } from "./market-trading";
 import { sumVolume24h } from "./home-discovery";
 import { priceChangePeriod } from "./price-change";
 import {
@@ -803,7 +803,15 @@ const discoveryEvents: DiscoveryEvent[] = [
   })),
 ];
 
-const allMockMarkets = [...marketSummaries, ...economicSummaries, ...naturalSummaries, ...footballSummaries];
+const allMockMarkets = [...marketSummaries, ...economicSummaries, ...naturalSummaries, ...footballSummaries].map((market) => {
+  const detail = marketDetails[market.slug];
+  const outcomes = market.outcomes.map((outcome) => {
+    const ask = executableBookForOutcome(detail, outcome.id).asks[0]?.price;
+    return { ...outcome, bestAskAtoms: ask === undefined ? null : Math.round(ask * 10_000) };
+  });
+  marketDetails[market.slug] = { ...detail, outcomes };
+  return { ...market, outcomes };
+});
 
 export const homeSnapshot: HomeSnapshot = {
   categories,

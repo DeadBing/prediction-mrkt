@@ -42,6 +42,8 @@ export interface Outcome {
   label: string;
   shortLabel: string;
   probability: number;
+  /** Best direct or complementary BUY price, in atoms. Empty books have no offer. */
+  bestAskAtoms?: number | null;
   /**
    * Traded price change in percentage points since `MarketSummary.priceChangeSince`, derived exactly from the API's
    * `priceChangeAtoms` (100 atoms = 1 point); null when the outcome has not traded in that period.

@@ -10,11 +10,11 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 interface LoginPageProps {
-  searchParams: Promise<{ oauth_error?: string | string[] }>;
+  searchParams: Promise<{ oauth_error?: string | string[]; returnUrl?: string | string[] }>;
 }
 
 export default async function LoginPage({ searchParams }: LoginPageProps) {
-  const oauthErrorParam = (await searchParams).oauth_error;
+  const { oauth_error: oauthErrorParam, returnUrl } = await searchParams;
   const oauthError = Array.isArray(oauthErrorParam) ? oauthErrorParam[0] : oauthErrorParam;
-  return <div className="shell auth-page"><AuthScene /><AuthCard mode="login" oauthError={oauthError} /></div>;
+  return <div className="shell auth-page"><AuthScene /><AuthCard mode="login" oauthError={oauthError} returnUrl={typeof returnUrl === "string" ? returnUrl : undefined} /></div>;
 }

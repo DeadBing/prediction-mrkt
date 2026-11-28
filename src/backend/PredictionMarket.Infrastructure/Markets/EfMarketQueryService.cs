@@ -125,7 +125,7 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
         var orders = await (from x in db.Orders.AsNoTracking()
             join wallet in TradingEligibility.TradableWallets(db) on x.AccountId equals wallet.Id
             where ids.Contains(x.MarketId) && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled)
-            select new { x.MarketId, x.OutcomeId, x.Side, x.LimitPriceAtoms, Remaining = x.Quantity - x.FilledQuantity,
+            select new { x.MarketId, x.OutcomeId, x.Source, x.Side, x.LimitPriceAtoms, Remaining = x.Quantity - x.FilledQuantity,
                 Participant = x.Source != OrderSource.MarketMaker && wallet.Kind == WalletAccountKind.User && wallet.OwnerUserId.HasValue })
             .ToListAsync(cancellationToken);
         // "Participants" on the public UI means real users who submitted at least one accepted order,
@@ -170,11 +170,24 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
             .Where(x => ids.Contains(x.MarketId) && x.Status == ResolutionCorrectionStatus.Confirmed)
             .OrderByDescending(x => x.RevisionNumber)
             .ToListAsync(cancellationToken);
-        var blockingDisputes = await db.Set<MarketDispute>().AsNoTracking()
-            .Where(x => ids.Contains(x.MarketId) &&
-                (x.Status == MarketDisputeStatus.PendingReview || x.Status == MarketDisputeStatus.Accepted))
-            .Select(x => new { x.MarketId, x.Status })
-            .ToListAsync(cancellationToken);
+        // Settlement shares a dispute across the linked variants of one release or fixture.
+        // A detail request can contain just one market, so its siblings must be joined in the database.
+        var unresolved = db.Set<MarketDispute>().AsNoTracking()
+            .Where(d => d.Status == MarketDisputeStatus.PendingReview || d.Status == MarketDisputeStatus.Accepted);
+        var blockedMarkets = unresolved.Where(d => ids.Contains(d.MarketId)).Select(d => new { d.MarketId, d.Status });
+        if (markets.Any(m => m.Template == MarketTemplate.EconomicRelease))
+            blockedMarkets = blockedMarkets.Concat(
+                from target in db.EconomicReleaseMarkets where ids.Contains(target.MarketId)
+                join sibling in db.EconomicReleaseMarkets on target.ReleaseId equals sibling.ReleaseId
+                join dispute in unresolved on sibling.MarketId equals dispute.MarketId
+                select new { target.MarketId, dispute.Status });
+        if (markets.Any(m => m.Template == MarketTemplate.FootballMatch))
+            blockedMarkets = blockedMarkets.Concat(
+                from target in db.FootballMatchMarkets where ids.Contains(target.MarketId)
+                join sibling in db.FootballMatchMarkets on target.MatchId equals sibling.MatchId
+                join dispute in unresolved on sibling.MarketId equals dispute.MarketId
+                select new { target.MarketId, dispute.Status });
+        var blockingDisputes = (await blockedMarkets.Distinct().ToListAsync(cancellationToken)).ToLookup(x => x.MarketId, x => x.Status);
         var economicReleases = markets.Any(x => x.Template == MarketTemplate.EconomicRelease)
             ? await (from link in db.EconomicReleaseMarkets.AsNoTracking()
                      join release in db.EconomicReleases.AsNoTracking() on link.ReleaseId equals release.Id
@@ -236,7 +249,10 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
         return markets.OrderBy(x => order[x.Id]).Select(market =>
         {
             var marketOutcomes = outcomes.Where(x => x.MarketId == market.Id).OrderBy(x => x.SortOrder).ToArray();
-            var marketOrders = orders.Where(x => x.MarketId == market.Id).ToArray();
+            var automatic = AutomaticMarketPolicy.Resolve(automaticBaseline, automaticProfiles, marketCategories.GetValueOrDefault(market.Id), market.Id);
+            automatic = AutomaticMarketPolicy.ForOutcomeCount(automatic, marketOutcomes.Length);
+            var marketOrders = orders.Where(x => x.MarketId == market.Id &&
+                (x.Source == OrderSource.MarketMaker ? automatic.IncludesClassicQuotes : automatic.IncludesParticipantOrders)).ToArray();
             var marketFills = fills.Where(x => x.MarketId == market.Id).OrderByDescending(x => x.CreatedAt)
                 .ThenByDescending(x => x.MatchSequence).ThenByDescending(x => x.ExecutionIndex).ThenByDescending(x => x.Id).ToArray();
             var changeSince = market.OpensAt > dayAgo ? market.OpensAt : dayAgo;
@@ -280,9 +296,10 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
             var recent = marketFills.Take(20).Select(fill => new RecentTradeDto(fill.Id, fill.OutcomeId, fill.PriceAtoms, fill.Quantity, fill.CreatedAt)).ToArray();
             var resolution = resolutions.SingleOrDefault(x => x.MarketId == market.Id);
             var correction = corrections.FirstOrDefault(x => x.MarketId == market.Id);
-            var disputeStatus = blockingDisputes.Any(x => x.MarketId == market.Id && x.Status == MarketDisputeStatus.Accepted)
+            var disputes = blockingDisputes[market.Id];
+            var disputeStatus = disputes.Contains(MarketDisputeStatus.Accepted)
                 ? MarketDisputeStatus.Accepted
-                : blockingDisputes.Any(x => x.MarketId == market.Id)
+                : disputes.Any()
                     ? MarketDisputeStatus.PendingReview
                     : (MarketDisputeStatus?)null;
             var outcomeSortOrders = marketOutcomes.ToDictionary(x => x.Id, x => x.SortOrder);
@@ -300,7 +317,9 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
                     .ThenBy(payout => payout.OutcomeId)
                     .ToArray(),
                 FootballEvidenceRedaction.Json(correction?.EvidenceJson ?? resolution.EvidenceJson),
-                FootballEvidenceRedaction.Text(correction is null ? resolution.SourceUrl : correction.SourceUrl),
+                correction is null && resolution.Method == ResolutionMethod.EconomicRelease
+                    ? FootballEvidenceRedaction.Text(EconomicCalendarClock.PublicEvidenceUrl(resolution.SourceUrl, market.SourceSymbol))
+                    : FootballEvidenceRedaction.Text(correction is null ? resolution.SourceUrl : correction.SourceUrl),
                 correction?.ProposedAt ?? resolution.ProposedAt,
                 correction?.ConfirmedAt ?? resolution.ConfirmedAt,
                 disputeStatus,
@@ -324,8 +343,6 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
             var football = footballMatches.TryGetValue(market.Id, out var footballProjection)
                 ? footballProjection.ToDto()
                 : null;
-            var automatic = AutomaticMarketPolicy.Resolve(automaticBaseline, automaticProfiles, marketCategories.GetValueOrDefault(market.Id), market.Id);
-            automatic = AutomaticMarketPolicy.ForOutcomeCount(automatic, books.Length);
             SmartMmQuoteDto? smartQuote = null;
             if (configuration?.GetValue<bool>("AutomaticMarketMaking:Enabled") == true && automatic.Options.TradingMode == "Automatic" &&
                 automatic.Options.AutomaticEnabled && automaticStates.TryGetValue(market.Id, out var state))
