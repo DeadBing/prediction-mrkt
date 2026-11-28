@@ -22,6 +22,7 @@ export function useAdminSession(): AdminSession | null {
 
 const titles: Record<string, string> = {
   "trading-fees": "Trading Fees",
+  "trading-pilot": "Торговые роботы",
   "market-making": "Market Making",
   events: "События и рынки",
   markets: "Мониторинг рынка",

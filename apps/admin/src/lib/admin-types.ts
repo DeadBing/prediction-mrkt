@@ -976,6 +976,7 @@ export interface FootballProtocolView {
 }
 
 export interface AdminApi {
+  getTradingPilot(): Promise<import("./trading-pilot").TradingPilotSnapshot>;
   getGroupReview(marketId: string): Promise<GroupReviewView | null>;
   getFootballProtocol(marketId: string): Promise<FootballProtocolView | null>;
   getAutomaticMarketMaking(): Promise<import("./automatic-market-making").AutomaticSnapshot>;

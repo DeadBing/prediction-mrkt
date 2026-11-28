@@ -46,10 +46,13 @@ import { mapMarketMakingSnapshot, type BackendMarketMakingSnapshot } from "./mar
 import { createMockMarketMakingSnapshot } from "./market-making-mock";
 import { createMockTradingFeeSnapshot } from "./trading-fees-mock";
 import type { TradingFeeSnapshot } from "./trading-fees";
+import type { TradingPilotSnapshot } from "./trading-pilot";
+import { tradingPilotSnapshot } from "./trading-pilot-mock";
 import type { AutomaticSnapshot } from "./automatic-market-making";
 import { createMockAutomaticSnapshot } from "./automatic-market-making-mock";
 
 class MockAdminApi implements AdminApi {
+  async getTradingPilot() { return tradingPilotSnapshot; }
   async getAutomaticMarketMaking() { return createMockAutomaticSnapshot(); }
   async getTradingFees() { return createMockTradingFeeSnapshot(); }
   async getMarketMaking() { return createMockMarketMakingSnapshot(); }
@@ -246,6 +249,8 @@ const listQuery = (options?: { status?: string; limit?: number; offset?: number;
 
 class HttpAdminApi implements AdminApi {
   constructor(private readonly baseUrl: string) {}
+
+  getTradingPilot() { return this.request<TradingPilotSnapshot>("/admin/trading-pilot"); }
 
   getTradingFees() { return this.request<TradingFeeSnapshot>("/admin/trading-fees"); }
 
