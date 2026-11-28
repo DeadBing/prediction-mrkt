@@ -289,6 +289,7 @@ strong, b { font-weight: 600; }
 .discovery-reset { display: inline-flex; align-items: center; gap: 6px; padding: 8px 4px; border: 0; color: var(--muted); background: transparent; font-size: 12px; }
 .discovery-reset:hover { color: var(--text); }
 .discovery-results { min-width: 0; }
+.discovery-more { margin-top: 16px; }
 .section-heading h2, .sidebar-panel h2 { margin: 4px 0 0; font-size: 27px; font-weight: 600; letter-spacing: 0; }
 .market-search { display: flex; width: min(280px, 42vw); height: 40px; align-items: center; gap: 8px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted); background: var(--bg-soft); }
 .market-search:focus-within { border-color: var(--lime-dark); }
@@ -842,7 +843,7 @@ strong, b { font-weight: 600; }
 .resolution-evidence { display: grid; gap: 8px; margin: 16px 0 0; padding: 12px; border: 1px solid var(--line-soft); border-radius: 9px; background: var(--surface-mute); }
 .resolution-evidence > div { display: flex; justify-content: space-between; gap: 16px; font-size: 12px; }
 .resolution-evidence dt { color: var(--muted); }
-.resolution-evidence dd { margin: 0; color: var(--text); text-align: right; }
+.resolution-evidence dd { margin: 0; min-width: 0; color: var(--text); text-align: right; overflow-wrap: anywhere; white-space: pre-wrap; }
 .resolution-payouts { display: grid; gap: 8px; margin-top: 12px; }
 .resolution-payouts > span { display: flex; justify-content: space-between; gap: 12px; padding-top: 8px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 12px; }
 .resolution-payouts strong { color: var(--text); }

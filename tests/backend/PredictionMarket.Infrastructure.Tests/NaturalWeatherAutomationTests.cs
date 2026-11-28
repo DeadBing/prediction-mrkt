@@ -102,6 +102,23 @@ public sealed class NaturalWeatherAutomationTests
     /// observation point rather than anything re-resolved later.
     /// </summary>
     [Fact]
+    public async Task A_city_deactivated_while_the_forecast_is_in_flight_does_not_publish()
+    {
+        await using var db = CreateDb();
+        await SeedPlatformAsync(db);
+        var provider = new StubWeatherProvider { BeforeForecast = () =>
+        {
+            var city = db.NaturalWeatherCities.Single(c => c.Code == "tokyo");
+            city.SetActive(false, CreationInstant);
+            db.SaveChanges();
+        } };
+        await CreateService(db, provider, new MutableClock(CreationInstant)).RunMarketCycleAsync();
+        Assert.NotEmpty(provider.RequestedLocations);
+        Assert.Empty(await db.NaturalWeatherOccurrences.ToListAsync());
+        Assert.Empty(await db.Markets.ToListAsync());
+    }
+
+    [Fact]
     public async Task Every_provider_call_uses_the_city_observation_point_stored_once()
     {
         await using var db = CreateDb();
@@ -788,10 +805,12 @@ public sealed class NaturalWeatherAutomationTests
         public int EnsembleFetches { get; private set; }
         public int SettlementFetches { get; private set; }
         public List<NaturalWeatherLocation> RequestedLocations { get; } = [];
+        public Action? BeforeForecast { get; init; }
 
         public Task<NaturalTemperatureFetchResult> FetchForecastAsync(NaturalWeatherLocation location, DateOnly targetDate,
             CancellationToken cancellationToken = default)
         {
+            BeforeForecast?.Invoke();
             RequestedLocations.Add(location);
             return Task.FromResult(ForecastError is not null
                 ? NaturalTemperatureFetchResult.Retryable(ForecastError)

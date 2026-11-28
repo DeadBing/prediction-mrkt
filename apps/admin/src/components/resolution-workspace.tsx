@@ -3,8 +3,8 @@
 import { isPublicSourceUrl } from "@/lib/source-url";
 import { useAdminSession } from "./admin-shell";
 import { hasPermission } from "@/lib/auth-api";
-import { useState } from "react";
-import { AdminClientApiError, confirmResolution, getMarketOutcomes, previewResolution } from "@/lib/admin-client-api";
+import { useRef, useState } from "react";
+import { AdminClientApiError, confirmResolution, getMarketOutcomes, isMeaningfulReason, previewResolution, rejectResolution } from "@/lib/admin-client-api";
 import type { ResolutionCandidate, ResolutionPreviewResult } from "@/lib/admin-types";
 import { formatVusdFromAtoms } from "@/lib/format";
 import { formatNumber } from "@/lib/format";
@@ -58,19 +58,23 @@ export function ResolutionWorkspace({ items, initialSelectedId, mockMode }: { it
   const { locale, t } = useAdminI18n();
   const session = useAdminSession();
   const canManage = hasPermission(session, "platform.markets");
-  const initialItem = items.find((item) => item.id === initialSelectedId) ?? items[0];
-  const [selectedId, setSelectedId] = useState(initialItem?.id);
+  const initialItem = items.find((item) => item.id === initialSelectedId || item.marketId === initialSelectedId) ?? items[0];
+  const [selectedId, setSelectedId] = useState(initialItem?.marketId);
   const [previewOutcome, setPreviewOutcome] = useState(() => initialItem ? choiceForCandidate(initialItem) : VOID_CHOICE);
   const [confirming, setConfirming] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   const [confirmedIds, setConfirmedIds] = useState<string[]>([]);
-  const [serverPreviews, setServerPreviews] = useState<Record<string, ResolutionPreviewResult>>({});
-  const [actionState, setActionState] = useState<"idle" | "previewing" | "confirming">("idle");
+  const [updates, setUpdates] = useState<Record<string, ResolutionCandidate>>({});
+  const previewRequest = useRef<{ signature: string; id: string } | null>(null);
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState("");
+  const [actionState, setActionState] = useState<"idle" | "previewing" | "confirming" | "rejecting">("idle");
   const [actionError, setActionError] = useState<string | null>(null);
   const [sourceName, setSourceName] = useState(() => needsEvidence(initialItem) ? "" : initialItem?.sourceName ?? "");
   const [sourceUrl, setSourceUrl] = useState(() => initialItem?.sourceUrl ?? "");
   const [evidenceDraft, setEvidenceDraft] = useState<string | null>(null);
-  const selected = items.find((item) => item.id === selectedId) ?? items[0];
+  const candidates = items.map(item => updates[item.marketId] ?? item);
+  const selected = candidates.find((item) => item.marketId === selectedId) ?? candidates[0];
   const evidenceNote = evidenceDraft ?? (!selected || needsEvidence(selected) ? "" : t(selected.note));
 
   if (!selected) return <div className="panel panel-empty"><strong>{t("Нет рынков, ожидающих решения.")}</strong></div>;
@@ -86,15 +90,14 @@ export function ResolutionWorkspace({ items, initialSelectedId, mockMode }: { it
   const displayMarketTitle = (item: ResolutionCandidate) => localizedMarketTitle(marketLabel(item), locale);
   const displayEventTitle = (item: ResolutionCandidate) => localizedEventTitle({ title: item.eventTitle, markets: [marketLabel(item)] }, locale);
 
-  const serverPreview = serverPreviews[selected.id] ?? null;
-  const existingPreview = !mockMode && selected.id !== selected.marketId;
-  const effectivePreview = serverPreview ?? (existingPreview ? { id: selected.id, status: "Proposed", payouts: selected.proposedPayouts ?? [] } : null);
+  const existingPreview = selected.id !== selected.marketId && !!selected.proposedPayouts?.length;
+  const effectivePreview = existingPreview ? { id: selected.id, payouts: selected.proposedPayouts! } : null;
   const checklist = selected.checklist.map((check) => {
     if (check.label.includes("Источник")) return { ...check, passed: Boolean(sourceName.trim()) && (!sourceUrl.trim() || isPublicSourceUrl(sourceUrl)) };
     if (check.label.includes("Evidence") || check.label.includes("evidence")) return { ...check, passed: Boolean(evidenceNote.trim()) };
     return check;
   });
-  const ownProposal = !mockMode && (!!serverPreview || (!!selected.proposedByAdminId && selected.proposedByAdminId === session?.id));
+  const ownProposal = existingPreview && selected.proposedByAdminId === session?.id;
   const blockers = checklist.filter((check) => !check.passed);
   const confirmed = confirmedIds.includes(selected.id);
   const displayedOutcome = existingPreview ? choiceForCandidate(selected) : previewOutcome;
@@ -102,12 +105,14 @@ export function ResolutionWorkspace({ items, initialSelectedId, mockMode }: { it
   const payout = selected.exposureAtoms;
 
   const selectItem = (item: ResolutionCandidate) => {
-    setSelectedId(item.id);
+    setSelectedId(item.marketId);
     setPreviewOutcome(choiceForCandidate(item));
     setConfirming(false);
     setAcknowledged(false);
     setActionState("idle");
     setActionError(null);
+    setRejecting(false);
+    setReason("");
     setSourceName(needsEvidence(item) ? "" : item.sourceName);
     setSourceUrl(item.sourceUrl);
     setEvidenceDraft(null);
@@ -134,28 +139,49 @@ export function ResolutionWorkspace({ items, initialSelectedId, mockMode }: { it
           outcome.title.toLocaleLowerCase(localeTag(locale)) === selectedOption?.title.toLocaleLowerCase(localeTag(locale)))?.outcomeId ?? null;
       }
       if (!mockMode && previewOutcome !== VOID_CHOICE && !winningOutcomeId) throw new Error(t("API рынка не вернул ID выбранного исхода"));
+      const evidenceJson = JSON.stringify({
+        sourceName: sourceName.trim(),
+        proposedOutcomeId: winningOutcomeId, proposedOutcome: choiceLabel(selected, previewOutcome), note: evidenceNote.trim(),
+      });
+      const input = { winningOutcomeId, void: previewOutcome === VOID_CHOICE, evidenceJson, sourceUrl: sourceUrl.trim() || null,
+        expectedRejectedProposalId: selected.lastRejection?.id ?? null };
+      const signature = JSON.stringify([selected.marketId, input]);
+      if (previewRequest.current?.signature !== signature) previewRequest.current = { signature, id: crypto.randomUUID() };
       const result = mockMode
-        ? (await new Promise<ResolutionPreviewResult>((resolve) => window.setTimeout(() => resolve({ id: `mock-resolution-${selected.marketId}`, status: "Proposed", payouts: availableOutcomes(selected).map((item, index, outcomes) => ({
+        ? (await new Promise<ResolutionPreviewResult>((resolve) => window.setTimeout(() => resolve({ id: previewRequest.current!.id, status: "Proposed", payouts: availableOutcomes(selected).map((item, index, outcomes) => ({
             outcomeId: item.id, payoutAtoms: previewOutcome === VOID_CHOICE ? Math.floor(10_000 / outcomes.length) + (index < 10_000 % outcomes.length ? 1 : 0) : item.id === previewOutcome ? 10_000 : 0,
           })) }), 400)))
-        : await previewResolution(selected.marketId, {
-          winningOutcomeId,
-          void: previewOutcome === VOID_CHOICE,
-          evidenceJson: JSON.stringify({
-            evidenceHash: selected.evidenceHash,
-            sourceName: sourceName.trim(),
-            sourceTimestamp: selected.sourceTimestamp,
-            proposedOutcomeId: winningOutcomeId,
-            proposedOutcome: choiceLabel(selected, previewOutcome),
-            note: evidenceNote.trim(),
-          }),
-          sourceUrl: sourceUrl.trim() || null,
-        });
-      setServerPreviews((current) => ({ ...current, [selected.id]: result }));
-      setConfirming(mockMode);
+        : await previewResolution(selected.marketId, { ...input, clientRequestId: previewRequest.current.id });
+      const proposedAt = new Date().toISOString();
+      setUpdates(current => ({ ...current, [selected.marketId]: {
+        ...selected, id: result.id, proposedWinningOutcomeId: winningOutcomeId, proposedPayouts: result.payouts,
+        proposedOutcome: input.void ? "CANCEL" : choiceLabel(selected, previewOutcome),
+        proposedByAdminId: session?.id, proposedBy: session?.displayName ?? "Администратор", proposedAt, sourceTimestamp: proposedAt,
+        sourceName: sourceName.trim(), sourceUrl: input.sourceUrl ?? "", evidenceJson, note: evidenceNote.trim(), evidenceHash: "",
+      } }));
+      setConfirming(false);
       setAcknowledged(false);
     } catch (error) {
       setActionError(t(error instanceof AdminClientApiError ? error.message : "Не удалось создать preview расчёта"));
+    } finally {
+      setActionState("idle");
+    }
+  };
+
+  const rejectPreview = async () => {
+    if (!canManage || !effectivePreview || !isMeaningfulReason(reason) || actionState !== "idle") return;
+    setActionState("rejecting");
+    setActionError(null);
+    try {
+      const rejected = mockMode ? { id: effectivePreview.id, revision: selected.proposalRevision ?? 1,
+        reason: reason.trim(), rejectedAt: new Date().toISOString() } : await rejectResolution(effectivePreview.id, reason.trim());
+      const next: ResolutionCandidate = { ...selected, id: selected.marketId, proposedByAdminId: null, proposedWinningOutcomeId: null,
+        proposedPayouts: [], proposedOutcome: "", proposedBy: "Не назначен", evidenceJson: null, note: "", evidenceHash: "",
+        sourceName: "Ожидает preview", sourceUrl: "", lastRejection: rejected, proposalRevision: rejected.revision + 1 };
+      setUpdates(current => ({ ...current, [next.marketId]: next }));
+      selectItem(next);
+    } catch (error) {
+      setActionError(t(error instanceof AdminClientApiError ? error.message : "Не удалось отклонить предложение"));
     } finally {
       setActionState("idle");
     }
@@ -183,12 +209,12 @@ export function ResolutionWorkspace({ items, initialSelectedId, mockMode }: { it
       <aside className="resolution-inbox panel panel--flush">
         <div className="resolution-inbox__head"><div><strong>{t("Ожидают решения")}</strong><small>{t("Рынков для проверки · {count}", { count: formatNumber(items.length, locale) })}</small></div></div>
         <div className="resolution-inbox__list">
-          {items.map((item) => {
+          {candidates.map((item) => {
             const warnings = item.checklist.filter((check) => !check.passed).length;
             const itemConfirmed = confirmedIds.includes(item.id);
             const proposedChoice = choiceForCandidate(item);
             return (
-              <button type="button" className={item.id === selected.id ? "active" : ""} onClick={() => selectItem(item)} key={item.id}>
+              <button type="button" disabled={actionState !== "idle"} className={item.id === selected.id ? "active" : ""} onClick={() => selectItem(item)} key={item.marketId}>
                 <span className={`outcome-badge outcome-badge--${choiceBadgeClass(item, proposedChoice)}`} title={t(choiceLabel(item, proposedChoice))}>{t(choiceBadgeLabel(item, proposedChoice))}</span>
                 <span><small>{displayEventTitle(item)}</small><strong>{displayMarketTitle(item)}</strong><em>{formatVusdFromAtoms(item.exposureAtoms, true, locale)} · {t("Держатели · {count}", { count: formatNumber(item.holdersCount, locale) })}</em></span>
                 {itemConfirmed ? <Icon name="lock" width={16} height={16} /> : warnings ? <b>{warnings}</b> : <Icon name="check" width={16} height={16} />}
@@ -209,9 +235,13 @@ export function ResolutionWorkspace({ items, initialSelectedId, mockMode }: { it
             {effectivePreview ? <blockquote>{t(evidenceNote || selected.note)}</blockquote> : <label className="field field--wide resolution-evidence-note"><span>{t("Evidence / обоснование")}</span><textarea rows={5} disabled={!canManage} value={evidenceNote} onChange={(event) => setEvidenceDraft(event.target.value)} placeholder={t("Зафиксируйте опубликованное значение и связь с правилами рынка.")} /></label>}
             <div className={`evidence-card ${effectivePreview ? "" : "evidence-card--editable"}`}>
               <div className="evidence-card__icon"><Icon name="archive" width={21} height={21} /></div>
-              {effectivePreview ? <div><span>{t("Зафиксированное evidence")}</span><strong>{sourceName || selected.sourceName}</strong><small>{serverPreview ? t("Сохранено сервером · resolution {id}", { id: serverPreview.id }) : <><LocalDateTime value={selected.sourceTimestamp} /> · SHA-256 {selected.evidenceHash}</>}</small></div> : <div className="evidence-inputs"><label><span>{t("Название источника")}</span><input disabled={!canManage} value={sourceName} onChange={(event) => setSourceName(event.target.value)} placeholder={t("Официальный источник")} /></label><label><span>{t("URL источника")}</span><input type="url" disabled={!canManage} value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} placeholder="https://…" /></label></div>}
+              {effectivePreview ? <div><span>{t("Зафиксированное evidence")}</span><strong>{sourceName || selected.sourceName}</strong><small><LocalDateTime value={selected.sourceTimestamp} />{selected.evidenceHash && <> · SHA-256 {selected.evidenceHash}</>}</small></div> : <div className="evidence-inputs"><label><span>{t("Название источника")}</span><input disabled={!canManage} value={sourceName} onChange={(event) => setSourceName(event.target.value)} placeholder={t("Официальный источник")} /></label><label><span>{t("URL источника")}</span><input type="url" disabled={!canManage} value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} placeholder="https://…" /></label></div>}
               {isPublicSourceUrl(sourceUrl) ? <a href={sourceUrl} target="_blank" rel="noreferrer" className="table-arrow" aria-label={t("Открыть источник")}><Icon name="external" width={16} height={16} /></a> : null}
             </div>
+            {effectivePreview && selected.evidenceJson && <details><summary>{t("Полная запись источника")}</summary>
+              <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{selected.evidenceJson}</pre></details>}
+            {selected.lastRejection && <div className="inline-feedback"><div><strong>{t("Версия {revision} отклонена", { revision: selected.lastRejection.revision })}</strong>
+              <p>{selected.lastRejection.reason}</p></div></div>}
             <div className="rules-snapshot"><div><strong>{t("Снимок правил · версия 1")}</strong><Badge tone="neutral"><Icon name="lock" width={11} height={11} /> {t("Неизменяемо")}</Badge></div><p>{localizedMarketRules(marketLabel(selected), locale) || t("Решение принимается строго по опубликованным правилам рынка и зафиксированному первичному источнику.")}</p></div>
             <div className="resolution-checklist">
               <strong>{t("Проверки перед решением")}</strong>
@@ -240,11 +270,21 @@ export function ResolutionWorkspace({ items, initialSelectedId, mockMode }: { it
             ) : (
               <div className="single-approval">
                 <div><Icon name="shield" width={16} height={16} /><span><strong>{t(effectivePreview ? "Нужно подтверждение второго администратора" : "Сначала создаётся неизменяемый preview")}</strong><small>{effectivePreview ? t("Автор preview не сможет подтвердить его сам · Resolution ID {id}", { id: effectivePreview.id }) : t("Исход, evidence и payout vector будут сохранены; финальное подтверждение выполняет другой администратор.")}</small></span></div>
-                <button className="button button--primary" type="button" disabled={!canManage || ownProposal || (!!effectivePreview && !effectivePreview.payouts.length) || blockers.length > 0 || actionState !== "idle"} onClick={() => void preparePreview()}>{actionState === "previewing" ? <span className="button-spinner" /> : <Icon name={effectivePreview ? "arrow-right" : "eye"} width={16} height={16} />} {t(actionState === "previewing" ? "Создаём preview…" : effectivePreview ? "Продолжить подтверждение" : "Создать preview «{outcome}»", { outcome: t(choiceLabel(selected, previewOutcome)) })}</button>
+                <button className="button button--primary" type="button" disabled={!canManage || ownProposal || rejecting || blockers.length > 0 || actionState !== "idle"} onClick={() => void preparePreview()}>{actionState === "previewing" ? <span className="button-spinner" /> : <Icon name={effectivePreview ? "arrow-right" : "eye"} width={16} height={16} />} {t(actionState === "previewing" ? "Создаём preview…" : effectivePreview ? "Продолжить подтверждение" : "Создать preview «{outcome}»", { outcome: t(choiceLabel(selected, previewOutcome)) })}</button>
                 {blockers.length ? <p className="resolution-blocker"><Icon name="flag" width={14} height={14} /> {t("Сначала устраните блокирующие проверки · {count}", { count: formatNumber(blockers.length, locale) })}</p> : null}
               </div>
             )}
-            {actionError ? <div className="inline-feedback inline-feedback--error"><Icon name="flag" width={14} height={14} /> {actionError}</div> : null}
+            {canManage && effectivePreview && !confirmed && (rejecting ? <div className="single-approval">
+              <label className="field"><span>{t("Причина возврата")}</span><textarea rows={3} maxLength={500} value={reason}
+                onChange={event => setReason(event.target.value)} /></label>
+              <button className="button button--danger" disabled={actionState !== "idle" || !isMeaningfulReason(reason)}
+                onClick={() => void rejectPreview()}>{t("Отклонить предложение")}</button>
+              <button className="button button--secondary" disabled={actionState !== "idle"} onClick={() => setRejecting(false)}>{t("Отмена")}</button>
+            </div> : <button className="button button--secondary" disabled={actionState !== "idle"} onClick={() => {
+              setConfirming(false); setAcknowledged(false); setRejecting(true);
+            }}>{t("Вернуть на доработку")}</button>)}
+            {actionError ? <div className="inline-feedback inline-feedback--error"><Icon name="flag" width={14} height={14} /> {actionError}
+              {!mockMode && <button type="button" onClick={() => window.location.reload()}>{t("Обновить очередь")}</button>}</div> : null}
           </aside>
         </div>
       </section>

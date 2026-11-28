@@ -43,6 +43,19 @@ public sealed record EconomicCalendarFetchResult(
 /// <summary>The provider clock. ForexFactory pages are addressed and rendered in America/New_York.</summary>
 public static class EconomicCalendarClock
 {
+    /// <summary>Turn the calendar day recorded by the scraper into the publisher's public archive page.</summary>
+    public static string? PublicEvidenceUrl(string? source, string? externalId)
+    {
+        if (!Uri.TryCreate(source, UriKind.Absolute, out var uri) ||
+            !uri.AbsolutePath.EndsWith("/api/forex/daily", StringComparison.OrdinalIgnoreCase)) return source;
+        var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
+        if (!DateOnly.TryParseExact($"{query["year"]}-{query["month"]}-{query["day"]}", "yyyy-M-d",
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)) return null;
+        var day = date.ToString("MMMd.yyyy", CultureInfo.InvariantCulture).ToLowerInvariant();
+        var detail = !string.IsNullOrEmpty(externalId) && externalId.All(char.IsAsciiDigit) ? $"#detail={externalId}" : "";
+        return $"https://www.forexfactory.com/calendar?day={day}{detail}";
+    }
+
     public static TimeZoneInfo ProviderTimeZone { get; } = ResolveProviderTimeZone();
 
     /// <summary>The provider calendar date that contains the given UTC instant.</summary>
@@ -102,15 +115,31 @@ public static class EconomicValueParser
         }
 
         if (text.Length == 0) return false;
-        if (text[0] == '+') text = text[1..];
+        if (text[0] == '+')
+        {
+            text = text[1..];
+            if (text.Length == 0 || text[0] is '+' or '-') return false;
+        }
         if (!TryStripThousandsSeparators(text, out text)) return false;
         if (!IsPlainDecimal(text)) return false;
         if (!decimal.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
                 CultureInfo.InvariantCulture, out var parsed))
             return false;
 
-        try { value = parsed * multiplier; }
+        // Decimal.TryParse may round an over-precise reading. Numeric(38,18) may also round or reject a
+        // value that fits in Decimal. Only store values whose significant digits survive both boundaries.
+        var digits = text.TrimStart('-').Split('.');
+        var whole = digits[0].TrimStart('0');
+        var fraction = digits.Length == 2 ? digits[1].TrimEnd('0') : "";
+        var canonical = (whole.Length == 0 ? "0" : whole) + (fraction.Length == 0 ? "" : "." + fraction);
+        if (Math.Abs(parsed).ToString("0.############################", CultureInfo.InvariantCulture) != canonical)
+            return false;
+        decimal scaled;
+        try { scaled = parsed * multiplier; }
         catch (OverflowException) { return false; }
+        if (Math.Abs(scaled) >= 100_000_000_000_000_000_000m || decimal.Round(scaled, 18) != scaled)
+            return false;
+        value = scaled;
         return true;
     }
 
@@ -397,10 +426,12 @@ public static class EconomicCalendarSyncSchedule
     }
 
     /// <summary>Provider calendar dates covered by one full refresh, including today.</summary>
-    public static IReadOnlyList<DateOnly> HorizonDates(DateTimeOffset now, int horizonDays)
+    public static IReadOnlyList<DateOnly> HorizonDates(DateTimeOffset now, int horizonDays) =>
+        HorizonDates(EconomicCalendarClock.ToProviderDate(now), horizonDays);
+
+    public static IReadOnlyList<DateOnly> HorizonDates(DateOnly start, int horizonDays)
     {
         var days = horizonDays < 1 ? DefaultHorizonDays : horizonDays;
-        var start = EconomicCalendarClock.ToProviderDate(now);
         var dates = new List<DateOnly>(days);
         for (var offset = 0; offset < days; offset++) dates.Add(start.AddDays(offset));
         return dates;

@@ -11,6 +11,8 @@ namespace PredictionMarket.Infrastructure.Trading;
 public sealed record AutomaticResolvedPolicy(AutomaticTradingOptions Options, AutomaticTradingOptions GlobalOptions,
     AutomaticTradingOptions CategoryOptions, Guid CategoryId, long Revision, bool IsConfigured)
 {
+    public bool IncludesClassicQuotes => Options.TradingMode == "ClassicMm";
+    public bool IncludesParticipantOrders => IncludesClassicQuotes || Options.P2pEnabled;
     internal bool CategoryDailyStopConfigured { get; init; }
     internal bool CategoryMonthlyStopConfigured { get; init; }
     internal bool MarketDailyStopConfigured { get; init; }

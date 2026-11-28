@@ -20,6 +20,11 @@ assert.ok(buyReserveAtoms(quantity + 1, 5_000, fees) > 250_000);
 const execution = estimateFeeExecution([{ price: 0.4, quantity: 2, total: 2 }, { price: 0.5, quantity: 4, total: 6 }], "buy", 5_000, 4, fees);
 assert.deepEqual(execution, { filledQuantity: 4, grossAtoms: 18_000, feeAtoms: 392, averagePrice: 0.45 });
 assert.equal(estimateFeeExecution([{ price: 0.4, quantity: 2, total: 2 }], "buy", 3_900, 4, fees).filledQuantity, 0);
+const shallowBook = [{ price: 0.5, quantity: 5, total: 5 }];
+assert.deepEqual(estimateFeeExecution(shallowBook, "buy", 5000, 10, fees, "FOK"),
+  { filledQuantity: 0, grossAtoms: 0, feeAtoms: 0, averagePrice: null });
+assert.equal(estimateFeeExecution(shallowBook, "buy", 5000, 5, fees, "FOK").filledQuantity, 5);
+assert.equal(estimateFeeExecution(shallowBook, "buy", 5000, 10, fees, "IOC").filledQuantity, 5);
 assert.equal(positionCostAtoms(12_345, 3, 1), 4_115);
 assert.equal(positionCostAtoms(12_345, 3, 4), null);
 const originalQuote = { outcomeId: "yes", mode: "quick", revision: 0, quantity: 1, costBasisAtoms: 2_000 };

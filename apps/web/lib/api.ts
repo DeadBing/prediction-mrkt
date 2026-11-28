@@ -589,6 +589,7 @@ function mapOutcome(outcome: BackendOutcome, index: number, locale: Locale, auto
     label: title,
     shortLabel: title,
     probability: probabilityFromOutcome(outcome),
+    bestAskAtoms: outcome.bestAskAtoms ?? null,
     priceChange: typeof outcome.priceChangeAtoms === "number" ? outcome.priceChangeAtoms / 100 : null,
     color: OUTCOME_COLORS[index % OUTCOME_COLORS.length],
   };

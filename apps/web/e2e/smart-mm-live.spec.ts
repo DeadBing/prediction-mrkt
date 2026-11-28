@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
 import { spawn, type ChildProcess } from "node:child_process";
+import { resolve } from "node:path";
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 
 const apiUrl = "http://127.0.0.1:5591";
@@ -20,6 +21,9 @@ let cancelled = false;
 let passwordChanged = false;
 let cursorSeen = false;
 let marketStatus = "Open";
+let manualResult = false;
+let catalogSize = 1;
+let cutoffPassed = false;
 let executionMode = "Automatic";
 let bestAsk = 6000;
 let availableAtoms = 20_000_000;
@@ -38,17 +42,23 @@ function market() {
     id: marketId, eventId: "event", slug: "smart-mm-test", title: "Smart MM test market",
     rules: "The test outcome resolves from recorded evidence.", template: "ManualBinary", status: marketStatus,
     opensAt: new Date(Date.now() - 3_600_000).toISOString(), closesAt: new Date(Date.now() + 3_600_000).toISOString(),
-    tradingClosesAt: null, expectedResolutionAt: null, sourceProvider: null, sourceSymbol: null,
+    tradingClosesAt: cutoffPassed ? new Date(Date.now() - 1000).toISOString() : null, expectedResolutionAt: null, sourceProvider: null, sourceSymbol: null,
     sourceInterval: null, strikePrice: null, bookVersion: received ? 1 : 0,
     outcomes: [yesId, noId].map((id, index) => ({ outcomeId: id, slug: index ? "no" : "yes",
       title: index ? "No" : "Yes", sortOrder: index, initialProbabilityBps: 5000,
       bestBidAtoms: index || emptyBook ? null : 4000, bestAskAtoms: index || emptyBook ? null : bestAsk, lastPriceAtoms: null })),
-    volumeAtoms: 0, traderCount: 2, liquidityAtoms: 560_000, recentTrades: [], resolution: null,
+    volumeAtoms: 0, traderCount: 2, liquidityAtoms: 560_000, recentTrades: [], resolution: manualResult ? {
+      id: "manual-review", revisionNumber: 1, method: "Manual", status: "Confirmed", winningOutcomeId: yesId,
+      payouts: [{ outcomeId: yesId, payoutAtoms: 10000 }, { outcomeId: noId, payoutAtoms: 0 }],
+      evidenceJson: JSON.stringify({ sourceName: "Official minutes", note: "The members voted unanimously." }),
+      sourceUrl: null, proposedAt: new Date().toISOString(), confirmedAt: new Date().toISOString(),
+      disputeStatus: "PendingReview", compensationAtoms: 0, compensatedAt: null,
+    } : null,
     tradingMode: executionMode, minimumOrderAtoms: 100, maximumOrderAtoms: 10_000_000, priceTickAtoms: tickSize,
     tradingFees: { profileId: feeId, revision: feeRevision, takerFeeRate: .02, makerFeeRate: .02,
       feeModel: "ExecutedNotional", tradingFeeRate: .02 },
-    smartMmQuote: { yesOutcomeId: yesId, noOutcomeId: noId, yesMarginalPriceAtoms: yesPrice,
-      noMarginalPriceAtoms: 10000 - yesPrice, updatedAt: new Date().toISOString() },
+    smartMmQuote: executionMode === "Automatic" ? { yesOutcomeId: yesId, noOutcomeId: noId, yesMarginalPriceAtoms: yesPrice,
+      noMarginalPriceAtoms: 10000 - yesPrice, updatedAt: new Date().toISOString() } : null,
   };
 }
 
@@ -69,6 +79,21 @@ test.beforeAll(async () => {
       logoUrl: "http://legacy-assets.example.test/logo.png", logoDarkUrl: "/api/legacy/image", faviconUrl: "ftp://legacy-assets.example.test/favicon.ico",
     }));
     if (path === `/api/markets/${marketId}`) return response.end(JSON.stringify(market()));
+    if (path === "/api/markets") {
+      const listed = market();
+      if (catalogSize === 1) return response.end(JSON.stringify([listed]));
+      const markets = Array.from({ length: catalogSize }, (_, i) => {
+        const suffix = String(i).padStart(12, "0");
+        return { ...listed, id: listed.id.slice(0, -12) + suffix, title: `Catalog fixture ${i + 1}`, slug: `fixture-${i + 1}`,
+          outcomes: listed.outcomes.map((outcome, j) => ({ ...outcome, outcomeId: outcome.outcomeId.slice(0, -12) + suffix,
+            title: j === 0 ? "Orange" : "Green", slug: j === 0 ? "orange" : "green" })) };
+      });
+      return response.end(JSON.stringify(markets));
+    }
+    if (path === "/api/home") return response.end(JSON.stringify({ categories: [], featuredMarkets: [] }));
+    if (path === "/api/leaderboard") return response.end(JSON.stringify({
+      season: { id: "fixture", title: "Fixture", startsAt: null, endsAt: null }, entries: [],
+    }));
     if (path === `/api/markets/${marketId}/book`) return response.end(JSON.stringify(book()));
     if (path === "/api/catalog/categories") return response.end(JSON.stringify([{ id: "category", slug: "other", title: "Other" }]));
     if (path === "/api/catalog/events") return response.end(JSON.stringify([{ id: "event", categoryId: "category",
@@ -76,6 +101,7 @@ test.beforeAll(async () => {
       grouping: "None", seriesKey: null, marketCount: 1 }]));
     if (path === "/api/auth/me") return response.end(JSON.stringify({ id: "user", email: "qa@example.test", handle: "qa",
       displayName: "Test participant", role: "User", walletId: "wallet", availableAtoms: availableAtoms + (cancelled ? 5500 : 0), reservedAtoms: 0 }));
+    if (path === "/api/auth/login" && request.method === "POST") return response.end("{}");
     if (path === "/api/auth/csrf") return response.end(JSON.stringify({ token: "smart-test-csrf", header: "X-CSRF-TOKEN" }));
     if (path === "/api/account/wallet") return response.end(JSON.stringify({ availableAtoms: availableAtoms + (cancelled ? 5500 : 0), reservedAtoms: cancelled ? 0 : 5500 }));
     if (["/api/account/portfolio", "/api/account/fills", "/api/account/ledger"].includes(path)) return response.end("[]");
@@ -130,7 +156,7 @@ test.beforeAll(async () => {
   });
   await new Promise<void>((resolve) => server.listen(5591, "127.0.0.1", resolve));
   preview = spawn(process.execPath, [require.resolve("next/dist/bin/next"), "start", "--hostname", "127.0.0.1", "--port", "3221"], {
-    windowsHide: true, env: { ...process.env, INTERNAL_API_BASE_URL: `${apiUrl}/api`, WEB_MOCK_MODE: "false" },
+    cwd: resolve(__dirname, ".."), windowsHide: true, env: { ...process.env, INTERNAL_API_BASE_URL: `${apiUrl}/api`, WEB_MOCK_MODE: "false" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   await new Promise<void>((resolve, reject) => {
@@ -146,13 +172,29 @@ test.afterAll(async () => {
   if (server) { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });
 
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: "wait" });
+});
+
 test.beforeEach(() => {
+  manualResult = false;
+  catalogSize = 1;
   yesPrice = 5200;
   emptyBook = false;
   received = null;
   tickSize = 100; cancelled = false; passwordChanged = false; cursorSeen = false;
-  marketStatus = "Open"; executionMode = "Automatic"; bestAsk = 6000; availableAtoms = 20_000_000;
+  marketStatus = "Open"; cutoffPassed = false; executionMode = "Automatic"; bestAsk = 6000; availableAtoms = 20_000_000;
   feeRevision = 7;
+});
+
+test("a participant can read a manual ruling without a source URL", async ({ page, context }) => {
+  manualResult = true;
+  marketStatus = "Resolving";
+  await context.addCookies([{ name: "premarex_locale", value: "en", url: previewUrl }]);
+  await page.goto(previewUrl + "/markets/id/" + marketId);
+  await expect(page.getByText("Official minutes", { exact: true })).toBeVisible();
+  await expect(page.getByText("The members voted unanimously.", { exact: true })).toBeVisible();
+  await expect(page.locator(".resolution-dispute-badge")).toBeVisible();
 });
 
 test("a fee revision conflict refreshes the ticket and self-trade prevention explains a cancelled remainder", async ({ page, context }) => {
@@ -413,7 +455,109 @@ test("quick BUY previews Smart liquidity with no resting asks", async ({ page, c
   await expect.poll(() => received?.timeInForce).toBe("ImmediateOrCancel");
 });
 
-for (const [ticketMode, mode] of [["Quick", "Automatic"], ["Quick", "P2POnly"], ["Limit", "Automatic"]]) test(`lost ${ticketMode} ${mode} response preserves the original command after reload and quote changes`, async ({ page, context }) => {
+test("discovery quotes the book and opens an empty participant market in limit mode", async ({ page, context }) => {
+  executionMode = "P2POnly";
+  bestAsk = 6137;
+  await context.addCookies([{ name: "premarex_locale", value: "en", url: previewUrl }]);
+  await page.goto(previewUrl);
+  const yesLink = page.locator(".market-grid .event-bet-yes");
+  await expect(yesLink).toHaveAccessibleName(/Buy.*0\.6137 VUSD/);
+  emptyBook = true;
+  await page.reload();
+  await expect(yesLink).toHaveAccessibleName(/Place limit order/);
+  await expect(yesLink).toContainText("Limit");
+  await yesLink.click();
+  await expect(page.getByRole("button", { name: "Limit", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Place buy order", exact: true })).toBeEnabled();
+});
+
+test("discovery searches beyond the first page and distinguishes custom outcomes from their order prices", async ({ page, context }) => {
+  catalogSize = 105;
+  bestAsk = 6137;
+  await context.addCookies([{ name: "premarex_locale", value: "en", url: previewUrl }]);
+  await page.goto(previewUrl);
+  const cards = page.locator(".market-grid .market-card");
+  await expect(cards).toHaveCount(100);
+  const search = page.getByRole("searchbox", { name: "Find a market" });
+  await search.fill("Catalog fixture 105");
+  await expect(cards).toHaveCount(1);
+  await expect(cards.getByRole("link", { name: /Orange.*Buy 0\.6137 VUSD/ })).toBeVisible();
+  await expect(cards.getByRole("link", { name: /Green.*Place limit order/ })).toBeVisible();
+  await search.fill("");
+  await page.getByRole("button", { name: "Show more" }).click();
+  await expect(cards).toHaveCount(105);
+});
+
+test("a partial participant book estimates zero fills for a fill-or-kill order", async ({ page, context }) => {
+  executionMode = "P2POnly";
+  await context.addCookies([{ name: "premarex_locale", value: "en", url: previewUrl }]);
+  await page.goto(`${previewUrl}/markets/id/${marketId}`);
+  await page.getByRole("button", { name: "Limit", exact: true }).click();
+  await page.getByLabel("Limit price", { exact: true }).fill("0.60");
+  await page.getByLabel("Contracts", { exact: true }).fill("70");
+  await page.getByLabel("Order time in force").selectOption("FOK");
+  const summary = page.locator(".ticket-summary");
+  await expect(summary).toContainText("0 of 70");
+  await page.getByLabel("Order time in force").selectOption("IOC");
+  await expect(summary).toContainText("60 of 70");
+});
+
+test("an unfilled Automatic GTC discloses a loss even if its outcome wins", async ({ page, context }) => {
+  emptyBook = true;
+  await context.addCookies([{ name: "premarex_locale", value: "en", url: previewUrl }]);
+  await page.route("**/api/**", async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/orders/preview") return route.fulfill({ json: { filledQuantity: 0, grossAtoms: 0, feeAtoms: 0 } });
+    return route.fulfill({ response: await route.fetch({ url: apiUrl + url.pathname + url.search }) });
+  });
+  await page.goto(`${previewUrl}/markets/id/${marketId}`);
+  await page.getByLabel("Limit price", { exact: true }).fill("0.99");
+  await page.getByLabel("Contracts", { exact: true }).fill("1");
+  const summary = page.locator(".ticket-summary");
+  const amount = (label: string) => summary.locator("div").filter({ has: page.getByText(label, { exact: true }) }).locator("strong");
+  await expect(amount("Maximum reserve including fee")).toHaveText("1.0098 VUSD");
+  await expect(amount("Potential Payout")).toHaveText("1 VUSD");
+  await expect(amount("Potential Profit including fees")).toHaveText("-0.0098 VUSD");
+  await expect(page.getByRole("alert").filter({ hasText: "costs exceed the payout" })).toBeVisible();
+});
+
+for (const auth of ["password", "Google"]) test(`${auth} sign-in returns to the chosen outcome on its brand`, async ({ page, context }) => {
+  let signedIn = false;
+  const base = "/white-labels/" + legacyBrandId;
+  const target = `${base}/markets/id/${marketId}?outcome=${noId}`;
+  await context.addCookies([{ name: "premarex_locale", value: "en", url: previewUrl }]);
+  await page.route("**/api/**", async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/auth/google/start") {
+      expect(url.searchParams.get("returnUrl")).toBe(target);
+      expect(url.searchParams.get("whiteLabel")).toBe(legacyBrandId);
+      signedIn = true;
+      return route.fulfill({ status: 302, headers: { Location: target } });
+    }
+    if (url.pathname === "/api/auth/login") signedIn = true;
+    if (!signedIn && ["/api/auth/me", "/api/orders/preview"].includes(url.pathname)) return route.fulfill({ status: 401, json: {} });
+    return route.fulfill({ response: await route.fetch({ url: apiUrl + url.pathname + url.search }) });
+  });
+  await page.goto(previewUrl + base + "/markets/id/" + marketId);
+  await page.getByRole("group", { name: "Choose an outcome" }).getByRole("button", { name: /No/ }).click();
+  await page.getByRole("link", { name: "Sign in for an order estimate." }).click();
+  expect(new URL(page.url()).searchParams.get("returnUrl")).toBe(target);
+  if (auth === "Google") {
+    await page.getByRole("checkbox").check();
+    await page.locator(".auth-google-button").click();
+  } else {
+    await page.locator('input[name="email"]').fill("qa@example.test");
+    await page.locator('input[name="password"]').fill("Fixture#Current1");
+    await page.locator("button.auth-submit").click();
+  }
+  await expect(page).toHaveURL(previewUrl + target);
+  await expect(page.getByRole("group", { name: "Choose an outcome" }).getByRole("button", { name: /No/ })).toHaveAttribute("aria-pressed", "true");
+});
+
+for (const [ticketMode, mode, transition] of [
+  ["Quick", "Automatic", "open"], ["Quick", "P2POnly", "open"], ["Limit", "Automatic", "open"],
+  ["Limit", "P2POnly", "cutoff"], ["Limit", "Automatic", "suspend"],
+]) test(`lost ${ticketMode} ${mode} response preserves the original command after reload (${transition})`, async ({ page, context }) => {
   executionMode = mode;
   const attempts: Record<string, unknown>[] = [];
   await context.addCookies([{ name: "premarex_locale", value: "en", url: previewUrl }]);
@@ -437,9 +581,12 @@ for (const [ticketMode, mode] of [["Quick", "Automatic"], ["Quick", "P2POnly"], 
   await page.goto(previewUrl + "/markets/id/" + marketId);
   const ticket = page.locator(".ticket");
   if (ticketMode === "Quick") await ticket.getByRole("button", { name: "Current price", exact: true }).click();
+  else await ticket.getByRole("button", { name: "Limit", exact: true }).click();
   const submit = ticket.getByRole("button", { name: ticketMode === "Quick" ? "Buy at available price" : "Place buy order", exact: true });
   await submit.click();
   await expect(ticket.getByText(/order status could not be confirmed/i)).toBeVisible();
+  if (transition === "cutoff") cutoffPassed = true;
+  if (transition === "suspend") marketStatus = "Suspended";
   await page.reload();
   await expect(page.locator(".book-side.asks .book-row strong").first()).toHaveText("0.78 VUSD");
   await expect(submit).toHaveCount(0);
@@ -449,4 +596,5 @@ for (const [ticketMode, mode] of [["Quick", "Automatic"], ["Quick", "P2POnly"], 
   expect(attempts[0].expectedFeeProfileRevision).toBe(7);
   expect(attempts[1]).toEqual(attempts[0]);
   await expect(ticket.getByText(/Trade confirmed:|contracts traded;/)).toBeVisible();
+  if (transition !== "open") await expect(ticket.getByRole("button", { name: "Place buy order", exact: true })).toHaveCount(0);
 });

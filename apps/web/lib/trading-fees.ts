@@ -1,4 +1,4 @@
-import type { OrderBookLevel, OrderSide, TradingFeeProfile } from "./types";
+import type { OrderBookLevel, OrderSide, OrderTimeInForce, TradingFeeProfile } from "./types";
 
 export const ATOMS_PER_VUSD = 10_000;
 
@@ -29,7 +29,7 @@ export function quantityWithinBuyBudget(budgetAtoms: number, limitPriceAtoms: nu
   return Math.max(0, Math.floor(budgetAtoms / buyReserveAtoms(1, limitPriceAtoms, profile)));
 }
 
-export function estimateFeeExecution(levels: OrderBookLevel[], side: OrderSide, limitPriceAtoms: number | undefined, requestedQuantity: number, profile: TradingFeeProfile | null) {
+export function estimateFeeExecution(levels: OrderBookLevel[], side: OrderSide, limitPriceAtoms: number | undefined, requestedQuantity: number, profile: TradingFeeProfile | null, timeInForce?: OrderTimeInForce) {
   let remaining = requestedQuantity;
   let filledQuantity = 0;
   let grossAtoms = 0;
@@ -45,6 +45,7 @@ export function estimateFeeExecution(levels: OrderBookLevel[], side: OrderSide, 
     remaining -= quantity;
     if (remaining <= 0) break;
   }
+  if (timeInForce === "FOK" && remaining > 0) return { filledQuantity: 0, grossAtoms: 0, feeAtoms: 0, averagePrice: null };
   return { filledQuantity, grossAtoms, feeAtoms, averagePrice: filledQuantity > 0 ? grossAtoms / filledQuantity / ATOMS_PER_VUSD : null };
 }
 

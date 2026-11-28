@@ -1,6 +1,7 @@
 "use client";
 
-import { SiteLink as Link, useSitePath } from "@/components/site-link";
+import { SiteLink as Link, useBrandBasePath } from "@/components/site-link";
+import { authReturnPath } from "@/lib/white-label-path";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Check, Eye, EyeOff, LockKeyhole, Mail, UserRound } from "lucide-react";
 import { FormEvent, useRef, useState } from "react";
@@ -30,11 +31,11 @@ function validateRegistrationPassword(password: string, message: string): string
     : message;
 }
 
-export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oauthError?: string }) {
+export function AuthCard({ mode, oauthError, returnUrl }: { mode: "login" | "register"; oauthError?: string; returnUrl?: string }) {
   const { t } = useI18n();
   const isRegister = mode === "register";
   const router = useRouter();
-  const sitePath = useSitePath();
+  const destination = authReturnPath(returnUrl, useBrandBasePath());
   const consentRef = useRef<HTMLInputElement>(null);
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [vusdAcknowledged, setVusdAcknowledged] = useState(false);
@@ -68,12 +69,12 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
 
   function startGoogleAuthentication() {
     if (!requireVusdAcknowledgement()) return;
-    window.location.assign(googleOAuthStartPath(mode));
+    window.location.assign(googleOAuthStartPath(mode, destination));
   }
 
   async function completeSignIn() {
     notifyCredentialsChanged();
-    router.replace(sitePath("/portfolio"));
+    router.replace(destination);
     router.refresh();
   }
 
@@ -223,7 +224,7 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
 
       <p className="auth-switch">
         {isRegister ? t("Уже есть аккаунт?", "Already have an account?") : t(`Впервые в ${brandName}?`, `New to ${brandName}?`)}
-        <Link href={isRegister ? "/login" : "/register"}>{isRegister ? t("Войти", "Sign in") : t("Создать аккаунт", "Create account")}</Link>
+        <Link href={`${isRegister ? "/login" : "/register"}${returnUrl ? `?returnUrl=${encodeURIComponent(destination)}` : ""}`}>{isRegister ? t("Войти", "Sign in") : t("Создать аккаунт", "Create account")}</Link>
       </p>
     </div>
   );

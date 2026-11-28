@@ -115,9 +115,9 @@ public static class Endpoints
             ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct) : null;
         var market = await db.Markets.AsNoTracking()
             .Where(x => x.Id == marketId && x.Status != MarketStatus.Draft)
-            .Select(x => new { x.BookVersion, x.Template })
             .SingleOrDefaultAsync(ct);
         if (market is null) return Results.NotFound();
+        var execution = await AutomaticMarketPolicy.LoadAsync(db, market, ct);
 
         var outcomes = await db.Outcomes.AsNoTracking()
             .Where(x => x.MarketId == marketId)
@@ -126,7 +126,8 @@ public static class Endpoints
         var supportsParticipantMint = MarketConstants.SupportsParticipantMint(market.Template, outcomes.Count);
         var orders = await (from x in db.Orders.AsNoTracking()
             join wallet in TradingEligibility.TradableWallets(db) on x.AccountId equals wallet.Id
-            where x.MarketId == marketId && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled)
+            where x.MarketId == marketId && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled) &&
+                (x.Source == OrderSource.MarketMaker ? execution.IncludesClassicQuotes : execution.IncludesParticipantOrders)
             select new
             {
                 x.OutcomeId, x.Side, x.LimitPriceAtoms, Remaining = x.Quantity - x.FilledQuantity,

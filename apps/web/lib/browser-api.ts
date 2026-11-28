@@ -2,7 +2,7 @@ import { safeAssetUrl } from "../../shared/asset-url";
 import type { OrderSide, OrderTimeInForce } from "./types";
 import { pick, readPrefixedCookie, readStoredLocale, type Locale } from "./locale";
 import type { WhiteLabelMode, WhiteLabelPalette } from "./white-label";
-import { brandBasePath, brandIdFromPath, whiteLabelHeader, whiteLabelToken, withBrandPath } from "./white-label-path";
+import { authReturnPath, brandBasePath, brandIdFromPath, whiteLabelHeader, whiteLabelToken } from "./white-label-path";
 
 const browserApiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL?.trim() || "/api").replace(/\/+$/, "");
 
@@ -196,9 +196,9 @@ export function browserApiPath(path: string): string {
   return `${browserApiBaseUrl}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
-export function googleOAuthStartPath(source: "login" | "register"): string {
+export function googleOAuthStartPath(source: "login" | "register", returnUrl?: string): string {
   const brandId = currentBrandId();
-  const query = new URLSearchParams({ returnUrl: withBrandPath(brandBasePath(brandId), "/portfolio"), source });
+  const query = new URLSearchParams({ returnUrl: authReturnPath(returnUrl, brandBasePath(brandId)), source });
   if (brandId) query.set("whiteLabel", brandId);
   return browserApiPath(`/auth/google/start?${query.toString()}`);
 }

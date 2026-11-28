@@ -319,9 +319,10 @@ public sealed class PostgresNaturalMarketSchemaTests
     /// forcing the competing creation transactions to overlap instead of relying on scheduler timing.
     /// </summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Two_concurrent_market_cycles_open_the_month_exactly_once(bool creationGraceElapsed)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Two_concurrent_market_cycles_open_the_month_exactly_once(bool creationGraceElapsed, bool deactivate)
     {
         await using var database = await NaturalDatabase.TryCreateAsync();
         if (database is null) return;
@@ -347,10 +348,11 @@ public sealed class PostgresNaturalMarketSchemaTests
         try
         {
             first = CreateService(firstDb, catalogue, clock, logger: logger).RunMarketCycleAsync();
-            Assert.True(await WaitForMakerLockAsync(database, "natural-first"), "First cycle did not reach the maker lock.");
+            Assert.True(await WaitForDatabaseLockAsync(database, "natural-first", "%SystemMarketMaker%"), "First cycle did not reach the maker lock.");
             second = CreateService(secondDb, catalogue, clock, logger: logger).RunMarketCycleAsync();
-            Assert.True(await WaitForMakerLockAsync(database, "natural-second"), "Second cycle did not reach the maker lock.");
+            Assert.True(await WaitForDatabaseLockAsync(database, "natural-second", "%SystemMarketMaker%"), "Second cycle did not reach the maker lock.");
             if (creationGraceElapsed) clock.Set(PeriodStart.AddHours(6));
+            if (deactivate) await seedDb.NaturalEarthquakeCountries.ExecuteUpdateAsync(s => s.SetProperty(c => c.IsActive, false));
         }
         finally
         {
@@ -358,7 +360,7 @@ public sealed class PostgresNaturalMarketSchemaTests
         }
         var results = await Task.WhenAll(first, second);
 
-        var expectedOccurrences = creationGraceElapsed ? 0 : 1;
+        var expectedOccurrences = creationGraceElapsed || deactivate ? 0 : 1;
         Assert.Equal(expectedOccurrences, results.Sum(result => result.OccurrencesCreated));
         Assert.True(results.Sum(result => result.Failed) == 0,
             string.Join(Environment.NewLine, logger.Errors.Select(exception => exception.ToString())));
@@ -367,6 +369,32 @@ public sealed class PostgresNaturalMarketSchemaTests
         Assert.Equal(expectedOccurrences, await seedDb.Events.CountAsync());
         Assert.Equal(2 * expectedOccurrences, await seedDb.Markets.CountAsync());
         Assert.Equal(2 * expectedOccurrences, await seedDb.OutboxMessages.CountAsync(x => x.Type == "market.created"));
+    }
+
+    [Fact]
+    public async Task Weather_creation_waits_for_concurrent_city_deactivation_and_skips_publication()
+    {
+        await using var database = await NaturalDatabase.TryCreateAsync();
+        if (database is null) return;
+        await using var admin = database.CreateDbContext();
+        await SeedPlatformAsync(admin);
+        await admin.NaturalWeatherCities.Where(c => c.Code != "tokyo").ExecuteUpdateAsync(s => s.SetProperty(c => c.IsActive, false));
+        await using var update = await admin.Database.BeginTransactionAsync();
+        await admin.NaturalWeatherCities.Where(c => c.Code == "tokyo").ExecuteUpdateAsync(s => s.SetProperty(c => c.IsActive, false));
+        await using var worker = database.CreateDbContext("weather-coverage");
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            { ["NaturalWeather:Enabled"] = "true" }).Build();
+        var clock = new FixedClock(new DateTimeOffset(2026, 8, 4, 3, 0, 0, TimeSpan.Zero));
+        var orders = new EfOrderCommandService(worker, new OrderMatchingEngine(), clock, config);
+        var pending = new EfNaturalWeatherAutomationService(worker, orders, new MockNaturalWeatherProvider(),
+            config, clock, NullLogger<EfNaturalWeatherAutomationService>.Instance).RunMarketCycleAsync();
+        var waited = await WaitForDatabaseLockAsync(database, "weather-coverage", "%natural_weather_cities%FOR SHARE%");
+        await update.CommitAsync();
+        var result = await pending;
+        Assert.True(waited, "The publisher must lock the coverage row until its transaction completes.");
+        Assert.Equal(0, result.Failed);
+        Assert.Equal(0, result.OccurrencesCreated);
+        Assert.Empty(await admin.NaturalWeatherOccurrences.AsNoTracking().ToListAsync());
     }
 
     /// <summary>Two concurrent ingestion cycles must not double-count a quake.</summary>
@@ -637,7 +665,7 @@ public sealed class PostgresNaturalMarketSchemaTests
         }
     }
 
-    private static async Task<bool> WaitForMakerLockAsync(NaturalDatabase database, string applicationName)
+    private static async Task<bool> WaitForDatabaseLockAsync(NaturalDatabase database, string applicationName, string queryPattern)
     {
         await using var connection = database.OpenConnection();
         await connection.OpenAsync();
@@ -645,9 +673,10 @@ public sealed class PostgresNaturalMarketSchemaTests
             SELECT EXISTS (
                 SELECT 1 FROM pg_stat_activity
                 WHERE datname = current_database() AND application_name = @application_name
-                  AND wait_event_type = 'Lock' AND query LIKE '%SystemMarketMaker%')
+                  AND wait_event_type = 'Lock' AND query LIKE @query_pattern)
             """, connection);
         command.Parameters.AddWithValue("application_name", applicationName);
+        command.Parameters.AddWithValue("query_pattern", queryPattern);
         for (var attempt = 0; attempt < 200; attempt++)
         {
             if ((bool)(await command.ExecuteScalarAsync())!) return true;

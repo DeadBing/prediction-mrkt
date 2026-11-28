@@ -275,6 +275,7 @@ public sealed class EfDisputeWorkflowService(
 
         db.Set<MarketDispute>().Add(dispute);
         AddSubmissionOutbox(dispute, now);
+        NotifyDisputeSiblings(marketScope, dispute, now);
 
         try
         {
@@ -438,6 +439,7 @@ public sealed class EfDisputeWorkflowService(
         db.Set<LedgerJournal>().Add(journal);
         AddDecisionOutbox(dispute, decision, command.AdminUserId,
             dispute.Status == MarketDisputeStatus.Accepted || anotherBlockingDispute, now);
+        NotifyDisputeSiblings(marketScope, dispute, now);
         await db.SaveChangesAsync(cancellationToken);
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         return ToResult(dispute);
@@ -665,6 +667,13 @@ public sealed class EfDisputeWorkflowService(
         foreach (var entry in entries) journal.Add(entry.AccountId, entry.Bucket, entry.Amount);
         journal.EnsureBalanced();
         return journal;
+    }
+
+    private void NotifyDisputeSiblings(GroupedMarketLockScope scope, MarketDispute dispute, DateTimeOffset now)
+    {
+        foreach (var siblingId in scope.MarketIds.Where(id => id != dispute.MarketId))
+            db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.group-dispute-changed", siblingId,
+                JsonSerializer.Serialize(new { marketId = siblingId, disputedMarketId = dispute.MarketId }, JsonOptions), now));
     }
 
     private void AddSubmissionOutbox(MarketDispute dispute, DateTimeOffset now)

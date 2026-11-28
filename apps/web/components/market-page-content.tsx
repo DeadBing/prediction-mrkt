@@ -54,6 +54,8 @@ export async function MarketPageContent({ market, liveMode, initialOutcomeId }: 
   const evidenceOpen = evidenceValue("Open", "open");
   const evidenceClose = evidenceValue("Close", "close");
   const evidenceDecision = evidenceValue("Decision", "decision");
+  const sourceName = evidenceValue("sourceName", "SourceName");
+  const reviewerNote = evidenceValue("note", "Note");
   const economicActualEvidence = market.economicRelease
     ? economicReleaseActualEvidence(market.economicRelease, locale)
     : null;
@@ -134,10 +136,14 @@ export async function MarketPageContent({ market, liveMode, initialOutcomeId }: 
           {resolution ? <>
             <span className="section-kicker">{terminal ? pick(locale, "Финальный результат", "Final result") : pick(locale, "Предварительный результат", "Preliminary result")}</span>
             {resolution.revisionNumber > 1 && <span className="resolution-revision-badge">{revisionLabel} · v{resolution.revisionNumber}</span>}
-            {resolution.disputeStatus && <span className="resolution-dispute-badge">{pick(locale, "Спор рассматривается — выплата приостановлена", "Dispute under review — payout paused")}</span>}
+            {resolution.disputeStatus && <span className="resolution-dispute-badge">{terminal
+              ? pick(locale, "Спор о результате рассматривается", "Result under review")
+              : pick(locale, "Спор рассматривается — выплата приостановлена", "Dispute under review — payout paused")}</span>}
             <h2>{winningOutcome ? pick(locale, `Победил исход «${winningOutcome.label}»`, `${winningOutcome.label} won`) : pick(locale, "Нейтральный расчёт рынка", "Neutral market settlement")}</h2>
             <p>{resolution.method === "Void" ? pick(locale, "Результат нельзя было надёжно определить: полный 1 VUSD делится между исходами по опубликованному правилу.", "The outcome could not be determined reliably: the full 1 VUSD is split between outcomes according to the published rule.") : pick(locale, `Решение получено из ${market.sourceLabel} и сохранено вместе с доказательствами.`, `The result was obtained from ${market.sourceLabel} and stored with its evidence.`)}</p>
-            {(economicActualEvidence || naturalActualEvidence || footballActualEvidence || frozenStrike || evidenceOpen || evidenceClose || evidenceDecision) && <dl className="resolution-evidence">
+            {(sourceName || reviewerNote || economicActualEvidence || naturalActualEvidence || footballActualEvidence || frozenStrike || evidenceOpen || evidenceClose || evidenceDecision) && <dl className="resolution-evidence">
+              {sourceName && <div><dt>{pick(locale, "Источник решения", "Decision source")}</dt><dd>{sourceName}</dd></div>}
+              {reviewerNote && <div><dt>{pick(locale, "Обоснование", "Rationale")}</dt><dd>{reviewerNote}</dd></div>}
               {economicActualEvidence && <div><dt>{economicActualEvidence.label}</dt><dd>{economicActualEvidence.value}</dd></div>}
               {naturalActualEvidence && <div><dt>{naturalActualEvidence.label}</dt><dd>{naturalActualEvidence.value}</dd></div>}
               {footballActualEvidence && <div><dt>{footballActualEvidence.label}</dt><dd>{footballActualEvidence.value}</dd></div>}

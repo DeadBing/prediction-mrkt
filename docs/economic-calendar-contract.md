@@ -49,6 +49,8 @@ A stored release that fails these market-creation conditions stays in status `Di
 
 ## Numeric normalisation
 
+A number may carry a single leading sign. A bare sign, a second sign or a signed suffix without a number is unreadable. The normalized value must be exactly representable by both the application decimal type and the stored `numeric(38,18)` column. An invalid forecast or previous value affects only that entry's eligibility. An invalid actual keeps the occurrence on retry.
+
 Both the raw string and the normalised number are persisted for forecast, previous and actual. Raw is for display and audit; the number is for comparison.
 
 `EconomicValueParser` accepts an optional sign, digits with an optional single decimal point, optional `,` thousands separators, an optional trailing `%`, and an optional magnitude suffix `K`, `M`, `B` or `T` (`10^3`, `10^6`, `10^9`, `10^12`). A percent sign is dropped without rescaling, so `0.2%` normalises to `0.2` and stays comparable with `-0.3%`. Everything else — including `n/a`, an empty string, ranges, and `<`/`>` bounds — is unparsable.
@@ -144,6 +146,10 @@ Measured provider behavior on 2026-08-13: `USD CB Leading Index m/m` was schedul
 
 The residual risk is a release that is rescheduled **earlier** than its frozen boundary: participants could keep trading until the frozen cutoff even though the value is already public. Resolution still cannot happen before the frozen `ExpectedResolutionAt`, so no rule is broken, but the drift is reported so an operator can suspend the markets. High-impact releases are rarely rescheduled and the weekly sync refreshes every release that has no markets yet.
 
+Discovery stores the latest provider publish time separately from the traded time. The monitor reads that New York calendar day and waits for both publication boundaries. If weekly discovery missed a move, the monitor also checks today's page when the occurrence is absent and revisits earlier days since market creation on later attempts. Confirmations must agree and match the published release ID, currency and indicator before an actual is recorded. A migrated open occurrence with a machine-written rescheduling notice adopts its indicated source day.
+
+Public automated resolution links open the corresponding day on the ForexFactory calendar. A numeric provider ID also links to that day's event detail. Both original scraper URLs remain in the stored evidence. The public read adapter translates previously recorded daily scraper links as well. A confirmed manual correction retains its operator-supplied publication URL.
+
 ## Initial probabilities
 
 Probabilities are assigned once, at creation, from the release's classified event type and the sign of `Forecast - Previous`. They are never recomputed from the actual value; afterwards the price moves only through participant trading.
@@ -209,10 +215,11 @@ weekly discovery epoch is polled every `SyncCycleSeconds` (default 60 seconds) w
 a slow or unreachable 28-day discovery horizon cannot postpone an already-created release's betting cutoff or actual
 observation. An unexpected completion of either loop is fatal to the Worker so the container supervisor restarts it.
 
-No provider request runs while a PostgreSQL advisory, row or transaction lock is held. Discovery performs a read-only
-due check and fetches the complete horizon first; only then does it take the session advisory lock, recheck the weekly
-epoch and retry backoff, and persist. Two Worker instances may therefore fetch the same immutable horizon, but exactly
-one persists it and the other observes the completed epoch or fails the non-blocking lock attempt. Monitoring uses its
+No provider request runs while a PostgreSQL advisory, row or transaction lock is held. Discovery fetches each due
+calendar day before taking the session advisory lock. It rechecks the epoch and the completed dates under that lock,
+publishes eligible releases, then checkpoints the date. Concurrent instances can fetch the same page. The lock and
+the release keys serialize publication. A deadline or restart resumes the original horizon after its last committed
+page. Failed pages remain due, and a complete horizon containing only empty pages is rescanned after backoff. Monitoring uses its
 cycle advisory lock only for the provider-free group-close pass and releases the connection before confirmed provider
 reads. Actual recording, retry scheduling and resolution then revalidate each release under its row lock, so overlapping
 monitors cannot duplicate a stored actual, retry attempt or resolution.

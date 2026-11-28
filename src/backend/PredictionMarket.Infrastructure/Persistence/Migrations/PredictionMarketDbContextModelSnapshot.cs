@@ -189,6 +189,18 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");
 
+                    b.PrimitiveCollection<DateOnly[]>("ReadableDates")
+                        .HasColumnType("date[]");
+
+                    b.Property<DateTimeOffset?>("ScanEpoch")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly?>("ScanStartedOn")
+                        .HasColumnType("date");
+
+                    b.PrimitiveCollection<DateOnly[]>("ScannedDates")
+                        .HasColumnType("date[]");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -309,6 +321,9 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.Property<string>("ProviderDriftNote")
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)");
+
+                    b.Property<DateTimeOffset?>("ProviderPublishTime")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset>("PublishTime")
                         .HasColumnType("timestamp with time zone");
@@ -3725,6 +3740,64 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.ToTable("market_resolutions", (string)null);
                 });
 
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.RejectedManualResolution", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("EvidenceJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<Guid>("MarketId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Method")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("PayoutsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset>("ProposedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ProposedByAdminId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTimeOffset>("RejectedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("RejectedByAdminId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SourceUrl")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("WinningOutcomeId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MarketId", "Revision")
+                        .IsUnique();
+
+                    b.ToTable("rejected_manual_resolutions", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_rejected_manual_resolution", " \"Revision\" > 0 AND \"Method\" IN ('Manual','Void') AND jsonb_typeof(\"PayoutsJson\") = 'array' AND jsonb_array_length(\"PayoutsJson\") >= 2 ");
+                        });
+                });
+
             modelBuilder.Entity("PredictionMarket.Domain.Resolution.ResolutionCompensationPayment", b =>
                 {
                     b.Property<Guid>("Id")
@@ -5924,6 +5997,15 @@ namespace PredictionMarket.Infrastructure.Persistence.Migrations
                     b.HasOne("PredictionMarket.Domain.Catalog.Market", null)
                         .WithOne()
                         .HasForeignKey("PredictionMarket.Domain.Resolution.MarketResolution", "MarketId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("PredictionMarket.Domain.Resolution.RejectedManualResolution", b =>
+                {
+                    b.HasOne("PredictionMarket.Domain.Catalog.Market", null)
+                        .WithMany()
+                        .HasForeignKey("MarketId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

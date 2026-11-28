@@ -67,7 +67,7 @@ export function selectHomeDiscoveryMarkets(
   const fallbackOpen = markets
     .filter((market) => market.status === "open" && !featuredIds.has(market.id))
     .sort((left, right) => Date.parse(left.closesAt) - Date.parse(right.closesAt));
-  return [...featured, ...fallbackOpen, ...scheduled].slice(0, 100);
+  return [...featured, ...fallbackOpen, ...scheduled];
 }
 
 /**

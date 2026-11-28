@@ -914,6 +914,12 @@ public sealed class NaturalEarthquakeAutomationTests
         Assert.Null(occurrence.MagnitudeResult);
         Assert.Contains("contradicts a published determination", occurrence.LastError, StringComparison.Ordinal);
         Assert.Empty(await db.MarketResolutions.AsNoTracking().ToListAsync());
+        var retryDelay = occurrence.NextAttemptAt!.Value - clock.GetUtcNow();
+        clock.Set(occurrence.NextAttemptAt.Value);
+        await CreateService(db, catalogue, clock).RunMarketCycleAsync();
+        occurrence = await db.NaturalEarthquakeOccurrences.AsNoTracking().SingleAsync(x => x.Id == occurrence.Id);
+        Assert.Equal(clock.GetUtcNow() + retryDelay * 2, occurrence.NextAttemptAt);
+        Assert.Equal(0, (await CreateService(db, catalogue, clock).RunMarketCycleAsync()).OccurrencesStalled);
         var proposer = await db.AdminAccounts.Select(a => a.Id).SingleAsync();
         var confirmer = TestAdmins.Platform("second@premarex.test", "Reviewer", clock.GetUtcNow());
         db.Add(confirmer);

@@ -13,6 +13,32 @@ namespace PredictionMarket.Infrastructure.Tests;
 
 public sealed partial class PostgresTradingRaceTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Resting_and_zero_fee_orders_can_commit_while_the_revenue_wallet_is_locked(bool enableFees)
+    {
+        await using var database = await RaceDatabase.TryCreateAsync();
+        if (database is null) return;
+        var seed = await database.SeedMarketAsync();
+        if (enableFees) await ResetDefaultFeesAsync(database);
+        await using var holder = database.CreateDbContext();
+        await using var transaction = await holder.Database.BeginTransactionAsync();
+        await holder.WalletAccounts.FromSqlInterpolated(
+            $"""SELECT * FROM wallet_accounts WHERE "Id" = {WalletAccount.TradingFeeRevenueId} FOR UPDATE""").SingleAsync();
+        await using var db = database.CreateDbContext();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var service = Service(db);
+        var resting = await service.PlaceAsync(FeeOrder(seed.FirstWalletId, seed, seed.NoOutcomeId, OrderSide.Buy, 5000, 1), timeout.Token);
+        Assert.Empty(resting.Fills);
+        if (!enableFees)
+        {
+            var matched = await service.PlaceAsync(FeeOrder(seed.SecondWalletId, seed, seed.YesOutcomeId, OrderSide.Buy, 5000, 1), timeout.Token);
+            Assert.Equal(0, Assert.Single(matched.Fills).FeeAtoms);
+        }
+        await AssertBalancedJournalsAsync(db);
+    }
+
     [Fact]
     public async Task Trading_fee_default_mint_direct_buy_sell_history_and_retry_balance_exactly()
     {

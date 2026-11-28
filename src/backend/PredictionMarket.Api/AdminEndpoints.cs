@@ -13,7 +13,7 @@ using PredictionMarket.Infrastructure.Trading;
 
 namespace PredictionMarket.Api;
 
-public static class AdminEndpoints
+public static partial class AdminEndpoints
 {
     internal static async Task<IResult> GetMarketMakerAsync(Guid id, HttpContext context,
         PredictionMarketDbContext db, IConfiguration configuration, TimeProvider clock, CancellationToken ct)
@@ -225,6 +225,10 @@ public static class AdminEndpoints
         {
             return await ConfirmResolutionAsync(id, db, principal.GetUserId(), clock.GetUtcNow(), ct, clock);
         }).RequireAntiforgery();
+        admin.MapPost("/resolutions/{id:guid}/reject", (Guid id, AdminActionRequest input, HttpContext http,
+            PredictionMarketDbContext db, TimeProvider clock, CancellationToken ct) =>
+            RejectManualResolutionAsync(id, input.Reason, http.User.GetUserId(), db, clock, ct)).RequireAntiforgery();
+        admin.MapGet("/markets/{id:guid}/resolution-rejections", GetRejectedManualResolutionsAsync);
         admin.MapGet("/markets/{id:guid}/reconciliation", async (Guid id, IMarketSettlementService settlements, CancellationToken ct) =>
             Results.Ok(await settlements.ReconcileAsync(id, ct)));
         operations.MapGet("/platform-safety", async (IPlatformSafetyService safety, CancellationToken ct) =>
@@ -501,7 +505,7 @@ public static class AdminEndpoints
         try
         {
             using var document = System.Text.Json.JsonDocument.Parse(normalized,
-                new System.Text.Json.JsonDocumentOptions { MaxDepth = 32 });
+                new System.Text.Json.JsonDocumentOptions { MaxDepth = 32, AllowDuplicateProperties = false });
             return document.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object;
         }
         catch (System.Text.Json.JsonException) { return false; }
@@ -525,6 +529,27 @@ public static class AdminEndpoints
         var market = await db.Markets.Include(x => x.Outcomes)
             .SingleOrDefaultAsync(x => x.Id == marketId, cancellationToken);
         if (market is null) return Results.NotFound();
+        // The reviewer sees this evidence and confirmed sources are public. Validate before persisting jsonb.
+        if (!IsJsonObject(request.EvidenceJson)) return Results.BadRequest(new { error = "invalid_resolution_evidence" });
+        if (!IsPublicSourceUrl(request.SourceUrl)) return Results.BadRequest(new { error = "invalid_resolution_source_url" });
+        if (request.ClientRequestId == Guid.Empty)
+            return Results.BadRequest(new { error = "resolution_request_invalid" });
+        var proposalId = request.ClientRequestId is Guid key ? ManualProposalId(marketId, proposingAdminId, key) : (Guid?)null;
+        var active = await db.MarketResolutions.AsNoTracking().Include(x => x.Payouts)
+            .SingleOrDefaultAsync(x => x.MarketId == marketId, cancellationToken);
+        if (active is not null && active.Id == proposalId)
+        {
+            if (active.Method != (request.Void ? ResolutionMethod.Void : ResolutionMethod.Manual) ||
+                active.WinningOutcomeId != (request.Void ? null : request.WinningOutcomeId) || active.SourceUrl != request.SourceUrl ||
+                !JsonElement.DeepEquals(JsonElement.Parse(active.EvidenceJson), JsonElement.Parse(request.EvidenceJson)))
+                return Results.Conflict(new { error = "resolution_request_conflict" });
+            return Results.Ok(new { active.Id, active.Status, active.Payouts });
+        }
+        var previous = await db.Set<RejectedManualResolution>().AsNoTracking().Where(x => x.MarketId == marketId)
+            .OrderByDescending(x => x.Revision).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(cancellationToken);
+        if (previous != request.ExpectedRejectedProposalId || proposalId.HasValue &&
+            await db.Set<RejectedManualResolution>().AnyAsync(x => x.Id == proposalId, cancellationToken))
+            return Results.Conflict(new { error = "resolution_proposal_changed" });
         if (market.Status != MarketStatus.Closed)
             return Results.Conflict(new { error = "market_must_be_closed" });
         if (ExpectedResolutionIsPending(market, now, out var expectedResolutionAt))
@@ -546,20 +571,12 @@ public static class AdminEndpoints
             });
         var naturalResolutionGuard = await GuardNaturalMarketResolutionAsync(marketId, db, cancellationToken);
         if (naturalResolutionGuard is not null) return naturalResolutionGuard;
-        if (await db.MarketResolutions.AnyAsync(x => x.MarketId == marketId, cancellationToken))
+        if (active is not null)
             return Results.Conflict(new { error = "resolution_already_exists" });
         if (!request.Void && (request.WinningOutcomeId is null || market.Outcomes.All(x => x.Id != request.WinningOutcomeId)))
             return Results.BadRequest(new { error = "invalid_winner" });
-        // The evidence and source become part of the public resolution once a second administrator confirms them, and
-        // that administrator reviews the rendered UI rather than the raw request. Apply the same server-side rules as
-        // corrections so a malformed body is a 400, not a jsonb failure, and a non-HTTP(S) link never goes public.
-        if (!IsJsonObject(request.EvidenceJson))
-            return Results.BadRequest(new { error = "invalid_resolution_evidence" });
-        if (!IsPublicSourceUrl(request.SourceUrl))
-            return Results.BadRequest(new { error = "invalid_resolution_source_url" });
-
         var resolution = MarketResolution.Propose(marketId, request.Void ? ResolutionMethod.Void : ResolutionMethod.Manual,
-            request.Void ? null : request.WinningOutcomeId, proposingAdminId, request.EvidenceJson, request.SourceUrl, now);
+            request.Void ? null : request.WinningOutcomeId, proposingAdminId, request.EvidenceJson, request.SourceUrl, now, proposalId);
         if (request.Void)
         {
             var sorted = market.Outcomes.OrderBy(x => x.SortOrder).ToArray();
@@ -591,18 +608,22 @@ public static class AdminEndpoints
     {
         var marketId = await db.MarketResolutions.AsNoTracking().Where(x => x.Id == resolutionId)
             .Select(x => (Guid?)x.MarketId).SingleOrDefaultAsync(cancellationToken);
-        if (marketId is null) return Results.NotFound();
+        if (marketId is null) return await MissingProposalAsync(resolutionId, db, cancellationToken);
         await using var transaction = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
-        if (!await PredictionMarket.Infrastructure.Safety.PlatformSafetyGate.CanProvisionAsync(db, cancellationToken))
-            return Results.Json(new { error = "platform_safe_stop" }, statusCode: 503);
+        var operational = await PredictionMarket.Infrastructure.Safety.PlatformSafetyGate.CanProvisionAsync(db, cancellationToken);
         await MarketTransactionLock.AcquireAsync(db, marketId.Value, cancellationToken);
         var resolution = await db.MarketResolutions.Include(x => x.Payouts)
             .SingleOrDefaultAsync(x => x.Id == resolutionId, cancellationToken);
-        if (resolution is null) return Results.NotFound();
+        if (resolution is null) return await MissingProposalAsync(resolutionId, db, cancellationToken);
         if (resolution.ProposedByUserId == confirmingAdminId)
             return Results.Conflict(new { error = "second_admin_required", detail = "Автор предварительного решения не может подтвердить его самостоятельно." });
 
         var market = await db.Markets.SingleAsync(x => x.Id == resolution.MarketId, cancellationToken);
+        if (resolution.Status == ResolutionStatus.Confirmed && resolution.Method is ResolutionMethod.Manual or ResolutionMethod.Void)
+            return await HasManualConfirmationReceiptAsync(resolutionId, confirmingAdminId, db, cancellationToken)
+                ? Results.Ok(new { resolution.Id, ResolutionStatus = resolution.Status, MarketStatus = market.Status })
+                : Results.Conflict(new { error = "resolution_proposal_changed" });
+        if (!operational) return Results.Json(new { error = "platform_safe_stop" }, statusCode: 503);
         if (ExpectedResolutionIsPending(market, now, out var expectedResolutionAt))
             return Results.Conflict(new { error = "resolution_not_due", expectedResolutionAt });
         // Guarded here too: a proposal that predates this rule must not be confirmable into a half-resolved group.
@@ -630,7 +651,12 @@ public static class AdminEndpoints
         db.OutboxMessages.Add(OutboxMessage.CreateMarket("market.resolution-confirmed", market.Id,
             RealtimePayloadJson.Serialize(new { MarketId = market.Id, ResolutionId = resolution.Id }), now));
         db.OutboxMessages.Add(OutboxMessage.CreateSystem("admin.resolution-confirmed",
-            JsonSerializer.Serialize(new { MarketId = market.Id, ResolutionId = resolution.Id, ActorUserId = confirmingAdminId, ProposedByUserId = resolution.ProposedByUserId }), now));
+            JsonSerializer.Serialize(new
+            {
+                MarketId = market.Id, ResolutionId = resolution.Id, ActorUserId = confirmingAdminId, ProposedByUserId = resolution.ProposedByUserId,
+                actorId = confirmingAdminId, entityType = "market-resolution", entityId = resolution.Id, action = "confirm",
+                before = "Proposed", after = "Confirmed", reason = "Independent confirmation", timestamp = now
+            }), now));
         await db.SaveChangesAsync(cancellationToken);
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         return Results.Ok(new { resolution.Id, ResolutionStatus = resolution.Status, MarketStatus = market.Status });
@@ -737,7 +763,8 @@ public sealed record EventRequest(Guid CategoryId, string Slug, string Title, st
 public sealed record OutcomeRequest(string Slug, string Title, int InitialProbabilityBps, int SortOrder);
 public sealed record MarketRequest(Guid EventId, string Slug, string Title, string Rules, MarketTemplate Template, DateTimeOffset OpensAt,
     DateTimeOffset ClosesAt, IReadOnlyList<OutcomeRequest> Outcomes, string? SourceSymbol, string? SourceInterval);
-public sealed record ResolutionPreviewRequest(Guid? WinningOutcomeId, bool Void, string EvidenceJson, string? SourceUrl);
+public sealed record ResolutionPreviewRequest(Guid? WinningOutcomeId, bool Void, string EvidenceJson, string? SourceUrl,
+    Guid? ClientRequestId = null, Guid? ExpectedRejectedProposalId = null);
 public sealed record AdminActionRequest(string Reason);
 public sealed record KillSwitchRequest(bool Active, string? Reason = null);
 public sealed record NaturalActivationRequest(bool IsActive, string Reason);

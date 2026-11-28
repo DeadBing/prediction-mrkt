@@ -34,6 +34,11 @@ interface CsrfResponse {
   header: string;
 }
 
+export const isMeaningfulReason = (value: string, maximumLength = 500) => {
+  const normalized = value.trim();
+  return normalized.length >= 5 && normalized.length <= maximumLength && (normalized.match(/[\p{L}\p{N}]/gu)?.length ?? 0) >= 3;
+};
+
 export class AdminClientApiError extends Error {
   constructor(
     public readonly status: number,
@@ -67,6 +72,10 @@ const adminErrorMessages: Record<string, string> = {
   operations_invalid_date: "Проверьте границы периода.",
   operations_invalid_user: "Проверьте идентификатор пользователя.",
   resolution_not_due: "Срок определения результата ещё не наступил.",
+  resolution_already_exists: "Другой администратор уже сохранил предложение. Обновите очередь.",
+  resolution_proposal_changed: "Предложение изменилось. Обновите очередь.",
+  resolution_request_conflict: "Этот запрос уже относится к другой версии предложения.",
+  resolution_request_invalid: "Не удалось определить запрос. Обновите очередь.",
   unknown_football_status: "Неизвестный статус футбольного матча.",
   unknown_occurrence_status: "Неизвестный статус наблюдения.",
   unknown_release_status: "Неизвестный статус публикации.",
@@ -125,7 +134,6 @@ const adminErrorMessages: Record<string, string> = {
   event_not_found: "Событие не найдено",
   unknown_lifecycle_action: "Неизвестное lifecycle-действие",
   market_must_be_closed: "Перед решением рынок должен быть закрыт",
-  resolution_already_exists: "Для рынка уже создано решение",
   invalid_winner: "Выбран недопустимый победивший исход",
   invalid_resolution_evidence: "Доказательства решения должны быть JSON-объектом",
   invalid_resolution_source_url: "Источник решения должен быть абсолютной HTTP(S)-ссылкой без учётных данных",
@@ -375,6 +383,12 @@ export const confirmResolution = (resolutionId: string) =>
     method: "POST",
     body: "{}",
   });
+
+export const rejectResolution = (resolutionId: string, reason: string) =>
+  csrfRequest<{ id: string; revision: number; reason: string; rejectedAt: string }>(
+    `/api/admin/resolutions/${encodeURIComponent(resolutionId)}/reject`, {
+      method: "POST", body: JSON.stringify({ reason }),
+    });
 
 export const decideDispute = (disputeId: string, decision: "accept" | "reject", reason: string) =>
   csrfRequest<DisputeDecisionResult>(`/api/admin/disputes/${encodeURIComponent(disputeId)}/${decision}`, {

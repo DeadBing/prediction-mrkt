@@ -1,4 +1,15 @@
 import assert from "node:assert/strict";
+import { canResumeEmptyEvent, marketPublicationSlug } from "./event-publication.ts";
+const eventId = "01010101-0202-4303-8404-050505050505";
+assert.equal(marketPublicationSlug("x".repeat(91), eventId, 1), "x".repeat(91) + "-market-1");
+for (const length of [92, 99, 100]) {
+  assert.equal(marketPublicationSlug("x".repeat(length), eventId, 1), `event-${eventId}-market-1`);
+  assert.equal(marketPublicationSlug("x".repeat(length), eventId, 12), `event-${eventId}-market-12`);
+}
+assert.equal(canResumeEmptyEvent({ marketsCount: 0, grouping: "None", seriesKey: null }), true);
+assert.equal(canResumeEmptyEvent({ marketsCount: 1 }), false);
+assert.equal(canResumeEmptyEvent({ marketsCount: 0, grouping: "Independent" }), false);
+assert.equal(canResumeEmptyEvent({ marketsCount: 0, seriesKey: "daily-weather" }), false);
 import { permissionForMetricRoute } from "./admin-navigation.ts";
 for (const [href, permission] of [
   ["/users?hasOpenPositions=true", "users.read"], ["/risk?status=Open", "risk.read"],

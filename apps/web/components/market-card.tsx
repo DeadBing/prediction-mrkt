@@ -2,10 +2,11 @@
 
 import { SiteLink as Link } from "@/components/site-link";
 import { ArrowUpRight, Clock3, UsersRound } from "lucide-react";
-import { formatCompactPoints, formatContractPrice } from "@/lib/format";
+import { formatCompactPoints } from "@/lib/format";
 import { discoveryMarketRowLabel, marketOutcomeHref } from "@/lib/grouped-market-copy";
 import { naturalConditionMetBadge } from "@/lib/natural-copy";
 import { binaryYesNoOutcomes, displayOutcomeTitle } from "@/lib/outcome-copy";
+import { outcomeAction } from "@/lib/outcome-action";
 import type { MarketSummary } from "@/lib/types";
 import { useI18n } from "./i18n-provider";
 import { LocalDateTime } from "./local-date-time";
@@ -72,15 +73,16 @@ export function MarketCard({ market, featured = false, reference }: { market: Ma
         </div>
       ) : (
         <div className="outcome-list" aria-label={t("Исходы рынка", "Market outcomes")}>
-          {market.outcomes.slice(0, maxOutcomes).map((outcome) => (
-            <Link key={outcome.id} href={marketOutcomeHref(market.id, outcome.id)} className="outcome-row">
+          {market.outcomes.slice(0, maxOutcomes).map((outcome) => {
+            const { action, price } = outcomeAction(outcome, tradeable, locale);
+            return <Link key={outcome.id} href={marketOutcomeHref(market.id, outcome.id)} className="outcome-row">
               <span className="outcome-name">
                 <span className="outcome-dot" style={{ backgroundColor: outcome.color }} />
-                {outcome.shortLabel}
+                {outcome.shortLabel} · {outcome.probability.toLocaleString(localeTag)}%
               </span>
-              <span className="outcome-buy">{tradeable ? t("Текущая оценка", "Current estimate") : market.status === "scheduled" ? t("Стартовая оценка", "Starting estimate") : t("Последняя цена", "Last price")} {formatContractPrice(outcome.probability / 100, locale)}</span>
-            </Link>
-          ))}
+              <span className="outcome-buy">{[action, price].filter(Boolean).join(" ")}</span>
+            </Link>;
+          })}
           {market.outcomes.length > maxOutcomes && (
             <Link href={`/markets/id/${market.id}`} className="more-outcomes">
               {t("Ещё", "More")} {(market.outcomes.length - maxOutcomes).toLocaleString(localeTag)} {t("исхода", "outcomes")}

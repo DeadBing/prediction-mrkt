@@ -5,6 +5,7 @@ import Image from "next/image";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AdminClientApiError, changeMarketLifecycle, createEvent, createMarket, getCategories, uploadEventImage } from "@/lib/admin-client-api";
 import type { CategoryOption } from "@/lib/admin-types";
+import { marketPublicationSlug } from "@/lib/event-publication";
 import { localeTag } from "@/i18n/core";
 import type { AdminLocale } from "@/i18n/core";
 import { useAdminI18n } from "@/i18n/provider";
@@ -90,18 +91,18 @@ const wizardExample = (locale: AdminLocale) => locale === "en" ? {
   ],
 };
 
-export function EventWizard({ mockMode }: { mockMode: boolean }) {
+export function EventWizard({ mockMode, resume }: { mockMode: boolean; resume?: { id: string; slug: string; title: string; category: string } }) {
   const { locale, t } = useAdminI18n();
   const example = wizardExample(locale);
-  const [step, setStep] = useState(0);
-  const [title, setTitle] = useState(example.title);
-  const [description, setDescription] = useState(example.description);
-  const [slug, setSlug] = useState("ecb-september-2026");
-  const [opensAt, setOpensAt] = useState("2026-08-18T09:00");
-  const [closesAt, setClosesAt] = useState("2026-09-17T12:30");
-  const [rules, setRules] = useState(example.rules);
-  const [sourceName, setSourceName] = useState("European Central Bank");
-  const [sourceUrl, setSourceUrl] = useState("https://www.ecb.europa.eu/press/pr/date/2026/");
+  const [step, setStep] = useState(resume ? 1 : 0);
+  const [title, setTitle] = useState(resume?.title ?? example.title);
+  const [description, setDescription] = useState(resume ? "" : example.description);
+  const [slug, setSlug] = useState(resume?.slug ?? "ecb-september-2026");
+  const [opensAt, setOpensAt] = useState(resume ? "" : "2026-08-18T09:00");
+  const [closesAt, setClosesAt] = useState(resume ? "" : "2026-09-17T12:30");
+  const [rules, setRules] = useState(resume ? "" : example.rules);
+  const [sourceName, setSourceName] = useState(resume ? "" : "European Central Bank");
+  const [sourceUrl, setSourceUrl] = useState(resume ? "" : "https://www.ecb.europa.eu/press/pr/date/2026/");
   const [publishReason, setPublishReason] = useState("");
   const [categories, setCategories] = useState<CategoryOption[]>(mockMode ? mockCategories : []);
   const [categoryId, setCategoryId] = useState(mockMode ? mockCategories[0].id : "");
@@ -110,15 +111,18 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
   const [imageState, setImageState] = useState<ImageState>({ status: "idle" });
-  const [createdEventId, setCreatedEventId] = useState<string | null>(null);
-  const [imageStageComplete, setImageStageComplete] = useState(false);
+  const [createdEventId, setCreatedEventId] = useState<string | null>(resume?.id ?? null);
+  const [imageStageComplete, setImageStageComplete] = useState(Boolean(resume));
   const [marketsCreatedCheckpoint, setMarketsCreatedCheckpoint] = useState(0);
   const [createdMarketIds, setCreatedMarketIds] = useState<string[]>([]);
   const imageInputRef = useRef<HTMLInputElement>(null);
-  const [markets, setMarkets] = useState<MarketDraft[]>(example.markets);
+  const [markets, setMarkets] = useState<MarketDraft[]>(resume
+    ? [{ id: 1, title: "", outcomes: example.markets[0].outcomes.map((outcome) => ({ ...outcome, probability: 50 })) }]
+    : example.markets);
+  const marketDraftsLocked = createdMarketIds.length > 0 || publish.status === "pending" || publish.status === "success";
 
   const completed = useMemo(() => Math.round((step / (steps.length - 1)) * 100), [step]);
-  const category = t(categories.find((item) => item.id === categoryId)?.title ?? "Без категории");
+  const category = t(resume?.category ?? categories.find((item) => item.id === categoryId)?.title ?? "Без категории");
   const marketStructureValid = markets.length > 0 && markets.every((market) => market.title.trim() && market.outcomes.length >= 2 && market.outcomes.length <= 10 &&
     market.outcomes.every((outcome) => outcome.title.trim() && outcome.probability > 0 && outcome.probability < 100) &&
     market.outcomes.reduce((sum, outcome) => sum + Math.round(outcome.probability * 100), 0) === 10_000);
@@ -126,7 +130,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
     new Date(opensAt).getTime() < new Date(closesAt).getTime();
   const sourceValid = Boolean(sourceName.trim()) && isHttpUrl(sourceUrl.trim());
   const reviewChecks = [
-    { label: "Событие и категория заполнены", passed: Boolean(title.trim() && slug.trim() && categoryId), hint: "Проверка обязательных полей" },
+    { label: "Событие и категория заполнены", passed: Boolean(title.trim() && slug.trim() && (createdEventId || categoryId)), hint: "Проверка обязательных полей" },
     { label: "Вопросы, исходы и вероятности валидны", passed: marketStructureValid, hint: "2–10 исходов, сумма 100%" },
     { label: "Правила и HTTP(S)-источник указаны", passed: Boolean(rules.trim()) && sourceValid, hint: "Будут сохранены в rules snapshot" },
     { label: "Торговое окно упорядочено", passed: scheduleValid, hint: "Закрытие позже открытия; future-check выполняется при отправке" },
@@ -207,7 +211,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
   });
 
   const publishEvent = async () => {
-    if (!title.trim() || !slug.trim() || !categoryId || !rules.trim() || !markets.length) {
+    if (!title.trim() || !slug.trim() || slug.trim().length > 100 || (!createdEventId && !categoryId) || !rules.trim() || !markets.length) {
       setPublish({ status: "error", message: t("Заполните название, slug, категорию, правила и добавьте хотя бы один рынок.") });
       return;
     }
@@ -246,7 +250,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
         await waitForMock();
         setImageState({ status: imageFile ? "success" : "skipped" });
         setImageStageComplete(true);
-        setPublish({ status: "success", eventId: `mock-${slug}`, marketsCreated: markets.length, marketIds: markets.map((_, index) => `mock-market-${index + 1}`) });
+        setPublish({ status: "success", eventId: eventId || `mock-${slug}`, marketsCreated: markets.length, marketIds: markets.map((_, index) => `mock-market-${index + 1}`) });
         return;
       }
 
@@ -292,7 +296,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
           setPublish({ status: "pending", message: t("Создаём рынок {index} из {total}…", { index: index + 1, total: markets.length }) });
           const created = await createMarket({
             eventId,
-            slug: `${slug.trim()}-market-${index + 1}`,
+            slug: marketPublicationSlug(slug.trim(), eventId, index + 1),
             title: market.title.trim(),
             rules: rulesWithSource,
             template: market.outcomes.length === 2 ? "ManualBinary" : "MutuallyExclusive",
@@ -341,7 +345,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
         <aside className="wizard-steps">
           <div className="wizard-progress"><span style={{ width: `${completed}%` }} /></div>
           {steps.map((item, index) => (
-            <button type="button" className={`${index === step ? "wizard-step--active" : ""} ${index < step ? "wizard-step--done" : ""}`} onClick={() => setStep(index)} disabled={Boolean(createdEventId)} title={createdEventId ? t("Событие уже создано; завершите upload и создание рынков") : undefined} key={item.label}>
+            <button type="button" className={`${index === step ? "wizard-step--active" : ""} ${index < step ? "wizard-step--done" : ""}`} onClick={() => setStep(index)} disabled={marketDraftsLocked || (index === 0 && Boolean(createdEventId))} key={item.label}>
               <span>{index < step ? <Icon name="check" width={15} height={15} /> : index + 1}</span>
               <span><strong>{t(item.label)}</strong><small>{t(item.hint)}</small></span>
             </button>
@@ -356,7 +360,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
               <label className="field field--wide"><span>{t("Название события")}</span><input value={title} maxLength={200} onChange={(event) => setTitle(event.target.value)} /><small>{title.length}/200</small></label>
               <div className="field-grid">
                 <label className="field"><span>{t("Категория")}</span><select value={categoryId} onChange={(event) => setCategoryId(event.target.value)} disabled={!categories.length}>{categories.length ? categories.map((item) => <option value={item.id} key={item.id}>{t(item.title)}</option>) : <option>{t("Загрузка…")}</option>}</select>{categoryError ? <small className="field-error">{categoryError}</small> : null}</label>
-                <label className="field"><span>Slug</span><div className="input-prefix"><span>/event/</span><input value={slug} onChange={(event) => setSlug(event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))} /></div></label>
+                <label className="field"><span>Slug</span><div className="input-prefix"><span>/event/</span><input value={slug} maxLength={100} onChange={(event) => setSlug(event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))} /></div></label>
               </div>
               <label className="field field--wide"><span>{t("Краткое описание")}</span><textarea rows={5} maxLength={2000} value={description} onChange={(event) => setDescription(event.target.value)} /><small>{t("Покажем на странице события над списком рынков.")}</small></label>
             </div>
@@ -433,7 +437,7 @@ export function EventWizard({ mockMode }: { mockMode: boolean }) {
           ) : null}
 
           <footer className="wizard-footer">
-            <button type="button" className="button button--secondary" onClick={() => setStep((current) => Math.max(0, current - 1))} disabled={step === 0 || Boolean(createdEventId)}><Icon name="arrow-left" width={16} height={16} /> {t("Назад")}</button>
+            <button type="button" className="button button--secondary" onClick={() => setStep((current) => Math.max(createdEventId ? 1 : 0, current - 1))} disabled={step <= (createdEventId ? 1 : 0) || marketDraftsLocked}><Icon name="arrow-left" width={16} height={16} /> {t("Назад")}</button>
             <span>{t("Шаг {step} из {total}", { step: step + 1, total: steps.length })}</span>
             {step < steps.length - 1 ? <button type="button" className="button button--primary" onClick={() => setStep((current) => Math.min(steps.length - 1, current + 1))}>{t("Продолжить")} <Icon name="arrow-right" width={16} height={16} /></button> : <button type="button" className="button button--primary" onClick={() => void publishEvent()} disabled={publish.status === "pending" || publish.status === "success" || publishReason.trim().length < 5}>{publish.status === "pending" ? <span className="button-spinner" /> : <Icon name={createdEventId ? "arrow-right" : "lock"} width={16} height={16} />} {t(publish.status === "pending" ? "Публикуем…" : publish.status === "success" ? "Опубликовано" : createdEventId ? "Продолжить" : "Опубликовать")}</button>}
           </footer>
