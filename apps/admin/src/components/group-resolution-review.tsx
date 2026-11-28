@@ -35,8 +35,8 @@ export function GroupResolutionReview({ marketId, view, adminId }: { marketId: s
     void run(() => proposeGroupReview(marketId, { reason: String(data.get("reason")),
       ...(economic ? { actual: String(data.get("actual")), sourceUrl: String(data.get("source")), incidentId: view.incidentId } : {}) }));
   }
-  return <section className="panel">
-    <div className="panel__header"><h2>{t("Пересмотр результата группы")}</h2></div>
+  return <section className="panel" aria-labelledby="group-review-heading">
+    <div className="panel__header"><h2 id="group-review-heading">{t("Пересмотр результата группы")}</h2></div>
     <div className="ops-form">
       <p>{t(economic ? "Укажите исправленное значение из официальной публикации. Все три исхода рассчитываются по исходному предыдущему значению и допуску." :
         "Сверьте раннее определение с итоговым каталогом. При предложении и подтверждении система повторно проверяет весь период для обоих рынков.")}</p>
