@@ -122,6 +122,22 @@ esac
 
 
 class DeployHeadTests(unittest.TestCase):
+    def test_pinned_host_requires_current_release_alias(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, HOME=directory, VPS_SSH_HOST="", VPS_SSH_PORT="22",
+                       VPS_SSH_KEY="test key")
+            alias = "premarex-release-v2.invalid"
+            raw_pin = "192.0.2.1 ssh-ed25519 test-public-key"
+            alias_pin = f"# premarex-endpoint 192.0.2.1\n{alias} ssh-ed25519 test-public-key"
+            for pins, expected in [(raw_pin, 2), (alias_pin + "\n" + raw_pin, 2), (alias_pin, 0)]:
+                run = subprocess.run(["bash", ROOT / "scripts/configure-deploy-ssh.sh"],
+                                     env={**env, "VPS_KNOWN_HOSTS": pins}, capture_output=True)
+                self.assertEqual(run.returncode, expected, run.stderr)
+            config = (Path(directory) / ".ssh/config").read_text()
+            self.assertIn("HostName 192.0.2.1\n", config)
+            self.assertIn(f"HostKeyAlias {alias}\n", config)
+            self.assertIn("StrictHostKeyChecking yes", config)
+
     def test_only_current_main_can_deploy(self):
         with tempfile.TemporaryDirectory() as directory:
             git = Path(directory) / "git"
