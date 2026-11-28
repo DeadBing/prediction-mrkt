@@ -254,6 +254,17 @@ if (schemaStatusOnly)
         Environment.ExitCode = 1;
         return;
     }
+    // The backup process uses the Compose database account, while this connection comes from DATABASE_URL.
+    // Identify the live postmaster and the database within that cluster before allowing a cutover.
+    if (applied.Length < known.Length)
+    {
+        var databaseIdentity = await db.Database.SqlQueryRaw<string>("""
+            SELECT system_identifier::text || '/' || oid::text || '/' ||
+                   (extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint::text AS "Value"
+            FROM pg_control_system(), pg_database WHERE datname = current_database()
+            """).SingleAsync();
+        Console.WriteLine($"PREMAREX_DATABASE={databaseIdentity}");
+    }
     Console.WriteLine(applied.Length == known.Length ? "PREMAREX_SCHEMA=current" : "PREMAREX_SCHEMA=pending");
     return;
 }
@@ -319,8 +330,13 @@ namespace PredictionMarket.Api
         public async ValueTask<bool> TryHandleAsync(HttpContext context, Exception exception, CancellationToken cancellationToken)
         {
             if (exception is not DomainException) return false;
+            if (exception.Message == "market_not_available")
+            {
+                await Results.Conflict(new { error = exception.Message }).ExecuteAsync(context);
+                return true;
+            }
             logger.LogWarning(exception, "Domain command was rejected");
-            var status = exception.Message is "football_protocol_closed" or "football_protocol_required" or "second_admin_required" or "trading_fee_profile_changed" or "Client order id is already used by a different order request."
+            var status = exception.Message is "group_review_closed" or "group_review_changed" or "football_protocol_closed" or "football_protocol_required" or "second_admin_required" or "trading_fee_profile_changed" or "Client order id is already used by a different order request."
                 ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest;
             context.Response.StatusCode = status;
             await Results.Problem(statusCode: status, title: "Command rejected", detail: exception.Message)

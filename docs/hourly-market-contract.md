@@ -58,6 +58,8 @@ Resolution requests the final exact kline for the same window from both Binance 
 - The accepted evidence is persisted as immutable resolution/reference data. A legacy market with no stored strike uses the exact candle `Open` only as its compatibility fallback.
 - The public UI labels `StrikePrice` as the frozen period-start strike and the resolution evidence `Open` as the source candle Open. They can differ by a Binance 1¢ rounding of the forming-hour Open versus the final kline Open. Resolution still compares Close to the stored `StrikePrice`, never by rewriting that strike.
 
+Browser charts for BTC/USDT and ETH/USDT request public display candles from `https://data-api.binance.vision/api/v3/klines` and stream live prices from `wss://data-stream.binance.vision`. The gateway's `connect-src` permits the REST origin and secure WebSockets. Settlement uses the worker's two independent confirmations.
+
 ## Normal state flow
 
 The ordinary live-v2 path is:

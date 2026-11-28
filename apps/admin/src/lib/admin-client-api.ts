@@ -45,6 +45,10 @@ export class AdminClientApiError extends Error {
 }
 
 const adminErrorMessages: Record<string, string> = {
+  group_review_changed: "Состав группы или данные изменились. Проверьте новое предложение.",
+  group_review_closed: "Группа сейчас недоступна для пересмотра.",
+  group_review_invalid: "Проверьте основание, числовое значение и ссылку на публикацию.",
+  group_review_catalogue_unavailable: "Итоговый каталог пока не прошёл двойную проверку.",
   invalid_football_protocol: "Укажите счёт и HTTPS-ссылку на официальный протокол.",
   football_protocol_closed: "Протокол уже изменён или матч ещё недоступен для ручного результата.",
   football_protocol_required: "Для расчёта трёх рынков два разных администратора должны подтвердить счёт за 90 минут по официальному протоколу матча.",
@@ -308,7 +312,7 @@ export const readClientOperation = <T,>(resource: string) => {
 };
 
 export const getMarketOutcomes = (marketId: string) =>
-  request<{ outcomes: Array<{ outcomeId: string; title: string; initialProbabilityBps: number }> }>(`/api/markets/${encodeURIComponent(marketId)}`);
+  request<{ template: string; outcomes: Array<{ outcomeId: string; title: string; initialProbabilityBps: number }> }>(`/api/markets/${encodeURIComponent(marketId)}`);
 
 export const createEvent = (input: CreateEventInput) =>
   csrfRequest<{ id: string }>("/api/admin/events", { method: "POST", body: JSON.stringify(input) });
@@ -478,6 +482,8 @@ const scopedQuery = (whiteLabelId?: string | null) => (whiteLabelId ? `?whiteLab
 
 export const getAdminPermissions = () => request<AdminPermissionDefinition[]>("/api/admin/permissions");
 export const getWhiteLabelOptions = () => request<WhiteLabelOption[]>("/api/admin/white-label-options");
+export type WhiteLabelSelectorOption = Pick<WhiteLabelOption, "id" | "name" | "isPlatform" | "deactivated">;
+export const getWhiteLabelSelector = () => request<WhiteLabelSelectorOption[]>("/api/admin/white-label-selector");
 export const getAdministrators = (whiteLabelId?: string | null) =>
   request<AdministratorRow[]>(`/api/admin/administrators${scopedQuery(whiteLabelId)}`);
 export const createAdministrator = (input: { email: string; displayName: string; password: string; roleId: string; whiteLabelId?: string | null }) =>
@@ -516,6 +522,12 @@ export const setEventAccess = (whiteLabelId: string, eventId: string, change: Ca
 export const setMarketsEnabled = (whiteLabelId: string, enabled: boolean) =>
   csrfRequest<{ id: string; marketsEnabled: boolean }>(`/api/admin/whitelabels/${encodeURIComponent(whiteLabelId)}/markets-enabled`,
     { method: "PUT", body: JSON.stringify({ enabled }) });
+
+export const proposeGroupReview = (marketId: string, input: { reason: string; actual?: string; sourceUrl?: string; incidentId?: string | null }) =>
+  csrfRequest<{ proposalId: string }>(`/api/admin/markets/${encodeURIComponent(marketId)}/group-review`, { method: "POST", body: JSON.stringify(input) });
+
+export const confirmGroupReview = (marketId: string, proposalId: string) =>
+  csrfRequest<void>(`/api/admin/markets/${encodeURIComponent(marketId)}/group-review/${encodeURIComponent(proposalId)}/confirm`, { method: "POST", body: "{}" });
 
 export const proposeFootballProtocol = (matchId: string, input: { homeScore: number; awayScore: number; sourceUrl: string; incidentId?: string | null }) =>
   csrfRequest<{ proposalId: string }>(`/api/admin/football-matches/${encodeURIComponent(matchId)}/protocol`, { method: "POST", body: JSON.stringify(input) });

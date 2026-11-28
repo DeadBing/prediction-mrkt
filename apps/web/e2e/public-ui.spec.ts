@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 const brandPath = "/white-labels/8f14e45f-ceea-467a-9b3e-1f6e4c2a0001";
 
@@ -134,6 +136,45 @@ test("the onboarding hint stays closed after a reload and the CTA respects a ses
   await page.reload();
   await expect(hero.getByRole("link", { name: /Создать аккаунт/ })).toHaveCount(0);
   await expect(hero.getByRole("link", { name: "Как это работает" })).toBeVisible();
+});
+
+test("the gateway CSP permits Binance candle history on BTC and ETH market pages", async ({ page }) => {
+  const nginx = readFileSync(resolve(__dirname, "../../../infra/nginx/nginx.conf"), "utf8");
+  const policy = nginx.match(/^\s*add_header\s+Content-Security-Policy\s+"([^"]+)"\s+always;/m)?.[1];
+  if (!policy) throw new Error("Gateway Content-Security-Policy header missing");
+  let servedPolicy = policy;
+  await page.route("**/markets/id/m-*-current", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), "content-security-policy": servedPolicy } });
+  });
+  const symbols = new Set<string>();
+  await page.route("https://data-api.binance.vision/api/v3/klines**", async route => {
+    const params = new URL(route.request().url()).searchParams;
+    const symbol = params.get("symbol")!;
+    symbols.add(symbol);
+    const minute = Math.floor(Number(params.get("endTime") ?? Date.now()) / 60_000) * 60_000;
+    const price = symbol === "BTCUSDT" ? 118_500 : 3_500;
+    const rows = Array.from({ length: 61 }, (_, index) => {
+      const openTime = minute - (60 - index) * 60_000;
+      const quote = String(price + index);
+      return [openTime, quote, quote, quote, quote, "1", openTime + 59_999];
+    });
+    await route.fulfill({ json: rows, headers: { "access-control-allow-origin": "*" } });
+  });
+  // With a silent stream the displayed chart can only have come from REST.
+  await page.routeWebSocket(/data-stream\.binance\.vision/, () => undefined);
+  for (const symbol of ["BTC", "ETH"]) {
+    const response = await page.goto("/markets/id/m-" + symbol.toLowerCase() + "-current");
+    expect(response?.headers()["content-security-policy"]).toEqual(policy);
+    await expect(page.getByRole("img", { name: new RegExp("Binance Spot " + symbol + "/USDT") })).toBeVisible();
+    expect(symbols.has(symbol + "USDT")).toBe(true);
+  }
+  // Recreate the former header and verify that the browser blocks the same REST path.
+  symbols.clear();
+  servedPolicy = policy.replace(/connect-src[^;]*/, "connect-src 'self' wss:");
+  await page.goto("/markets/id/m-btc-current");
+  await expect(page.locator(".reference-price-chart .chart-error-state")).toBeVisible();
+  expect(symbols.size).toBe(0);
 });
 
 test("hourly cards count down the betting window and compare the underlying price with the strike", async ({ page }) => {

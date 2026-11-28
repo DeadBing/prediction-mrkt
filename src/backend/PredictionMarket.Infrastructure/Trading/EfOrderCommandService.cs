@@ -13,6 +13,7 @@ using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Integration;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
+using PredictionMarket.Infrastructure.Markets;
 using PredictionMarket.Infrastructure.Persistence;
 using PredictionMarket.Infrastructure.Safety;
 
@@ -51,28 +52,32 @@ internal sealed partial class EfOrderCommandService(
         if (preview)
         {
             if (db.Database.IsNpgsql()) await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", cancellationToken);
-            var safety = await db.PlatformSafetyStates.AsNoTracking().SingleOrDefaultAsync(x => x.Id == PredictionMarket.Domain.Safety.PlatformSafetyState.SingletonId, cancellationToken);
-            if (safety is null && db.Database.IsNpgsql()) throw new DomainException("Platform safety state is unavailable; financial mutations are stopped.");
-            if (safety?.IsStopped == true) throw new DomainException($"Platform safe-stop is active: {safety.StopReason ?? "reconciliation drift"}");
         }
         else
         {
-            await PlatformSafetyGate.AcquireSharedAndEnsureOperationalAsync(db, cancellationToken);
+            await PlatformSafetyGate.AcquireSharedAsync(db, cancellationToken);
             await MarketTransactionLock.AcquireAsync(db, command.MarketId, cancellationToken);
+            var existing = await db.Orders.AsNoTracking().SingleOrDefaultAsync(x => x.AccountId == command.AccountId &&
+                x.ClientOrderId == command.ClientOrderId, cancellationToken);
+            if (existing is not null)
+            {
+                ValidateIdempotentReplay(existing, command);
+                var receipt = await ReadPlacementReceiptAsync(existing, cancellationToken);
+                if (tx is not null) await tx.CommitAsync(cancellationToken);
+                return receipt;
+            }
         }
+        await PlatformSafetyGate.EnsureOperationalAsync(db, cancellationToken);
         var market = (preview ? await db.Markets.SingleOrDefaultAsync(x => x.Id == command.MarketId, cancellationToken)
             : await MarketTransactionLock.LoadMarketAsync(db, command.MarketId, cancellationToken))
             ?? throw new DomainException("Market was not found.");
-        var existing = await db.Orders.SingleOrDefaultAsync(x => x.AccountId == command.AccountId && x.ClientOrderId == command.ClientOrderId, cancellationToken);
-        if (existing is not null)
+
+        if (command.Side == OrderSide.Buy)
         {
-            ValidateIdempotentReplay(existing, command);
-            var previousFills = await db.Fills.AsNoTracking()
-                .Where(x => x.BuyOrderId == existing.Id || x.SellOrderId == existing.Id)
-                .OrderBy(x => x.CreatedAt).ThenBy(x => x.MatchSequence).ThenBy(x => x.ExecutionIndex)
-                .ToListAsync(cancellationToken);
-            if (tx is not null) await tx.CommitAsync(cancellationToken);
-            return ToResult(existing, previousFills, existing.SelfTradePrevented);
+            var labelId = await (from wallet in db.WalletAccounts join user in db.Users on wallet.OwnerUserId equals (Guid?)user.Id
+                                 where wallet.Id == command.AccountId select (Guid?)user.WhiteLabelId).SingleOrDefaultAsync(cancellationToken);
+            if (labelId is Guid label && await MarketCatalogVisibility.HiddenEventIds(db, label).ContainsAsync(market.EventId, cancellationToken))
+                throw new DomainException("market_not_available");
         }
 
         var automaticPolicy = await AutomaticMarketPolicy.LoadAsync(db, market, cancellationToken);
@@ -209,28 +214,24 @@ internal sealed partial class EfOrderCommandService(
         var users = await LockUsersAsync(userIds, cancellationToken, lockRows: !preview);
         if (users.Count != userIds.Length) throw new DomainException("A trading user was not found.");
         var labelIds = users.Values.Select(user => user.WhiteLabelId).Where(id => id != WhiteLabel.PlatformId).Distinct().Order().ToArray();
-        var availableLabels = new HashSet<Guid> { WhiteLabel.PlatformId };
-        if (labelIds.Length > 0)
+        if (!preview && db.Database.IsNpgsql())
         {
-            var labels = !preview && db.Database.IsNpgsql()
-                ? db.WhiteLabels.FromSqlInterpolated($"SELECT * FROM whitelabels WHERE \"Id\" = ANY({labelIds}) ORDER BY \"Id\" FOR SHARE")
-                : db.WhiteLabels.Where(x => labelIds.Contains(x.Id));
-            var rows = await labels.AsNoTracking().ToListAsync(cancellationToken);
-            availableLabels.UnionWith(rows.Where(x => !WhiteLabel.IsDeactivatedState(x.Status, x.DisabledAt)).Select(x => x.Id));
+            if (labelIds.Length > 0)
+                await db.WhiteLabels.FromSqlInterpolated($"""SELECT * FROM whitelabels WHERE "Id" = ANY({labelIds}) ORDER BY "Id" FOR SHARE""")
+                    .AsNoTracking().ToListAsync(cancellationToken);
+            var loginIds = users.Values.Select(user => user.AccountId).Distinct().Order().ToArray();
+            await db.Accounts.FromSqlInterpolated($"""SELECT * FROM accounts WHERE "Id" = ANY({loginIds}) ORDER BY "Id" FOR SHARE""")
+                .AsNoTracking().ToListAsync(cancellationToken);
         }
-        var loginIds = users.Values.Select(user => user.AccountId).Distinct().Order().ToArray();
-        var logins = !preview && db.Database.IsNpgsql()
-            ? db.Accounts.FromSqlInterpolated($"""SELECT * FROM accounts WHERE "Id" = ANY({loginIds}) ORDER BY "Id" FOR SHARE""")
-            : db.Accounts.Where(a => loginIds.Contains(a.Id));
-        var blockedAccounts = (await logins.AsNoTracking().ToListAsync(cancellationToken)).Where(a => a.IsBlocked).Select(a => a.Id).ToHashSet();
-        bool CanTrade(Guid userId) => !users[userId].IsBlocked && !blockedAccounts.Contains(users[userId].AccountId) && availableLabels.Contains(users[userId].WhiteLabelId);
-        if (takerWallet.OwnerUserId is Guid takerUserId && !CanTrade(takerUserId))
+        var eligibleUsers = await TradingEligibility.TradableUsers(db).Where(user => userIds.Contains(user.Id))
+            .Select(user => user.Id).ToHashSetAsync(cancellationToken);
+        if (takerWallet.OwnerUserId is Guid takerUserId && !eligibleUsers.Contains(takerUserId))
             throw new DomainException("A blocked user cannot place an order.");
         var eligibleDirectMakers = directMakers.Where(x =>
-            wallets[x.AccountId].OwnerUserId is not Guid ownerUserId || CanTrade(ownerUserId)).ToArray();
+            wallets[x.AccountId].OwnerUserId is not Guid ownerUserId || eligibleUsers.Contains(ownerUserId)).ToArray();
         var eligibleComplementaryMakers = takerWallet.Kind == WalletAccountKind.User
             ? complementaryMakers.Where(x => wallets[x.AccountId].Kind == WalletAccountKind.User &&
-                wallets[x.AccountId].OwnerUserId is Guid ownerUserId && CanTrade(ownerUserId)).ToArray()
+                wallets[x.AccountId].OwnerUserId is Guid ownerUserId && eligibleUsers.Contains(ownerUserId)).ToArray()
             : [];
 
         var positions = await LockPositionsAsync(outcomeIds, accountIds, cancellationToken, lockRows: !preview);
@@ -420,6 +421,7 @@ internal sealed partial class EfOrderCommandService(
                  x.Side == OrderSide.Buy && x.LimitPriceAtoms >= MarketConstants.PayoutAtoms - order.LimitPriceAtoms), cancellationToken))
             order.Cancel(now);
         if (automaticMatch is not null) RecordAutomaticExecutions(order, automaticMatch, now);
+        order.RecordPlacementStatus();
 
         if (!order.IsOpen)
         {
@@ -786,8 +788,50 @@ internal sealed partial class EfOrderCommandService(
         return rows.ToDictionary(x => x.Id);
     }
 
+    private async Task<PlaceOrderResult> ReadPlacementReceiptAsync(Order order, CancellationToken ct)
+    {
+        var fills = await db.Fills.AsNoTracking().Where(x => x.TakerOrderId == order.Id &&
+            (x.BuyOrderId == order.Id || x.SellOrderId == order.Id)).ToListAsync(ct);
+        var executions = ToFillResults(order, fills);
+        var filled = executions.Sum(x => x.Quantity);
+        var status = order.PlacementStatus ?? await LegacyPlacementStatusAsync(order, filled, ct);
+        return new(order.Id, status, filled, order.Quantity - filled, order.SelfTradePrevented, executions);
+    }
+
+    private async Task<OrderStatus> LegacyPlacementStatusAsync(Order order, long filled, CancellationToken ct)
+    {
+        if (filled == order.Quantity) return OrderStatus.Filled;
+        if (order.SelfTradePrevented || order.TimeInForce != OrderTimeInForce.GoodTillCancelled) return OrderStatus.Cancelled;
+        var resting = filled > 0 ? OrderStatus.PartiallyFilled : OrderStatus.Open;
+        if (order.Status != OrderStatus.Cancelled || order.FilledQuantity > filled) return resting;
+
+        // Legacy GTCs could also be cancelled in the placing transaction. The first private order
+        // event carries its committed status, even if a later cancellation shared the same timestamp.
+        var messages = db.OutboxMessages.AsNoTracking().Where(x => x.Type == "user.order-changed" &&
+            db.WalletAccounts.Any(w => w.Id == order.AccountId && w.OwnerUserId == x.UserId));
+        if (db.Database.IsNpgsql())
+        {
+            var camelId = JsonSerializer.Serialize(new { id = order.Id });
+            var pascalId = JsonSerializer.Serialize(new { order.Id });
+            messages = messages.Where(x => EF.Functions.JsonContains(x.PayloadJson, camelId) || EF.Functions.JsonContains(x.PayloadJson, pascalId));
+        }
+        await foreach (var payload in messages.OrderBy(x => x.Sequence).Select(x => x.PayloadJson).AsAsyncEnumerable().WithCancellation(ct))
+        {
+            using var json = JsonDocument.Parse(payload);
+            var root = json.RootElement;
+            if ((root.TryGetProperty("id", out var id) || root.TryGetProperty("Id", out id)) && id.GetGuid() == order.Id &&
+                (root.TryGetProperty("status", out var status) || root.TryGetProperty("Status", out status)))
+                return Enum.Parse<OrderStatus>(status.GetString()!);
+        }
+        // Classic system quotes have no private user event. They can cancel their own remainder
+        // only at creation. User orders written by the API always have the private event above.
+        return order.ClosedAt == order.CreatedAt ? OrderStatus.Cancelled : resting;
+    }
+
     private static PlaceOrderResult ToResult(Order order, IEnumerable<Fill> fills, bool selfTradePrevented) =>
-        new(order.Id, order.Status, order.FilledQuantity, order.RemainingQuantity, selfTradePrevented,
+        new(order.Id, order.Status, order.FilledQuantity, order.RemainingQuantity, selfTradePrevented, ToFillResults(order, fills));
+
+    private static FillResult[] ToFillResults(Order order, IEnumerable<Fill> fills) =>
             fills.Where(fill => fill.Kind == FillKind.CompleteSetMint
                     ? fill.BuyOrderId == order.Id
                     : fill.BuyOrderId == order.Id || fill.SellOrderId == order.Id)
@@ -798,7 +842,7 @@ internal sealed partial class EfOrderCommandService(
                         ?? (order.Id == x.MakerOrderId ? x.MakerFeeRate : x.TakerFeeRate),
                     (x.BuyOrderId == order.Id ? x.BuyerFeeProfileId : x.SellerFeeProfileId) ?? x.FeeProfileId,
                     (x.BuyOrderId == order.Id ? x.BuyerFeeProfileRevision : x.SellerFeeProfileRevision) ?? x.FeeProfileRevision,
-                    x.MakerFeeRate, x.TakerFeeRate)).ToArray());
+                    x.MakerFeeRate, x.TakerFeeRate)).ToArray();
 }
 
 public static class MarketTransactionLock

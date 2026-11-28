@@ -10,6 +10,7 @@ using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Identity;
 using PredictionMarket.Domain.Operations;
+using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
 using PredictionMarket.Infrastructure.Persistence;
 
@@ -101,6 +102,28 @@ public sealed partial class UserAdministrationTests
     }
 
     private const string Header = "X-Premarex-White-Label";
+
+    [Fact]
+    public async Task Market_managers_get_a_scoped_minimal_selector_without_staff_read_access()
+    {
+        await using var host = await Host.CreateAsync();
+        var brand = await host!.SeedWhiteLabelAsync("selector-brand");
+        var other = await host.SeedWhiteLabelAsync("other-selector-brand");
+        foreach (var tenant in new[] { WhiteLabel.PlatformId, brand })
+        {
+            var manager = await host.SeedAdminAsync(tenant, AdminPermissions.MarketManagerRoleId);
+            using var client = host.Client();
+            await LoginAsync(client, manager.Email);
+            var rows = await client.GetFromJsonAsync<JsonElement>($"/api/admin/white-label-selector?whiteLabelId={other}");
+            var options = rows.EnumerateArray().ToArray();
+            Assert.Contains(options, x => x.GetProperty("id").GetGuid() == brand);
+            if (tenant == brand) Assert.Single(options);
+            else Assert.Contains(options, x => x.GetProperty("id").GetGuid() == other);
+            Assert.All(options, x => Assert.Equal(new[] { "deactivated", "id", "isPlatform", "name" },
+                x.EnumerateObject().Select(prop => prop.Name).Order(StringComparer.Ordinal)));
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/admin/white-label-options")).StatusCode);
+        }
+    }
 
     [Fact]
     public async Task Draft_and_safety_stop_preserve_the_treasury_and_create_no_new_login_or_wallet()
@@ -431,6 +454,24 @@ public sealed partial class UserAdministrationTests
         });
         Assert.Equal(HttpStatusCode.Conflict, buy.StatusCode);
         Assert.Equal("market_not_available", (await buy.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+
+        await host.WithDbAsync(async db =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            (await db.WhiteLabelCategoryAccess.SingleAsync(x => x.WhiteLabelId == brand)).SetEnabledByTenant(true, now);
+            var collateral = WalletAccount.CreateSystem(WalletAccountKind.MarketCollateral, "Hidden market collateral", now);
+            db.AddRange(collateral, MarketCollateral.Create(hiddenMarket, collateral.Id));
+            (await db.WalletAccounts.SingleAsync(x => x.Kind == WalletAccountKind.User)).Credit(20_000, now);
+        });
+        var command = new { marketId = hiddenMarket, outcomeId = hiddenOutcome, side = "Buy", timeInForce = "GoodTillCancelled",
+            limitPriceAtoms = 5_000, quantity = 1, clientOrderId = Guid.NewGuid() };
+        var accepted = await visitor.PostAsJsonAsync("/api/orders", command);
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        await host.WithDbAsync(async db =>
+            (await db.WhiteLabelCategoryAccess.SingleAsync(x => x.WhiteLabelId == brand)).SetEnabledByTenant(false, DateTimeOffset.UtcNow));
+        var replay = await visitor.PostAsJsonAsync("/api/orders", command);
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.Equal(await accepted.Content.ReadAsStringAsync(), await replay.Content.ReadAsStringAsync());
     }
 
     private sealed partial class Host

@@ -121,6 +121,10 @@ export function DisputeQueue({
     });
     try {
       const market = await getMarketOutcomes(dispute.marketId);
+      if (market.template === "EconomicRelease" || market.template === "FootballMatch") {
+        router.push(`/markets/${encodeURIComponent(dispute.marketId)}`);
+        return;
+      }
       if (!market.outcomes.length) throw new Error("Market outcomes are unavailable");
       setProposalEditor({ id: dispute.id, outcomes: market.outcomes.map(({ outcomeId, title }) => ({ outcomeId, title })) });
       setProposalForm({ outcome: market.outcomes[0].outcomeId, reason: "", evidenceJson: "{}", sourceUrl: "" });

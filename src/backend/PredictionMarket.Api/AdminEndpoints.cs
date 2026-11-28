@@ -1,6 +1,7 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
 using PredictionMarket.Application.Abstractions;
+using PredictionMarket.Application.Automation;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
 using PredictionMarket.Domain.Resolution;
@@ -58,6 +59,18 @@ public static class AdminEndpoints
         var admin = platform.MapGroup("").RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.PlatformMarkets);
         var operations = platform.MapGroup("").RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.PlatformOperations);
         var mm = platform.MapGroup("").RequirePermission(PredictionMarket.Domain.Administration.AdminPermissions.PlatformMarketMaking);
+
+        admin.MapGet("/markets/{id:guid}/group-review", async (Guid id, IGroupResolutionReviewService service, CancellationToken ct) =>
+            await service.GetAsync(id, ct) is { } review ? Results.Ok(review) : Results.NotFound());
+        admin.MapPost("/markets/{id:guid}/group-review", async (Guid id, GroupReviewRequest request,
+            System.Security.Claims.ClaimsPrincipal principal, IGroupResolutionReviewService service, CancellationToken ct) =>
+            Results.Ok(new { proposalId = await service.ProposeAsync(id, request, principal.GetUserId(), ct) })).RequireAntiforgery();
+        admin.MapPost("/markets/{id:guid}/group-review/{proposalId:guid}/confirm", async (Guid id, Guid proposalId,
+            System.Security.Claims.ClaimsPrincipal principal, IGroupResolutionReviewService service, CancellationToken ct) =>
+        {
+            await service.ConfirmAsync(id, proposalId, principal.GetUserId(), ct);
+            return Results.NoContent();
+        }).RequireAntiforgery();
 
         admin.MapGet("/markets/{id:guid}/football-protocol", async (Guid id, IFootballProtocolService service, CancellationToken ct) =>
             await service.GetAsync(id, ct) is { } review ? Results.Ok(review) : Results.NotFound());

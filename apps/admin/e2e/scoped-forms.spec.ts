@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { formatContractPrice, formatMagnitude } from "../src/lib/format";
 
-test("demo settings, support and protocol use the same records throughout navigation", async ({ page }) => {
+test("demo settings and support use the same records throughout navigation", async ({ page }) => {
   const mutations: string[] = [];
   page.on("request", request => { if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/admin/")) mutations.push(request.url()); });
   await page.goto("/admin/administrators");
@@ -21,10 +21,36 @@ test("demo settings, support and protocol use the same records throughout naviga
   await page.getByRole("table").getByRole("link", { name: "Открыть" }).click();
   await expect(page.getByRole("heading", { name: "Demo support" })).toBeVisible();
   await expect(page.getByText("VUSD", { exact: true })).toBeVisible();
+  expect(mutations).toEqual([]);
+});
+
+test("Jobs separates initial protocols from second signatures and opens the correct match", async ({ page }) => {
+  const mutations: string[] = [];
+  page.on("request", request => { if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/admin/")) mutations.push(request.url()); });
   await page.goto("/admin/jobs");
-  await expect(page.getByText(/Остаток квоты.*487/)).toBeVisible();
-  await page.getByRole("link", { name: "Bayern Munich — Borussia Dortmund" }).click();
+  const queue = page.getByRole("region", { name: /Матчи в очереди протоколов/ });
+  const first = queue.getByRole("link", { name: "Требуется протокол" });
+  const second = queue.getByRole("link", { name: "Ожидает второй подписи" });
+  const match = queue.getByRole("link", { name: "Bayern Munich — Borussia Dortmund" });
+  await expect(first).toHaveAttribute("aria-current", "page");
+  await expect(queue.getByRole("heading")).toHaveText("Матчи в очереди протоколов (0)");
+  await expect(match).toHaveCount(0);
+  await expect(queue.getByText(/Остаток квоты.*487/)).toBeVisible();
+  const before = Date.now();
+  await second.click();
+  await expect(second).toHaveAttribute("aria-current", "page");
+  await expect(queue.getByRole("heading")).toHaveText("Матчи в очереди протоколов (1)");
+  await expect(match).toHaveAttribute("href", "/admin/markets/fb-bayern-dortmund-20260912-home");
+  await expect(queue.locator("time")).toHaveAttribute("datetime", "2026-09-12T16:30:00Z");
+  await expect(queue.locator("time")).not.toHaveText("—");
+  const age = Number((await queue.getByText(/Ожидание, ч/).innerText()).replace(/[^0-9]/g, ""));
+  const deadline = Date.parse("2026-09-12T18:30:00Z");
+  expect(age).toBeGreaterThanOrEqual(Math.max(0, Math.floor((before - deadline) / 3_600_000)));
+  expect(age).toBeLessThanOrEqual(Math.max(0, Math.floor((Date.now() - deadline) / 3_600_000)));
+  await match.click();
   const panel = page.getByRole("region", { name: "Официальный протокол матча" });
+  await expect(panel).toContainText("Bayern Munich — Borussia Dortmund");
+  await expect(panel).toContainText("2 : 1");
   await panel.getByRole("button", { name: "Подтвердить результат трёх рынков" }).click();
   await expect(panel).toContainText("Протокол подтверждён для трёх рынков.");
   expect(mutations).toEqual([]);

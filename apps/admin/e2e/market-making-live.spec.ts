@@ -5,7 +5,7 @@ import { mmLimitFields, type BackendMarketMakingSnapshot, type MarketMakingUpdat
 import { createMockTradingFeeSnapshot, applyMockTradingFeeUpdate } from "../src/lib/trading-fees-mock";
 import type { TradingFeeSnapshot, TradingFeeUpdate } from "../src/lib/trading-fees";
 import type { FootballProtocolView, MarketMakerCapitalRequest, MarketMakerCapitalSnapshot, MarketMakerResponse } from "../src/lib/admin-types";
-import { marketMonitor, whiteLabelCatalog } from "../src/lib/mock-data";
+import { dashboardData, footballOddsDashboard, jobRows, marketMonitor, whiteLabelCatalog } from "../src/lib/mock-data";
 import { mockClientData } from "../src/lib/client-operations-mock";
 import type { ClientUser } from "../src/lib/client-operations";
 
@@ -32,6 +32,7 @@ let replacePendingOnPreview: boolean;
 let mmMutations: { path: string; csrf: string | undefined }[];
 let reviewer: string;
 let scopedReader: boolean;
+let operationsReader: boolean;
 let protocol: FootballProtocolView | null;
 let monitorReads: string[];
 let loginBlocked: boolean;
@@ -67,7 +68,7 @@ function reset() {
           probabilitiesBps: { out_btc_up: 5000, out_btc_not_up: 5000 } } } } };
   refreshedProposal = null; valuationError = null; valuationModel = "price-lognormal-v1";
   replacePendingOnPreview = false; mmMutations = [];
-  reviewer = "admin"; scopedReader = false; protocol = null; monitorReads = [];
+  reviewer = "admin"; scopedReader = false; operationsReader = false; protocol = null; monitorReads = [];
   loginBlocked = false; loginChanges = [];
 }
 
@@ -76,7 +77,15 @@ test.beforeAll(async () => {
     response.setHeader("Content-Type", "application/json");
     const path = new URL(request.url ?? "/", apiUrl).pathname;
     // Administrators sign in through their own endpoint (ADR 0004); a normal platform administrator reads these sections by permission.
-    if (path === "/api/admin/auth/me") return response.end(JSON.stringify({ id: reviewer, email: "qa@example.test", displayName: "QA admin", role: "Admin", isSuperAdmin: !scopedReader && snapshot.canManage, isPlatform: !scopedReader, permissions: scopedReader ? ["markets.read", "users.read"] : ["dashboard.read", "markets.read", "platform.market-making"] }));
+    if (path === "/api/admin/auth/me") return response.end(JSON.stringify({ id: reviewer, email: "qa@example.test", displayName: "QA admin", role: "Admin", isSuperAdmin: !operationsReader && !scopedReader && snapshot.canManage, isPlatform: !scopedReader, permissions: operationsReader ? ["dashboard.read", "platform.operations"] : scopedReader ? ["markets.read", "users.read"] : ["dashboard.read", "markets.read", "platform.market-making"] }));
+    if (path === "/api/admin/clients/dashboard") return response.end(JSON.stringify(mockClientData("dashboard", "")));
+    if (path === "/api/admin/dashboard") return response.end(JSON.stringify(dashboardData));
+    if (path === "/api/admin/jobs") return response.end(JSON.stringify(jobRows));
+    if (path === "/api/admin/football-odds") {
+      const secondSignature = new URL(request.url!, apiUrl).searchParams.get("awaitingConfirmation") === "true";
+      const matches = footballOddsDashboard.matches.filter(match => match.awaitingConfirmation === secondSignature);
+      return response.end(JSON.stringify({ ...footballOddsDashboard, matches, queueTotal: matches.length }));
+    }
     if (path === "/api/admin/auth/csrf") return response.end(JSON.stringify({ token: "mm-test-csrf", header: "X-CSRF-TOKEN" }));
     if (path === "/api/admin/whitelabels/" + whiteLabelCatalog.items[0].id) return response.end(JSON.stringify({
       ...whiteLabelCatalog.items[0], logoUrl: "http://legacy-assets.example.test/logo.png",
@@ -259,7 +268,7 @@ test("global login access uses the account identifier and only the super admin c
 
 test("switching the catalog brand discards late searches and writes to the selected brand", async ({ page }) => {
   const brands = ["a", "b"].map(id => ({ id, name: "Brand " + id.toUpperCase(), slug: id, status: "Active", isPlatform: false, deactivated: false }));
-  await page.route("**/api/admin/white-label-options", route => route.fulfill({ json: brands }));
+  await page.route("**/api/admin/white-label-selector", route => route.fulfill({ json: brands }));
   const writes: string[] = [];
   let searchStarted = false, secondStarted = false, changed = false;
   let releaseSearch!: () => void, releaseSecond!: () => void;
@@ -403,6 +412,22 @@ test("Automatic polling preserves drafts and reports stale revision on save", as
   await page.getByRole("dialog").getByRole("button", { name: "Подтверждаю", exact: true }).click();
   await expect(page.getByRole("dialog").getByRole("alert")).toContainText("Настройки Automatic изменены другим администратором");
   expect(automaticReceived?.expectedRevision).toBe(0);
+});
+
+test("an operations-only dashboard links to Jobs and keeps restricted destinations as text", async ({ page }) => {
+  operationsReader = true;
+  await page.goto(previewUrl + "/admin");
+  const verification = page.locator(".ops-metric").filter({ hasText: "Ожидают верификации" });
+  await expect(verification).toBeVisible();
+  await expect(verification).not.toHaveAttribute("href", /.+/);
+  const resolution = page.locator(".queue-card").filter({ hasText: "Нужно проверить preview" });
+  await expect(resolution).toBeVisible();
+  await expect(resolution).not.toHaveAttribute("href", /.+/);
+  await page.getByRole("link", { name: "Диагностика" }).click();
+  await page.getByRole("link", { name: "Ожидает второй подписи" }).click();
+  const queue = page.getByRole("region", { name: /Матчи в очереди протоколов/ });
+  await expect(queue.getByText("Bayern Munich — Borussia Dortmund")).toBeVisible();
+  await expect(queue.getByRole("link", { name: "Bayern Munich — Borussia Dortmund" })).toHaveCount(0);
 });
 
 test("normal admins monitor exact live metrics with all mutations disabled", async ({ page }) => {

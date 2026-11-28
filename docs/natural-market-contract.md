@@ -26,7 +26,7 @@ Both families are **disabled by default** and both write enum values (`MarketTem
 The provider is the USGS FDSN event service, read as `GET fdsnws/event/1/query?format=geojson&starttime&endtime&minmagnitude&orderby=time-asc&limit=20000`.
 
 - Windows are half-open `[start, end)`. The provider's `endtime` is **inclusive**, so the request is issued for `end - 1 ms`, and every parsed reading is re-checked against the half-open window afterwards. A quake exactly on a month boundary therefore belongs to exactly one month and can never be counted twice.
-- Only features whose `properties.type` is `earthquake` are read. Explosions, quarry blasts, ice quakes and other non-tectonic catalogue entries are skipped silently: they are not unreadable rows, they are simply not the traded event.
+- Only features whose `properties.type` is `earthquake` are counted. Explicit non-earthquake types such as quarry blasts are skipped. A missing, blank or non-string type marks the snapshot incomplete and prevents withdrawals and final resolution from that snapshot.
 - A feature whose origin time falls outside the requested half-open window was read but belongs to the neighbouring window; it is skipped and is not an unreadable row.
 - A feature that cannot be read unambiguously (no id, no properties/geometry, unparsable magnitude, time or coordinates) is counted as an unreadable row and logged. Because it may be a quake of the window, it never silently lowers a count: a confirmed resolution read with any unreadable row is retryable, and an ended history window is not completed from such a read.
 - `limit=20000` is the provider's result cap. A response holding that many features is treated as **truncated and retryable**, never as a complete window. Truncation would silently lower a count. `HTTP 400`, which the catalogue answers when a window exceeds its limit, is retryable for the same reason. So are `429`, any `5xx`, a timeout, a transport failure, malformed JSON and a payload whose `metadata.status` is not `200`.
@@ -258,6 +258,8 @@ The persisted evidence records the family, provider, occurrence identity, bounda
 
 If the confirmed catalogue contradicts a published early determination (a condition was recorded as met, but the re-read reports a lower maximum or a smaller count), nothing is resolved. The occurrence is marked `Stalled`, the contradiction is logged at critical level, and an administrator must decide. Automation never silently flips a determination it has already published.
 
+From either earthquake market's admin monitor, a platform administrator may propose accepting the final catalogue for both siblings with a written reason. This works for occurrences already marked `Stalled` by earlier versions. Proposal and confirmation independently repeat the complete two-source lookup before taking locks. Both use the occurrence's original location dataset, period, minimum magnitude and thresholds. A different active platform administrator confirms the same source URLs, early trigger facts, ordered event digest, count, maximum and derived results. A changed catalogue requires a new proposal. Both manual baselines, the full event evidence, the review signatures, the occurrence and the outbox commit together under the ordinary market locks and safety gate. The early timestamps survive for audit. An ordinary later catalogue that again supports the early determination can resolve the group automatically and retire a pending proposal.
+
 Provider timeout, missing data, malformed data, identity mismatch, disagreement between confirmations, a missing administrator, an unclosed market and an unreached resolution boundary are all retryable. None of them ever selects a winner and none of them becomes an automatic void.
 
 ### Manual intervention
@@ -268,7 +270,7 @@ The per-market lifecycle route refuses `schedule`, `open`, `suspend`, `resume` a
 
 `POST /api/admin/markets/{id}/resolution-preview` and `POST /api/admin/resolutions/{id}/confirm` refuse a natural market with `409 natural_market_resolution_automation_only` — confirmation as well as the proposal, so a proposal that predates the rule cannot be confirmed into a half-resolved occurrence — and `GET /api/admin/resolutions/pending` excludes natural markets so the manual workspace never offers an impossible single-market action.
 
-The append-only resolution-correction routes are deliberately not refused, exactly as for economic releases. A two-admin correction is the only remedy for an automated resolution that turned out to be wrong, and it is what a stalled occurrence eventually needs; refusing it would leave an incorrect settlement with no route back. A correction acts on one market, so correcting one question of an occurrence and not the other is an operator decision that nothing in the code prevents.
+For an already confirmed natural-market baseline, the append-only correction routes remain available. A stalled earthquake with no baseline uses the group review described above.
 
 Activating a city whose IANA time zone this host cannot resolve returns `409 natural_city_time_zone_unavailable`; markets would otherwise be created against an unusable local calendar.
 

@@ -302,8 +302,8 @@ internal sealed partial class EfOrderCommandService
         var book = await db.Orders.AsNoTracking().Where(x => x.MarketId == taker.MarketId && x.Source != OrderSource.MarketMaker &&
             x.AccountId != taker.AccountId && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled)).ToArrayAsync(ct);
         var ids = book.Select(x => x.AccountId).Distinct().ToArray();
-        var accounts = await (from w in db.WalletAccounts.AsNoTracking() join u in db.Users on w.OwnerUserId equals (Guid?)u.Id
-            where ids.Contains(w.Id) && !u.IsBlocked && w.Kind == WalletAccountKind.User select w).ToDictionaryAsync(x => x.Id, ct);
+        var accounts = await TradingEligibility.TradableWallets(db).AsNoTracking().Where(w =>
+            ids.Contains(w.Id) && w.Kind == WalletAccountKind.User && w.OwnerUserId.HasValue).ToDictionaryAsync(x => x.Id, ct);
         var holdings = await db.Positions.AsNoTracking().Where(x => ids.Contains(x.AccountId)).ToDictionaryAsync(x => (x.AccountId, x.OutcomeId), ct);
         var fallback = await EfTradingFeeService.LegacyProfileAsync(db, taker.MarketId, ct);
         var consumed = planned.TradeFills.Select(x => (Id: x.MakerOrderId, x.Quantity))

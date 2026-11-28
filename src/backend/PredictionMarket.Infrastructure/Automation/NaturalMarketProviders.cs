@@ -174,6 +174,11 @@ public sealed class UsgsEarthquakeProvider(HttpClient primaryClient, HttpClient 
 
             // Explosions, quarry blasts and other non-tectonic entries share the catalogue but are not earthquakes.
             var eventType = ReadString(properties, "type");
+            if (eventType is null)
+            {
+                unreadable++;
+                continue;
+            }
             if (!string.Equals(eventType, "earthquake", StringComparison.OrdinalIgnoreCase)) continue;
 
             if (!TryReadDecimal(properties, "mag", out var magnitude) || magnitude is < -2m or > 12m ||

@@ -3,6 +3,7 @@ using Microsoft.Extensions.Configuration;
 using PredictionMarket.Application.Abstractions;
 using PredictionMarket.Domain.Catalog;
 using PredictionMarket.Domain.Common;
+using PredictionMarket.Domain.Identity;
 using PredictionMarket.Domain.Resolution;
 using PredictionMarket.Domain.Trading;
 using PredictionMarket.Domain.Wallet;
@@ -139,8 +140,11 @@ public sealed class MarketQueryServiceTests
         var yes = market.AddOutcome("yes", "Yes", 5_000, 0);
         market.AddOutcome("no", "No", 5_000, 1);
         market.Open(now);
-        var seller = WalletAccount.CreateUser(Guid.NewGuid(), now);
-        var buyer = WalletAccount.CreateUser(Guid.NewGuid(), now);
+        var sellerUser = User.RegisterExternal("seller@example.test", "Seller", now);
+        var buyerUser = User.RegisterExternal("buyer@example.test", "Buyer", now);
+        db.Users.AddRange(sellerUser, buyerUser);
+        var seller = WalletAccount.CreateUser(sellerUser.Id, now);
+        var buyer = WalletAccount.CreateUser(buyerUser.Id, now);
         var sell = Order.Create(seller.Id, market.Id, yes.Id, OrderSide.Sell, OrderTimeInForce.GoodTillCancelled,
             OrderSource.Limit, 4_000, 3, Guid.NewGuid(), 1, now);
         var buy = Order.Create(buyer.Id, market.Id, yes.Id, OrderSide.Buy, OrderTimeInForce.GoodTillCancelled,
@@ -166,6 +170,13 @@ public sealed class MarketQueryServiceTests
         Assert.Equal(5_000, detail.Outcomes[0].BestBidAtoms);
         Assert.Equal(4_000, detail.Outcomes[0].BestAskAtoms);
         Assert.Equal(4_000, detail.Outcomes[0].LastPriceAtoms);
+        buyerUser.Account!.Block(now);
+        await db.SaveChangesAsync();
+        var afterBlock = await new EfMarketQueryService(db).GetMarketAsync(market.Id);
+        Assert.Equal(4_000, afterBlock!.LiquidityAtoms);
+        Assert.Null(afterBlock.Outcomes[0].BestBidAtoms);
+        Assert.Null(afterBlock.Outcomes[1].BestAskAtoms);
+        Assert.Equal(8_000, afterBlock.VolumeAtoms);
     }
 
     [Fact]

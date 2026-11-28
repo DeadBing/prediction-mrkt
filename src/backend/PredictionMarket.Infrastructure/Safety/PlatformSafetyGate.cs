@@ -26,7 +26,13 @@ public static class PlatformSafetyGate
         PredictionMarketDbContext db,
         CancellationToken cancellationToken)
     {
-        var state = await ReadOperationalStateAsync(db, cancellationToken);
+        await AcquireSharedAsync(db, cancellationToken);
+        await EnsureOperationalAsync(db, cancellationToken);
+    }
+
+    internal static async Task EnsureOperationalAsync(PredictionMarketDbContext db, CancellationToken cancellationToken)
+    {
+        var state = await ReadStateAsync(db, cancellationToken);
         if (state is null && db.Database.IsNpgsql())
             throw new DomainException("Platform safety state is unavailable; financial mutations are stopped.");
         if (state?.IsStopped == true)
@@ -35,16 +41,14 @@ public static class PlatformSafetyGate
 
     public static async Task<bool> CanProvisionAsync(PredictionMarketDbContext db, CancellationToken cancellationToken)
     {
-        var state = await ReadOperationalStateAsync(db, cancellationToken);
+        await AcquireSharedAsync(db, cancellationToken);
+        var state = await ReadStateAsync(db, cancellationToken);
         return state is null ? !db.Database.IsNpgsql() : !state.IsStopped;
     }
 
-    private static async Task<PlatformSafetyState?> ReadOperationalStateAsync(PredictionMarketDbContext db, CancellationToken cancellationToken)
-    {
-        await AcquireSharedAsync(db, cancellationToken);
-        return await db.PlatformSafetyStates.AsNoTracking()
+    private static Task<PlatformSafetyState?> ReadStateAsync(PredictionMarketDbContext db, CancellationToken cancellationToken) =>
+        db.PlatformSafetyStates.AsNoTracking()
             .SingleOrDefaultAsync(x => x.Id == PlatformSafetyState.SingletonId, cancellationToken);
-    }
 
     internal static Task AcquireExclusiveAsync(
         PredictionMarketDbContext db,

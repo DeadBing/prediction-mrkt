@@ -6,13 +6,15 @@ deploy_root=${PREMAREX_DEPLOY_ROOT:-/opt/prediction-market}
 temporary_backup=
 dc() { docker compose --env-file "$deploy_root/.env" "$@"; }
 
-stop_runtime() {
+find_runtime() {
   runtime_ids=$(docker ps --quiet \
     --filter label=com.docker.compose.project=prediction-market \
     --filter label=com.docker.compose.service=worker) || return $?
   api_ids=$(docker ps --quiet \
     --filter label=com.docker.compose.project=prediction-market \
     --filter label=com.docker.compose.service=api) || return $?
+}
+stop_runtime() {
   for ids in "$runtime_ids" "$api_ids"; do
     if [ -n "$ids" ]; then docker stop --time 30 $ids || return $?; fi
   done
@@ -20,14 +22,20 @@ stop_runtime() {
 services_may_have_changed=false
 gateway_refreshed=false
 runtime_must_be_stopped=false
+restore_old_runtime=false
 cleanup_failed_deploy() {
   status=$?
   trap - EXIT
   if [ -n "$temporary_backup" ]; then rm -f -- "$temporary_backup"; fi
   if [ "$runtime_must_be_stopped" = true ]; then
-    if ! stop_runtime; then
+    if ! find_runtime || ! stop_runtime; then
       echo "Could not stop API/Worker while failing the deploy." >&2
     fi
+  fi
+  if [ "$restore_old_runtime" = true ]; then
+    for id in $api_ids $runtime_ids; do
+      docker start "$id" >/dev/null || echo "Could not restart previously running container $id." >&2
+    done
   fi
   if [ "$services_may_have_changed" = true ] && [ "$gateway_refreshed" != true ]; then
     if ! dc restart gateway; then
@@ -47,6 +55,13 @@ schema=$(printf '%s\n' "$schema_log" | sed -n 's/^PREMAREX_SCHEMA=//p')
 case "$schema" in current|pending) ;; *) echo 'Could not determine database migration status.' >&2; exit 1 ;; esac
 backup_dir="$deploy_root/artifacts/deploy-backups"
 if [ "$schema" = pending ]; then
+  candidate_db=$(printf '%s\n' "$schema_log" | sed -n 's/^PREMAREX_DATABASE=//p')
+  backup_db=$(dc exec -T postgres sh -ec 'exec psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' sh \
+    "SELECT system_identifier::text || '/' || oid::text || '/' || (extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint::text FROM pg_control_system(), pg_database WHERE datname = current_database()")
+  if ! [[ $candidate_db =~ ^[0-9]+/[0-9]+/[0-9]+$ ]] || [ "$candidate_db" != "$backup_db" ]; then
+    echo 'Migration and backup database identities differ or could not be verified.' >&2
+    exit 1
+  fi
   # Old binaries cannot read TradingFeeRevenue or respect fee-inclusive holds. Engage the existing
   # safety gate only for this schema cutover, preserving any pre-existing operator/reconciliation stop.
   # Recovery is deliberately manual through the reconciliation-checked admin API after release smoke.
@@ -80,7 +95,8 @@ INSERT INTO outbox_messages ("Id", "Type", "PayloadJson", "Audience", "OccurredA
 COMMIT;
 SQL
   fi
-  runtime_must_be_stopped=true
+  find_runtime
+  restore_old_runtime=true
   stop_runtime
   umask 077
   mkdir -p "$backup_dir"
@@ -91,6 +107,8 @@ SQL
   dc exec -T postgres pg_restore --exit-on-error --file=/dev/null < "$temporary_backup"
   mv "$temporary_backup" "$backup_path"
   temporary_backup=
+  restore_old_runtime=false
+  runtime_must_be_stopped=true
 fi
 services_may_have_changed=true
 COMPOSE_PARALLEL_LIMIT=1 dc up \

@@ -403,6 +403,11 @@ assert.equal(localizedNaturalEventTitle(null, null, "Ручное событие
 assert.equal(naturalConditionMetBadge(earthquake(), "ru"), null);
 assert.equal(naturalConditionMetBadge(null, "ru"), null);
 const conditionMet = earthquake({ conditionMetAt: "2026-04-18T09:12:00.000Z" });
+for (const result of [false, true]) {
+  const final = earthquake({ conditionMetAt: conditionMet.conditionMetAt, result });
+  assert.equal(naturalConditionMetBadge(final, "en"), null);
+  assert.equal(naturalConditionMetNote(final, "ru"), null);
+}
 assert.equal(naturalConditionMetBadge(conditionMet, "ru"), "Условие уже выполнено");
 assert.equal(naturalConditionMetBadge(conditionMet, "en"), "Condition already met");
 assert.equal(

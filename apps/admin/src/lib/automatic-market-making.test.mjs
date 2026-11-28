@@ -63,10 +63,13 @@ assert.equal(snapshot.markets[0].reservedCapitalAtoms, 500_000);
 assert.equal(snapshot.markets[0].availableCapitalAtoms, 500_000);
 assert.equal(snapshot.markets[0].hasOpenMmPositions, true);
 assert.equal(snapshot.markets[0].mmVolumeAtoms, 0, "Funding must not fabricate trading volume");
+// A previous Classic mode can carry risk on an outcome beyond the first two shown.
+snapshot.markets[0] = { ...snapshot.markets[0], resultYesAtoms: 2000, resultNoAtoms: 2000, worstCaseCompanyPnlAtoms: -8000 };
 request = { ...automaticSettingsRequest(snapshot, "Market", marketId, marketDraft, "Activate funded market", true), otherCostsAtoms: 12345 };
 snapshot = applyMockAutomaticSettings(snapshot, request);
 assert.equal(snapshot.markets[0].mmStatus, "Active");
 assert.equal(snapshot.markets[0].netCompanyPnlAtoms, -12345);
+assert.equal(snapshot.markets[0].worstCaseCompanyPnlAtoms, -8000 - 12345);
 assert.equal(snapshot.markets[0].effective.tradingFeeRate, 0);
 assert.equal(snapshot.markets[0].effective.lmsrB, 400);
 assert.throws(() => applyMockAutomaticSettings(snapshot, request));

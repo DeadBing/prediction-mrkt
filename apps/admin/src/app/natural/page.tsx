@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { Metadata } from "next";
 import { Icon } from "@/components/icon";
 import { RefreshButton } from "@/components/refresh-button";
@@ -91,6 +92,8 @@ export default async function NaturalPage() {
         <td>
           <strong>{countryNames.get(occurrence.countryCode) ?? occurrence.countryCode}</strong>
           <small className="muted-value"> {occurrence.countryCode} · {occurrence.provider}</small>
+          {occurrence.status === "Stalled" && occurrence.predictionEventId && (occurrence.magnitudeConditionMetAt || occurrence.countConditionMetAt) &&
+            <Link href={`/events/${encodeURIComponent(occurrence.predictionEventId)}`}>{t("Открыть рынки для пересмотра")}</Link>}
         </td>
         <td>
           <LocalDateTime value={occurrence.periodStart} />

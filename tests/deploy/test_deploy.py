@@ -92,12 +92,14 @@ if [ "$1" = compose ]; then
 fi
 echo "$*" >> "$TRACE"
 case "$*" in
-  *--schema-status) echo "PREMAREX_SCHEMA=$SCHEMA" ;;
+  *--schema-status) echo "PREMAREX_SCHEMA=$SCHEMA"; echo "PREMAREX_DATABASE=123/42/567" ;;
+  *pg_control_system*) echo "$BACKUP_ID" ;;
   *to_regclass*) echo "$SAFETY" ;;
   *release_sha*) cat >/dev/null ;;
-  "ps --quiet "*worker) echo worker-id ;;
+  "ps --quiet "*worker) echo "$RUNNING_WORKER" ;;
   "ps --quiet "*api) echo api-id ;;
-  *pg_dump*) echo "$DUMP" ;;
+  *pg_dump*) echo "$DUMP"; [ "$DUMP" != failed ] ;;
+  "start api-id"|"start worker-id") ;;
   *"pg_restore --exit-on-error --file=/dev/null") [ "$(cat)" = PGDMP ] ;;
   "up -d --no-build "*) [ "$STARTUP" = ready ] ;;
   "port gateway 8080") echo "127.0.0.1:35551" ;;
@@ -119,6 +121,21 @@ esac
 """
 
 
+class DeployHeadTests(unittest.TestCase):
+    def test_only_current_main_can_deploy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            git = Path(directory) / "git"
+            git.write_text('#!/bin/sh\n[ "$*" = "ls-remote --exit-code origin refs/heads/main" ] || exit 2\nprintf "%s\\trefs/heads/main\\n" "$REMOTE_SHA"\nexit "$REMOTE_STATUS"\n')
+            git.chmod(0o700)
+            for remote, status, expected in [(SHA, "0", 0), ("b" * 40, "0", 1), (SHA, "2", 2)]:
+                with self.subTest(remote=remote, status=status):
+                    env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"],
+                               REMOTE_SHA=remote, REMOTE_STATUS=status)
+                    result = subprocess.run(["bash", ROOT / "scripts/check-deploy-head.sh", SHA], env=env,
+                                            capture_output=True)
+                    self.assertEqual(result.returncode, expected)
+
+
 class DeploymentTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -133,7 +150,8 @@ class DeploymentTests(unittest.TestCase):
     def deploy(self, **overrides):
         environment = dict(os.environ, PATH=f"{self.folder}{os.pathsep}{os.environ['PATH']}",
                            PREMAREX_DEPLOY_ROOT=str(self.folder), TRACE=str(self.trace),
-                           SCHEMA="pending", SAFETY="f", DUMP="PGDMP", STARTUP="ready", ADMIN="ready")
+                           SCHEMA="pending", SAFETY="f", DUMP="PGDMP", STARTUP="ready", ADMIN="ready",
+                           BACKUP_ID="123/42/567", RUNNING_WORKER="worker-id")
         return subprocess.run(["bash", ROOT / "scripts/deploy.sh", SHA], cwd=ROOT,
                               env={**environment, **overrides}, capture_output=True, text=True)
 
@@ -169,6 +187,21 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(self.stops(), ["stop --time 30 worker-id", "stop --time 30 api-id"] * 2)
         self.assertIn("restart gateway", self.trace.read_text())
         self.assertNotIn("http://", self.trace.read_text())
+        self.assertNotIn("\nstart ", self.trace.read_text())
+
+    def test_different_database_aborts_before_cutover(self):
+        result = self.deploy(BACKUP_ID="123/43/567")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.stops(), [])
+        self.assertNotIn("to_regclass", self.trace.read_text())
+        self.assertNotIn("pg_dump", self.trace.read_text())
+
+    def test_dump_failure_restores_only_previously_running_containers(self):
+        result = self.deploy(DUMP="failed", RUNNING_WORKER="")
+        self.assertNotEqual(result.returncode, 0)
+        trace = self.trace.read_text().splitlines()
+        self.assertIn("start api-id", trace)
+        self.assertNotIn("start worker-id", trace)
 
     def test_unknown_safety_state_fails_before_touching_the_runtime(self):
         result = self.deploy(SAFETY="unknown")
@@ -187,3 +220,4 @@ class DeploymentTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("up -d --no-build", self.trace.read_text())
         self.assertEqual(list((self.folder / "artifacts/deploy-backups").iterdir()), [])
+        self.assertIn("start api-id\nstart worker-id", self.trace.read_text())

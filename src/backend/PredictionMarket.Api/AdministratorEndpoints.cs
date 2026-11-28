@@ -33,6 +33,7 @@ public static class AdministratorEndpoints
             x.Key, x.Section, x.NameRu, x.NameEn, x.PlatformOnly
         }))).RequirePermission(AdminPermissions.AdminsRead);
         admin.MapGet("/white-label-options", WhiteLabelOptionsAsync).RequirePermission(AdminPermissions.AdminsRead);
+        admin.MapGet("/white-label-selector", WhiteLabelSelectorAsync);
         admin.MapGet("/administrators", ListAsync).RequirePermission(AdminPermissions.AdminsRead);
         admin.MapPost("/administrators", CreateAsync).RequirePermission(AdminPermissions.AdminsManage).RequireAntiforgery();
         admin.MapPut("/administrators/{id:guid}", UpdateAsync).RequirePermission(AdminPermissions.AdminsManage).RequireAntiforgery();
@@ -44,11 +45,24 @@ public static class AdministratorEndpoints
         return endpoints;
     }
 
-    private static async Task<IResult> WhiteLabelOptionsAsync(ClaimsPrincipal principal, PredictionMarketDbContext db, CancellationToken ct)
+    private static IQueryable<WhiteLabel> ScopedWhiteLabels(ClaimsPrincipal principal, PredictionMarketDbContext db)
     {
         var scope = AdminScope.From(principal);
         var query = db.WhiteLabels.AsNoTracking();
-        if (!scope.IsPlatform) query = query.Where(x => x.Id == scope.WhiteLabelId);
+        return scope.IsPlatform ? query : query.Where(x => x.Id == scope.WhiteLabelId);
+    }
+
+    private static async Task<IResult> WhiteLabelSelectorAsync(ClaimsPrincipal principal, PredictionMarketDbContext db, CancellationToken ct)
+    {
+        var rows = await ScopedWhiteLabels(principal, db).OrderByDescending(x => x.Id == WhiteLabel.PlatformId).ThenBy(x => x.Name)
+            .Select(x => new { x.Id, x.Name, x.Status, x.DisabledAt }).ToListAsync(ct);
+        return Results.Ok(rows.Select(x => new { x.Id, x.Name, IsPlatform = x.Id == WhiteLabel.PlatformId,
+            Deactivated = WhiteLabel.IsDeactivatedState(x.Status, x.DisabledAt) }));
+    }
+
+    private static async Task<IResult> WhiteLabelOptionsAsync(ClaimsPrincipal principal, PredictionMarketDbContext db, CancellationToken ct)
+    {
+        var query = ScopedWhiteLabels(principal, db);
         var rows = await query.OrderBy(x => x.Name).Select(x => new
         {
             x.Id, x.Slug, x.Name, x.Status, x.DisabledAt, x.Host

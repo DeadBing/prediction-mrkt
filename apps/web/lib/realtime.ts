@@ -8,6 +8,7 @@ import {
 } from "@microsoft/signalr";
 import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
+import { subscribeSessionChanges } from "./brand";
 import { browserApiFetch, browserApiPath } from "./browser-api";
 import { brandIdFromPath, whiteLabelToken } from "./white-label-path";
 import { createSequenceDeduper } from "./realtime-sequence";
@@ -464,12 +465,15 @@ export function useMarketRealtime({
 
 export function usePrivateRealtime(enabled: boolean, refresh: () => void): RealtimeConnectionState {
   const whiteLabel = useRealtimeWhiteLabel();
+  const [sessionVersion, setSessionVersion] = useState(0);
   const [connectionState, setConnectionState] = useState<RealtimeConnectionState>(enabled ? "connecting" : "disabled");
   const refreshRef = useRef(refresh);
 
   useEffect(() => {
     refreshRef.current = refresh;
   }, [refresh]);
+
+  useEffect(() => subscribeSessionChanges(() => setSessionVersion(version => version + 1), true), []);
 
   useEffect(() => {
     if (!enabled) return;
@@ -552,7 +556,7 @@ export function usePrivateRealtime(enabled: boolean, refresh: () => void): Realt
       connection.off("privateEvent", onPrivateEvent);
       void connection.stop();
     };
-  }, [enabled, whiteLabel]);
+  }, [enabled, whiteLabel, sessionVersion]);
 
   return enabled ? connectionState : "disabled";
 }

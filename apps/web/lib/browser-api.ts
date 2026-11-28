@@ -243,8 +243,8 @@ export async function getCurrentUser(): Promise<AuthenticatedUser> {
   return response.json() as Promise<AuthenticatedUser>;
 }
 
-async function requestWithCsrf<T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const csrf = await getCsrfToken();
+async function requestWithCsrf<T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown, signal?: AbortSignal, token?: CsrfResponse): Promise<T> {
+  const csrf = token ?? await getCsrfToken();
   const headers: Record<string, string> = {
     Accept: "application/json",
     [csrf.header]: csrf.token,
@@ -453,6 +453,6 @@ export function previewOrder(input: PlaceOrderInput, signal: AbortSignal) {
   return requestWithCsrf<OrderExecutionEstimate>("POST", "/orders/preview", orderBody(input), signal);
 }
 
-export function placeOrder(input: PlaceOrderInput) {
-  return postWithCsrf<PlaceOrderResponse>("/orders", orderBody(input));
+export function placeOrder(input: PlaceOrderInput, csrf: CsrfResponse) {
+  return requestWithCsrf<PlaceOrderResponse>("POST", "/orders", orderBody(input), undefined, csrf);
 }

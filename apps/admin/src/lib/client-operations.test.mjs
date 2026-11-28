@@ -1,4 +1,12 @@
 import assert from "node:assert/strict";
+import { permissionForMetricRoute } from "./admin-navigation.ts";
+for (const [href, permission] of [
+  ["/users?hasOpenPositions=true", "users.read"], ["/risk?status=Open", "risk.read"],
+  ["/users/documents?status=Pending", "documents.read"], ["/users/support/active", "support.read"],
+  ["/users/sessions#recent", "sessions.read"], ["/trading-fees", "platform.market-making"],
+  ["/payments/withdrawals?status=Pending", "payments.read"], ["/unknown", undefined],
+  ["https://example.test/users", undefined],
+]) assert.equal(permissionForMetricRoute(href), permission);
 import { refreshChatHistory, isOperationReadOnly, amountAtoms, countryFlag, dateInputValue, formQuery, queryString, operationModules, statisticViews, metricNames, statusNames, riskNames } from "./client-operations.ts";
 import { hasEnglishTranslation } from "../i18n/core.ts";
 

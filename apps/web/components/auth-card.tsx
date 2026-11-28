@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { ArrowRight, Check, Eye, EyeOff, LockKeyhole, Mail, UserRound } from "lucide-react";
 import { FormEvent, useRef, useState } from "react";
 import { BrowserApiError, googleOAuthStartPath, joinWhiteLabel, login, register as registerUser } from "@/lib/browser-api";
-import { brandName, sessionChangedEvent } from "@/lib/brand";
+import { brandName, notifyCredentialsChanged } from "@/lib/brand";
 import { useI18n } from "./i18n-provider";
 
 function GoogleMark() {
@@ -72,7 +72,7 @@ export function AuthCard({ mode, oauthError }: { mode: "login" | "register"; oau
   }
 
   async function completeSignIn() {
-    window.dispatchEvent(new Event(sessionChangedEvent));
+    notifyCredentialsChanged();
     router.replace(sitePath("/portfolio"));
     router.refresh();
   }

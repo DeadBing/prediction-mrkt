@@ -40,6 +40,10 @@ test("every client operations route renders with its own title and active naviga
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
   await page.goto("/admin"); await expect(page.getByRole("heading", { name: "Панель управления", exact: true })).toBeVisible();
   await expect(page.locator(".ops-kpi-group")).toHaveCount(4);
+  const cards = page.locator(".ops-metrics");
+  await expect(cards.getByRole("link", { name: /Ожидают верификации/ })).toHaveAttribute("href", "/admin/users/documents?status=Pending");
+  await expect(cards.getByRole("link", { name: /Риск-сигналы/ })).toHaveAttribute("href", "/admin/risk?status=Open");
+  await expect(cards.getByRole("link", { name: /Депозиты.*Сегодня/ })).toHaveAttribute("href", /\/admin\/payments\/deposits\?from=.*&status=Completed$/);
   for (const [route, config] of Object.entries(operationModules)) {
     await page.goto(`/admin/${route}`); await expect(page.getByRole("heading", { level: 1, name: config.title, exact: true })).toBeVisible();
     await expect(page.locator(".sidebar__nav [aria-current=page]")).toHaveCount(1);

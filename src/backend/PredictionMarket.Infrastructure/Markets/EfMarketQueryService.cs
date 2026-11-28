@@ -122,9 +122,11 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
             select new { MarketId = market.Id, Profile = profile }).ToDictionaryAsync(x => x.MarketId, x => x.Profile, cancellationToken);
         var outcomes = await db.Outcomes.AsNoTracking().Where(x => ids.Contains(x.MarketId)).OrderBy(x => x.SortOrder).ToListAsync(cancellationToken);
         var outcomeIds = outcomes.Select(x => x.Id).ToArray();
-        var orders = await db.Orders.AsNoTracking().Where(x => ids.Contains(x.MarketId) &&
-                (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled))
-            .Select(x => new { x.MarketId, x.OutcomeId, x.Side, x.Source, x.LimitPriceAtoms, Remaining = x.Quantity - x.FilledQuantity })
+        var orders = await (from x in db.Orders.AsNoTracking()
+            join wallet in TradingEligibility.TradableWallets(db) on x.AccountId equals wallet.Id
+            where ids.Contains(x.MarketId) && (x.Status == OrderStatus.Open || x.Status == OrderStatus.PartiallyFilled)
+            select new { x.MarketId, x.OutcomeId, x.Side, x.LimitPriceAtoms, Remaining = x.Quantity - x.FilledQuantity,
+                Participant = x.Source != OrderSource.MarketMaker && wallet.Kind == WalletAccountKind.User && wallet.OwnerUserId.HasValue })
             .ToListAsync(cancellationToken);
         // "Participants" on the public UI means real users who submitted at least one accepted order,
         // including an order that is still resting. Counting fill account ids under-reported markets with
@@ -248,7 +250,7 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
                 if (MarketConstants.SupportsParticipantMint(market.Template, marketOutcomes.Length))
                 {
                     var oppositeBestParticipantBid = marketOrders
-                        .Where(x => x.OutcomeId != outcome.Id && x.Side == OrderSide.Buy && x.Source != OrderSource.MarketMaker)
+                        .Where(x => x.OutcomeId != outcome.Id && x.Side == OrderSide.Buy && x.Participant)
                         .Select(x => (int?)x.LimitPriceAtoms).Max();
                     if (oppositeBestParticipantBid.HasValue)
                         impliedBestAsk = MarketConstants.PayoutAtoms - oppositeBestParticipantBid.Value;
@@ -304,12 +306,14 @@ internal sealed class EfMarketQueryService(PredictionMarketDbContext db, TimePro
                 disputeStatus,
                 correction?.CompensationAtoms ?? 0,
                 correction?.CompensatedAt);
-            var economicRelease = economicReleases.TryGetValue(market.Id, out var projection) &&
+            economicReleases.TryGetValue(market.Id, out var projection);
+            var reviewedActual = projection is null ? null : ReviewedEconomicActual.FromCorrection(correction?.EvidenceJson, projection.ActualValueRaw);
+            var economicRelease = projection is not null &&
                                   projection.ForecastValueRaw is not null && projection.PreviousValueRaw is not null &&
                                   projection.Epsilon is { } frozenEpsilon
                 ? new EconomicReleaseMarketDto(projection.Variant, projection.Country, projection.EventName,
                     projection.EventType, projection.PublishTime, projection.ForecastValueRaw, projection.PreviousValueRaw,
-                    projection.ActualValueRaw, projection.Result, frozenEpsilon)
+                    reviewedActual?.Raw ?? projection.ActualValueRaw, reviewedActual?.Direction ?? projection.Result, frozenEpsilon)
                 : null;
             var earthquake = naturalEarthquakes.TryGetValue(market.Id, out var earthquakeProjection)
                 ? earthquakeProjection.ToDto()
