@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -41,12 +42,12 @@ public sealed class PostgresEconomicCalendarSchemaTests
         await using var database = await EconomicCalendarDatabase.TryCreateAsync(applyMigrations: false);
         if (database is null) return;
         await using var db = database.CreateDbContext();
-        await db.Database.MigrateAsync(current);
-        var category = Category.Create("economy", "Economy");
-        db.Add(category);
-        await db.SaveChangesAsync();
-        var group = await SeedReleaseWithMarketsAsync(db, category.Id, "148387");
         await db.Database.MigrateAsync(previous);
+        await using var oldWriter = database.CreatePreDiscoveryCalendarContext();
+        var category = Category.Create("economy", "Economy");
+        oldWriter.Add(category);
+        await oldWriter.SaveChangesAsync();
+        var group = await SeedReleaseWithMarketsAsync(oldWriter, category.Id, "148387");
         var moved = Publish.AddDays(1);
         var note = $"Provider drift after market creation: publish time moved from {Publish:O} to {moved:O}. The frozen basis is unchanged.";
         await db.Database.ExecuteSqlInterpolatedAsync(
@@ -285,8 +286,8 @@ public sealed class PostgresEconomicCalendarSchemaTests
     {
         await using var database = await EconomicCalendarDatabase.TryCreateAsync(applyMigrations: false);
         if (database is null) return;
-        await using var db = database.CreateDbContext();
-        await db.Database.MigrateAsync(ReferenceHealthMigration);
+        await using var db = database.CreatePreDiscoveryCalendarContext();
+        await MigrateAsync(database, ReferenceHealthMigration);
         var legacy = await SeedLegacyMarketAsync(db);
         var release = await SeedReleaseWithMarketsAsync(db, legacy.CategoryId, "148387");
         var evidence = await ResolveReleaseWithLinkedEvidenceAsync(db, release.ReleaseId);
@@ -298,7 +299,7 @@ public sealed class PostgresEconomicCalendarSchemaTests
                 "UPDATE economic_releases SET \"EvidenceJson\" = NULL WHERE \"Id\" = @id", ("id", release.ReleaseId));
         }
 
-        await db.Database.MigrateAsync(ResolvedEvidenceMigration);
+        await MigrateAsync(database, ResolvedEvidenceMigration);
 
         db.ChangeTracker.Clear();
         var upgraded = await db.EconomicReleases.AsNoTracking().SingleAsync(candidate => candidate.Id == release.ReleaseId);
@@ -308,7 +309,7 @@ public sealed class PostgresEconomicCalendarSchemaTests
         Assert.Contains("\"EvidenceJson\" IS NOT NULL", await ReadResolvedConstraintAsync(database), StringComparison.Ordinal);
         Assert.Contains("\"ActualObservedAt\" IS NOT NULL", await ReadResolvedConstraintAsync(database), StringComparison.Ordinal);
 
-        await db.Database.MigrateAsync(ReferenceHealthMigration);
+        await MigrateAsync(database, ReferenceHealthMigration);
 
         db.ChangeTracker.Clear();
         var rolledBack = await db.EconomicReleases.AsNoTracking().SingleAsync(candidate => candidate.Id == release.ReleaseId);
@@ -323,13 +324,13 @@ public sealed class PostgresEconomicCalendarSchemaTests
     {
         await using var database = await EconomicCalendarDatabase.TryCreateAsync(applyMigrations: false);
         if (database is null) return;
-        await using (var setup = database.CreateDbContext())
+        await using (var setup = database.CreatePreDiscoveryCalendarContext())
         {
-            await setup.Database.MigrateAsync(ReferenceHealthMigration);
+            await MigrateAsync(database, ReferenceHealthMigration);
             var legacy = await SeedLegacyMarketAsync(setup);
             var seeded = await SeedReleaseWithMarketsAsync(setup, legacy.CategoryId, "rolling-resolution");
 
-            await using var oldWorker = database.CreateDbContext();
+            await using var oldWorker = database.CreatePreDiscoveryCalendarContext();
             await using var oldTransaction = await oldWorker.Database.BeginTransactionAsync();
             await oldWorker.Database.ExecuteSqlInterpolatedAsync(
                 $"SELECT 1 FROM economic_releases WHERE \"Id\" = {seeded.ReleaseId} FOR UPDATE");
@@ -365,8 +366,8 @@ public sealed class PostgresEconomicCalendarSchemaTests
     {
         await using var database = await EconomicCalendarDatabase.TryCreateAsync(applyMigrations: false);
         if (database is null) return;
-        await using var db = database.CreateDbContext();
-        await db.Database.MigrateAsync(ReferenceHealthMigration);
+        await using var db = database.CreatePreDiscoveryCalendarContext();
+        await MigrateAsync(database, ReferenceHealthMigration);
         var legacy = await SeedLegacyMarketAsync(db);
         var release = await SeedReleaseWithMarketsAsync(db, legacy.CategoryId, "148387");
         await ResolveReleaseWithLinkedEvidenceAsync(db, release.ReleaseId);
@@ -390,7 +391,7 @@ public sealed class PostgresEconomicCalendarSchemaTests
                 """, ("releaseId", release.ReleaseId));
         }
 
-        var failure = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(ResolvedEvidenceMigration));
+        var failure = await Assert.ThrowsAsync<PostgresException>(() => MigrateAsync(database, ResolvedEvidenceMigration));
 
         Assert.Equal("P0001", failure.SqlState);
         Assert.Contains("Cannot enforce resolved economic-release evidence", failure.MessageText, StringComparison.Ordinal);
@@ -407,8 +408,8 @@ public sealed class PostgresEconomicCalendarSchemaTests
     {
         await using var database = await EconomicCalendarDatabase.TryCreateAsync(applyMigrations: false);
         if (database is null) return;
-        await using var db = database.CreateDbContext();
-        await db.Database.MigrateAsync(ReferenceHealthMigration);
+        await using var db = database.CreatePreDiscoveryCalendarContext();
+        await MigrateAsync(database, ReferenceHealthMigration);
         var legacy = await SeedLegacyMarketAsync(db);
         var externalId = invalidHistory == "missing-observation-time" ? "history-missing" : "history-incomplete";
         var release = await SeedReleaseWithMarketsAsync(db, legacy.CategoryId, externalId);
@@ -444,7 +445,7 @@ public sealed class PostgresEconomicCalendarSchemaTests
         }
 
         var failure = await Assert.ThrowsAsync<PostgresException>(
-            () => db.Database.MigrateAsync(ResolvedEvidenceMigration));
+            () => MigrateAsync(database, ResolvedEvidenceMigration));
 
         Assert.Equal("P0001", failure.SqlState);
         Assert.Contains("Cannot enforce resolved economic-release evidence", failure.MessageText,
@@ -874,6 +875,25 @@ public sealed class PostgresEconomicCalendarSchemaTests
                 }.ConnectionString;
             return new PredictionMarketDbContext(
                 new DbContextOptionsBuilder<PredictionMarketDbContext>().UseNpgsql(connectionString).Options);
+        }
+
+        // Simulate the release and sync rows understood by workers before the discovery checkpoint migration.
+        public PredictionMarketDbContext CreatePreDiscoveryCalendarContext() => new(
+            new DbContextOptionsBuilder<PredictionMarketDbContext>().UseNpgsql(testConnectionString)
+                .ReplaceService<IModelCustomizer, PreDiscoveryCalendarModel>().Options);
+
+        private sealed class PreDiscoveryCalendarModel(ModelCustomizerDependencies dependencies) : ModelCustomizer(dependencies)
+        {
+            public override void Customize(ModelBuilder model, DbContext context)
+            {
+                base.Customize(model, context);
+                model.Entity<EconomicRelease>().Ignore(release => release.ProviderPublishTime);
+                var sync = model.Entity<EconomicCalendarSyncState>();
+                sync.Ignore(state => state.ScanEpoch);
+                sync.Ignore(state => state.ScanStartedOn);
+                sync.Ignore(state => state.ScannedDates);
+                sync.Ignore(state => state.ReadableDates);
+            }
         }
 
         public NpgsqlConnection OpenAdminConnection() => new(testConnectionString);
