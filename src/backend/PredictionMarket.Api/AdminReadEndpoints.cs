@@ -28,6 +28,7 @@ public static class AdminReadEndpoints
         // Markets are shared by every white label (ADR 0004): a white-label role may read them, and only clients of
         // its own white label are identified in a market's participant rows.
         admin.MapGet("/dashboard", GetDashboardAsync).RequirePermission(AdminPermissions.PlatformOperations);
+        admin.MapGet("/trading-pilot", TradingPilotDashboard.ReadAsync).RequirePermission(AdminPermissions.PlatformOperations);
         admin.MapGet("/events", GetEventsAsync).RequirePermission(AdminPermissions.MarketsRead);
         admin.MapGet("/events/{id:guid}", GetEventAsync).RequirePermission(AdminPermissions.MarketsRead);
         admin.MapGet("/markets/{id:guid}/monitor", GetMarketMonitorPageAsync).RequirePermission(AdminPermissions.MarketsRead);

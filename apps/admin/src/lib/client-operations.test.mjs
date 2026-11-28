@@ -15,6 +15,7 @@ for (const [href, permission] of [
   ["/users?hasOpenPositions=true", "users.read"], ["/risk?status=Open", "risk.read"],
   ["/users/documents?status=Pending", "documents.read"], ["/users/support/active", "support.read"],
   ["/users/sessions#recent", "sessions.read"], ["/trading-fees", "platform.market-making"],
+  ["/trading-pilot", "platform.operations"],
   ["/payments/withdrawals?status=Pending", "payments.read"], ["/unknown", undefined],
   ["https://example.test/users", undefined],
 ]) assert.equal(permissionForMetricRoute(href), permission);

@@ -200,6 +200,12 @@ services:
         condition: service_completed_successfully
     volumes:
       - dataprotection-keys:/var/lib/prediction-market/keys
+      - type: volume
+        source: trading-pilot-report
+        target: /var/run/premarex-pilot
+        read_only: true
+        volume:
+          nocopy: true
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/health/ready"]
       interval: 5s
@@ -323,6 +329,31 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  trading-pilot:
+    profiles: [trading-pilot]
+    build: ./tools/trading-pilot
+    command:
+      - --origin
+      - ${TRADING_PILOT_ORIGIN:-https://localhost}
+      - --state-dir
+      - /pilot/state
+      - --report-dir
+      - /pilot/report
+      - --activate-before
+      - ${TRADING_PILOT_ACTIVATE_BEFORE:-1970-01-01T00:00:00Z}
+      - --idle-on-complete
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+    mem_limit: 128m
+    volumes:
+      - trading-pilot-state:/pilot/state
+      - trading-pilot-report:/pilot/report
+    depends_on:
+      gateway:
+        condition: service_started
+    restart: unless-stopped
+
   gateway-config-check:
     profiles: [checks]
     image: ${GATEWAY_IMAGE:-prediction-market-gateway}
@@ -342,6 +373,8 @@ networks:
           ip_range: ${GATEWAY_API_IP_RANGE:-172.30.112.8/29}
 
 volumes:
+  trading-pilot-state:
+  trading-pilot-report:
   postgres-data:
   minio-data:
   dataprotection-keys:

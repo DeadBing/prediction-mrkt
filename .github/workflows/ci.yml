@@ -10,6 +10,8 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [backend, frontends, compose-contract]
     runs-on: ubuntu-latest
+    env:
+      PILOT_LAUNCH_CUTOFF: '2026-12-05T00:00:00Z'
     permissions:
       contents: read
     concurrency:
@@ -39,7 +41,11 @@ jobs:
       - name: Deploy
         run: |
           bash scripts/check-deploy-head.sh "$GITHUB_SHA"
-          ssh premarex-production "cd /opt/prediction-market/.deploy-source && exec bash scripts/deploy.sh '$GITHUB_SHA'" </dev/null
+          ssh premarex-production "cd /opt/prediction-market/.deploy-source && exec env COMPOSE_PROFILES=trading-pilot TRADING_PILOT_ORIGIN=https://premarex.com TRADING_PILOT_ACTIVATE_BEFORE='$PILOT_LAUNCH_CUTOFF' bash scripts/deploy.sh '$GITHUB_SHA'" </dev/null
+
+      - name: Verify trading pilot heartbeat
+        run: |
+          ssh premarex-production "cd /opt/prediction-market/.deploy-source && docker compose --env-file ../.env --profile trading-pilot exec -T trading-pilot python check_start.py --state-dir /pilot/state --report /pilot/report/report.json --activate-before '$PILOT_LAUNCH_CUTOFF'" </dev/null
 
   backend:
     runs-on: ubuntu-latest
@@ -137,6 +143,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker compose --env-file .env.example config --quiet
       - run: docker compose --profile checks --env-file .env.example config --quiet
+      - run: docker compose --profile trading-pilot --env-file .env.example config --quiet
+      - run: python3 -B -m unittest discover -s tools/trading-pilot
       - run: python3 -B tests/deploy/check_gateway_network.py
       - name: Verify startup when the private KYC bucket is unavailable
         run: |

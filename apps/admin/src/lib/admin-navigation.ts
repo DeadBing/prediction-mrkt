@@ -43,6 +43,7 @@ export const navigation: Array<{ label?: string; items: NavigationItem[] }> = [
     items: [
       { href: "/natural", label: "Природа", icon: "zap", permission: "platform.operations" },
       { href: "/jobs", label: "Фоновые задачи", icon: "terminal", permission: "platform.operations" },
+      { href: "/trading-pilot", label: "Торговые роботы", icon: "activity", permission: "platform.operations" },
       { href: "/audit", label: "Системный журнал", icon: "shield", permission: "platform.operations" }
     ]
   },

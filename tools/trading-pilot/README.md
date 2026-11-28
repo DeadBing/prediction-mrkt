@@ -1,0 +1,15 @@
+# Premarex trading pilot
+
+Three labelled test participants use the public HTTPS API and their normal welcome grants. They share books, fee policies, trade history and matching priority with every other participant. These orders can match other users or an enabled market maker. The resulting public volume includes synthetic activity.
+
+The production release enables the `trading-pilot` Compose profile for one launch before 5 December 2026 UTC. The first start records a 30-day UTC window in the persistent `trading-pilot-state` volume. A restart reuses that window and the same three identities. The worker uses local SQLite for scheduling and command recovery. Wallets, orders and fills live in the platform's usual PostgreSQL database. Retain the state volume across deployments and restores.
+
+The bot checks the public catalog for open trading windows. It visits one market at a time and rotates the participant roles. On supported binary markets the two small BUY limits can fund a complete set. On other markets it can take an existing ask. It skips markets whose minimum size exceeds the pilot limit or where it cannot price a trade. A single order has at most 2 VUSD gross notional. The reservation of submitted notional limits all three bots together to 10 VUSD per market and 300 VUSD total per UTC day. Fees are additional. Each market is revisited at most hourly. Users keep their normal API rate limits.
+
+New markets take priority, with the nearest betting cutoff first. Repeat visits share a rate of 8 VUSD of planned gross per hour across all markets. A 1 VUSD repeat plan spaces the next repeat by 7½ minutes. The clock persists across restarts and idle time adds no credit. Repeats can use the first 225 VUSD of total daily submitted notional. The final 75 VUSD remains available to first visits, including events that open late in the UTC day.
+
+Open **Trading pilot** in the admin navigation (`/admin/trading-pilot`) with platform operations permission. A recent heartbeat and the trace distinguish an idle book, rejected orders and an interrupted process. The API reads the runner's bounded report from a separate read-only volume and computes orders, trades, volume and bot fees from the authoritative economic records. The dashboard shows completed runs after the worker stops trading. Only the pilot container can access its private credential volume.
+
+At the end of the window the runner stops placing orders and cleans up its open remainders. Filled positions remain in the virtual wallets through normal resolution and settlement. During an incident use the platform's existing safety controls; stopping a container alone does not cancel a previously submitted order. To inspect the service, use `docker compose --env-file ../.env --profile trading-pilot ps trading-pilot` from the deployed source directory. The production origin and first-start cutoff are supplied by the deployment workflow. Starting the optional profile with its defaults cannot activate a run.
+
+Run the client, strategy, and recovery tests with `python -B -m unittest discover -s tools/trading-pilot`.

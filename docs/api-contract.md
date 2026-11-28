@@ -232,6 +232,12 @@ The first successful registration receives exactly one welcome grant of `10_000 
 
 The current list contract is intentionally bounded, not paginated: orders, fills and ledger accept `take` up to 200. Portfolio returns only positions with positive current quantity; a separate completed-position and paginated-history contract remains future work. Own fills include `feeAtoms`, `appliedFeeRate`, nullable `feeProfileId` and `feeProfileRevision`; these are the owner's actual fee and immutable applied profile. Own orders include `totalFeeAtoms`, `fillCount` and a bounded latest-200 `fills` detail list with the same fee provenance. The total/count cover all of that order's executions even when the inline detail list is truncated. Legacy fills expose their actual zero fee and absent profile.
 
+### Trading pilot monitoring
+
+`GET /api/admin/trading-pilot` requires an administrator session and `platform.operations`. The response is `no-store`. It includes `status`, nullable UTC `startsAt`, `endsAt`, `updatedAt`, counts `accounts`, `markets` (distinct attempted), `eligibleNow`, `rejections` (placement rejections), `orders`, `trades`, `botVsBotTrades`, `botVsOtherTrades`, and integer `volumeAtoms` and `feesAtoms`. A trace entry in `recent` has `at`, `bot`, nullable `marketId` and `marketTitle`, `action`, `status` and nullable `detail`. Pilot credentials and external counterparties' identities are private.
+
+An absent report returns `Disabled` and zero metrics. A running pilot reports `Running`, switches to `Cleanup` while closing remainders, then reports `Completed`. A nonterminal heartbeat at least five minutes old reports `Stale`. A malformed report returns 503. Volumes sum the gross of all unique fill legs in involved executions. A complementary mint counts once by execution group and contributes exactly one VUSD per complete set. Fees sum only the amounts charged to the pilot participants. Production bot activity remains included in ordinary market history.
+
 ## Trading commands
 
 A BUY order on a market hidden for the client's white label is `409 market_not_available` before the order command runs. SELL of owned inventory and cancellation remain available on a hidden market, and settlement is unaffected.
