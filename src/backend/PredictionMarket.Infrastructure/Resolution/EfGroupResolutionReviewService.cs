@@ -117,13 +117,18 @@ internal sealed class EfGroupResolutionReviewService(PredictionMarketDbContext d
             var direction = EconomicReleaseResolver.Decide(actual, previous, epsilon);
             var winner = EconomicReleaseResolver.WinningVariant(direction);
             var links = await db.EconomicReleaseMarkets.AsNoTracking().Where(l => l.ReleaseId == releaseId).OrderBy(l => l.MarketId).ToListAsync(ct);
+            var blockingDisputes = await db.Set<MarketDispute>().AsNoTracking().Where(d => ids.Contains(d.MarketId) &&
+                    (d.Status == MarketDisputeStatus.PendingReview || d.Status == MarketDisputeStatus.Accepted))
+                .OrderBy(d => d.Id).Select(d => new { d.Id, d.Status, d.BondStatus }).ToListAsync(ct);
             var incidentList = string.Join(",", incidents.Select(i => i.Id.ToString("D")));
+            var disputeList = string.Join(",", blockingDisputes.Select(d => $"{d.Id:D}:{d.Status}:{d.BondStatus}"));
             var facts = JsonSerializer.Serialize(new { release.Provider, release.ExternalId, release.PublishTime,
                 OriginalActual = release.ActualValueNum, Previous = previous, Epsilon = epsilon,
                 Actual = actual.ToString("0.##################", CultureInfo.InvariantCulture), Winner = winner.ToString(),
                 Direction = direction.ToString(), Siblings = links.Select(l => new { l.MarketId, Variant = l.Variant.ToString() }),
                 Baselines = baselines.Select(r => r.Id), LatestRevisions = prior.GroupBy(r => r.MarketId).Select(g => g.First().Id),
-                IncidentCount = incidents.Count, IncidentsSha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(incidentList))) });
+                IncidentCount = incidents.Count, IncidentsSha256 = Digest(incidentList),
+                DisputeCount = blockingDisputes.Count, DisputesSha256 = Digest(disputeList) });
             var review = await command.StageAsync(db, group.EventId, incidentId, sourceUrl, facts, now, ct);
             if (command.IsConfirmation)
             {
@@ -168,6 +173,9 @@ internal sealed class EfGroupResolutionReviewService(PredictionMarketDbContext d
         }
         finally { db.ChangeTracker.Clear(); }
     }
+
+    private static string Digest(string orderedEntries) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(orderedEntries)));
 
     // Keep the proposed value exact in System.Decimal and numeric(38,18).
     private static bool TryParseActual(string? input, out decimal value)

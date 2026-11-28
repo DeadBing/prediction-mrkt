@@ -283,12 +283,11 @@ test("Automatic Limit finishes slow previews while realtime keeps updating the b
   let completed = 0;
   await page.route("**/api/**", async route => {
     const url = new URL(route.request().url());
+    const isPreview = url.pathname === "/api/orders/preview";
+    if (isPreview) await new Promise(resolve => setTimeout(resolve, 400));
     const response = await route.fetch({ url: apiUrl + url.pathname + url.search });
-    if (url.pathname === "/api/orders/preview") {
-      await new Promise(resolve => setTimeout(resolve, 400));
-      if (route.request().postDataJSON().limitPriceAtoms === 6100) completed++;
-    }
     await route.fulfill({ response });
+    if (isPreview && route.request().postDataJSON().limitPriceAtoms === 6100) completed++;
   });
   await page.goto(previewUrl + "/markets/id/" + marketId);
   await expect.poll(() => !!hub.marketSocket).toBe(true);
@@ -299,7 +298,10 @@ test("Automatic Limit finishes slow previews while realtime keeps updating the b
     await expect.poll(() => completed).toBeGreaterThanOrEqual(2);
     await page.getByRole("button", { name: "Place buy order", exact: true }).click();
     await expect.poll(() => received?.limitPriceAtoms).toBe(6100);
-  } finally { clearInterval(stream); }
+  } finally {
+    clearInterval(stream);
+    await page.unrouteAll({ behavior: "wait" });
+  }
 });
 
 test("the portfolio can cancel an old active remainder and keeps the participant's tab and draft", async ({ page, context }) => {

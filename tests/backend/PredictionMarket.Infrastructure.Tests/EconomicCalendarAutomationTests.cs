@@ -565,6 +565,20 @@ public sealed class EconomicCalendarAutomationTests
         Assert.Equal(id, await reviews.ProposeAsync(baselines[2].MarketId, request, proposer, default));
         Assert.Equal("second_admin_required", (await Assert.ThrowsAsync<DomainException>(() =>
             reviews.ConfirmAsync(baselines[0].MarketId, id, proposer, default))).Message);
+        var secondUser = User.RegisterExternal("another-disputant@premarex.test", "Second participant", BeforePublish);
+        var secondWallet = WalletAccount.CreateUser(secondUser.Id, BeforePublish);
+        var later = MarketDispute.Submit(original.PredictionEventId.Value, baselines[1].MarketId, baselines[1].Id,
+            secondUser.Id, secondWallet.Id, Guid.NewGuid(), "New related dispute submitted after the first signature",
+            10, 20_000, "{}", clock.GetUtcNow(), clock.GetUtcNow().AddMinutes(5));
+        later.DeferBond();
+        db.AddRange(secondUser, secondWallet, later);
+        await db.SaveChangesAsync();
+        Assert.Equal("group_review_changed", (await Assert.ThrowsAsync<DomainException>(() =>
+            reviews.ConfirmAsync(baselines[2].MarketId, id, confirmer.Id, default))).Message);
+        Assert.Empty(await db.Set<ResolutionCorrection>().AsNoTracking().ToListAsync());
+        var supersededId = id;
+        id = await reviews.ProposeAsync(baselines[1].MarketId, request, proposer, default);
+        Assert.NotEqual(supersededId, id);
         await reviews.ConfirmAsync(baselines[2].MarketId, id, confirmer.Id, default);
         await reviews.ConfirmAsync(baselines[0].MarketId, id, confirmer.Id, default);
         var corrections = await db.Set<ResolutionCorrection>().Include(r => r.Payouts).ToListAsync();
@@ -581,9 +595,12 @@ public sealed class EconomicCalendarAutomationTests
         Assert.Equal("-0.8%", publicMarket.EconomicRelease.ActualValueRaw);
         Assert.Equal(original.EvidenceJson, (await db.EconomicReleases.AsNoTracking().SingleAsync()).EvidenceJson);
         Assert.False(await db.Set<ResolutionIncident>().AnyAsync(i => i.Status == ResolutionIncidentStatus.Open));
-        var closedDispute = await db.Set<MarketDispute>().AsNoTracking().SingleAsync();
-        Assert.Equal(MarketDisputeStatus.Resolved, closedDispute.Status);
-        Assert.Equal(DisputeBondStatus.Released, closedDispute.BondStatus);
+        var closedDisputes = await db.Set<MarketDispute>().AsNoTracking().ToListAsync();
+        Assert.Equal(2, closedDisputes.Count);
+        Assert.All(closedDisputes, d => {
+            Assert.Equal(MarketDisputeStatus.Resolved, d.Status);
+            Assert.Equal(DisputeBondStatus.Released, d.BondStatus);
+        });
     }
 
     [Fact]
